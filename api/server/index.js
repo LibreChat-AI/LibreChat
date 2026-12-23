@@ -360,7 +360,7 @@ const startServer = async () => {
     stopCodeEnvironmentLifecycleReconciler,
     { phase: 'pre-drain' },
   );
-  startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
+  startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });
   registerShutdownTask(
     'role cache invalidation',
     await startRoleCacheInvalidation({

@@ -27,6 +27,40 @@ export interface AgentFileAccessParams {
 }
 
 /**
+ * The agents a user may view: those they authored, and those that grant them VIEW. The others'
+ * permissions come from one batched ACL read. An agent without an author is never viewable.
+ * Rejects when the permissions cannot be read.
+ */
+export async function filterViewableAgents<T extends FileAccessAgent>(
+  user: { id: string; role?: string },
+  agents: readonly T[],
+  getResourcePermissionsMap: AgentFileAccessDeps['getResourcePermissionsMap'],
+): Promise<T[]> {
+  const isAuthor = (agent: T) => agent.author?.toString() === user.id;
+  const resourceIds = agents.flatMap((agent) => {
+    const resourceId = agent._id || agent.id;
+    return resourceId && agent.author?.toString() && !isAuthor(agent) ? [resourceId] : [];
+  });
+  const permissions =
+    resourceIds.length > 0
+      ? await getResourcePermissionsMap({
+          userId: user.id,
+          role: user.role,
+          resourceType: ResourceType.AGENT,
+          resourceIds,
+        })
+      : new Map<string, number>();
+  return agents.filter(
+    (agent) =>
+      isAuthor(agent) ||
+      hasPermissions(
+        permissions.get((agent._id || agent.id)?.toString() ?? '') ?? 0,
+        PermissionBits.VIEW,
+      ),
+  );
+}
+
+/**
  * Whether a user reaches a file through an agent it is attached to: as the agent's author, or
  * with VIEW on the agent. Every attached agent's permissions come from one batched ACL read
  * rather than a principal lookup and ACL read per agent. Fails closed.
@@ -53,34 +87,20 @@ export async function hasAgentBasedFileAccess(
       return false;
     }
 
-    const userIdStr = userId.toString();
-    const sharedAgents: Array<{ agent: FileAccessAgent; resourceId: Stringable }> = [];
-    for (const agent of agentsWithFile) {
-      const agentAuthorId = agent.author?.toString();
-      if (!agentAuthorId) {
-        continue;
-      }
-      if (agentAuthorId === userIdStr) {
-        logger.debug(`[fileAccess] User is author of agent ${agent.id}`);
-        return true;
-      }
-      const resourceId = agent._id || agent.id;
-      if (resourceId) {
-        sharedAgents.push({ agent, resourceId });
-      }
-    }
-    if (sharedAgents.length === 0) {
-      return false;
+    const viewer = { id: userId.toString(), role };
+    const authored = agentsWithFile.find((agent) => agent.author?.toString() === viewer.id);
+    if (authored) {
+      logger.debug(`[fileAccess] User is author of agent ${authored.id}`);
+      return true;
     }
 
-    let permissions: Map<string, number>;
+    let viewable: FileAccessAgent | undefined;
     try {
-      permissions = await deps.getResourcePermissionsMap({
-        userId,
-        role,
-        resourceType: ResourceType.AGENT,
-        resourceIds: sharedAgents.map(({ resourceId }) => resourceId),
-      });
+      [viewable] = await filterViewableAgents(
+        viewer,
+        agentsWithFile,
+        deps.getResourcePermissionsMap,
+      );
     } catch (permissionError) {
       logger.warn(
         '[fileAccess] Permission check failed for attached agents:',
@@ -88,17 +108,11 @@ export async function hasAgentBasedFileAccess(
       );
       return false;
     }
-
-    const viewable = sharedAgents.find(({ resourceId }) =>
-      hasPermissions(permissions.get(resourceId.toString()) ?? 0, PermissionBits.VIEW),
-    );
-    if (viewable) {
-      logger.debug(
-        `[fileAccess] User ${userId} has VIEW permissions on agent ${viewable.agent.id}`,
-      );
-      return true;
+    if (!viewable) {
+      return false;
     }
-    return false;
+    logger.debug(`[fileAccess] User ${userId} has VIEW permissions on agent ${viewable.id}`);
+    return true;
   } catch (error) {
     logger.error('[fileAccess] Error checking agent-based access:', error);
     return false;

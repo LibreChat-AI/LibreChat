@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Shapes } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, Skeleton } from '@librechat/client';
+import { EmptyState, ResultsStatus, Skeleton } from '@librechat/client';
 import type { TArtifact, TArtifactEntry } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { Dialog } from './Menu';
@@ -174,6 +174,11 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
         }}
         className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
       >
+        <ResultsStatus
+          query={query}
+          count={isPreviousData || retry.failed ? undefined : entries.length}
+          hasMore={hasNextPage === true}
+        />
         {!isEmpty && (
           <VirtualGrid
             gap={1}

@@ -1190,11 +1190,11 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
     toolSet: Set<EToolResources>,
     ownerScope?: FileOwnerScope,
   ) => Promise<unknown[]>;
-  /** Get conversation file IDs */
-  getConvoFiles: (conversationId: string) => Promise<string[] | null>;
+  /** Get conversation file IDs; with `user`, only from a conversation of theirs */
+  getConvoFiles: (conversationId: string, user?: string) => Promise<string[] | null>;
   /** The file ids the conversation leaves out of later turns. Read only when the request did
    *  not already load the conversation. */
-  getConvoExcludedFiles?: (conversationId: string) => Promise<string[] | null>;
+  getConvoExcludedFiles?: (conversationId: string, user?: string) => Promise<string[] | null>;
   /** Get code-generated files by conversation ID and the file_ids
    *  referenced from messages in the current thread (collected via
    *  `messages.files[].file_id` during thread walk). */
@@ -1524,6 +1524,7 @@ export async function initializeAgent(
   }
   if (
     isAgentsEndpoint(endpointOption?.endpoint) &&
+    a2aTools == null &&
     allowedProviders.size > 0 &&
     !allowedProviders.has(agent.provider)
   ) {
@@ -1732,6 +1733,7 @@ export async function initializeAgent(
           model_parameters: finalModelOptions,
           inferenceParameters: inference.customParameters,
           db,
+          signal: params.signal,
         });
 
   const llmConfig = options.llmConfig as Record<string, unknown>;
@@ -1840,7 +1842,7 @@ export async function initializeAgent(
   if (authorizedRunFiles === undefined && conversationId != null) {
     excludedFileIds =
       readResolvedExcludedFiles(runtime, conversationId) ??
-      (await db.getConvoExcludedFiles?.(conversationId)) ??
+      (await db.getConvoExcludedFiles?.(conversationId, requestFileOwnerId)) ??
       [];
   }
   const leftOut = new Set(excludedFileIds);
@@ -1930,9 +1932,12 @@ export async function initializeAgent(
       isRootTurn
         ? []
         : (readResolvedConversationFiles(runtime, conversationId) ??
-          db.getConvoFiles(conversationId)),
+          db.getConvoFiles(conversationId, requestFileOwnerId)),
       needsThreadWalk && getThreadMessages
-        ? getThreadMessages({ conversationId }, 'messageId parentMessageId files attachments')
+        ? getThreadMessages(
+            { conversationId, ...(requestFileOwnerId && { user: requestFileOwnerId }) },
+            'messageId parentMessageId files attachments',
+          )
         : null,
     ]);
     const included = (ids: string[]): string[] =>

@@ -1,6 +1,7 @@
 import React, { useMemo, useCallback } from 'react';
 import { Feather } from 'lucide-react';
 import { ProviderIcon } from '@librechat/client';
+import { isUserProvidedEndpointConfig } from '@librechat/chat';
 import {
   Permissions,
   alternateName,
@@ -111,7 +112,7 @@ export const useEndpoints = ({
 
   const endpointRequiresUserKey = useCallback(
     (ep: string) => {
-      return !!getEndpointField(endpointsConfig, ep, 'userProvide');
+      return isUserProvidedEndpointConfig(endpointsConfig?.[ep]);
     },
     [endpointsConfig],
   );

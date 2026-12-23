@@ -68,6 +68,7 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { AppConfig, IAgentFadingTier } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
+import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from '~/agents/hitl/hooks';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
@@ -78,7 +79,6 @@ import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
 import type { LiveCodeApprovalModeSource } from '~/agents/hitl/byom';
-import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { ScheduledPauseGap } from '~/agents/hitl/admission';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
@@ -113,6 +113,19 @@ import {
   createLiveCodeApprovalMode,
 } from '~/agents/hitl/byom';
 import {
+  getEndpointURLs,
+  isStoredEndpoint,
+  getAzureGroupURLs,
+  getAzureGroupLabel,
+  hasInternalAddress,
+  isStoredAzureGroup,
+  isStoredSummarization,
+  getSharedAzureBaseURL,
+  SUMMARIZATION_ADDRESS,
+  withoutConfiguredHeaders,
+  guardSummarizationOptions,
+} from '~/endpoints/address';
+import {
   takesReasoningEffort,
   clearSamplingControls,
   extractDefaultParams,
@@ -123,18 +136,6 @@ import {
   resolveReasoningParams,
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
-import {
-  getEndpointURLs,
-  isStoredEndpoint,
-  getAzureGroupURLs,
-  getAzureGroupLabel,
-  hasInternalAddress,
-  isStoredAzureGroup,
-  isStoredSummarization,
-  SUMMARIZATION_ADDRESS,
-  withoutConfiguredHeaders,
-  guardSummarizationOptions,
-} from '~/endpoints/address';
 import {
   createAssistantModel,
   createAssistantProtection,
@@ -1283,8 +1284,11 @@ function resolveAzureSummarization(
     ...target.azureOptions,
     azureOpenAIApiKey: overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey,
   };
-  const resolvedBaseURL =
-    overrides.baseURL ?? baseURL ?? getBuiltInBaseURL(EModelEndpoint.azureOpenAI);
+  /** An agent's own transport is already resolved, so a user-provided setting adds nothing to it. */
+  const sharedBaseURL = source
+    ? getSharedAzureBaseURL()
+    : getBuiltInBaseURL(EModelEndpoint.azureOpenAI);
+  const resolvedBaseURL = overrides.baseURL ?? baseURL ?? sharedBaseURL;
   if (
     !azureOptions.azureOpenAIApiKey ||
     !isSummarizationURLAvailable(resolvedBaseURL, serverless ? undefined : azureOptions) ||
@@ -1314,7 +1318,9 @@ function resolveAzureSummarization(
       ? undefined
       : appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
   const sourceUsesUserCredentials =
-    source != null && isUserProvided(process.env.AZURE_API_KEY) && !sourceModelGroup;
+    source != null &&
+    !sourceModelGroup &&
+    (isUserProvided(process.env.AZURE_API_KEY) || isUserProvided(process.env.AZURE_OPENAI_BASEURL));
   const sameOrigin =
     sourceURL &&
     resolvedTransportURL &&
@@ -1322,14 +1328,9 @@ function resolveAzureSummarization(
     URL.canParse(resolvedTransportURL) &&
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
   const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
-  const deploymentFromCallerURL =
-    sourceIsGuarded &&
-    !sourceModelGroup &&
-    isUserProvided(process.env.AZURE_OPENAI_BASEURL) &&
-    !process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME?.trim();
   const deploymentIsCallerSelected = modelSelectsDeployment
     ? summaryModelFromCaller
-    : sourceUsesUserCredentials || deploymentFromCallerURL;
+    : sourceUsesUserCredentials;
   const originTemplate = overrides.baseURL
     ?.replaceAll(
       '${INSTANCE_NAME}',
@@ -3325,8 +3326,9 @@ export async function createRun({
    */
   pauseGap?: ScheduledPauseGap;
   /**
-   * Request-scoped approval hooks already resolved by the scheduled-run admission guard.
-   * Reuse them here so a context-aware factory is evaluated exactly once for the run.
+   * The run's approval hooks, from a caller that needed them to decide whether the run can
+   * pause. Every other caller leaves them out and they are built here, so the hook factories
+   * are evaluated once for a run either way.
    */
   resolvedToolApprovalHooks?: readonly ResolvedToolApprovalHook[];
   /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
@@ -4341,6 +4343,12 @@ export async function createRun({
     grantPolicy?.registerAgent(agent);
     addMCPToolAliases(added.mcpToolAliases);
   });
+  const approvalContext: ToolApprovalHookContext = {
+    userId: user?.id,
+    conversationId: conversationId ?? requestBody?.conversationId,
+    tenantId: tenantId ?? user?.tenantId,
+    appConfig,
+  };
   const approvalWiring = buildHITLRunWiring(
     // The ask tool is exempt from the approval prompt (unless explicitly
     // listed by the admin) — approving the right to ask a question is a
@@ -4350,22 +4358,11 @@ export async function createRun({
     // non-matching deny would fail OPEN), and rules written against
     // current catalog names reach legacy-named instances.
     effectiveToolApprovalPolicy(),
-    {
-      userId: user?.id,
-      conversationId: requestBody?.conversationId,
-      tenantId: tenantId ?? user?.tenantId,
-      appConfig,
-    },
+    approvalContext,
     mcpToolAliases,
     [
       { hook: agentApprovalSession.hook },
-      ...(resolvedToolApprovalHooks ??
-        buildToolApprovalHooks({
-          userId: user?.id,
-          conversationId: requestBody?.conversationId,
-          tenantId: tenantId ?? user?.tenantId,
-          appConfig,
-        })),
+      ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
       /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),

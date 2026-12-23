@@ -729,6 +729,18 @@ describe('Conversation Operations', () => {
         expect(await Conversation.countDocuments({ conversationId })).toBe(0);
       });
 
+      it('takes an initial title only when it creates the conversation', async () => {
+        const initial = { titleSource: 'initial' as const, appendMessageIds: [] };
+        const conversationId = uuidv4();
+        const titled = (title: string, metadata: Parameters<typeof saveConvo>[2]) =>
+          saveConvo(mockCtx, { conversationId, title }, metadata);
+        expect(await titled('New Chat', initial)).toMatchObject({ title: 'New Chat' });
+        expect(await titled('Generated', generated)).toMatchObject({ title: 'Generated' });
+        expect(await titled('Agent', initial)).toMatchObject({ title: 'Generated' });
+        await titled('Renamed', manual);
+        expect(await titled('Agent', initial)).toMatchObject({ title: 'Renamed' });
+      });
+
       it.each(['Renamed', 'New Chat', ''])('preserves an explicit rename to %s', async (title) => {
         const conversationId = uuidv4();
         await saveConvo(mockCtx, { conversationId });
@@ -4276,6 +4288,19 @@ describe('Conversation Operations', () => {
 
       const result = await getConvoFiles(mockConversationData.conversationId);
       expect(result).toEqual([]);
+    });
+
+    it('should return only files of a conversation that is the given user own', async () => {
+      const { conversationId } = mockConversationData;
+      await Conversation.create({
+        conversationId,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        files: ['file1'],
+      });
+
+      expect(await getConvoFiles(conversationId, 'user123')).toEqual(['file1']);
+      expect(await getConvoFiles(conversationId, 'other-user')).toEqual([]);
     });
 
     it('should return empty array if conversation not found', async () => {

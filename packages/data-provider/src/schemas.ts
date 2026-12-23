@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
-import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
@@ -482,6 +482,8 @@ export const defaultAgentFormValues = {
   instructions: '',
   model: '',
   model_parameters: {},
+  /** A remote agent or SDK runtime to run on. `null` runs the model above. */
+  sdk_runtime: null as SdkRuntimeBinding | null,
   tools: [],
   tool_options: {},
   provider: {},

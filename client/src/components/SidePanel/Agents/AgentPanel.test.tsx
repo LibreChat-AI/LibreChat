@@ -155,6 +155,7 @@ jest.mock('~/utils', () => ({
     description: '',
     model: '',
     provider: '',
+    tools: [],
   })),
 }));
 
@@ -2056,6 +2057,38 @@ describe('AgentPanel - full page', () => {
         finish();
       });
       expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['drops what the switch to a remote agent cleared', 'agent-123', []],
+      ['keeps the tools of an agent opened meanwhile', 'agent-456', ['calculator']],
+    ])('%s', async (_name, openId, tools) => {
+      const sdk_runtime = { id: 'travel', protocolVersion: 1 as const };
+      mockAgentPanelContext.endpointsConfig = {
+        openai: {},
+        agents: { a2aAgents: [{ id: 'travel', label: 'Travel desk' }] },
+      };
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('id', 'agent-123');
+        capturedFormMethods?.setValue('sdk_runtime', sdk_runtime, { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1));
+      act(() => {
+        capturedFormMethods?.setValue('id', openId);
+        capturedFormMethods?.setValue('sdk_runtime', sdk_runtime);
+        capturedFormMethods?.setValue('tools', ['calculator']);
+      });
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(mockShowToast).toHaveBeenCalled());
+      expect(capturedFormMethods?.getValues('tools')).toEqual(tools);
     });
 
     it('stays in the editor when the avatar upload after the save fails', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { FixedScheduleConflict } from '@librechat/data-schemas';
 import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { SchedulesHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
@@ -1416,6 +1417,47 @@ describe('unattended MCP admission', () => {
       expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
     },
   );
+
+  it.each<[string, Omit<ScheduleMCPOutcome, 'server'>, boolean | Error, boolean]>([
+    ['asks for the sign-in', { status: 'mcp_reauth_required' }, true, true],
+    ['keeps a reconnect', { status: 'mcp_reauth_required' }, false, false],
+    [
+      'keeps a server a sign-in would not make ready',
+      {
+        status: 'mcp_configuration_missing',
+        detail: 'unattended_auth_required',
+        reason: 'provider_missing',
+        recovery: 'configure',
+      },
+      true,
+      false,
+    ],
+    [
+      'keeps the servers when the sign-in could not be looked up',
+      { status: 'mcp_reauth_required' },
+      new Error('store down'),
+      false,
+    ],
+  ])('on a refused strict create, %s', async (_title, failure, required, asks) => {
+    const outcome = { server: 'Graph', ...failure };
+    const deps = makeCreateDeps({
+      isSignInRequired: async () => {
+        if (required instanceof Error) throw required;
+        return required;
+      },
+      preflightMCP: async () => {
+        throw new PreflightError([outcome]);
+      },
+    });
+    const req = makeCreateReq();
+    Object.assign(req.body, { mcpStrict: true });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+    expect(captured.status).toBe(400);
+    const { mcp, skipped } = captured.body as { mcp?: object; skipped?: string };
+    expect({ mcp, skipped }).toEqual(asks ? { skipped: 'sign_in_required' } : { mcp: [outcome] });
+    expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+  });
 
   it.each([
     'mcp_reauth_required',

@@ -2628,6 +2628,75 @@ describe('Azure deployment alias', () => {
   );
 
   it.each([
+    { kind: 'mapped group', host: 'group-instance.openai.azure.com', key: 'group-key' },
+    { kind: 'user record', host: 'user-gateway.example.com', key: 'user-key' },
+  ])(
+    'keeps the key and address of a $kind together for a self-summary',
+    async ({ kind, host, key }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        AZURE_API_KEY: 'server-key',
+        AZURE_OPENAI_BASEURL: 'user_provided',
+      });
+      const model = 'gpt-4.1';
+      const appConfig = makeAppConfig([]);
+      appConfig.endpoints!.allowedAddresses = ['user-gateway.example.com:443'];
+      appConfig.endpoints![EModelEndpoint.azureOpenAI] =
+        kind === 'mapped group'
+          ? {
+              isValid: true,
+              errors: [],
+              modelNames: [model],
+              modelGroupMap: { [model]: { group: 'main' } },
+              groupMap: {
+                main: {
+                  apiKey: 'group-key',
+                  instanceName: 'group-instance',
+                  version: '2024-10-21',
+                  models: { [model]: { deploymentName: 'group-deployment' } },
+                },
+              },
+            }
+          : undefined;
+      const options = await initializeOpenAI({
+        endpoint: EModelEndpoint.azureOpenAI,
+        model_parameters: { model },
+        runtime: { appConfig, user: { id: 'user-1' }, requestBody: {} },
+        db: {
+          getUserKeyValues: jest.fn().mockResolvedValue({
+            apiKey: JSON.stringify({
+              azureOpenAIApiKey: 'user-key',
+              azureOpenAIApiInstanceName: 'user-instance',
+              azureOpenAIApiDeploymentName: 'user-deployment',
+              azureOpenAIApiVersion: '2024-10-21',
+            }),
+            baseURL: 'https://user-gateway.example.com/openai/deployments/${DEPLOYMENT_NAME}',
+          }),
+        },
+      } as unknown as Parameters<typeof initializeOpenAI>[0]);
+      const agents = await callAndCapture({
+        agents: [
+          makeReasoningAgent({
+            endpoint: EModelEndpoint.azureOpenAI,
+            provider: Providers.AZURE,
+            model,
+            azureOptions: options.azureOptions,
+            model_parameters: { ...options.llmConfig, configuration: options.configOptions },
+          }),
+        ],
+        appConfig,
+        summarizeOnly: true,
+        summarizationConfig: { parameters: { streaming: false } },
+      });
+      expect(agents[0].summarizationEnabled).toBe(true);
+      const { requests } = await compactSummary(agents);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].url.host).toBe(host);
+      expect(requests[0].headers.get('api-key')).toBe(key);
+    },
+  );
+
+  it.each([
     { parameterCap: undefined, expected: 512 },
     { parameterCap: '128', expected: 512 },
     { parameterCap: 0, expected: 512 },
@@ -3912,6 +3981,65 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     expect(anthropic.requests.map(({ origin }) => origin)).toEqual([ANTHROPIC]);
     expect(anthropic.requests[0].headers.get('x-api-key')).toBe('summary-value');
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  describe('once a profile entered it for a named endpoint', () => {
+    const MOVED = 'https://moved.example.com';
+    const entry = (baseURL: string, apiKey: string) => custom({ baseURL: `${baseURL}/v1`, apiKey });
+
+    /** Merges the profiles as a request does, and summarizes with what they give. */
+    const send = async (
+      base: AppConfig['endpoints'],
+      profiles: Record<string, unknown>[],
+      agent = makeAgent(),
+    ) => {
+      const appConfig: AppConfig = {
+        ...makeAppConfig([]),
+        endpoints: base,
+        config: { endpoints: base as never },
+      };
+      const layers = profiles.map((overrides, index) => ({
+        principalType: PrincipalType.ROLE,
+        principalId: `profile-${index}`,
+        priority: index,
+        overrides,
+      })) as unknown as ConfigOverrideLayer[];
+      const merged = mergeOverrideLayers(appConfig, layers, {
+        envPolicy: createEnvReferencePolicy({ config: {} }),
+      });
+      const { requests } = await summarize({
+        agent,
+        served: merged.endpoints,
+        configured: base as never,
+        summarization: merged.summarization as SummarizationConfig,
+        configuredSummarization: {},
+      });
+      return requests.map(({ origin, headers }) => [origin, headers.get('authorization')]);
+    };
+    const summarization = {
+      provider: 'Gateway',
+      model: 'm',
+      parameters: { apiKey: 'typed-key', streaming: false },
+    };
+
+    it.each<[string, AppConfig['endpoints'], Record<string, unknown>]>([
+      ['librechat.yaml', entry(GATEWAY, 'endpoint-key'), { summarization }],
+      ['that profile', {}, { summarization, endpoints: entry(GATEWAY, 'endpoint-key') }],
+    ])('goes only to the address the endpoint has in %s', async (_label, base, profile) => {
+      expect(await send(base, [profile])).toEqual([[GATEWAY, 'Bearer typed-key']]);
+
+      const moved = { endpoints: entry(MOVED, 'moved-key') };
+      expect(await send(base, [profile, moved])).toEqual([[MOVED, 'Bearer moved-key']]);
+      expect(await send(base, [profile, moved], onGateway('openAI', 'Gateway'))).toEqual([
+        [GATEWAY, 'Bearer agent-key'],
+      ]);
+
+      const own = {
+        ...moved,
+        summarization: { ...summarization, parameters: { apiKey: 'own-key' } },
+      };
+      expect(await send(base, [profile, own])).toEqual([[MOVED, 'Bearer own-key']]);
+    });
   });
 
   it('covers headers, which go out with the key of the environment', async () => {
@@ -7064,6 +7192,34 @@ describe('HITL wiring is gated on hitlCapable', () => {
       expect(result.decision).toBe('deny');
     } finally {
       unregister();
+      clearToolApprovalHooks();
+    }
+  });
+
+  it.each([
+    ['the conversation of the run', { conversationId: 'convo-1' }, 'convo-1'],
+    [
+      'the conversation of the request body',
+      { requestBody: { messageId: 'message-1', conversationId: 'convo-2' } },
+      'convo-2',
+    ],
+  ])('builds the hooks once, for %s', async (_label, options, conversationId) => {
+    const factory = jest.fn(() => async () => ({ decision: 'ask' as const }));
+    registerToolApprovalHook(factory);
+    try {
+      const overrides = {
+        user: { id: 'user-1' },
+        tenantId: 'tenant-1',
+        appConfig: hitlAppConfig,
+        ...options,
+      };
+      await runAndGetConfig(overrides);
+      expect(factory.mock.calls).toEqual([
+        [{ userId: 'user-1', tenantId: 'tenant-1', appConfig: hitlAppConfig, conversationId }],
+      ]);
+      await runAndGetConfig({ ...overrides, resolvedToolApprovalHooks: [] });
+      expect(factory).toHaveBeenCalledTimes(1);
+    } finally {
       clearToolApprovalHooks();
     }
   });

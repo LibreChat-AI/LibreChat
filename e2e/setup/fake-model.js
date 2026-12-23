@@ -171,6 +171,12 @@ const PARAGRAPHS_REPLY_MARKER = 'E2E_PARAGRAPHS_REPLY';
 const MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_MERMAID_ARTIFACT_REPLY';
 const LARGE_MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_LARGE_MERMAID_ARTIFACT_REPLY';
 const HTML_ARTIFACT_REPLY_MARKER = 'E2E_HTML_ARTIFACT_REPLY';
+/** Replies with one artifact of the `type` and `body` in the JSON that follows, so that sending it
+ *  again with another body is an update of the same artifact. */
+const ARTIFACT_VERSION_MARKER = 'E2E_ARTIFACT_VERSION:';
+/** Slow enough that the pane opens Preview on the closing `:::` well before the text after it
+ *  completes the new version. */
+const ARTIFACT_VERSION_CHUNK_DELAY_MS = 400;
 const TWO_ARTIFACT_REPLY_MARKER = 'E2E_TWO_ARTIFACT_REPLY';
 const BACKGROUND_DISPATCH_MARKER = 'E2E_BACKGROUND_DISPATCH:';
 const BACKGROUND_COLLECT_MARKER = 'E2E_BACKGROUND_COLLECT:';
@@ -852,6 +858,24 @@ function replyResponses(text) {
           ':::artifact{identifier="e2e-html" type="text/html" title="E2E HTML Artifact"}',
           '<h1>HTML sandbox fixture</h1>',
           ':::',
+        ].join('\n'),
+      ],
+    };
+  }
+
+  if (text.includes(ARTIFACT_VERSION_MARKER)) {
+    const { type, body } = JSON.parse(text.split(ARTIFACT_VERSION_MARKER)[1]);
+    return {
+      sleep: ARTIFACT_VERSION_CHUNK_DELAY_MS,
+      responses: [
+        [
+          `:::artifact{identifier="e2e-version" type="${type}" title="E2E Versions"}`,
+          '```',
+          body,
+          '```',
+          ':::',
+          '',
+          'This version is ready.',
         ].join('\n'),
       ],
     };

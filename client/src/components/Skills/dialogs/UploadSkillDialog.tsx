@@ -196,7 +196,7 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
               )}
             >
               {importMutation.isLoading ? (
-                <Spinner className="size-8" />
+                <Spinner className="size-8" aria-label={localize('com_ui_uploading')} />
               ) : (
                 <Upload className="text-text-secondary size-8" aria-hidden="true" />
               )}

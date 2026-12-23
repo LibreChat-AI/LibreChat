@@ -82,6 +82,7 @@ jest.mock('~/cache', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  findPluginAuthsByKeys: jest.fn(),
   findToken: jest.fn(),
   createToken: jest.fn(),
   updateToken: jest.fn(),
@@ -1586,6 +1587,7 @@ describe('User parameter passing tests', () => {
         expect.objectContaining({
           imageInputMimeTypes,
           agent: { id: 'agent_root', tools: agentTools },
+          findPluginAuthsByKeys: require('~/models').findPluginAuthsByKeys,
         }),
       );
     });

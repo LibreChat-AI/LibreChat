@@ -31,7 +31,12 @@ export default function DecibelSelector() {
       <InputNumber
         value={decibelValue}
         disabled={!speechToText}
-        onChange={(next) => setDecibelValue(next ? next[0] : 0)}
+        onChange={(next) => {
+          /* Empty or a lone minus sign: storing a stand-in would overwrite what is being typed. */
+          if (next !== null) {
+            setDecibelValue(Number(next));
+          }
+        }}
         min={-100}
         max={-30}
         aria-labelledby="decibel-selector-label"

@@ -266,7 +266,7 @@ test.describe('unseen replies', () => {
       await page
         .getByTestId('convo-item')
         .filter({ hasText: firstTitle })
-        .getByRole('button', { name: new RegExp(`^${firstTitle} conversation`) })
+        .getByRole('link', { name: new RegExp(`^${firstTitle} conversation`) })
         .dispatchEvent('click');
       await expect(page).toHaveURL(new RegExp(`/c/${first}$`));
       await expect(
@@ -440,13 +440,13 @@ test.describe('unseen replies', () => {
       await page.goto(NEW_CHAT_PATH);
       await openSidebar(page);
       const row = page.getByTestId('convo-item').filter({ hasText: title });
-      const button = row.getByRole('button').first();
-      await expect(button).toHaveAccessibleName(`${title} conversation`);
+      const link = row.getByRole('link').first();
+      await expect(link).toHaveAccessibleName(`${title} conversation`);
       await openConversationMenu(row);
       /* Dispatched rather than clicked, like the row controls around it: the menu is portaled,
          and on the mobile project the drawer's scrim sits over it and intercepts the pointer. */
       await page.getByRole('menuitem', { name: 'Mark as unread' }).dispatchEvent('click');
-      await expect(button).toHaveAccessibleName(`${title} conversation, Unread`);
+      await expect(link).toHaveAccessibleName(`${title} conversation, Unread`);
       await expect(row.locator('span[aria-hidden="true"].bg-status-info')).toBeVisible();
     } finally {
       await cleanup(id);

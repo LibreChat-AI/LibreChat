@@ -104,7 +104,11 @@ function PromptCreate({
           aria-busy={f.isCreating}
           aria-label={localize('com_ui_create')}
         >
-          {f.isCreating ? <Spinner className="size-4" /> : localize('com_ui_create')}
+          {f.isCreating ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_creating')} />
+          ) : (
+            localize('com_ui_create')
+          )}
         </Button>
       }
     />
@@ -346,7 +350,11 @@ function PromptEditForm({
           aria-label={localize('com_ui_save')}
           aria-keyshortcuts="Control+S Meta+S"
         >
-          {saving ? <Spinner className="size-4" /> : localize('com_ui_save')}
+          {saving ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+          ) : (
+            localize('com_ui_save')
+          )}
         </Button>
       }
     />

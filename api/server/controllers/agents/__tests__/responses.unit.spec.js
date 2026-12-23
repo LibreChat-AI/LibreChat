@@ -309,6 +309,7 @@ jest.mock('@librechat/api', () => ({
     runCode: true,
     fileSearch: true,
     webSearch: true,
+    skills: true,
   })),
   SAFE_CONVERSATION_TITLE: 'New Chat',
   resolveConversationTitle: (...args) => mockResolveConversationTitle(...args),
@@ -641,6 +642,8 @@ jest.mock('~/config', () => ({
 jest.mock('~/server/services/Files/permissions', () => ({
   filterFilesByAgentAccess: jest.fn(),
 }));
+
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 
 jest.mock('~/server/services/Endpoints/agents/skillDeps', () => ({
   getSkillToolDeps: mockGetSkillToolDeps,
@@ -4934,5 +4937,24 @@ describe('createResponse controller', () => {
         ]),
       );
     });
+  });
+});
+
+describe('listModels controller', () => {
+  it('reports the constant owner for every listed agent', async () => {
+    const { findAccessibleResources } = require('~/server/services/PermissionService');
+    const db = require('~/models');
+    findAccessibleResources.mockResolvedValueOnce(['object-id-1']);
+    db.getAgentModelSummaries = jest
+      .fn()
+      .mockResolvedValue([{ id: 'agent_1', name: 'Shared', author: 'author-id', createdAt: 0 }]);
+    const { listModels } = require('../responses');
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+    await listModels({ user: { id: 'user-123' } }, res);
+
+    expect(res.json.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ id: 'agent_1', owned_by: 'librechat' }),
+    ]);
   });
 });

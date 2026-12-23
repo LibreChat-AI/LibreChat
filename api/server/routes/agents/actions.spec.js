@@ -193,3 +193,76 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
     expect(mockGetResourcePermissionsMap).not.toHaveBeenCalled();
   });
 });
+
+describe('POST /actions/:agent_id consistency', () => {
+  const functions = [{ type: 'function', function: { name: 'lookup' } }];
+  const metadata = { domain: 'https://example.test' };
+  let agent;
+  let actions;
+  let lookup;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEncryptMetadata.mockImplementation(async (value) => value);
+    mockDecryptMetadata.mockImplementation(async (value) => value);
+    mockDomainParser.mockResolvedValue('encoded');
+    lookup = jest
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
+    agent = { id: 'agent-id', actions: [], tools: ['web_search'], author: 'owner-id' };
+    actions = new Map();
+    db.getAgent.mockImplementation(async () => ({ ...agent }));
+    db.getActions.mockImplementation(async ({ actionId }) =>
+      actions.has(actionId) ? [actions.get(actionId)] : [],
+    );
+    db.updateAgent.mockImplementation(async (_query, data) => Object.assign(agent, data));
+    db.updateAction.mockImplementation(async ({ actionId }, data) => {
+      actions.set(actionId, { ...actions.get(actionId), ...data });
+      return actions.get(actionId);
+    });
+    db.deleteAction.mockImplementation(async ({ actionId }) => actions.delete(actionId));
+  });
+
+  afterEach(() => lookup.mockRestore());
+
+  it.each([
+    ['an empty body', {}],
+    ['functions that are not an array', { functions: 'lookup', metadata }],
+    ['no functions', { functions: [], metadata }],
+    ['a function that is not an object', { functions: [null], metadata }],
+    ['no metadata', { functions }],
+    ['metadata that is not an object', { functions, metadata: 'https://example.test' }],
+    ['a domain that is not a string', { functions, metadata: { domain: 1 } }],
+  ])('answers 400 for %s', async (_label, body) => {
+    const response = await request(createApp()).post('/agent-id').send(body);
+
+    expect(response.status).toBe(400);
+    expect(db.updateAgent).not.toHaveBeenCalled();
+    expect(db.updateAction).not.toHaveBeenCalled();
+  });
+
+  it('leaves no new action behind when the agent update is refused', async () => {
+    db.updateAgent.mockRejectedValue(Object.assign(new Error('changed'), { statusCode: 409 }));
+
+    const response = await request(createApp()).post('/agent-id').send({ functions, metadata });
+
+    expect(response.status).toBe(409);
+    expect(actions.size).toBe(0);
+  });
+
+  it('gives the agent its previous tools and actions when the action write fails', async () => {
+    agent.actions = ['encoded_action_abc'];
+    agent.tools = ['web_search', 'old_action_encoded'];
+    actions.set('abc', { action_id: 'abc', agent_id: 'agent-id', metadata });
+    db.updateAction.mockRejectedValue(new Error('db down'));
+
+    const response = await request(createApp())
+      .post('/agent-id')
+      .send({ functions, metadata, action_id: 'abc' });
+
+    expect(response.status).toBe(500);
+    expect(agent.tools).toEqual(['web_search', 'old_action_encoded']);
+    expect(agent.actions).toEqual(['encoded_action_abc']);
+    expect(db.deleteTokens).not.toHaveBeenCalled();
+  });
+});

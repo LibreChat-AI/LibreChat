@@ -158,7 +158,6 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<id:5>",
         "lastSeenAt": "<time>",
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "resendFiles": true,
         "tags": [],
@@ -187,7 +186,6 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<id:1>:assistant",
         "lastSeenAt": "<time>",
-        "maxContextTokens": 30400,
         "messages": ["<object:4>", "<object:5>"],
         "resendFiles": true,
         "subagentThread": {

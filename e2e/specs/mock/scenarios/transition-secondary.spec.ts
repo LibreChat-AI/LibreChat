@@ -90,8 +90,8 @@ test('Web Sources, Account Settings, and Bookmark delete confirmation avoid tran
       },
     ],
     images: [
-      { imageUrl: '/__qa_img_1.svg', title: 'Compositor Timeline' },
-      { imageUrl: '/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
+      { imageUrl: 'https://images.example.com/__qa_img_1.svg', title: 'Compositor Timeline' },
+      { imageUrl: 'https://images.example.com/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
     ],
     references: [
       {

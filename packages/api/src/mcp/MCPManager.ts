@@ -13,8 +13,8 @@ import type {
   TMCPAppsPolicy,
   TMCPFileTransferConfig,
 } from 'librechat-data-provider';
+import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type { TokenMethods, IUser } from '@librechat/data-schemas';
 import type {
   OboTokenResolver,
   OboTrustChecker,
@@ -45,6 +45,7 @@ import {
   createDeadlineAbortSignal,
   canUseAppConnection,
   formatMCPServerInstructions,
+  hasCustomUserVars,
   isOAuthServer,
   isToolAllowed,
   isUserSourced,
@@ -108,6 +109,7 @@ import { isOwnedAbortError } from '~/utils/errors';
 import { markMCPToolResultError } from './status';
 import { withMCPAgentContext } from './request';
 import { withMCPRequestSignal } from './signal';
+import { loadCurrentUserVars } from './auth';
 import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
 import { observeToolCall } from './usage';
@@ -401,7 +403,9 @@ export class MCPManager extends UserConnectionManager {
       connectionTarget.serverConfig,
     );
     const connectionMatchesTarget =
-      connection == null || this.getToolConfigGeneration(connection) === requestedConfigGeneration;
+      connection == null ||
+      (this.getToolConfigGeneration(connection) === requestedConfigGeneration &&
+        !this.hasOtherSavedValues(connection, opts.customUserVars));
     if (recovery && connectionMatchesTarget) {
       if (recovery.directBearerRecoveryConsumed && opts.directBearerRecoveryState) {
         opts.directBearerRecoveryState.attempted = true;
@@ -1770,6 +1774,7 @@ export class MCPManager extends UserConnectionManager {
     scheduledMCPInvocation,
     unattended,
     agent,
+    findPluginAuthsByKeys,
   }: {
     turnUsage?: TurnUsage;
     /** The agent running the tool; it limits an App opened by someone who only has the agent. */
@@ -1791,6 +1796,8 @@ export class MCPManager extends UserConnectionManager {
     requestScopedConnections?: t.RequestScopedMCPConnectionStore;
     tokenMethods?: TokenMethods;
     customUserVars?: Record<string, string>;
+    /** Reads the saved values again for this call; `customUserVars` may date from the turn's start. */
+    findPluginAuthsByKeys?: PluginAuthMethods['findPluginAuthsByKeys'];
     flowManager: FlowStateManager<MCPOAuthTokens | null>;
     oauthStart?: t.OAuthStartHandler;
     oauthEnd?: () => Promise<void>;
@@ -1876,6 +1883,18 @@ export class MCPManager extends UserConnectionManager {
       };
 
       try {
+        if (findPluginAuthsByKeys && userId) {
+          const config = providedConfig ?? (await this.getPrincipalServerConfig(serverName, user));
+          if (config && hasCustomUserVars(config)) {
+            customUserVars = await loadCurrentUserVars({
+              userId,
+              serverName,
+              serverConfig: config,
+              findPluginAuthsByKeys,
+            });
+            options?.signal?.throwIfAborted();
+          }
+        }
         let awaitedCheckoutRecovery: Promise<void> | undefined;
         while (true) {
           ({ connection, connectionTarget: checkedOutTarget } = await this.checkoutConnection({

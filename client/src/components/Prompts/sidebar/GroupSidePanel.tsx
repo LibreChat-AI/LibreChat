@@ -99,10 +99,7 @@ export default function GroupSidePanel({
           {/* Appending the next page, so the loaded rows stay put */}
           {isFetchingNextPage && (
             <div className="flex shrink-0 justify-center py-2">
-              <Spinner className="size-4" />
-              <span className="sr-only" aria-live="polite" aria-atomic="true">
-                {localize('com_ui_loading')}
-              </span>
+              <Spinner className="size-4" aria-label={localize('com_ui_loading')} />
             </div>
           )}
         </PanelContent>

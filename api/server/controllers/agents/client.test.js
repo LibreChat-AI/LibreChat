@@ -3268,6 +3268,10 @@ describe('AgentClient - startup telemetry', () => {
       });
       expect(run.resume).toHaveBeenCalledTimes(1);
       expect(processMemory).not.toHaveBeenCalled();
+      const rebuilt = mockCreateRun.mock.calls.at(-1)[0];
+      /** `createRun` builds the approval hooks itself then, for this conversation. */
+      expect(rebuilt.resolvedToolApprovalHooks).toBeUndefined();
+      expect(rebuilt).toMatchObject({ user: { id: 'user-123' }, conversationId: 'memory-resume' });
     });
   });
 
@@ -5162,6 +5166,38 @@ describe('AgentClient - titleConvo', () => {
       expect(client.isUnbilled()).toBe(false);
     });
 
+    it('titles a chat in the region the agent uses on its own Bedrock endpoint', async () => {
+      const env = {
+        BEDROCK_AWS_ACCESS_KEY_ID: 'test-key-id',
+        BEDROCK_AWS_SECRET_ACCESS_KEY: 'test-secret',
+        BEDROCK_AWS_DEFAULT_REGION: 'us-east-1',
+      };
+      const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+      Object.assign(process.env, env);
+      mockAgent.endpoint = EModelEndpoint.bedrock;
+      mockAgent.provider = Providers.BEDROCK;
+      mockAgent.model_parameters = { model: 'amazon.nova-lite-v1:0', region: 'eu-west-1' };
+      mockReq.config.endpoints = { [EModelEndpoint.bedrock]: {} };
+
+      try {
+        await client.titleConvo({ text: 'Test', abortController: new AbortController() });
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+      }
+
+      expect(mockRun.generateTitle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientOptions: expect.objectContaining({ region: 'eu-west-1' }),
+        }),
+      );
+    });
+
     it('waits for the run in immediate mode instead of throwing', async () => {
       client.run = null;
       const abortController = new AbortController();
@@ -5462,7 +5498,6 @@ describe('AgentClient - titleConvo', () => {
         transactions: {
           enabled: true,
         },
-        messageId: 'response-123',
         endpointTokenConfig: undefined,
         crossEndpoint: true,
       });
@@ -5567,7 +5602,7 @@ describe('AgentClient - titleConvo', () => {
       expect(result).toBeUndefined();
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(privateValue);
       expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #titleConvo] Error',
+        '[generateRunTitle] Error',
         expect.objectContaining({ type: 'Error' }),
       );
       errorSpy.mockRestore();

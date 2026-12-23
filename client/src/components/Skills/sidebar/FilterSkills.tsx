@@ -12,10 +12,14 @@ import { PanelHeader } from '~/components/ui';
 export default function FilterSkills({
   searchTerm,
   onSearchChange,
+  resultCount,
+  hasMoreResults,
   className = '',
 }: {
   searchTerm: string;
   onSearchChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  resultCount?: number;
+  hasMoreResults?: boolean;
   className?: string;
 }) {
   const localize = useLocalize();
@@ -38,6 +42,8 @@ export default function FilterSkills({
             label={localize('com_ui_filter_skills_name')}
             value={searchTerm}
             onChange={onSearchChange}
+            resultCount={resultCount}
+            hasMoreResults={hasMoreResults}
           />
         </div>
       }

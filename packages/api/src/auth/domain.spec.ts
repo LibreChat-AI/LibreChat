@@ -994,6 +994,14 @@ describe('isActionDomainAllowed', () => {
         expect(await isActionDomainAllowed('https://localhost:3000', mixedDomains)).toBe(false);
       });
     });
+
+    it('should match a wildcard that carries a protocol', async () => {
+      const allowed = ['https://*.example.com'];
+      expect(await isActionDomainAllowed('https://api.example.com', allowed)).toBe(true);
+      expect(await isActionDomainAllowed('https://example.com', allowed)).toBe(true);
+      expect(await isActionDomainAllowed('http://api.example.com', allowed)).toBe(false);
+      expect(await isActionDomainAllowed('https://api.other.com', allowed)).toBe(false);
+    });
   });
 });
 
@@ -1466,6 +1474,51 @@ describe('isOAuthUrlAllowed', () => {
       expect(isOAuthUrlAllowed('http://10.0.0.1:6379/token', ['http://10.0.0.1:8080'])).toBe(false);
       expect(isOAuthUrlAllowed('http://10.0.0.1:25/token', ['http://10.0.0.1:8080'])).toBe(false);
     });
+
+    it('should match a wildcard that carries a protocol and port', () => {
+      const allowed = ['https://*.example.com:8443'];
+      expect(isOAuthUrlAllowed('https://auth.example.com:8443/token', allowed)).toBe(true);
+      expect(isOAuthUrlAllowed('http://auth.example.com:8443/token', allowed)).toBe(false);
+      expect(isOAuthUrlAllowed('https://auth.example.com/token', allowed)).toBe(false);
+      expect(isOAuthUrlAllowed('https://auth.other.com:8443/token', allowed)).toBe(false);
+    });
+  });
+});
+
+describe('wildcard entries that carry a scheme', () => {
+  beforeEach(() => {
+    mockedLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+  });
+
+  const allowed = ['wss://*.example.com:8443'];
+
+  it('covers the bare domain and any subdomain on that scheme and port', async () => {
+    for (const host of ['example.com', 'api.example.com', 'deep.api.example.com']) {
+      expect(await isMCPDomainAllowed({ url: `wss://${host}:8443/mcp` }, allowed)).toBe(true);
+    }
+  });
+
+  it.each([
+    'ws://api.example.com:8443',
+    'https://api.example.com:8443',
+    'wss://api.example.com:9443',
+    'wss://api.example.com',
+    'wss://evilexample.com:8443',
+    'wss://example.com.evil.com:8443',
+    'wss://api.example.com@evil.com:8443',
+  ])('refuses %s', async (url) => {
+    expect(await isMCPDomainAllowed({ url }, allowed)).toBe(false);
+  });
+
+  it.each([
+    ['https://*.', 'https://evil.com.'],
+    ['*.', 'https://evil.com.'],
+    ['https://www.*.example.com', 'https://api.example.com'],
+    ['https://*.example.com@evil.com', 'https://api.evil.com'],
+    ['*.example.com@evil.com', 'https://api.evil.com'],
+  ])('does not read %s as covering %s', async (entry, url) => {
+    expect(await isActionDomainAllowed(url, [entry])).toBe(false);
+    expect(isOAuthUrlAllowed(url, [entry])).toBe(false);
   });
 });
 

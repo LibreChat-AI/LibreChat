@@ -249,6 +249,7 @@ jest.mock('@librechat/api', () => ({
     runCode: true,
     fileSearch: true,
     webSearch: true,
+    skills: true,
   })),
   collectReachableAgents: (roots) => {
     const agents = [];
@@ -290,6 +291,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').convertMessages(...args),
   ),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
+  primeInvokedSkillsForProfiles: jest.fn(async () => ({})),
   AgentRunEnvelopeError: MockAgentRunEnvelopeError,
   createAgentRunEnvelope: (...args) => mockCreateAgentRunEnvelope(...args),
   createRemoteExecutionContext: jest.fn((...args) =>
@@ -466,6 +468,8 @@ jest.mock('~/config', () => ({
 jest.mock('~/server/services/Files/permissions', () => ({
   filterFilesByAgentAccess: jest.fn(),
 }));
+
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 
 jest.mock('~/server/services/Endpoints/agents/skillDeps', () => ({
   getSkillToolDeps: mockGetSkillToolDeps,

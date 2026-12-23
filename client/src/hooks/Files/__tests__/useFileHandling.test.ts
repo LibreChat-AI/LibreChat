@@ -339,22 +339,22 @@ describe('useFileHandling', () => {
     consoleLog.mockRestore();
   });
 
-  it('shows localized recovery instructions when a text upload cannot be decoded', async () => {
+  it.each([
+    ['com_error_files_unsupported_text_encoding', 400],
+    ['com_error_files_code_not_configured', 500],
+  ])('shows the localized instructions for the upload error %s', async (message, status) => {
     const useFileHandling = await loadHook();
     const { result } = renderHook(() => useFileHandling());
     await act(async () => {
       await result.current.handleFiles([new File(['data'], 'menu.txt', { type: 'text/plain' })]);
     });
     const body = mockMutate.mock.calls[0][0] as FormData;
-    const message = 'com_error_files_unsupported_text_encoding';
-    mockLocalize.mockImplementation((key) => (key === message ? 'Save as UTF-8' : key));
+    mockLocalize.mockImplementation((key) => (key === message ? 'What to do next' : key));
     try {
-      act(() =>
-        mockUploadOptions.onError?.({ response: { status: 400, data: { message } } }, body),
-      );
+      act(() => mockUploadOptions.onError?.({ response: { status, data: { message } } }, body));
       await waitFor(() =>
         expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'Save as UTF-8', status: 'error' }),
+          expect.objectContaining({ message: 'What to do next', status: 'error' }),
         ),
       );
     } finally {

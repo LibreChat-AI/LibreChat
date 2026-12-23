@@ -45,8 +45,9 @@ export function isAgentGenerationStart(response: Response) {
   );
 }
 
+/** The name starts with the current model once there is one. */
 export const modelSelectorTrigger = (page: Page) =>
-  page.getByRole('button', { name: 'Select a model', exact: true }).first();
+  page.getByRole('button', { name: /(^|, )Select a model$/ }).first();
 
 export const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -62,7 +63,7 @@ export const isTransparentColor = (color: string) =>
 export async function selectMockEndpoint(page: Page, endpoint: MockEndpoint) {
   const trigger = modelSelectorTrigger(page);
   await trigger.click();
-  const option = page.getByRole('option', { name: endpoint.label });
+  const option = page.getByRole('treeitem', { name: endpoint.label });
   await expect(option).toBeVisible();
   const expands = (await option.getAttribute('aria-expanded')) != null;
   await option.click();
@@ -97,7 +98,9 @@ export async function selectModelSpec(page: Page, label: string) {
     return;
   }
   await trigger.click();
-  await page.getByRole('option', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) }).click();
+  await page
+    .getByRole('treeitem', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) })
+    .click();
   await expect(trigger).toContainText(label);
 }
 

@@ -1,6 +1,6 @@
 import { useSetAtom } from 'jotai';
+import { ConversationListResponse } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Constants, ConversationListResponse } from 'librechat-data-provider';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient, QueryKey, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
@@ -1192,17 +1192,15 @@ export const useConversationTagMutation = ({
   const { onSuccess, ..._options } = options || {};
   const setChatFilterTags = useSetAtom(chatFilterTagsAtom);
   const onMutationSuccess: typeof onSuccess = (_data, vars) => {
+    /** Without a loaded list there is nothing to add to, so read it from the server. */
+    if (!queryClient.getQueryData([QueryKeys.conversationTags])) {
+      queryClient
+        .cancelQueries([QueryKeys.conversationTags])
+        .then(() => queryClient.invalidateQueries([QueryKeys.conversationTags]));
+    }
     queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (queryData) => {
       if (!queryData) {
-        return [
-          {
-            count: 1,
-            position: 0,
-            tag: Constants.SAVED_TAG,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ] as t.TConversationTag[];
+        return queryData;
       }
       if (tag === undefined || !tag.length) {
         // Check if the tag already exists

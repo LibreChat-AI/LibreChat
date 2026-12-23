@@ -26,10 +26,11 @@ jest.mock('@librechat/client', () => ({
   Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="skeleton" className={className} {...props} />
   ),
-  useLocalize: () => (key: string) => {
+  useLocalize: () => (key: string, values?: { 0?: string }) => {
     const labels: Record<string, string> = {
       com_ui_image_unavailable: 'Image unavailable',
       com_ui_download: 'Download',
+      com_ui_view_image_in_dialog: `View ${values?.[0]} in dialog`,
     };
     return labels[key] ?? key;
   },

@@ -8,6 +8,7 @@ import type { EndpointDbMethods, OpenAIConfiguration } from '~/types';
 import type { ActivityLabelLLM } from './runtime';
 import type { TurnSource } from '~/agents/scope';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { resolveConfigHeaders } from '~/utils/headers';
@@ -132,7 +133,7 @@ export interface ActivityLabelAgent {
   endpoint?: string;
   provider?: string;
   model?: string;
-  model_parameters?: { model?: string };
+  model_parameters?: { model?: string; region?: string };
 }
 
 export interface ResolveActivityLabelModelParams {
@@ -405,7 +406,7 @@ export async function resolveActivityLabelModel({
   const options = await providerConfig.getOptions({
     req,
     endpoint,
-    model_parameters: { model },
+    model_parameters: { model, ...getAgentRegion(agent, endpoint) },
     db,
   });
   const llmConfig = options.llmConfig as MaybeAzureConfig | undefined;

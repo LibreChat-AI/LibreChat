@@ -110,7 +110,7 @@ test.describe('Private endpoint address saved in the admin panel', () => {
     await page.waitForURL('**/c/new');
 
     await modelSelectorTrigger(page).click();
-    const row = page.getByRole('option', { name: ENDPOINT });
+    const row = page.getByRole('treeitem', { name: ENDPOINT });
     await expect(row).toContainText(UNAVAILABLE);
     await expect(row).toHaveAttribute('aria-disabled', 'true');
     await expect(page.getByText(ADDRESS)).toHaveCount(0);

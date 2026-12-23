@@ -3,6 +3,7 @@ export * from './http';
 export * from './config';
 export * from './bridge';
 export * from './lifecycle';
+export * from './revocation';
 export * from './workspace';
 export * from './command';
 export * from './worktree-tools';

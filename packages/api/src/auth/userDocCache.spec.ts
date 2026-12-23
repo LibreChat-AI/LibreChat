@@ -168,6 +168,7 @@ describe('auth user document cache helpers', () => {
         federatedTokens: { access_token: 'secret' },
         openidTokens: { access_token: 'secret' },
         totpSecret: 'secret',
+        totpLastStep: 100,
         backupCodes: [{ codeHash: 'secret', used: false }],
       },
       Date.now(),
@@ -184,6 +185,7 @@ describe('auth user document cache helpers', () => {
     expect(cached.user.federatedTokens).toBeUndefined();
     expect(cached.user.openidTokens).toBeUndefined();
     expect(cached.user.totpSecret).toBeUndefined();
+    expect(cached.user.totpLastStep).toBeUndefined();
     expect(cached.user.backupCodes).toBeUndefined();
 
     expect(store.set).toHaveBeenCalledWith(

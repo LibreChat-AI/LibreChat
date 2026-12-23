@@ -1,5 +1,10 @@
 const { FileSources } = require('librechat-data-provider');
-const { getBalanceConfig, importSocialAvatar, provisionSocialUser } = require('@librechat/api');
+const {
+  getBalanceConfig,
+  importSocialAvatar,
+  provisionSocialUser,
+  deleteReplacedAvatar,
+} = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getAppConfig } = require('~/server/services/Config');
@@ -53,6 +58,15 @@ const handleExistingUser = async (oldUser, avatarUrl, appConfig, email) => {
   if (Object.keys(updates).length > 0) {
     await updateUser(oldUser._id, updates);
   }
+
+  await deleteReplacedAvatar({
+    previous: oldUser.avatar,
+    next: updates.avatar,
+    user: { id: String(oldUser._id), tenantId: oldUser.tenantId },
+    config: appConfig,
+    strategy: fileStrategy,
+    getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+  });
 };
 
 /**

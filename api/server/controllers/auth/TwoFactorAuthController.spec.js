@@ -12,7 +12,7 @@ const mockFindSession = jest.fn(() => Promise.resolve(null));
 const mockDeleteSession = jest.fn(() => Promise.resolve({ deletedCount: 1 }));
 const mockAwaitAuthUserDocEviction = jest.fn(() => Promise.resolve());
 const mockGetTOTPSecret = jest.fn();
-const mockVerifyTOTP = jest.fn();
+const mockMatchTOTPStep = jest.fn();
 const mockVerifyBackupCode = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -21,7 +21,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('~/server/services/twoFactorService', () => ({
   getTOTPSecret: (...args) => mockGetTOTPSecret(...args),
-  verifyTOTP: (...args) => mockVerifyTOTP(...args),
+  matchTOTPStep: (...args) => mockMatchTOTPStep(...args),
   verifyBackupCode: (...args) => mockVerifyBackupCode(...args),
   generateBackupCodes: (...args) => store.generateBackupCodes(...args),
 }));
@@ -34,6 +34,7 @@ jest.mock('~/models', () => ({
   getUserById: (...args) => store.getUserById(...args),
   updateTwoFactorEnrollment: (...args) => store.updateTwoFactorEnrollment(...args),
   updateUser: (...args) => store.updateUser(...args),
+  consumeTOTPStep: (...args) => store.consumeTOTPStep(...args),
   findSession: (...args) => mockFindSession(...args),
   deleteSession: (...args) => mockDeleteSession(...args),
   deleteAllUserSessions: (...args) => mockDeleteAllUserSessions(...args),
@@ -96,6 +97,14 @@ const store = {
     }
     this.doc = { ...this.doc, ...update };
     return { ...this.doc };
+  },
+  async consumeTOTPStep(_userId, totpSecret, step) {
+    const last = this.doc.totpLastStep;
+    if (this.doc.totpSecret !== totpSecret || (last != null && last >= step)) {
+      return false;
+    }
+    this.doc = { ...this.doc, totpLastStep: step };
+    return true;
   },
   async updateUser(_userId, update, expectedState = {}) {
     const matches = Object.entries(expectedState).every(
@@ -178,7 +187,7 @@ beforeEach(() => {
   process.env.JWT_SECRET = 'jwt-secret';
   process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
   mockGetTOTPSecret.mockResolvedValue('plain-secret');
-  mockVerifyTOTP.mockResolvedValue(true);
+  mockMatchTOTPStep.mockResolvedValue(100);
   store.reset();
 });
 
@@ -341,15 +350,15 @@ describe('verify2FAWithTempToken', () => {
    * and it is created after recovery has already swept the sessions away.
    */
   describe('a password reset landing mid-verification', () => {
-    const resetDuring = (mock) =>
+    const resetDuring = (mock, result) =>
       mock.mockImplementationOnce(async () => {
         store.doc.credentialsChangedAt = new Date(Date.now() + 1000);
-        return true;
+        return result;
       });
 
     it('withdraws the session it had already minted for a TOTP code', async () => {
       const tempToken = generateTwoFactorLoginChallengeToken('user-1', process.env.JWT_SECRET);
-      resetDuring(mockVerifyTOTP);
+      resetDuring(mockMatchTOTPStep, 100);
       const res = createResponse();
 
       await verify2FAWithTempToken({ body: { tempToken, token: '123456' } }, res);
@@ -365,7 +374,7 @@ describe('verify2FAWithTempToken', () => {
     /** Backup codes are the slower comparison of the two, so the window is wider here. */
     it('withdraws the session it had already minted for a backup code', async () => {
       const tempToken = generateTwoFactorLoginChallengeToken('user-1', process.env.JWT_SECRET);
-      resetDuring(mockVerifyBackupCode);
+      resetDuring(mockVerifyBackupCode, true);
       const res = createResponse();
 
       await verify2FAWithTempToken({ body: { tempToken, backupCode: 'backup-1' } }, res);
@@ -377,7 +386,7 @@ describe('verify2FAWithTempToken', () => {
 
     it('withdraws the minted session when the recheck cannot complete', async () => {
       const tempToken = generateTwoFactorLoginChallengeToken('user-1', process.env.JWT_SECRET);
-      mockVerifyTOTP.mockResolvedValueOnce(true);
+      mockMatchTOTPStep.mockResolvedValueOnce(100);
       failRecheckAfterMint();
       const res = createResponse();
 
@@ -441,7 +450,7 @@ describe('confirm2FASetupWithTempToken', () => {
   });
 
   it('does not issue auth tokens when the TOTP is wrong', async () => {
-    mockVerifyTOTP.mockResolvedValue(false);
+    mockMatchTOTPStep.mockResolvedValue(null);
 
     const res = await runConfirm('000000');
 

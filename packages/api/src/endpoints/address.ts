@@ -32,6 +32,7 @@ import {
 import { genAzureEndpoint, getAzureTargetURL, constructAzureInstanceBasePath } from '~/utils/azure';
 import { getEffectivePort, isAddressAllowed, isSSRFTarget } from '~/auth/domain';
 import { getProxyUrlForUrl } from '~/utils/proxy';
+import { isUserProvided } from '~/utils/common';
 
 /**
  * An endpoint address in a stored config document (a tenant, role, group or user override) must be
@@ -485,6 +486,12 @@ export function isStoredAzureGroup(
   );
 }
 
+/** The environment's base URL for Azure groups without one of their own; never a user's address. */
+export function getSharedAzureBaseURL(): string | undefined {
+  const baseURL = process.env.AZURE_OPENAI_BASEURL;
+  return isUserProvided(baseURL) ? undefined : baseURL;
+}
+
 /** The host an Azure instance name stands for, as written: the name may be a variable. */
 export function getAzureInstanceAddress(instanceName: string): string {
   const instance = extractEnvVariable(instanceName);
@@ -502,7 +509,7 @@ export function getAzureInstanceAddress(instanceName: string): string {
  */
 export function getAzureGroupAddresses(
   group: Partial<Pick<AzureGroup, 'baseURL' | 'instanceName' | 'addParams'>>,
-  shared: string = process.env.AZURE_OPENAI_BASEURL ?? '',
+  shared: string = getSharedAzureBaseURL() ?? '',
 ): string[] {
   const { instanceName } = group;
   const baseURL = group.baseURL || shared;
@@ -573,7 +580,7 @@ function getStoredClients(appConfig: AppConfig): StoredEndpoint[] {
   const groups = appConfig.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap ?? {};
   for (const [name, group] of Object.entries(groups)) {
     /** Without one of its own a group uses the environment's base URL, the operator's if it is fixed. */
-    const shared = group?.baseURL ? undefined : process.env.AZURE_OPENAI_BASEURL;
+    const shared = group?.baseURL ? undefined : getSharedAzureBaseURL();
     if (
       group != null &&
       toDestination(shared ?? '') == null &&

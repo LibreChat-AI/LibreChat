@@ -8,6 +8,15 @@ import { ADK_CONFIRMATION, ADK_CREDENTIAL, isRecord } from './parts';
 
 type Graph = NonNullable<Awaited<ReturnType<typeof Run.create>>['Graph']>;
 
+/** The steps that an answer shows already. A pause does not end the answer. */
+export interface A2AShownSteps {
+  /** The hashes of its calls and results. */
+  seen: string[];
+  /** The hashes of the calls that have no result yet. A result takes no new place in the limit. */
+  open: string[];
+  count: number;
+}
+
 interface Card {
   /** What the remote agent calls it. It stays here. */
   key: string;
@@ -42,15 +51,21 @@ const isQuestion = ({ name, waits }: A2AStep): boolean =>
  * task is read again. A call that waits for the user is no step, since it is shown as a question.
  */
 export class StepFilter {
+  private count: number;
   private readonly seen: Set<string>;
-  private readonly open: string[] = [];
   private readonly awaited = new Set<string>();
 
+  /** The hashes of the calls that have no result yet. */
+  private readonly open: string[];
+
   constructor(
-    private left: number,
-    seen: readonly string[] = [],
+    private readonly limit: number,
+    { seen, open = [], count }: Partial<A2AShownSteps> = {},
   ) {
     this.seen = new Set(seen);
+    this.open = [...open];
+    /** An older pause has no count. It has at least one hash for each step. */
+    this.count = count ?? this.seen.size;
   }
 
   take(steps: readonly A2AStep[]): A2AStep[] {
@@ -66,13 +81,13 @@ export class StepFilter {
     if (kind === 'result' && id && this.awaited.has(id)) return false;
     const hash = digest(JSON.stringify([kind, id || data]));
     if (this.seen.has(hash)) return false;
-    const key = getKey(step);
+    const key = digest(getKey(step));
     const at = kind === 'result' ? this.open.indexOf(key) : -1;
     if (at >= 0) {
       this.open.splice(at, 1);
     } else {
-      if (this.left <= 0) return false;
-      this.left -= 1;
+      if (this.count >= this.limit) return false;
+      this.count += 1;
     }
     if (kind === 'call') this.open.push(key);
     this.seen.add(hash);
@@ -80,8 +95,8 @@ export class StepFilter {
   }
 
   /** What to carry over a pause, so that the next leg does not repeat it. */
-  snapshot(): string[] {
-    return [...this.seen];
+  snapshot(): A2AShownSteps {
+    return { seen: [...this.seen], open: [...this.open], count: this.count };
   }
 }
 

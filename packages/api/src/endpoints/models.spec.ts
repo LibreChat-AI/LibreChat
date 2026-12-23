@@ -531,6 +531,21 @@ describe('fetchModels', () => {
     );
   });
 
+  it('stops waiting when the caller signal aborts', async () => {
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => undefined));
+    const controller = new AbortController();
+    const fetching = fetchModels({
+      apiKey: 'testApiKey',
+      baseURL: 'https://slow.test.com',
+      name: 'TestAPI',
+      signal: controller.signal,
+    });
+
+    controller.abort();
+
+    await expect(fetching).rejects.toBe(controller.signal.reason);
+  });
+
   it('uses custom timeout when timeout option is provided', async () => {
     const models = await fetchModels({
       user: 'user123',

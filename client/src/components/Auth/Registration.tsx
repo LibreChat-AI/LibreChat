@@ -225,7 +225,11 @@ const Registration: React.FC = () => {
           size="auth"
           className="mt-2 w-full"
         >
-          {isSubmitting ? <Spinner /> : localize('com_auth_create_account_submit')}
+          {isSubmitting ? (
+            <Spinner aria-label={localize('com_ui_submitting')} />
+          ) : (
+            localize('com_auth_create_account_submit')
+          )}
         </Button>
 
         {/* Under the button it is agreed to, and read before the account is

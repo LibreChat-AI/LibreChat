@@ -48,6 +48,9 @@ const createEntry = ({ segments, files, closed }: Omit<A2ASeenArtifact, 'id'>): 
   files: new Set(files),
 });
 
+const extend = (earlier: Segment[], shown: string): Segment[] =>
+  shown ? [...earlier, { length: shown.length, hash: digest(shown) }] : earlier;
+
 /** The start of `content` that earlier legs showed, or nothing when it says something else now. */
 function matchEarlier(content: string, segments: Segment[]): string | undefined {
   let end = 0;
@@ -86,6 +89,39 @@ export function renderPart({ content, filename }: Part, fetchUrls = false): stri
   const url = parseWebUrl(content.value);
   if (!url) return '';
   return fetchUrls ? '' : renderLink(filename, url);
+}
+
+/** What earlier legs of the same task already showed of the thoughts in one artifact. */
+export type A2ASeenThoughts = Pick<A2ASeenArtifact, 'id' | 'segments'>;
+
+/** The thoughts in the artifacts of a task, of which only what is new is shown. */
+export class ArtifactThoughts {
+  private readonly entries = new Map<string, Pick<Entry, 'shown' | 'earlier'>>();
+
+  constructor(seen: readonly A2ASeenThoughts[] = []) {
+    for (const { id, segments } of seen) this.entries.set(id, { shown: '', earlier: segments });
+  }
+
+  /** Records the thoughts of an artifact and returns the part that was not shown before. */
+  take(id: string, text: string, append: boolean): string {
+    const { shown, earlier } = this.entries.get(id) ?? { shown: '', earlier: [] };
+    if (append) {
+      this.entries.set(id, { shown: shown + text, earlier });
+      return text;
+    }
+    this.entries.set(id, { shown: text, earlier: [] });
+    const start = matchEarlier(text, earlier);
+    if (start == null || !text.startsWith(start + shown)) return `\n${text}`;
+    return text.slice(start.length + shown.length);
+  }
+
+  /** What to carry over a pause, so that the next leg does not repeat it. */
+  snapshot(): A2ASeenThoughts[] {
+    return [...this.entries].map(([id, { shown, earlier }]) => ({
+      id,
+      segments: extend(earlier, shown),
+    }));
+  }
 }
 
 /**
@@ -193,7 +229,7 @@ export class ArtifactText {
       id,
       closed,
       files: [...files],
-      segments: shown ? [...earlier, { length: shown.length, hash: digest(shown) }] : earlier,
+      segments: extend(earlier, shown),
     }));
   }
 }

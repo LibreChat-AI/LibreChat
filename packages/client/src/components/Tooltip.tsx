@@ -146,6 +146,37 @@ const TooltipPopup = memo(function TooltipPopup({
     store.setState('placement', resolvedSide);
   }, [store, resolvedSide]);
 
+  /** Ariakit's own positioning, kept so the popup can be placed again while its anchor moves. */
+  const reposition = useRef<(() => Promise<void>) | null>(null);
+  const place = useCallback(({ updatePosition }: { updatePosition: () => Promise<void> }) => {
+    reposition.current = updatePosition;
+    return updatePosition();
+  }, []);
+  /** An anchor can move under its own open tooltip, such as a sidebar toggle riding the rail it
+   *  just resized. The library's move detection misses some of those, so compare its box on every
+   *  frame for as long as the tooltip is open. */
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const measure = () => {
+      const rect = store.getState().anchorElement?.getBoundingClientRect();
+      return rect ? `${rect.x},${rect.y},${rect.width},${rect.height}` : '';
+    };
+    let last = measure();
+    let frame = 0;
+    const follow = () => {
+      const next = measure();
+      if (next !== last) {
+        last = next;
+        reposition.current?.();
+      }
+      frame = window.requestAnimationFrame(follow);
+    };
+    frame = window.requestAnimationFrame(follow);
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, store]);
+
   const timer = useRef(0);
   useLayoutEffect(() => {
     trackMouse();
@@ -265,6 +296,7 @@ const TooltipPopup = memo(function TooltipPopup({
       store={store}
       gutter={4}
       unmountOnHide
+      updatePosition={place}
       portalElement={portalElement}
       className="tooltip"
       data-side={currentSide}

@@ -1,7 +1,8 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
 import { AccessRoleIds, PrincipalType, ResourceType } from 'librechat-data-provider';
+import { createMethods, createModels, logger, tenantStorage } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import { reconcileCodeEnvironmentLifecycle, revokeUserCodeEnvironmentWorkers } from './lifecycle';
 import { AccessControlService } from '~/acl/accessControlService';
 import { createCodeEnvironmentRegistry } from './environments';
@@ -16,6 +17,41 @@ function createSharedCache() {
     }),
   };
 }
+
+/** What librechat.yaml holds: attached environments by id, each with its address. */
+function deployed(environments: Record<string, string>): AppConfig {
+  return {
+    endpoints: {
+      agents: {
+        statefulCodeSessions: {
+          environments: Object.entries(environments).map(([id, baseURL]) => ({
+            id,
+            baseURL,
+            name: id,
+            type: 'attached',
+            owner: 'deployment',
+            pairing: { allowPrincipalWorkers: true, tokenEnv: 'CODE_ADMIN_TOKEN' },
+          })),
+        },
+      },
+    },
+  } as AppConfig;
+}
+
+type ReconcileOptions = Parameters<typeof reconcileCodeEnvironmentLifecycle>[0];
+
+const reconcile = (options: Partial<ReconcileOptions> = {}) =>
+  reconcileCodeEnvironmentLifecycle({
+    mongoose,
+    getAppConfig: async () =>
+      deployed({
+        'self-service': 'https://code.example.com/v1',
+        'shared-code-api': 'https://code.example.com/v1',
+        'worker-later': 'https://worker-later.example.com/v1',
+        'worker-unreachable': 'https://worker-unreachable.example.com/v1',
+      }),
+    ...options,
+  });
 
 describe('code environment registry', () => {
   let mongoServer: MongoMemoryServer;
@@ -435,8 +471,7 @@ describe('code environment registry', () => {
       ok: true,
       json: async () => ({ protocolVersion: 1, revoked: true }),
     });
-    await reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    await reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl,
     });
@@ -486,7 +521,7 @@ describe('code environment registry', () => {
       },
     );
     const fetchImpl = jest.fn();
-    await reconcileCodeEnvironmentLifecycle({ mongoose, fetchImpl });
+    await reconcile({ fetchImpl });
     expect(fetchImpl).not.toHaveBeenCalled();
     const preserved = await mongoose.models.CodeEnvironment.findOne({
       environmentId: environment.id,
@@ -579,16 +614,7 @@ describe('code environment registry', () => {
       revokeUserCodeEnvironmentWorkers({
         mongoose,
         userId: ownerId.toString(),
-        appConfig: {
-          endpoints: {
-            agents: {
-              statefulCodeSessions: {
-                allowedEnvironments: ['user'],
-                environments: [],
-              },
-            },
-          },
-        } as never,
+        appConfig: deployed({ 'self-service': 'https://code.example.com/v1' }),
         readSecret: () => 'administrator-token',
         fetchImpl,
       }),
@@ -610,7 +636,7 @@ describe('code environment registry', () => {
           name: id,
           type: 'attached',
           baseURL: `https://${id}.example.com/v1`,
-          controlPlaneId: 'shared-code-api',
+          controlPlaneId: id,
           workerId: id,
           revocationTokenEnv: 'CODE_ADMIN_TOKEN',
           workerPrincipal: { type: 'user', id: ownerId.toString() },
@@ -632,7 +658,10 @@ describe('code environment registry', () => {
       revokeUserCodeEnvironmentWorkers({
         mongoose,
         userId: ownerId.toString(),
-        appConfig: {} as never,
+        appConfig: deployed({
+          'worker-ok': 'https://worker-ok.example.com/v1',
+          'worker-unreachable': 'https://worker-unreachable.example.com/v1',
+        }),
         readSecret: () => 'administrator-token',
         fetchImpl,
       }),
@@ -651,8 +680,7 @@ describe('code environment registry', () => {
     });
 
     const reconcileFailure = jest.fn().mockRejectedValue(new Error('control plane still down'));
-    await reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    await reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl: reconcileFailure,
     });
@@ -667,7 +695,7 @@ describe('code environment registry', () => {
         name: 'worker-later',
         type: 'attached',
         baseURL: 'https://worker-later.example.com/v1',
-        controlPlaneId: 'shared-code-api',
+        controlPlaneId: 'worker-later',
         workerId: 'worker-later',
         revocationTokenEnv: 'CODE_ADMIN_TOKEN',
         workerPrincipal: { type: 'user', id: ownerId.toString() },
@@ -682,8 +710,7 @@ describe('code environment registry', () => {
       ok: true,
       json: async () => ({ protocolVersion: 1, revoked: true }),
     });
-    await reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    await reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl: retryFetch,
       limit: 1,
@@ -700,8 +727,7 @@ describe('code environment registry', () => {
       { environmentId: 'worker-unreachable' },
       { $set: { revocationReconcileAfter: new Date(Date.now() - 1_000) } },
     );
-    await reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    await reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl: retryFetch,
     });
@@ -749,8 +775,7 @@ describe('code environment registry', () => {
       json: async () => ({ protocolVersion: 1, revoked: true }),
     });
 
-    await reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    await reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl,
     });
@@ -1095,7 +1120,7 @@ describe('code environment registry', () => {
       { environmentId: 'pending-rollback-vm' },
       { $set: { registrationPendingAt: new Date(Date.now() - 10 * 60_000) } },
     );
-    await reconcileCodeEnvironmentLifecycle({ mongoose });
+    await reconcile();
 
     await expect(
       mongoose.models.CodeEnvironment.countDocuments({ environmentId: 'pending-rollback-vm' }),
@@ -1136,8 +1161,7 @@ describe('code environment registry', () => {
       } as Response;
     });
 
-    const reconciliation = reconcileCodeEnvironmentLifecycle({
-      mongoose,
+    const reconciliation = reconcile({
       readSecret: () => 'administrator-token',
       fetchImpl,
     });
@@ -1273,7 +1297,7 @@ describe('code environment registry', () => {
     expect(cleanupPlan.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
     expect(cleanupPlan.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
 
-    await reconcileCodeEnvironmentLifecycle({ mongoose, limit: 1 });
+    await reconcile({ limit: 1 });
 
     const afterFirstTick = await mongoose.models.CodeEnvironment.countDocuments({
       _id: { $in: environments.map(({ _id }) => _id) },
@@ -1281,7 +1305,7 @@ describe('code environment registry', () => {
     });
     expect(afterFirstTick).toBe(1);
 
-    await reconcileCodeEnvironmentLifecycle({ mongoose, limit: 1 });
+    await reconcile({ limit: 1 });
 
     await expect(
       mongoose.models.CodeEnvironment.countDocuments({
@@ -1305,7 +1329,7 @@ describe('code environment registry', () => {
       controlPlaneId: 'shared-code-api',
       createdBy: owner._id,
     });
-    await reconcileCodeEnvironmentLifecycle({ mongoose, limit: 1 });
+    await reconcile({ limit: 1 });
     const checkpoints = mongoose.connection.db!.collection<{
       _id: string;
       lastId: Types.ObjectId | null;
@@ -1331,7 +1355,7 @@ describe('code environment registry', () => {
         controlPlaneId: 'shared-code-api',
         createdBy: owner._id,
       });
-      await reconcileCodeEnvironmentLifecycle({ mongoose, limit: 1 });
+      await reconcile({ limit: 1 });
     }
     const result = await model
       .findById(environment._id)
@@ -1372,7 +1396,7 @@ describe('code environment registry', () => {
       },
     );
 
-    await reconcileCodeEnvironmentLifecycle({ mongoose });
+    await reconcile();
 
     await expect(
       mongoose.models.CodeEnvironment.findById(environment.resourceId).lean(),
@@ -1408,7 +1432,7 @@ describe('code environment registry', () => {
       },
     );
 
-    await reconcileCodeEnvironmentLifecycle({ mongoose });
+    await reconcile();
 
     await expect(
       mongoose.models.CodeEnvironment.findById(environment.resourceId),
@@ -1482,7 +1506,7 @@ describe('code environment registry', () => {
       });
     });
 
-    await reconcileCodeEnvironmentLifecycle({ mongoose });
+    await reconcile();
 
     await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
       await expect(
@@ -1508,7 +1532,7 @@ describe('code environment registry', () => {
         environmentId,
         name: environmentId,
         type: 'attached',
-        baseURL: 'https://code.example.com',
+        baseURL: 'https://code.example.com/v1',
         controlPlaneId: 'shared-code-api',
         createdBy: ownerId,
       });
@@ -1537,9 +1561,7 @@ describe('code environment registry', () => {
 
       /** Three pages of one environment, then the pass that completes the sweep: none is work. */
       for (let pass = 0; pass < 4; pass += 1) {
-        await expect(
-          reconcileCodeEnvironmentLifecycle({ mongoose, limit: 1, fetchImpl }),
-        ).resolves.toBe(true);
+        await expect(reconcile({ limit: 1, fetchImpl })).resolves.toBe(true);
       }
       expect(fetchImpl).not.toHaveBeenCalled();
       await expect(mongoose.models.CodeEnvironment.countDocuments({})).resolves.toBe(3);
@@ -1600,8 +1622,7 @@ describe('code environment registry', () => {
         const owner = await createOwner(`idle-work-${name.replace(/\W+/g, '-')}@example.com`);
         await seed(owner._id);
         const run = () =>
-          reconcileCodeEnvironmentLifecycle({
-            mongoose,
+          reconcile({
             readSecret: () => 'administrator-token',
             fetchImpl: revoked(),
           });
@@ -1631,11 +1652,11 @@ describe('code environment registry', () => {
         });
       }) as typeof db.collection);
       try {
-        await expect(reconcileCodeEnvironmentLifecycle({ mongoose })).resolves.toBe(false);
+        await expect(reconcile()).resolves.toBe(false);
       } finally {
         spy.mockRestore();
       }
-      await expect(reconcileCodeEnvironmentLifecycle({ mongoose })).resolves.toBe(true);
+      await expect(reconcile()).resolves.toBe(true);
     });
 
     describe('retries the pass defers itself', () => {
@@ -1699,8 +1720,7 @@ describe('code environment registry', () => {
           const startedAt = Date.now();
 
           await expect(
-            reconcileCodeEnvironmentLifecycle({
-              mongoose,
+            reconcile({
               readSecret,
               fetchImpl: fetchImpl(),
               onRetryAt,
@@ -1729,8 +1749,7 @@ describe('code environment registry', () => {
         }
         const onRetryAt = jest.fn();
 
-        await reconcileCodeEnvironmentLifecycle({
-          mongoose,
+        await reconcile({
           readSecret: () => 'administrator-token',
           fetchImpl: jest.fn().mockRejectedValue(new Error('control plane unavailable')),
           onRetryAt,
@@ -1760,8 +1779,7 @@ describe('code environment registry', () => {
         }
         const onRetryAt = jest.fn();
 
-        await reconcileCodeEnvironmentLifecycle({
-          mongoose,
+        await reconcile({
           readSecret: () => undefined,
           fetchImpl: revoked(),
           onRetryAt,
@@ -1780,11 +1798,125 @@ describe('code environment registry', () => {
         await createEnvironment(owner._id, 'defer-none');
         const onRetryAt = jest.fn();
 
-        await expect(reconcileCodeEnvironmentLifecycle({ mongoose, onRetryAt })).resolves.toBe(
-          true,
-        );
+        await expect(reconcile({ onRetryAt })).resolves.toBe(true);
         expect(onRetryAt).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe('workers whose control plane librechat.yaml no longer has', () => {
+    const configs: Array<[string, AppConfig]> = [
+      ['is gone', deployed({ other: 'https://code.example.com/v1' })],
+      ['has another address', deployed({ 'self-service': 'https://new.example.com/v1' })],
+      ['has no environments left', {} as AppConfig],
+    ];
+    const past = () => new Date(Date.now() - 10 * 60_000);
+    const pending: Array<[string, () => Record<string, unknown>]> = [
+      [
+        'an interrupted removal',
+        () => ({
+          deletionStartedAt: past(),
+          deletionLeaseId: 'abandoned-removal',
+          deletionLeaseExpiresAt: past(),
+        }),
+      ],
+      ['a stale registration', () => ({ registrationPendingAt: past() })],
+      ['a pending revocation', () => ({ revocationPendingAt: past() })],
+    ];
+    const ownerId = new Types.ObjectId();
+    const fetchImpl = jest.fn();
+    const readSecret = jest.fn(() => 'administrator-token');
+    let warn: jest.SpyInstance;
+
+    beforeEach(async () => {
+      fetchImpl.mockReset();
+      readSecret.mockClear();
+      warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      await mongoose.models.User.create({
+        _id: ownerId,
+        email: 'unlisted-plane-owner@example.com',
+        provider: 'local',
+      });
+      await createCodeEnvironmentRegistry(mongoose).register({
+        actor: { userId: ownerId, role: 'USER', idOnTheSource: null },
+        environment: {
+          id: 'paired-worker',
+          name: 'Paired worker',
+          type: 'attached',
+          baseURL: 'https://code.example.com/v1',
+          workerId: 'paired-worker',
+          controlPlaneId: 'self-service',
+          revocationTokenEnv: 'CODE_ADMIN_TOKEN',
+          workerPrincipal: { type: 'user', id: ownerId.toString() },
+        },
+      });
+    });
+
+    afterEach(() => warn.mockRestore());
+
+    const expectRemovedHereOnly = async () => {
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('The bridge was not told'));
+      await expect(mongoose.models.CodeEnvironment.countDocuments({})).resolves.toBe(0);
+      await expect(
+        mongoose.models.AclEntry.countDocuments({ resourceType: ResourceType.CODE_ENVIRONMENT }),
+      ).resolves.toBe(0);
+    };
+
+    describe.each(configs)('because it %s', (_reason, appConfig) => {
+      test.each(pending)('finishes %s here without a request', async (_name, fields) => {
+        await mongoose.models.CodeEnvironment.updateOne(
+          { environmentId: 'paired-worker' },
+          { $set: fields() },
+        );
+        const onRetryAt = jest.fn();
+
+        await reconcile({ getAppConfig: async () => appConfig, readSecret, fetchImpl, onRetryAt });
+
+        expect(onRetryAt).not.toHaveBeenCalled();
+        await expectRemovedHereOnly();
+      });
+
+      test('finishes an account deletion without a request', async () => {
+        await expect(
+          revokeUserCodeEnvironmentWorkers({
+            mongoose,
+            userId: ownerId.toString(),
+            appConfig,
+            readSecret,
+            fetchImpl,
+          }),
+        ).resolves.toBe(1);
+        await reconcile({ getAppConfig: async () => appConfig, readSecret, fetchImpl });
+
+        await expectRemovedHereOnly();
+      });
+    });
+
+    test('keeps the worker for a later pass while librechat.yaml cannot be read', async () => {
+      await mongoose.models.CodeEnvironment.updateOne(
+        { environmentId: 'paired-worker' },
+        { $set: { revocationPendingAt: past() } },
+      );
+
+      await expect(
+        reconcile({
+          getAppConfig: async () => {
+            throw new Error('librechat.yaml is unavailable');
+          },
+          readSecret,
+          fetchImpl,
+        }),
+      ).rejects.toThrow('librechat.yaml is unavailable');
+
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const stored = await mongoose.models.CodeEnvironment.findOne({
+        environmentId: 'paired-worker',
+      }).lean<{ revocationLeaseId?: string }>();
+      expect(stored).not.toBeNull();
+      expect(stored?.revocationLeaseId).toBeUndefined();
     });
   });
 });

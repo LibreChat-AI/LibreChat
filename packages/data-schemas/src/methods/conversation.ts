@@ -445,7 +445,7 @@ type ConversationProjection = {
 };
 
 export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
-  getConvoFiles(conversationId: string): Promise<string[]>;
+  getConvoFiles(conversationId: string, user?: string): Promise<string[]>;
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
@@ -459,7 +459,8 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
       preserveUpdatedAt?: boolean;
-      titleSource?: 'manual' | 'generated';
+      /** `initial` names only the conversation this save creates; a stored one keeps its title. */
+      titleSource?: 'manual' | 'generated' | 'initial';
       /** Same-tenant persisted agent already resolved by the request layer. */
       initialAgentId?: string | null;
       /** `_id`s of messages this save just wrote. When present, they are appended with
@@ -2688,13 +2689,16 @@ export function createConversationMethods(
 
   /**
    * Searches for a conversation by conversationId and returns associated file ids.
+   * With `user`, none for a conversation that is not theirs.
    */
-  async function getConvoFiles(conversationId: string): Promise<string[]> {
+  async function getConvoFiles(conversationId: string, user?: string): Promise<string[]> {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return (
-        (await Conversation.findOne({ conversationId }, 'files').lean<IConversation>())?.files ?? []
-      );
+      const conversation = await Conversation.findOne(
+        user == null ? { conversationId } : { conversationId, user },
+        'files',
+      ).lean<IConversation>();
+      return conversation?.files ?? [];
     } catch (error) {
       logger.error('[getConvoFiles] Error getting conversation files', error);
       throw new Error('Error getting conversation files');
@@ -3018,7 +3022,11 @@ export function createConversationMethods(
         canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
           ? initialSession.title
           : undefined;
-      if (titleOnInsert) {
+      const initialTitle =
+        canUpsert && metadata?.titleSource === 'initial' && typeof update.title === 'string'
+          ? update.title
+          : undefined;
+      if (titleOnInsert || metadata?.titleSource === 'initial') {
         delete update.title;
         delete unsetFields.title;
       }
@@ -3058,6 +3066,7 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(initialTitle && { title: initialTitle }),
           ...(titleOnInsert && {
             title: titleOnInsert,
             titleSetByUser: true,

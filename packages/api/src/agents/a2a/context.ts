@@ -1,5 +1,10 @@
 import { MAX_A2A_ID_LENGTH } from '@librechat/data-schemas';
-import type { TAgentsEndpoint, Agent, A2ARuntimeOptions } from 'librechat-data-provider';
+import type {
+  A2ARuntimeOptions,
+  TAgentsEndpoint,
+  A2AAgentOption,
+  Agent,
+} from 'librechat-data-provider';
 import type { IAgentA2AContext } from '@librechat/data-schemas';
 import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
 import { SdkAgentRuntimeError } from '../sdk';
@@ -24,6 +29,19 @@ export function getA2ABinding(
   }
   const configured = runtimes[runtimeId];
   return configured && 'a2a' in configured ? { runtimeId, options: configured.a2a } : undefined;
+}
+
+/** The remote agents that a role may pick, by the names the operator gave them and nothing else. */
+export function listA2AAgents(
+  endpoint: RuntimeConfig | undefined,
+  role: string | undefined,
+): A2AAgentOption[] {
+  if (role == null) return [];
+  return Object.entries(endpoint?.sdkRuntimes ?? {}).flatMap(([id, runtime]) =>
+    runtime && 'a2a' in runtime && runtime.roles.includes(role)
+      ? [{ id, label: runtime.label || id }]
+      : [],
+  );
 }
 
 /**

@@ -12,13 +12,16 @@ jest.mock('@aws-sdk/cloudfront-signer', () => ({
   }),
 }));
 
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import {
   CLOUDFRONT_SCOPE_COOKIE,
   clearCloudFrontCookies,
   maybeRefreshCloudFrontAuthCookiesMiddleware,
 } from '~/cdn/cloudfront-cookies';
-import { createLogoutCookieClearing } from './logout';
+import { createLogoutCookieClearing, createLogoutUser } from './logout';
 
 const encodeScope = (scope: Record<string, string>) =>
   Buffer.from(JSON.stringify(scope), 'utf8').toString('base64url');
@@ -207,4 +210,37 @@ describe('createLogoutCookieClearing', () => {
     expect(res.cookie).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('createLogoutUser', () => {
+  let server: MongoMemoryServer;
+  const refreshSecret = process.env.JWT_REFRESH_SECRET;
+
+  beforeAll(async () => {
+    process.env.JWT_REFRESH_SECRET = 'logout-spec-refresh-secret';
+    server = await MongoMemoryServer.create();
+    await mongoose.connect(server.getUri());
+    createModels(mongoose);
+  }, 60000);
+
+  afterAll(async () => {
+    process.env.JWT_REFRESH_SECRET = refreshSecret;
+    await mongoose.disconnect();
+    await server?.stop();
+  });
+
+  it('ends no stored session when a sign-out carries no refresh token, as from the admin panel', async () => {
+    const { createSession, findSession, deleteSession } = createMethods(mongoose);
+    const userId = new mongoose.Types.ObjectId().toString();
+    await createSession(userId);
+    await createSession(userId);
+    const destroy = jest.fn();
+    const logoutUser = createLogoutUser({ findSession, deleteSession });
+
+    const result = await logoutUser({ user: { _id: userId }, session: { destroy } });
+
+    expect(result.status).toBe(200);
+    expect(await mongoose.models.Session.countDocuments({ user: userId })).toBe(2);
+    expect(destroy).toHaveBeenCalled();
+  }, 60000);
 });

@@ -626,7 +626,7 @@ if (cluster.isMaster) {
       stopCodeEnvironmentLifecycleReconciler,
       { phase: 'pre-drain' },
     );
-    startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });
     // This entrypoint deliberately does not arm the schedule engine, but DELETE stays
     // open, so soft-deleted rows still accrue with no reconciler to erase them. Start
     // the erasure-ONLY sweep (Mongo is up, GenerationJobManager was initialized above):

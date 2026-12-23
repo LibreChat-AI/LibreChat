@@ -95,6 +95,17 @@ describe('createApiKey', () => {
     expect(res.json.mock.calls[0][0]).not.toHaveProperty('mcpStrict');
   });
 
+  it.each([
+    ['a name that is too long', { name: 'n'.repeat(1001) }],
+    ['an expiry that is not a date', { name: 'CI', expiresAt: 'soon' }],
+    ['an expiry of the wrong type', { name: 'CI', expiresAt: true }],
+  ])('refuses %s', async (_label, body) => {
+    const { done, res, createAgentApiKey } = create(body);
+    await done;
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(createAgentApiKey).not.toHaveBeenCalled();
+  });
+
   it('refuses a strictness that is not a boolean', async () => {
     const { done, res, createAgentApiKey } = create({ name: 'Odd', mcpStrict: 'yes' });
     await done;

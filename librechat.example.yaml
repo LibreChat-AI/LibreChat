@@ -1182,6 +1182,16 @@ endpoints:
   #         url: wss://runtime.example/sdk
   #         secret: ${SDK_RUNTIME_SECRET}
   #         hostModel: true
+  #     # A remote agent that speaks the A2A protocol. Users whose role is listed can pick it under
+  #     # "Runs on" in the agent builder, by its label. They never see the address or the secret.
+  #     travel:
+  #       label: Travel desk
+  #       roles: [ADMIN, USER]
+  #       a2a:
+  #         card: https://travel.example/.well-known/agent-card.json
+  #         auth: { type: bearer, secret: '${TRAVEL_AGENT_TOKEN}' }
+  #         # Tool calls it reports that are shown for one answer, also over the questions in it.
+  #         maxSteps: 200
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000
@@ -1405,6 +1415,8 @@ endpoints:
   #         # Lets authenticated users create principal-bound environments and
   #         # receive a one-time code for an outbound @librechat/code worker.
   #         # The administrator secret stays in the named environment variable.
+  #         # Before you change this id or baseURL, revoke the paired machines on the bridge:
+  #         # removing one afterwards removes it in LibreChat only, and logs that.
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
@@ -1877,8 +1889,9 @@ endpoints:
     # Set `provider: anthropic` to use the native Anthropic client instead of the
     # default OpenAI-compatible one — for Anthropic itself or Anthropic-compatible
     # gateways (e.g. AI gateways, OpenCode Zen). The `baseURL` must be the API root
-    # the Anthropic SDK appends `/v1/messages` to. List models explicitly: model
-    # auto-fetch uses the OpenAI `/models` convention and is not used for this provider.
+    # the Anthropic SDK appends `/v1/messages` to. `models.fetch: true` reads the
+    # model list from `<baseURL>/v1/models` with the same API key header as chat
+    # (`x-api-key`, or Bearer with `bearerAuth`); `default` is used if none are returned.
     - name: 'Claude-Compatible'
       provider: 'anthropic'
       # (optional) send the resolved API key (operator or user_provided) as

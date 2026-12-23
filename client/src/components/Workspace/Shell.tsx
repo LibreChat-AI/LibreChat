@@ -3,8 +3,8 @@ import { Spinner } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { WorkspaceActionsContext, WorkspaceSearchContext, WorkspaceContext } from './presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { useLocalize, usePageTitle } from '~/hooks';
 import WorkspaceToggle from './Toggle';
-import { useLocalize } from '~/hooks';
 import WorkspaceHost from './Host';
 import { cn } from '~/utils';
 import './workspace.css';
@@ -31,6 +31,7 @@ export default function WorkspaceShell({
 }) {
   const mobile = useDrawerViewport();
   const localize = useLocalize();
+  usePageTitle(title);
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
   const [search, setSearch] = useState<HTMLDivElement | null>(null);
   /** A section with nothing for the bar leaves it out, except on a phone, where the sidebar

@@ -1,11 +1,13 @@
 const { CacheKeys } = require('librechat-data-provider');
-const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const {
+  getSessionExpiry,
   isEnabled,
   getAdminPanelUrl,
   isAdminPanelRedirect,
   generateAdminExchangeCode,
   resolveAuthMethod,
+  passSignInBanCheck,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
@@ -33,8 +35,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         return;
       }
 
-      await checkBan(req, res);
-      if (req.banned) {
+      if (!(await passSignInBanCheck(checkBan, req, res, process.env.DOMAIN_CLIENT))) {
         return;
       }
 
@@ -42,7 +43,7 @@ function createOAuthHandler(redirectUri = domains.client) {
       if (isAdminPanelRedirect(redirectUri, getAdminPanelUrl(), domains.client)) {
         /** For admin panel, generate exchange code instead of setting cookies */
         const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-        const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;
+        const sessionExpiry = getSessionExpiry(process.env.SESSION_EXPIRY);
         const token = await generateToken(req.user, sessionExpiry);
 
         let refreshToken;

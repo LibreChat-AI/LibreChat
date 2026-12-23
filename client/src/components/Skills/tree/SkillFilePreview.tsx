@@ -23,7 +23,7 @@ export default function SkillFilePreview({ skillId, nodeId, fileName }: SkillFil
   if (isLoading) {
     return (
       <div className="bg-surface-primary flex h-full items-center justify-center">
-        <Spinner className="text-text-tertiary" />
+        <Spinner className="text-text-tertiary" aria-label={localize('com_ui_loading')} />
       </div>
     );
   }

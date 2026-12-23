@@ -110,6 +110,7 @@ beforeEach(async () => {
     hasPublicPermission: publicStatus,
     grantPermission: async () => undefined,
     getStrategyFunctions: () => ({ deleteFile: async () => undefined }),
+    getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
     isValidObjectIdString: (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id),
   });
   const management = createSkillManagementHandlers({

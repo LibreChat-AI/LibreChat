@@ -601,7 +601,7 @@ test.describe('core chat loop', () => {
 
     await uploadProviderFile(page, imageFixture);
     await expect(
-      composer(page).getByRole('button', { name: 'View Preview image in full size' }),
+      composer(page).getByRole('button', { name: `View ${imageFixture.name} in full size` }),
     ).toBeVisible();
 
     await uploadProviderFile(page, textFixture);

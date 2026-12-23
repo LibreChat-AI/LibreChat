@@ -1,6 +1,16 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import { useFormContext, Controller } from 'react-hook-form';
 import InputWithLabel from './InputWithLabel';
+import { useLocalize } from '~/hooks';
+import { required } from './utils';
+
+const azureFields = [
+  { name: 'azureOpenAIApiKey', label: 'Azure OpenAI API Key', secret: true },
+  { name: 'azureOpenAIApiInstanceName', label: 'Azure OpenAI Instance Name' },
+  { name: 'azureOpenAIApiDeploymentName', label: 'Azure OpenAI Deployment Name' },
+  { name: 'azureOpenAIApiVersion', label: 'Azure OpenAI API Version' },
+];
+const openAIFields = [{ name: 'apiKey', label: 'OpenAI API Key', secret: true }];
 
 const OpenAIConfig = ({
   endpoint,
@@ -9,84 +19,34 @@ const OpenAIConfig = ({
   endpoint: EModelEndpoint | string;
   userProvideURL?: boolean | null;
 }) => {
+  const localize = useLocalize();
   const { control } = useFormContext();
-  const isAzure = endpoint === EModelEndpoint.azureOpenAI;
+  const fields = endpoint === EModelEndpoint.azureOpenAI ? azureFields : openAIFields;
   return (
-    <form className="flex-wrap">
-      {!isAzure && (
-        <Controller
-          name="apiKey"
-          control={control}
-          render={({ field }) => (
-            <InputWithLabel
-              id="apiKey"
-              {...field}
-              label={`${isAzure ? 'Azure q' : ''}OpenAI API Key`}
-              labelClassName="mb-1"
-              inputClassName="mb-2"
-              secret
-            />
-          )}
-        />
-      )}
-      {isAzure && (
-        <>
+    <div>
+      {fields.map(({ name, label, secret }) => (
+        <div key={name}>
           <Controller
-            name="azureOpenAIApiKey"
+            name={name}
             control={control}
-            render={({ field }) => (
+            rules={{
+              validate: required(localize('com_endpoint_config_required_field', { 0: label })),
+            }}
+            render={({ field, fieldState }) => (
               <InputWithLabel
-                id="azureOpenAIApiKey"
+                id={name}
                 {...field}
-                label={'Azure OpenAI API Key'}
+                label={label}
                 labelClassName="mb-1"
-                secret
+                secret={secret}
+                error={fieldState.error?.message}
               />
             )}
           />
-          <div className="mt-3"></div>
-          <Controller
-            name="azureOpenAIApiInstanceName"
-            control={control}
-            render={({ field }) => (
-              <InputWithLabel
-                id="azureOpenAIApiInstanceName"
-                {...field}
-                label={'Azure OpenAI Instance Name'}
-                labelClassName="mb-1"
-              />
-            )}
-          />
-          <div className="mt-3"></div>
-          <Controller
-            name="azureOpenAIApiDeploymentName"
-            control={control}
-            render={({ field }) => (
-              <InputWithLabel
-                id="azureOpenAIApiDeploymentName"
-                {...field}
-                label={'Azure OpenAI Deployment Name'}
-                labelClassName="mb-1"
-              />
-            )}
-          />
-          <div className="mt-3"></div>
-          <Controller
-            name="azureOpenAIApiVersion"
-            control={control}
-            render={({ field }) => (
-              <InputWithLabel
-                id="azureOpenAIApiVersion"
-                {...field}
-                label={'Azure OpenAI API Version'}
-                labelClassName="mb-1"
-              />
-            )}
-          />
-        </>
-      )}
+        </div>
+      ))}
       {userProvideURL && (
-        <div className="mt-3">
+        <div>
           <Controller
             name="baseURL"
             control={control}
@@ -102,7 +62,7 @@ const OpenAIConfig = ({
           />
         </div>
       )}
-    </form>
+    </div>
   );
 };
 

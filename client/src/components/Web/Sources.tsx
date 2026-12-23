@@ -1,6 +1,7 @@
 import React, { useMemo, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
+import { toWebUrl } from '@librechat/chat';
 import { VisuallyHidden } from '@ariakit/react';
 import { Tools } from 'librechat-data-provider';
 import { StackedFavicons } from '@librechat/chat/components';
@@ -36,7 +37,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
   if (expanded) {
     return (
       <a
-        href={source.link}
+        href={toWebUrl(source.link)}
         target="_blank"
         rel="noopener noreferrer"
         className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
@@ -66,7 +67,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
           <Ariakit.HovercardAnchor
             render={
               <a
-                href={source.link}
+                href={toWebUrl(source.link)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
@@ -109,7 +110,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
                     {domain}
                   </span>
                   <a
-                    href={source.link}
+                    href={toWebUrl(source.link)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-text-primary font-medium hover:underline"
@@ -144,7 +145,7 @@ function ImageItem({ image }: { image: ImageResult }) {
   const localize = useLocalize();
   return (
     <a
-      href={image.imageUrl}
+      href={toWebUrl(image.imageUrl)}
       target="_blank"
       rel="noopener noreferrer"
       className="group bg-surface-secondary hover:bg-surface-tertiary duration-theme-fast overflow-hidden rounded-lg transition-colors ease-out motion-reduce:transition-none"
@@ -421,7 +422,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
               {[...visibleSources, ...remainingSources].map((source, i) => (
                 <a
                   key={`more-source-${i}`}
-                  href={source.link}
+                  href={toWebUrl(source.link)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hover:bg-surface-tertiary flex gap-2 rounded-lg px-2 py-2 transition-colors"

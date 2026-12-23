@@ -29,13 +29,13 @@ describe('surfaces the package portals itself', () => {
 
   it('opens the attachment preview on the body where no element is named', () => {
     render(<ImagePreview url="/img.png" />);
-    fireEvent.click(screen.getByRole('button', { name: 'View Preview image in full size' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_view_image_full_size' }));
     expect(scope).not.toContainElement(screen.getByRole('dialog'));
   });
 
   it('opens the attachment preview inside the named element', () => {
     render(<ImagePreview url="/img.png" />, { wrapper: named });
-    fireEvent.click(screen.getByRole('button', { name: 'View Preview image in full size' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_view_image_full_size' }));
     expect(scope).toContainElement(screen.getByRole('dialog'));
   });
 
