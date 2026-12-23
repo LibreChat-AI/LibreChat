@@ -2145,26 +2145,27 @@ describe('a stopped run keeps its output', () => {
     expect(await rows()).toEqual([]);
   });
 
+  const beforePause: OutputItem[] = [
+    {
+      type: 'message',
+      id: 'msg_before',
+      role: 'assistant',
+      status: 'completed',
+      content: [{ type: 'output_text', text: 'Before I go on', annotations: [], logprobs: [] }],
+    },
+    {
+      type: 'function_call',
+      id: 'fc_open',
+      call_id: 'open',
+      name: 'ask_user_question',
+      arguments: '{}',
+      status: 'completed',
+    },
+  ];
+
   it('keeps what a run had written before it paused for its owner', async () => {
     const f = await fixture();
-    const output: OutputItem[] = [
-      {
-        type: 'message',
-        id: 'msg_before',
-        role: 'assistant',
-        status: 'completed',
-        content: [{ type: 'output_text', text: 'Before I go on', annotations: [], logprobs: [] }],
-      },
-      {
-        type: 'function_call',
-        id: 'fc_open',
-        call_id: 'open',
-        name: 'ask_user_question',
-        arguments: '{}',
-        status: 'completed',
-      },
-    ];
-    const { id } = await ownerPause(f.credential.id, undefined, output, true);
+    const { id } = await ownerPause(f.credential.id, undefined, beforePause, true);
     const paused = await rows();
     expect(paused[1]).toMatchObject({ messageId: id, finish_reason: 'in_progress' });
 
@@ -2186,6 +2187,46 @@ describe('a stopped run keeps its output', () => {
       finish_reason: 'cancelled',
     });
     expect(saved[1].content).toHaveLength(1);
+  });
+
+  it.each([
+    ['ends', 'failed', 'review_expired'],
+    ['can be stopped', 'cancelled', undefined],
+  ] as const)('a pause %s after its deadline, with its job gone', async (_what, status, code) => {
+    const f = await fixture();
+    const { id, action } = await ownerPause(f.credential.id, undefined, beforePause, true);
+    const get = () =>
+      f.client
+        .get(`/api/agents/v1/responses/${id}`)
+        .auth(f.credential.key, { type: 'bearer' })
+        .expect(200);
+    const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      expect((await get()).body).toMatchObject({ required_action: { kind: 'question' } });
+      clock.mockReturnValue(action.expiresAt!);
+      const { createdAt } = (await GenerationJobManager.getJob(id))!;
+      await GenerationJobManager.expireApproval(id, action.actionId, createdAt);
+      await jobStore.deleteJob(id, createdAt);
+
+      if (status === 'cancelled') await stop(f, id);
+      else await runAsSystem(() => recover(25, { found: false }));
+
+      const { body } = await get();
+      expect(body.status).toBe(status);
+      expect(body.error?.code).toBe(code);
+      expect(body.required_action).toBeUndefined();
+      expect(body.recovery).toBeUndefined();
+      expect(body.output).toMatchObject([{ content: [{ text: 'Before I go on' }] }]);
+      expect((await rows())[1]).toMatchObject({
+        messageId: id,
+        content: [{ type: 'text', text: 'Before I go on' }],
+        finish_reason: status,
+      });
+      expect(f.errors).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
