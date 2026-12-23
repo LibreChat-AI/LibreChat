@@ -4680,6 +4680,26 @@ describe('deployment-only paths in the merge', () => {
     }
   });
 
+  it('ignores an image signing limit an override sets above its maximum', () => {
+    const base = {
+      config: {},
+      fileConfig: { imageGeneration: { contentCredentials: { timeoutMs: 5000, maxSizeMB: 20 } } },
+    } as unknown as AppConfig;
+    const merge = (contentCredentials: object) =>
+      mergeConfigOverrides(base, [
+        fakeConfig({ fileConfig: { imageGeneration: { contentCredentials } } }, 10),
+      ]).fileConfig?.imageGeneration?.contentCredentials;
+
+    expect(merge({ timeoutMs: 60_000, maxSizeMB: 100 })).toEqual({
+      timeoutMs: 60_000,
+      maxSizeMB: 100,
+    });
+    expect(merge({ timeoutMs: 60_001, maxSizeMB: 101 })).toEqual({
+      timeoutMs: 5000,
+      maxSizeMB: 20,
+    });
+  });
+
   it('puts librechat.yaml’s value back below a tombstone of the parent, and hides the rest', () => {
     const base = {
       config: {},

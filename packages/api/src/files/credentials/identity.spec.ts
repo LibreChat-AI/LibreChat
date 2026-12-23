@@ -1,0 +1,79 @@
+import os from 'node:os';
+import path from 'node:path';
+import { promises as fs } from 'node:fs';
+import { logger } from '@librechat/data-schemas';
+import { createTestIdentity } from './certificate.helper';
+import { createIdentityStore } from './identity';
+
+describe('signing identity', () => {
+  const good = createTestIdentity();
+  let folder: string;
+  let paths: { key: string; chain: string };
+  let logs: string[];
+
+  const write = async (key: string, chain: string) => {
+    await fs.writeFile(paths.key, key);
+    await fs.writeFile(paths.chain, chain);
+  };
+
+  beforeEach(async () => {
+    folder = await fs.mkdtemp(path.join(os.tmpdir(), 'signing-'));
+    paths = { key: path.join(folder, 'private.key'), chain: path.join(folder, 'chain.pem') };
+    logs = [];
+    const record = (entry: unknown) => {
+      logs.push(String(entry));
+      return logger;
+    };
+    jest.spyOn(logger, 'error').mockImplementation(record);
+    jest.spyOn(logger, 'warn').mockImplementation(record);
+  });
+
+  afterEach(async () => {
+    await fs.rm(folder, { recursive: true, force: true });
+  });
+
+  const other = createTestIdentity();
+  const expired = createTestIdentity(-10, -1);
+  const future = createTestIdentity(5, 90);
+  it.each([
+    ['unreadable', null],
+    ['invalid_certificate', { key: good.key, chain: 'nothing' }],
+    ['invalid_key', { key: 'nothing', chain: good.chain }],
+    ['mismatch', { key: other.key, chain: good.chain }],
+    ['expired', expired],
+    ['not_yet_valid', future],
+  ])('reports %s once, without the path or contents, and signs nothing', async (code, files) => {
+    if (files) {
+      await write(files.key, files.chain);
+    }
+    const store = createIdentityStore(() => paths);
+
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([expect.stringContaining(`(${code})`)]);
+    expect(logs[0]).not.toContain(folder);
+    expect(logs[0]).not.toContain('BEGIN');
+  });
+
+  it('warns once from 30 days before expiry', async () => {
+    const soon = createTestIdentity(-60, 20);
+    await write(soon.key, soon.chain);
+    const store = createIdentityStore(() => paths);
+
+    await store.load();
+    await expect(store.load()).resolves.toMatchObject({ alg: 'es256' });
+    expect(logs).toEqual([expect.stringContaining('expires in 20 day(s)')]);
+  });
+
+  it('keeps the last good pair through a half-finished renewal and then takes the new one', async () => {
+    await write(good.key, good.chain);
+    const store = createIdentityStore(() => paths);
+    await store.load();
+
+    await write(other.key, good.chain);
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await write(other.key, other.chain);
+    await expect(store.load()).resolves.toMatchObject({ key: other.key });
+    expect(logs).toEqual([expect.stringContaining('(mismatch)')]);
+  });
+});

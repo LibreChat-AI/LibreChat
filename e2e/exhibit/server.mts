@@ -88,8 +88,9 @@ export async function startExhibitServer({
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
+    const isLive = versions[artifactId]?.live !== undefined;
     const { token, expiresAt } = tokens.sign(
-      { userId: 'ana', credentials: 0, artifactId, version },
+      { userId: 'ana', credentials: 0, artifactId, version, ...(isLive && { live: true }) },
       at,
     );
     const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
@@ -113,6 +114,7 @@ export async function startExhibitServer({
           ? {
               kind: version.kind,
               entry: version.entry,
+              live: version.live,
               files: Object.entries(version.files).map(([path, text]) => ({
                 path,
                 sha256: sha256(text),

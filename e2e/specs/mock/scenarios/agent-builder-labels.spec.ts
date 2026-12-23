@@ -83,7 +83,7 @@ test.describe('Agent Builder label associations and semantic section headings', 
     const chatModelTrigger = page.getByTestId('model-selector-button');
     if (await chatModelTrigger.isVisible()) {
       await chatModelTrigger.click();
-      const searchInput = page.getByLabel('Search models...', { exact: true });
+      const searchInput = page.getByRole('combobox', { name: 'Search models...', exact: true });
       await expect(searchInput).toBeVisible();
       const hasAssociatedLabel = await searchInput.evaluate(
         (el) => ((el as HTMLInputElement).labels?.length ?? 0) > 0,

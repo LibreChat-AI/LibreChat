@@ -29,4 +29,15 @@ if (typeof window !== 'undefined') {
     removeEventListener() {},
     dispatchEvent: () => false,
   });
+  /* Ariakit calls these when a popup opens. */
+  window.Element.prototype.scrollIntoView ??= () => undefined;
+  /* No answer, rather than `false`: the theme checks then fall back to their own patterns. */
+  window.CSS ??= {};
+  window.CSS.supports ??= () => undefined;
+  const isShown = (element) =>
+    element == null ||
+    (window.getComputedStyle(element).display !== 'none' && isShown(element.parentElement));
+  window.Element.prototype.checkVisibility ??= function () {
+    return this.isConnected && isShown(this);
+  };
 }

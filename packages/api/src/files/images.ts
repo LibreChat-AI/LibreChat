@@ -9,6 +9,7 @@ import type {
   ResizeImageOptions,
 } from './resize';
 import type { DeleteStoredFile, StoredUploadCleanup } from './orphan';
+import type { ProviderImage } from './credentials';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
 import { withStoredUploadCleanup } from './orphan';
@@ -91,6 +92,8 @@ export interface SaveBase64ImageParams {
   context?: string;
   resolution?: ImageGenerationSetting;
   toolName?: string;
+  /** The image service's own bytes, when the tool changed them before returning. */
+  provider?: ProviderImage;
 }
 
 export interface SaveBase64ImageDeps<TFile = unknown> extends ImagePersistenceDeps<TFile> {
@@ -276,6 +279,7 @@ export async function saveBase64Image<TFile = unknown>(
     context,
     resolution,
     toolName,
+    provider,
   }: SaveBase64ImageParams,
   deps: SaveBase64ImageDeps<TFile>,
 ): Promise<TFile> {
@@ -290,6 +294,7 @@ export async function saveBase64Image<TFile = unknown>(
     configuredSetting: appConfig?.fileConfig?.imageGeneration,
     endpoint,
     toolName,
+    provider,
     resize: deps.resizeImageBuffer,
   });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the

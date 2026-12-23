@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
+import * as Ariakit from '@ariakit/react';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '../Collapsible';
 import { OGDialog, OGDialogTitle, OGDialogContent } from '../OriginalDialog';
 import { InputCombobox } from '../InputCombobox';
 import ControlCombobox from '../ControlCombobox';
+import DropdownPopup from '../DropdownPopup';
 import MultiSelect from '../MultiSelect';
 import Dropdown from '../Dropdown';
 
@@ -105,6 +107,28 @@ function MultiSelectExample({ search = false }: { search?: boolean }) {
       />
     </InDialog>
   );
+}
+
+function MenuExample({ hideOnEscape }: { hideOnEscape?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <DropdownPopup
+      menuId="row-menu"
+      isOpen={open}
+      setIsOpen={setOpen}
+      hideOnEscape={hideOnEscape}
+      trigger={<Ariakit.MenuButton>Actions</Ariakit.MenuButton>}
+      items={[{ label: 'Details' }, { label: 'Delete' }]}
+    />
+  );
+}
+
+async function openMenu(user: User) {
+  const trigger = screen.getByRole('button', { name: 'Actions' });
+  act(() => trigger.focus());
+  await press(user, '{ArrowDown}');
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Details' })).toHaveFocus());
+  return trigger;
 }
 
 /** Second Escape: the popover is gone, so the key is the dialog's again. */
@@ -218,6 +242,43 @@ describe('Ariakit popovers inside a dialog', () => {
       );
       await waitFor(() => expect(trigger).toHaveFocus());
       await expectDialogClosesNext(user);
+    },
+  );
+
+  it('DropdownPopup: the first Escape closes the menu, the second the dialog', async () => {
+    const user = userEvent.setup();
+    render(
+      <InDialog>
+        <MenuExample />
+      </InDialog>,
+    );
+    const trigger = await openMenu(user);
+
+    await press(user, '{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await expectDialogClosesNext(user);
+  });
+
+  /** A dialog that answers the key after the menu finds no open menu any more. Only the mark tells
+   *  it to stay open. jsdom does not render between two listeners, so the mark is checked here. */
+  it.each([
+    { hideOnEscape: undefined, handled: true },
+    { hideOnEscape: false, handled: false },
+  ])(
+    'DropdownPopup with hideOnEscape $hideOnEscape marks its Escape handled: $handled',
+    async ({ hideOnEscape, handled }) => {
+      const user = userEvent.setup();
+      render(<MenuExample hideOnEscape={hideOnEscape} />);
+      await openMenu(user);
+      const seen: boolean[] = [];
+      const listen = (event: KeyboardEvent) => seen.push(event.defaultPrevented);
+      window.addEventListener('keydown', listen);
+      await press(user, '{Escape}');
+      window.removeEventListener('keydown', listen);
+
+      expect(seen).toEqual([handled]);
+      await waitFor(() => expect(screen.queryAllByRole('menu')).toHaveLength(handled ? 0 : 1));
     },
   );
 

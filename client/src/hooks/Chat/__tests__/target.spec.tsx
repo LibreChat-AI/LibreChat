@@ -1,17 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, Fragment } from 'react';
 import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  dataService,
+  Permissions,
+  SystemRoles,
+  EModelEndpoint,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import type {
   TConversation,
   Agent,
+  TRole,
   TModelsConfig,
   TEndpointsConfig,
 } from 'librechat-data-provider';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { navigationGenerationAtom } from '~/store/navigation';
+import { useGetRole } from '~/data-provider/roles';
+import { AuthContext } from '~/hooks/AuthContext';
 import { isTargetReady } from '../ask/guards';
 import useTarget from '../target';
 
@@ -53,6 +63,7 @@ function setup(
   endpoints?: TEndpointsConfig,
   cacheTime = 0,
   existingClient?: QueryClient,
+  Access: React.ComponentType<{ children: React.ReactNode }> = Fragment,
 ) {
   const client =
     existingClient ??
@@ -70,7 +81,9 @@ function setup(
   client.setQueryData(startupConfigKey(false), { appTitle: 'Test' });
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <RecoilRoot>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <Access>{children}</Access>
+      </QueryClientProvider>
     </RecoilRoot>
   );
   const hook = renderHook(
@@ -82,6 +95,17 @@ function setup(
     { wrapper },
   );
   return { ...hook, client };
+}
+
+/** Grants what the server's USER role grants now, read the way the app reads it. */
+function ServerRole({ children }: { children: React.ReactNode }) {
+  const { data: role } = useGetRole(SystemRoles.USER);
+  const auth = {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: SystemRoles.USER },
+    roles: { [SystemRoles.USER]: role },
+  };
+  return <AuthContext.Provider value={auth as never}>{children}</AuthContext.Provider>;
 }
 
 beforeEach(() => {
@@ -248,6 +272,33 @@ it('resolves a saved agent directly while its catalog never settles', async () =
   await waitFor(() => expect(result.current.target.ready).toBe(true));
   expect(isTargetReady(client, result.current.value)).toBe(true);
   expect(dataService.listAgents).not.toHaveBeenCalled();
+});
+
+it('fails a choice the role may not make, without asking for agents, until it may', async () => {
+  const role = (canUse: boolean) =>
+    ({ permissions: { [PermissionTypes.AGENTS]: { [Permissions.USE]: canUse } } }) as TRole;
+  const load = jest.spyOn(dataService, 'getRole').mockResolvedValue(role(false));
+  const list = jest
+    .spyOn(dataService, 'listAgents')
+    .mockResolvedValue({ data: [{ id: 'agent_one' }] } as Awaited<
+      ReturnType<typeof dataService.listAgents>
+    >);
+  const { result } = setup(
+    conversation({ endpoint: EModelEndpoint.agents }),
+    undefined,
+    0,
+    undefined,
+    ServerRole,
+  );
+  await waitFor(() => expect(load).toHaveBeenCalled());
+  await waitFor(() => expect(result.current.target.failed).toBe(true));
+  expect(result.current.target.pending).toBe(false);
+  await act(async () => result.current.target.retry());
+  expect(list).not.toHaveBeenCalled();
+
+  load.mockResolvedValue(role(true));
+  await act(async () => result.current.target.retry());
+  await waitFor(() => expect(result.current.value?.agent_id).toBe('agent_one'));
 });
 
 it('keeps a denied agent selected and allows retry without opening another conversation', async () => {

@@ -241,6 +241,8 @@ const MESSAGES: Readonly<
   old_text_too_large: 'Use shorter old_text values, or send the whole file with files.',
   edits_failed: 'Read the file again and correct every edit listed here.',
   syntax_error: 'The checker did not recognise this syntax. Correct it and send the change again.',
+  live_script:
+    'This artifact makes calls, and such a page runs only classic script files. Correct every place listed here and send the change again.',
   busy: 'The server is too busy to apply edits now. Nothing is known to be wrong with them. Send the same change again shortly.',
   check_failed:
     'The server could not apply these edits. Nothing is known to be wrong with them. Send the whole file with files instead.',

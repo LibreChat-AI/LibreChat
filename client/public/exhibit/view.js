@@ -10,7 +10,9 @@
   const MAX_ENTRIES = 20;
   const MAX_TEXT = 500;
   const LINK = /^(?:https?|mailto):/i;
-  const { src, hosts, plain } = document.currentScript.dataset;
+  const { src, hosts, plain, links } = document.currentScript.dataset;
+  /** Only a live page has this list. What it has read must not leave in an address of its making. */
+  const known = links === undefined ? undefined : new Set(JSON.parse(links));
   const allowed = hosts.split(' ');
   const frame = document.querySelector('iframe');
   let host;
@@ -84,7 +86,10 @@
       return;
     }
     const url = data.params?.url;
-    if (typeof url === 'string' && url.length <= MAX_CHARS && LINK.test(url)) {
+    if (typeof url !== 'string' || url.length > MAX_CHARS || !LINK.test(url)) {
+      return;
+    }
+    if (!known || (URL.canParse(url) && known.has(new URL(url).href))) {
       host.postMessage({ method: 'ui/open-link', params: { url } });
     }
   };

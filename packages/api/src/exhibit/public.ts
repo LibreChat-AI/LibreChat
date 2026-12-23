@@ -90,6 +90,7 @@ export interface PublicArtifact {
   version: number;
   /** Whether the link follows the live version, or names this one. */
   newest: boolean;
+  live?: true;
   expiresAt?: Date;
 }
 
@@ -221,6 +222,7 @@ export function createPublicAccess({
       revision,
       version: number,
       newest: version === undefined,
+      ...(shown.live && { live: true }),
       expiresAt: endOf(link, settingsIn(config)),
     };
   }

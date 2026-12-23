@@ -208,6 +208,8 @@ export type MarkdownExtensions = {
 /** What a part asks the host's image renderer to draw: an attached image, opened full size on click. */
 export type MessagePartsImageProps = {
   imagePath: string;
+  /** Drawn instead when `imagePath` cannot be loaded, as when the browser dropped a local copy. */
+  fallbackPath?: string;
   altText: string;
   alignRight?: boolean;
   className?: string;

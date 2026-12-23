@@ -693,7 +693,7 @@ export function createSlackWorkspaceStorage(
                 !error.keyPattern?.teamId
               ) {
                 logger.warn(
-                  `[slackWorkspace] Legacy slack_active_app index rejected activation for ${appId}; run migrateSlackWorkspaceAppIndex after draining older replicas`,
+                  `[slackWorkspace] Legacy slack_active_app index rejected activation for ${appId}; stop every older server, then run \`npm run migrate:slack-workspaces -- --writers-upgraded\` (see UPGRADING.md)`,
                 );
               }
               return refuse('workspace_in_use');

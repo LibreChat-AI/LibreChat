@@ -339,7 +339,14 @@ export const updateArtifact = (
     };
     const draft = await check(
       checker,
-      { files, edits, sources: new Map(), fileSize, isBuilt: artifact.kind === 'react' },
+      {
+        files,
+        edits,
+        fileSize,
+        sources: new Map(),
+        isBuilt: artifact.kind === 'react',
+        isLive: base.live !== undefined,
+      },
       { startMs, signal, ...(edited.length && { loadSources }) },
     );
     if (!draft.ok) {

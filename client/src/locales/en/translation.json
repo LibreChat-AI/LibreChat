@@ -447,8 +447,6 @@
   "com_ui_channel_link_active": "Active",
   "com_ui_channel_link_status_accepted": "Awaiting confirmation",
   "com_ui_channel_link_status_expired": "Expired",
-  "com_ui_channel_link_start_slack": "Mention the agent in Slack and open the account link in its reply.",
-  "com_ui_channel_link_start_discord": "Run /link in the Discord channel and open the link in the reply.",
   "com_ui_channel_unlink": "Unlink",
   "com_ui_channel_unlink_description": "{{0}} replies will stop using this account.",
   "com_ui_channel_link_personal": "Your channel account links",

@@ -4,6 +4,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { MessagePartsImageProps, MessagePartsFilePreviewProps } from '../../../react/host';
+import { cachePreview, removePreviewEntry } from '../../../core/previewCache';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -60,6 +61,33 @@ describe('MessageFiles', () => {
       width: image.width,
       height: image.height,
       altText: image.filename,
+    });
+  });
+
+  describe('with the sender’s own copy of the picture at hand', () => {
+    const sent = { ...image, preview: undefined };
+    beforeEach(() => cachePreview('image', 'blob:local'));
+    afterEach(() => removePreviewEntry('image'));
+
+    it('draws that copy, through every address the server gives the file', () => {
+      const { renderImage } = renderFiles([sent]);
+      expect(renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: 'blob:local', fallbackPath: image.filepath }),
+      );
+      const renewed = renderFiles([{ ...sent, filepath: 'https://files.test/a.png?sig=2' }]);
+      expect(renewed.renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: 'blob:local' }),
+      );
+    });
+
+    it('draws the stored file on a shared page and once the copy is gone', () => {
+      expect(renderFiles([sent], undefined, 'share-1').renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: image.filepath }),
+      );
+      removePreviewEntry('image');
+      expect(renderFiles([sent]).renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: image.filepath }),
+      );
     });
   });
 

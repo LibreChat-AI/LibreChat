@@ -25,6 +25,7 @@ import type {
 } from './types';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
 import { getRemoteAgentFileUrl } from '~/files/remote';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import { writeGuarded } from '~/utils/events';
 
 /* =============================================================================
@@ -159,12 +160,8 @@ export function buildResponse(
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: isCompleted
       ? (usageOverride ?? {
@@ -175,7 +172,6 @@ export function buildResponse(
           output_tokens_details: { reasoning_tokens: tracker.usage.reasoningTokens },
         })
       : null,
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,

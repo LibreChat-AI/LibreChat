@@ -99,6 +99,26 @@ async function withBundle(
   return built.ok ? addBundle(manifest, built.value, limits) : built;
 }
 
+/** Adds the calls of a live version, those of its source unless the input says otherwise. */
+async function withCalls(
+  manifest: Manifest,
+  source: Pick<IArtifactVersion, 'live'>,
+  { calls = source.live?.calls, findLinks }: Pick<PublishArtifactInput, 'calls' | 'findLinks'>,
+): Promise<ArtifactResult<Manifest>> {
+  if (calls === undefined || calls === null) {
+    return { ok: true, value: manifest };
+  }
+  if (!findLinks) {
+    throw new Error('[exhibit] The links of a live version are not known');
+  }
+  const { entry, kept, added } = manifest;
+  const files = [...kept.filter(({ built }) => !built), ...added];
+  const links = await findLinks({ entry, files });
+  return links.ok
+    ? { ok: true, value: { ...manifest, live: { calls, links: links.value } } }
+    : links;
+}
+
 export interface ExhibitPublishMethods {
   /**
    * Creates an artifact with its first version. The caller grants ownership afterwards, also
@@ -530,6 +550,7 @@ export function createExhibitPublishMethods(
           fileCount: files.filter(({ built }) => !built).length,
           totalSize: manifest.totalSize,
           ...(manifest.toolchain !== undefined && { toolchain: manifest.toolchain }),
+          ...(manifest.live && { live: manifest.live }),
           published: false,
           createdBy: { user },
           ...(label !== undefined && { label }),
@@ -613,7 +634,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey, copiedFrom, bundle } = input;
+    const { author, kind, files, entry, callKey, copiedFrom, bundle, live } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -655,7 +676,7 @@ export function createExhibitPublishMethods(
       commit(
         {
           artifact,
-          manifest: manifest.value,
+          manifest: { ...manifest.value, live },
           user: author,
           reserve,
           callKey,
@@ -774,7 +795,8 @@ export function createExhibitPublishMethods(
       entry,
       limits: withStorage(limits, reserve),
     });
-    const manifest = sources.ok ? await withBundle(sources.value, input.build, limits) : sources;
+    const complete = sources.ok ? await withCalls(sources.value, source, input) : sources;
+    const manifest = complete.ok ? await withBundle(complete.value, input.build, limits) : complete;
     if (!manifest.ok) {
       /** The live version only loses its content to one that has replaced it. */
       const isReplaced = manifest.error.code === 'version_not_found' && from === baseVersion;

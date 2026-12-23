@@ -8,6 +8,10 @@
   const VARIABLE = /^--[a-z0-9-]{1,64}$/;
   const root = document.documentElement;
   const { parent } = window;
+  /** The page of a live version can make calls. Nothing answers them yet. */
+  if (document.currentScript.dataset.live !== undefined) {
+    window.librechat = { call: async () => ({ ok: false, code: 'off' }) };
+  }
   let port;
 
   const applyContext = ({ theme, styles } = {}) => {

@@ -188,6 +188,24 @@ describe('saved values of an MCP server', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('calls without an optional value until one is saved, and again after it is deleted', async () => {
+    const optional = {
+      ...config(),
+      customUserVars: { KEY: { title: 'Key', description: 'Your key', optional: true } },
+    };
+    await call({}, optional);
+    saved = { KEY: 'mine' };
+    await call({}, optional);
+    saved = {};
+    await call({ KEY: 'mine' }, optional);
+
+    expect(calls).toEqual([
+      { url: '', header: undefined },
+      { url: 'mine', header: 'mine' },
+      { url: '', header: undefined },
+    ]);
+  });
+
   it('fails the call when the values cannot be read, without the cause', async () => {
     saved = { KEY: 'first' };
     await call({ KEY: 'first' });

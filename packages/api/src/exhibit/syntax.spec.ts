@@ -1,5 +1,5 @@
 import type { SyntaxReport } from './syntax';
-import { SCRIPT_LIMITS, checkSyntax } from './syntax';
+import { SCRIPT_LIMITS, checkSyntax, findBlockedScripts } from './syntax';
 
 const check = (path: string, content: string): SyntaxReport => checkSyntax([{ path, content }]);
 const clean: SyntaxReport = { errors: [], unchecked: [] };
@@ -238,5 +238,45 @@ describe('checkSyntax', () => {
   it('reports at most ten errors', () => {
     const files = Array.from({ length: 12 }, (_, i) => ({ path: `${i}.json`, content: '{' }));
     expect(checkSyntax(files).errors).toHaveLength(10);
+  });
+});
+
+describe('findBlockedScripts', () => {
+  const find = (content: string, path = 'index.html') =>
+    findBlockedScripts([{ path, content }]).map(({ line, column, message }) => [
+      line,
+      column,
+      message.split(/[.:]/)[0],
+    ]);
+  const inline = 'A live page runs no script inside HTML';
+  const module = 'A live page loads no modules';
+  const handler = 'A live page runs no code in attributes';
+
+  it('accepts classic script files and data', () => {
+    const page = `<!doctype html><script src="app.js"></script>
+<script type="application/json">{"a":1}</script><script type="text/x-template"><b onclick></script>
+<p title="javascript: a language">onclick="x()"</p><a href="next.html">Next</a>`;
+    expect(find(page)).toEqual([]);
+    expect(find('export {}', 'app.js')).toEqual([]);
+  });
+
+  it.each([
+    ['<p>\n  <script>x()</script>', [2, 3, inline]],
+    ['<script type="text/javascript">x()</script>', [1, 1, inline]],
+    ['<script type="module" src="app.js"></script>', [1, 1, module]],
+    ['<script type="importmap">{}</script>', [1, 1, module]],
+    ['<button onClick="x()">', [1, 1, handler]],
+    ['<svg><rect onload="x()"/></svg>', [1, 6, handler]],
+    ['<a href=" javascript:x()">', [1, 1, handler]],
+  ])('names the place in %j', (page, place) => {
+    expect(find(page)).toEqual([place]);
+  });
+
+  it('refuses a file that can only be a module', () => {
+    expect(find('export {}', 'lib/app.mjs')).toEqual([[1, 1, module]]);
+  });
+
+  it('reports at most ten places', () => {
+    expect(find('<b onclick="x()">'.repeat(30))).toHaveLength(10);
   });
 });

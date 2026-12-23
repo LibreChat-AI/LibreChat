@@ -289,7 +289,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     })
       .sort({ number: -1 })
       .limit(limit + 1)
-      .select('-files')
+      .select('-files -live')
       .lean<ArtifactVersionSummary[]>();
     const versions = rows.slice(0, limit);
     return { versions, nextBefore: rows.length > limit ? versions[limit - 1].number : null };

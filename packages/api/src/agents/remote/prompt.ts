@@ -226,6 +226,8 @@ export interface PrepareResponseRunPromptParams {
   modelBoundAgents: readonly RemotePromptAgent[];
   previousMessages: InternalMessage[];
   requestInput?: string | InputItem[];
+  /** The caller's own instructions for this response, added after those of the agent. */
+  instructions?: string;
   submitted: InternalMessage[];
   inputMessages: InternalMessage[];
   /** The instructions of the skills that the previous messages call, by name. */
@@ -263,6 +265,7 @@ export function prepareResponseRunPrompt(
     modelBoundAgents,
     previousMessages,
     requestInput,
+    instructions,
     submitted,
     inputMessages,
     skills,
@@ -329,8 +332,12 @@ export function prepareResponseRunPrompt(
   });
 
   const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
+  const added = instructions ? [{ role: 'system', content: instructions }] : [];
   for (const target of runTargets) {
-    target.instructions = mergeLeadingSystemMessages(rawMessages, target.instructions).instructions;
+    target.instructions = mergeLeadingSystemMessages(
+      [...added, ...rawMessages],
+      target.instructions,
+    ).instructions;
   }
 
   return {

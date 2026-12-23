@@ -26,6 +26,8 @@ export interface ConfigFieldDetail {
   description: string;
   /** Whether the field holds a secret and should be masked (defaults to masked when omitted). */
   sensitive?: boolean;
+  /** Whether the server also works while this is unset. */
+  optional?: boolean;
 }
 
 export enum STTEndpoints {
