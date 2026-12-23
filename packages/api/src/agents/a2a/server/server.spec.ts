@@ -485,20 +485,38 @@ it('answers within the time a call may wait, and cancels what runs', async () =>
 it.each([
   ['its key is revoked', () => revokeKey(owner, key.id)],
   ['its owner may not use agents from outside any more', () => changeRole(owner, 'GUEST')],
-])('ends a stream when %s, and sends nothing more', async (_when, withdraw) => {
-  const { connect, state } = await serve({ keepAliveMs: 1000 });
-  const client = await connect(key.key);
-  const open = held('secret-answer');
-  state.generate = open.generate;
-  const events: StreamResponse[] = [];
-  for await (const event of client.sendMessageStream(say('Hello'))) {
-    events.push(event);
-    if (events.length === 1) await withdraw();
-  }
-  open.end();
-  expect(JSON.stringify(events)).not.toMatch(SECRET);
-  expect(events.length).toBeLessThan(4);
-});
+])(
+  'ends a stream and a call that waits when %s, with nothing of the task',
+  async (_when, withdraw) => {
+    const { connect, state, call } = await serve({ keepAliveMs: 1000 });
+    const client = await connect(key.key);
+    const open = held('secret-answer');
+    state.generate = async (controls) => {
+      controls.write('Written before');
+      return open.generate();
+    };
+    const message = { messageId: 'waits', role: 'ROLE_USER', parts: [{ text: 'Hello' }] };
+    const waiting = call(key.key, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'SendMessage',
+      params: { message },
+    });
+    const events: StreamResponse[] = [];
+    const follow = async () => {
+      for await (const event of client.sendMessageStream(say('Hello'))) {
+        events.push(event);
+        if (JSON.stringify(events).includes('Written before')) await withdraw();
+      }
+    };
+    await expect(follow()).rejects.toThrow('not found');
+    expect(JSON.stringify(events)).not.toMatch(SECRET);
+    const answer = JSON.parse((await waiting).text);
+    expect(answer).toMatchObject({ error: { code: -32001 } });
+    expect(answer.result).toBeUndefined();
+    open.end();
+  },
+);
 
 it('bounds the open calls of a key, and frees the place of a client that leaves', async () => {
   const { connect, state, call, address } = await serve({ maxStreamsPerKey: 1 });

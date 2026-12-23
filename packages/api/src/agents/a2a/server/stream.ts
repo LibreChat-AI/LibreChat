@@ -2,6 +2,7 @@ import { TaskState } from '@a2a-js/sdk';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { StreamResponse, Task } from '@a2a-js/sdk';
 import { ANSWER_ARTIFACT, isEnded } from './task';
+import { notFound } from './errors';
 
 /** The longest a stream goes on without asking again whether its key may still read the task. */
 const MAX_RECHECK_MS = 15_000;
@@ -77,8 +78,9 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 const STEADY = new Set(['queued', 'in_progress', 'running', 'requires_action']);
 
 /**
- * Follows a task from any server until it ends, it asks its caller something, the time is over or
- * the key may no longer read it. Between changes it reads the run's job alone, once per interval.
+ * Follows a task from any server until it ends, it asks its caller something or the time is over.
+ * Once the key may no longer read it, it is not found, and what was read before is not to be sent.
+ * Between changes it reads the run's job alone, once per interval.
  */
 export async function* followTask(
   reader: TaskReader,
@@ -95,7 +97,7 @@ export async function* followTask(
     let state = job?.status;
     if (state == null) {
       const current = await reader.readRecord(record);
-      if (!current) return;
+      if (!current) throw notFound();
       record = current;
       state = current.status;
     }
@@ -109,7 +111,8 @@ export async function* followTask(
     const preview = job?.preview ?? text;
     if (refresh) {
       const current = await reader.refresh(record);
-      if (!current || signal.aborted) return;
+      if (signal.aborted) return;
+      if (!current) throw notFound();
       record = current;
       checkedAt = Date.now();
     }
