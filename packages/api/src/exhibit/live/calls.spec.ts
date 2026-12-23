@@ -795,6 +795,7 @@ describe('consent', () => {
     await request(app).delete(`/${page.id}/consent`).set('x-user', viewer).expect(200);
     const { body } = await ask(viewer, page).expect(200);
     expect(body).toEqual({
+      user: viewer,
       maker: { id: author, name: 'author' },
       publisher: { id: author, name: 'author' },
       publishedAt: expect.any(String),
@@ -856,6 +857,16 @@ describe('consent', () => {
     const withdraw = () => request(app).delete(`/${page.id}/consent`).set('x-user', viewer);
     expect((await withdraw()).body).toEqual({ withdrawn: true });
     expect((await withdraw()).body).toEqual({ withdrawn: false });
+  });
+
+  it('is not taken back for another person, who has signed in meanwhile', async () => {
+    const { author, viewer, page } = await setUp();
+    const withdraw = (user: unknown) =>
+      request(app).delete(`/${page.id}/consent`).set('x-user', viewer).send({ user });
+    await withdraw(author).expect(200, { withdrawn: false, isForeign: true });
+    await withdraw(7).expect(400);
+    expect(await run(viewer, page)).toEqual(['ok']);
+    await withdraw(viewer).expect(200, { withdrawn: true });
   });
 
   it('is only that of the person who gave it', async () => {
@@ -1167,6 +1178,18 @@ describe('limits', () => {
     const answers = await Promise.all([run(viewer, page, many(6)), run(viewer, page, many(6))]);
     expect(answers.flat()).toEqual(Array(12).fill('ok'));
     expect(server.most).toBe(2);
+  });
+
+  it('gives one person at most half of the places of a server, with several artifacts', async () => {
+    live = { enabled: true, mcp: { maxActivePerServer: 2 } };
+    const { server, author, viewer, page } = await setUp({
+      run_report: reads({ run: async () => (await wait(30), text('done')) }),
+    });
+    const other = await make(author, { sales: report }, viewer);
+    await agree(viewer, other);
+    const answers = await Promise.all([run(viewer, page, many(3)), run(viewer, other, many(3))]);
+    expect(answers.flat()).toEqual(Array(6).fill('ok'));
+    expect(server.most).toBe(1);
   });
 
   it('does not wait for a server that could not be reached before', async () => {

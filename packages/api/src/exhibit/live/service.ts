@@ -14,6 +14,7 @@ import type {
   TLiveConsent,
   TLiveRequest,
   TLiveQuestion,
+  TLiveWithdrawal,
   TArtifactLive,
   TExhibitsConfig,
 } from 'librechat-data-provider';
@@ -100,11 +101,7 @@ export interface LiveService {
     output: { audit: LiveAudit; signal: AbortSignal },
   ) => Promise<ArtifactOutcome<TLiveQuestion>>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
-  withdraw: (
-    caller: ArtifactCaller,
-    id: string,
-    audit: LiveAudit,
-  ) => Promise<{ withdrawn: boolean }>;
+  withdraw: (caller: ArtifactCaller, id: string, audit: LiveAudit) => Promise<TLiveWithdrawal>;
   /**
    * Makes the calls of a page. `begin` comes before the first answer and not at all after a
    * failure; `emit` gets each answer when it is ready.
@@ -315,14 +312,21 @@ export function createLiveService({
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | Failed> {
     const both = AbortSignal.any([signal, timeout]);
+    const { mcp } = settings;
     const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
+    const { maxActivePerServer = Math.ceil(maxActive / 2) } = mcp;
     const person = ['user', caller.user.tenantId ?? '', caller.user.id];
+    const place = ['server', caller.user.tenantId ?? '', server.id];
     const needs: Need[] = [
       ['all', maxActive],
       [JSON.stringify(person), maxActivePerUser],
+      /** One server that is slow for everybody must not take the places of all others. */
+      [JSON.stringify(place), maxActivePerServer],
+      /** Nor may one person take all places of a server, with several artifacts. */
+      [JSON.stringify([...person, ...place]), Math.ceil(maxActivePerServer / 2)],
       [
         JSON.stringify([...person, artifact.artifactId, purpose, server.name]),
-        settings.mcp.parallelPerServer,
+        mcp.parallelPerServer,
       ],
     ];
     let hasPlace = false;
@@ -414,7 +418,12 @@ export function createLiveService({
       });
     }
     const nameOf = (id: string) => ({ id, ...(names.has(id) && { name: names.get(id) }) });
-    const about = { maker: nameOf(makerId), publisher: nameOf(publisher), missing };
+    const about = {
+      user: session.user.id,
+      maker: nameOf(makerId),
+      publisher: nameOf(publisher),
+      missing,
+    };
     const stampFor = (revision: string | null) => stampOf(version.number, about, offered, revision);
     const isAnswered = (seen: string) => answer?.calls.some((given) => given.seen === seen);
     return {

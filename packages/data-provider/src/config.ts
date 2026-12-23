@@ -5681,6 +5681,8 @@ export type TStartupConfig = {
   exhibitsEnabled?: boolean;
   /** `exhibits.fileSizeLimit` in bytes, with the library; the editor checks a file before sending. */
   exhibitsFileSizeLimit?: number;
+  /** Present while pages of artifacts may read live data, with what the browser has to go by. */
+  exhibitsLive?: { cacheSeconds: number; minRefreshSeconds: number };
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
@@ -6904,6 +6906,12 @@ const exhibitsLiveSchema = z
         /** Calls of one person from one artifact to one server at the same time. */
         parallelPerServer: z.number().int().min(1).max(10).default(4),
         /**
+         * Calls of all people together to one server at the same time, in one process of LibreChat.
+         * Without it, half of what the process does at once, so that a slow server leaves room. One
+         * person gets at most half of these.
+         */
+        maxActivePerServer: z.number().int().min(1).max(1_000).optional(),
+        /**
          * Milliseconds for one call on the server, with waiting for a place and connecting. The time
          * in which a person decides whether to allow it comes before and does not count.
          */
@@ -6922,6 +6930,10 @@ const exhibitsLiveSchema = z
       })),
     /** Days after which a person is asked again. */
     consentDays: z.number().int().min(1).max(3_650).default(90),
+    /** Seconds for which the browser uses a result again. 0: each call goes to the server. */
+    cacheSeconds: z.number().int().min(0).max(300).default(60),
+    /** Shortest time in seconds after which an open page may repeat a call by itself. */
+    minRefreshSeconds: z.number().int().min(10).max(86_400).default(60),
   })
   .strict();
 

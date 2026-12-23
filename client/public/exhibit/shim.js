@@ -8,11 +8,78 @@
   const VARIABLE = /^--[a-z0-9-]{1,64}$/;
   const root = document.documentElement;
   const { parent } = window;
-  /** The page of a live version can make calls. Nothing answers them yet. */
-  if (document.currentScript.dataset.live !== undefined) {
-    window.librechat = { call: async () => ({ ok: false, code: 'off' }) };
-  }
   let port;
+  /** Calls by a number of their own, with who waits for the answer. */
+  const calls = new Map();
+  /** Those from before there is a channel. */
+  const early = [];
+  let lastCall = 0;
+
+  const ask = (name, params = {}, isFresh = false) =>
+    new Promise((resolve) => {
+      const id = ++lastCall;
+      const call = { id, method: 'tools/call', params: { name, arguments: params, isFresh } };
+      try {
+        if (port) {
+          port.postMessage(call);
+        } else {
+          early.push(structuredClone(call));
+        }
+        calls.set(id, resolve);
+      } catch {
+        /** Something that cannot be sent, such as a function. */
+        resolve({ answer: { ok: false, code: 'invalid_params' } });
+      }
+    });
+
+  /** The data of a tool. Many tools send it as text only, which then is JSON more often than not. */
+  const readResult = ({ content, structuredContent }) => {
+    if (structuredContent !== undefined) {
+      return structuredContent;
+    }
+    const text = content.map((part) => part.text).join('\n');
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  const toPage = ({ ok, code, result }) =>
+    ok ? { ok, data: readResult(result) } : { ok: false, code };
+
+  /** The page of a live version can make the calls that are declared with it. */
+  if (document.currentScript.dataset.live !== undefined) {
+    window.librechat = {
+      /** `fresh`: not a result from a moment ago, for a refresh button of the page. */
+      call: async (name, params, { fresh = false } = {}) =>
+        toPage((await ask(name, params, fresh === true)).answer),
+      /**
+       * Makes the call now, and again each time its declared `refresh` is over. The next one is
+       * counted from the answer, so nothing piles up while the page is out of sight. Answers with
+       * the function that ends it.
+       */
+      watch: (name, params, listener) => {
+        let timer;
+        let isOver = false;
+        const next = async () => {
+          const { answer, refresh } = await ask(name, params);
+          if (isOver) {
+            return;
+          }
+          if (refresh > 0) {
+            /** Not all people who look at a page at the same moment. */
+            timer = setTimeout(next, refresh * 1000 * (1 + Math.random() / 10));
+          }
+          listener(toPage(answer));
+        };
+        void next();
+        return () => {
+          isOver = true;
+          clearTimeout(timer);
+        };
+      },
+    };
+  }
 
   const applyContext = ({ theme, styles } = {}) => {
     if (theme === 'light' || theme === 'dark') {
@@ -33,8 +100,12 @@
     port.onmessage = (event) => {
       if (event.data?.method === 'ui/notifications/host-context-changed') {
         applyContext(event.data.params);
+        return;
       }
+      calls.get(event.data?.id)?.(event.data);
+      calls.delete(event.data?.id);
     };
+    early.splice(0).forEach((call) => port.postMessage(call));
   });
 
   /** What was found out, in the shape and within the limits of `readArtifactFindings`. */

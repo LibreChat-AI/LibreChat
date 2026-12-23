@@ -53,7 +53,7 @@ function setup(
     tokens,
     reader,
     origin: origin.value,
-    scripts: { view: 'view();', shim: 'shim();' },
+    scripts: { view: 'view();', shim: 'shim();', check: 'check();' },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
     loadVersion: jest.fn(async (asked: ViewGrant) =>
       asked.artifactId === grant.artifactId &&
@@ -124,6 +124,32 @@ describe('createOriginHandler', () => {
     expect(policy).toContain(`frame-ancestors https://${APP_HOST} https://${HOST}`);
     expect(policy).not.toContain("'self'");
     expect(policy).not.toContain('unsafe-eval');
+  });
+
+  it('has two pages that differ only in the header a live page depends on', async () => {
+    const { app, deps } = setup();
+    const open = await get(app, '/exhibit/check/open');
+    const closed = await get(app, '/exhibit/check/closed');
+    expect([open.status, closed.status]).toEqual([200, 200]);
+    expect(open.headers).not.toHaveProperty('connection-allowlist');
+    expect(closed.headers['connection-allowlist']).toBe('(response-origin)');
+    expect(open.text).toBe(closed.text);
+    const policy = open.headers['content-security-policy'];
+    expect(closed.headers['content-security-policy']).toBe(policy);
+    expect(policy).toContain(`connect-src https://${APP_HOST};`);
+    expect(policy).toContain(`frame-ancestors https://${APP_HOST}`);
+
+    const [, script] = /src="https:\/\/[^/]+([^"]+)"/.exec(open.text) ?? [];
+    expect((await get(app, script)).text).toBe('check();');
+    expect((await get(app, '/exhibit/check/other')).status).toBe(404);
+    expect(deps.loadVersion).not.toHaveBeenCalled();
+  });
+
+  it('lets the check hear that LibreChat has no such page', async () => {
+    const { app } = setup();
+    const { status, headers } = await get(app, '/exhibit/check', APP_HOST);
+    expect(status).toBe(404);
+    expect(headers['cross-origin-resource-policy']).toBe('cross-origin');
   });
 
   it('never guesses a type', async () => {

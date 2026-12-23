@@ -80,15 +80,16 @@ export async function startExhibitServer({
   if (panel) {
     await build('e2e/exhibit/panel/vite.config.mts');
   }
-  const [reader, view, shim, gallery] = await Promise.all([
+  const [reader, view, shim, check, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
     readFile(root('client/public/exhibit/shim.js'), 'utf8'),
+    readFile(root('client/public/exhibit/check.js'), 'utf8'),
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
-    const isLive = versions[artifactId]?.live !== undefined;
+    const isLive = versions[artifactId.replace(/^shelved-/, '')]?.live !== undefined;
     const { token, expiresAt } = tokens.sign(
       { userId: 'ana', credentials: 0, artifactId, version, ...(isLive && { live: true }) },
       at,
@@ -107,7 +108,7 @@ export async function startExhibitServer({
       tokens,
       origin: origin.value,
       reader,
-      scripts: { view, shim },
+      scripts: { view, shim, check },
       loadVersion: async ({ artifactId, version: number }) => {
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);
         return version
@@ -140,6 +141,13 @@ export async function startExhibitServer({
         return { id, title, kind, url: address.url, address, old };
       }),
     );
+  });
+  /** What the panel reads of a signed-in person and their deployment. */
+  app.get('/api/user', (_req, res) => {
+    res.json({ id: 'ana', name: 'Ana' });
+  });
+  app.get('/api/config', (_req, res) => {
+    res.json({ exhibitsEnabled: true, exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } });
   });
   app.use('/api/artifacts', library.router);
   app.use('/panel', express.static(root('e2e/exhibit/.panel')));

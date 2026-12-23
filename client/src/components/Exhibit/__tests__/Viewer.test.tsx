@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
+import type { AnswerCall } from '../live/desk';
 import { readLink } from '../bridge';
 import Viewer from '../Viewer';
 
@@ -43,10 +44,12 @@ function Host({
   first,
   then = [],
   cover,
+  onCall,
 }: {
   first: ArtifactAddress;
   then?: ArtifactAddress[];
   cover?: ReactNode;
+  onCall?: AnswerCall;
 }) {
   const [address, setAddress] = useState(first);
   return (
@@ -57,6 +60,7 @@ function Host({
       kind="document"
       address={address}
       cover={cover}
+      onCall={onCall}
       onClose={closed}
       onFindings={found}
       onRenew={async () => {
@@ -201,6 +205,101 @@ describe('Viewer', () => {
     await wait(0);
     expect(renewed).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Loading artifact')).toBeInTheDocument();
+  });
+
+  describe('calls of a live page', () => {
+    let see: (isIntersecting: boolean) => void;
+    const call = (port: FakePort | null, id: number, params: object) =>
+      act(async () => port?.postMessage({ id, method: 'tools/call', params }));
+    const answers = (port: FakePort | null) =>
+      port?.received.filter((data) => typeof data === 'object' && data !== null && 'id' in data);
+
+    beforeEach(() => {
+      Object.defineProperty(window, 'IntersectionObserver', {
+        configurable: true,
+        value: class {
+          disconnect = jest.fn();
+
+          constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
+            see = (isIntersecting) => tell([{ isIntersecting }]);
+          }
+
+          observe() {}
+        },
+      });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(window, 'IntersectionObserver');
+      Reflect.deleteProperty(navigator, 'userActivation');
+    });
+
+    it('are answered while the page can be seen', async () => {
+      const onCall = jest.fn<ReturnType<AnswerCall>, Parameters<AnswerCall>>(async () => ({
+        answer: { ok: false, code: 'busy' },
+        refresh: 60,
+      }));
+      render(<Host first={ready('a')} onCall={onCall} />);
+      const port = greet();
+      await call(port, 1, { name: 'sales', arguments: { region: 'EU', odd: {} }, isFresh: true });
+      await act(async () => see(false));
+      expect(onCall).not.toHaveBeenCalled();
+      await act(async () => see(true));
+      /** Nobody has done anything in the window, so the page gets what is in memory. */
+      const asked = { name: 'sales', params: { region: 'EU' }, isFresh: false };
+      expect(onCall).toHaveBeenCalledWith(asked, expect.any(AbortSignal));
+      expect(answers(port)).toEqual([{ id: 1, answer: { ok: false, code: 'busy' }, refresh: 60 }]);
+    });
+
+    it('end when the page takes them back or is gone', async () => {
+      const signals: AbortSignal[] = [];
+      const onCall: AnswerCall = (_call, signal) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      };
+      const { unmount } = render(<Host first={ready('a')} onCall={onCall} />);
+      const port = greet();
+      for (const id of [1, 2]) {
+        await call(port, id, { name: 'sales', arguments: {} });
+        await act(async () => see(true));
+      }
+      say(port, 'notifications/cancelled', { requestId: 1 });
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true, false]);
+      unmount();
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true, true]);
+      expect(answers(port)).toEqual([]);
+    });
+
+    it('are told so where nothing is live, or when they make no sense', async () => {
+      render(<Host first={ready('a')} />);
+      const port = greet();
+      await call(port, 1, { name: 'sales', arguments: {} });
+      await call(port, 2, { name: 7 });
+      const off = { ok: false, code: 'off' };
+      expect(answers(port)).toEqual([
+        { id: 1, answer: off },
+        { id: 2, answer: off },
+      ]);
+    });
+
+    it('leave a note when a link was not opened, but only after a click', () => {
+      const activate = (isActive: boolean) =>
+        Object.defineProperty(navigator, 'userActivation', {
+          configurable: true,
+          value: { isActive },
+        });
+      render(<Host first={ready('a')} />);
+      const port = greet();
+      say(port, 'ui/notifications/initialized');
+      activate(false);
+      say(port, 'exhibit/link-refused');
+      expect(screen.queryByText(/This link was not opened/)).toBeNull();
+      activate(true);
+      say(port, 'exhibit/link-refused');
+      expect(screen.getByText(/This link was not opened/)).toBeInTheDocument();
+      const buttons = screen.getAllByRole('button', { name: 'Close' });
+      fireEvent.click(buttons[buttons.length - 1]);
+      expect(screen.queryByText(/This link was not opened/)).toBeNull();
+    });
   });
 
   it('says so when a document cannot be drawn', () => {

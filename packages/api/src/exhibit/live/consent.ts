@@ -35,13 +35,14 @@ export const digestSeen = (
  */
 export const stampOf = (
   version: number,
-  question: Pick<TLiveQuestion, 'maker' | 'publisher' | 'missing'>,
+  question: Pick<TLiveQuestion, 'user' | 'maker' | 'publisher' | 'missing'>,
   offers: readonly { name: string; seen: string }[],
   revision: string | null,
 ): string =>
   digest({
     version,
     revision,
+    user: question.user,
     maker: question.maker.id,
     publisher: question.publisher.id,
     missing: question.missing,

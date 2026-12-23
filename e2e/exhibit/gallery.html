@@ -132,6 +132,10 @@
             if (data.method === 'exhibit/failed') {
               fail();
             }
+            /** A host that shows nothing live, such as a public link. */
+            if (data.method === 'tools/call') {
+              channel.port1.postMessage({ id: data.id, answer: { ok: false, code: 'off' } });
+            }
             if (data.method === 'ui/open-link') {
               setState(`asks to open ${data.params.url}`);
             }

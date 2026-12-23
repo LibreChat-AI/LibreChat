@@ -125,9 +125,10 @@ export function createArtifactMount(
       return;
     }
     try {
-      const [view, shim, reader] = await Promise.all([
+      const [view, shim, check, reader] = await Promise.all([
         readFile(path.join(publicPath, 'exhibit/view.js'), 'utf8'),
         readFile(path.join(publicPath, 'exhibit/shim.js'), 'utf8'),
+        readFile(path.join(publicPath, 'exhibit/check.js'), 'utf8'),
         loadReaderBundle(path.join(dist, 'exhibit')),
       ]);
       app.use(
@@ -135,7 +136,7 @@ export function createArtifactMount(
           tokens,
           reader,
           origin: origin.value,
-          scripts: { view, shim },
+          scripts: { view, shim, check },
           loadVersion: (grant) => {
             if ('linkId' in grant) {
               return loadShown(grant);

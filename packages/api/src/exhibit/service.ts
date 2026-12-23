@@ -32,6 +32,7 @@ import type {
   TArtifactVersion,
   TArtifactDetail,
   TExhibitsConfig,
+  TStartupConfig,
   TArtifactError,
   TArtifactEntry,
   TArtifactList,
@@ -270,13 +271,22 @@ function refuseLive(caller: ArtifactCaller, kind: ArtifactKind): ArtifactFailed 
 /** What the startup configuration tells a signed-in client about the artifact library. */
 export const exhibitCapabilities = (
   config?: AppConfig,
-): { exhibitsEnabled: boolean; exhibitsFileSizeLimit?: number } => {
+): Pick<TStartupConfig, 'exhibitsLive' | 'exhibitsFileSizeLimit'> & {
+  exhibitsEnabled: boolean;
+} => {
   const settings = config?.[EXHIBITS_CONFIG_KEY];
   if (settings?.enabled !== true) {
     return { exhibitsEnabled: false };
   }
   const limit = settings.fileSizeLimit ?? exhibitsConfigSchema.parse({}).fileSizeLimit;
-  return { exhibitsEnabled: true, exhibitsFileSizeLimit: Math.floor(limit * MB) };
+  /** A server of an earlier release may have left a configuration without this in the cache. */
+  const live = exhibitsConfigSchema.shape.live.parse(settings.live);
+  const { cacheSeconds, minRefreshSeconds } = live;
+  return {
+    exhibitsEnabled: true,
+    exhibitsFileSizeLimit: Math.floor(limit * MB),
+    ...(live.enabled && { exhibitsLive: { cacheSeconds, minRefreshSeconds } }),
+  };
 };
 
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {

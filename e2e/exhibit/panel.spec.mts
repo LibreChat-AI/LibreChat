@@ -4,6 +4,7 @@ import type { ExhibitServer } from './server.mts';
 import type { Fixture } from './versions.mts';
 import { startExhibitServer } from './server.mts';
 import { traceDisplay } from './trace.mts';
+import { liveFixtures } from './live.mts';
 import { fixtures } from './versions.mts';
 
 const LINK = 'https://example.com/a?secret=1';
@@ -36,6 +37,7 @@ test.beforeAll(async () => {
     panel: true,
     versions: {
       ...fixtures,
+      ...liveFixtures,
       drawing: {
         ...page(''),
         entry: 'drawing.svg',
