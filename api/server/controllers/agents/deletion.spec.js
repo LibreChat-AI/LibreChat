@@ -1,6 +1,3 @@
-const os = require('os');
-const path = require('path');
-const fs = require('fs').promises;
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 const { MongoMemoryServer } = require('mongodb-memory-server');
@@ -24,7 +21,6 @@ describe('DELETE agent file cleanup', () => {
   let db;
   let mongoServer;
   let deleteAgent;
-  let root;
   const owner = new mongoose.Types.ObjectId();
   const collaborator = new mongoose.Types.ObjectId();
 
@@ -34,25 +30,20 @@ describe('DELETE agent file cleanup', () => {
     createModels(mongoose);
     db = require('~/models');
     ({ deleteAgent } = require('./v1'));
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-files-'));
   });
 
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer.stop();
-    await fs.rm(root, { recursive: true, force: true });
   });
 
-  const uploadFile = async ({ user = owner, context = FileContext.agents } = {}) => {
+  const upload = async (user = owner) => {
     const file_id = uuidv4();
-    const stored = path.join(root, 'uploads', user.toString(), `${file_id}__notes.txt`);
-    await fs.mkdir(path.dirname(stored), { recursive: true });
-    await fs.writeFile(stored, 'notes');
     await db.createFile(
       {
         file_id,
         user,
-        context,
+        context: FileContext.agents,
         filename: 'notes.txt',
         filepath: `/uploads/${user}/${file_id}__notes.txt`,
         source: FileSources.local,
@@ -61,11 +52,11 @@ describe('DELETE agent file cleanup', () => {
       },
       true,
     );
-    return { file_id, stored };
+    return file_id;
   };
 
-  const createAgent = (file_ids) =>
-    db.createAgent({
+  const deleteAgentListing = async (file_ids) => {
+    const agent = await db.createAgent({
       id: `agent_${uuidv4()}`,
       name: 'Agent',
       provider: 'openai',
@@ -73,39 +64,61 @@ describe('DELETE agent file cleanup', () => {
       author: owner,
       tool_resources: { [EToolResources.file_search]: { file_ids } },
     });
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await deleteAgent({ params: { id: agent.id }, user: { id: owner.toString() } }, res);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Agent deleted' });
+  };
 
-  const remaining = async (file) => ({
-    record: (await db.getFiles({ file_id: file.file_id })).length === 1,
-    stored: await fs.access(file.stored).then(
-      () => true,
-      () => false,
-    ),
+  const isTrashed = async (file_id) => {
+    const [file] = await db.getFiles({ file_id }, null, null, null, { includeTrashed: true });
+    return file.trashedAt != null;
+  };
+
+  it('moves an unused file of the deleter to Trash, from where it can be restored', async () => {
+    const file_id = await upload();
+
+    await deleteAgentListing([file_id]);
+
+    const trash = await db.listTrashedFiles({ userId: owner.toString() });
+    expect(trash.files.map((file) => file.file_id)).toContain(file_id);
+    const restored = await db.restoreFile(
+      { userId: owner.toString(), fileId: file_id },
+      new Date(),
+    );
+    expect(restored).toBe(true);
+    expect(await isTrashed(file_id)).toBe(false);
   });
 
-  it('destroys the files uploaded for the agent and keeps shared and chat files', async () => {
-    const own = await uploadFile();
-    const teammate = await uploadFile({ user: collaborator });
-    const shared = await uploadFile();
-    const attachment = await uploadFile({ context: FileContext.message_attachment });
-    const agent = await createAgent(
-      [own, teammate, shared, attachment].map((file) => file.file_id),
-    );
-    await createAgent([shared.file_id]);
-    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  it('leaves a file someone else uploaded to the agent', async () => {
+    const theirs = await upload(collaborator);
 
-    await deleteAgent(
-      {
-        params: { id: agent.id },
-        user: { id: owner.toString() },
-        config: { paths: { uploads: path.join(root, 'uploads'), publicPath: root } },
-      },
-      res,
-    );
+    await deleteAgentListing([theirs]);
 
-    expect(res.json).toHaveBeenCalledWith({ message: 'Agent deleted' });
-    expect(await remaining(own)).toEqual({ record: false, stored: false });
-    expect(await remaining(teammate)).toEqual({ record: false, stored: false });
-    expect(await remaining(shared)).toEqual({ record: true, stored: true });
-    expect(await remaining(attachment)).toEqual({ record: true, stored: true });
+    expect(await isTrashed(theirs)).toBe(false);
+  });
+
+  it('leaves a file used in a chat', async () => {
+    const file_id = await upload();
+    await mongoose.models.Message.create({
+      messageId: uuidv4(),
+      conversationId: uuidv4(),
+      user: owner.toString(),
+      files: [{ file_id }],
+    });
+
+    await deleteAgentListing([file_id]);
+
+    expect(await isTrashed(file_id)).toBe(false);
+  });
+
+  it('still deletes the agent when a file cannot be moved', async () => {
+    const file_id = await upload();
+    const move = jest.spyOn(db, 'trashFile').mockRejectedValueOnce(new Error('write failed'));
+
+    await deleteAgentListing([file_id]);
+
+    expect(move).toHaveBeenCalled();
+    expect(await isTrashed(file_id)).toBe(false);
+    move.mockRestore();
   });
 });

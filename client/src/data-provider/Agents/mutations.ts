@@ -237,11 +237,12 @@ export const useDeleteAgentMutation = (
 
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id]);
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id, 'expanded']);
-        /** The server deleted the files uploaded for this agent. The file list does not refetch
+        /** The server moved this agent's unused uploads to Trash. The file list does not refetch
          *  on mount, so it is refetched even while the Files panel is closed. */
         queryClient.removeQueries({ queryKey: DynamicQueryKeys.agentFiles(variables.agent_id) });
         queryClient.invalidateQueries({ queryKey: [QueryKeys.files], refetchType: 'all' });
         invalidateRecentFiles(queryClient);
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles], refetchType: 'all' });
         /** Mirror server cleanup while affected agent details refetch. */
         queryClient.invalidateQueries({
           queryKey: [QueryKeys.agent],

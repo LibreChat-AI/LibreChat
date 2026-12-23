@@ -250,15 +250,15 @@ const processDeleteRequest = async ({ req, files }) => {
   );
 };
 
-/** Deletes an agent and the files uploaded for it. */
+/** Deletes an agent and moves the deleter's unused uploads for it to Trash. */
 const deleteAgentWithFiles = (search, req) =>
   deleteAgentWithFilesAndDeps(
     { search, req },
     {
       deleteAgent: db.deleteAgent,
-      getAgentUploads: db.getAgentUploads,
-      getSharedResourceFileIds: db.getSharedResourceFileIds,
-      deleteFiles: processDeleteRequest,
+      getAgentUploadIds: db.getAgentUploadIds,
+      getUsedFileIds: db.getUsedFileIds,
+      trashFile: db.trashFile,
     },
   );
 
