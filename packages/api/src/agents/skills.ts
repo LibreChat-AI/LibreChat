@@ -625,6 +625,8 @@ export interface ResolveSkillCatalogParams {
   userId?: string;
   skillStates?: Record<string, boolean>;
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
   maxCatalogSkills?: number;
 }
 
