@@ -249,6 +249,7 @@ jest.mock('@librechat/api', () => ({
     runCode: true,
     fileSearch: true,
     webSearch: true,
+    skills: true,
   })),
   collectReachableAgents: (roots) => {
     const agents = [];

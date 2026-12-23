@@ -224,7 +224,12 @@ function createServices(): RemoteAgentServices {
     isTemporary: () => false,
     resolveMCPStrict: async () => false,
     checkMCPLoad: () => undefined,
-    resolveToolRoleGrants: async () => ({ runCode: false, fileSearch: false, webSearch: false }),
+    resolveToolRoleGrants: async () => ({
+      runCode: false,
+      fileSearch: false,
+      webSearch: false,
+      skills: false,
+    }),
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
@@ -554,6 +559,74 @@ describe('a skill that an earlier turn of a stored response used', () => {
   it('adds them once when the new turn asks for the skill as well', async () => {
     visible = [skillId];
     expect(await continueTurn({ manualSkills: ['greeting'] })).toEqual([0, 1]);
+  });
+});
+
+describe('the skills of a run whose caller has a role with or without them', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const texts = {
+    catalog: 'How to sign a letter',
+    manual: 'Sign with initials.',
+    always: 'Write in plain words.',
+  };
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const owned = { author: user.id, authorName: 'Owner', tenantId: TENANT };
+      const skills = await mongoose.models.Skill.create([
+        { ...owned, name: 'signing', description: texts.catalog, body: texts.manual },
+        {
+          ...owned,
+          name: 'plain-words',
+          description: 'How to write',
+          body: texts.always,
+          alwaysApply: true,
+        },
+      ]);
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'WITH_SKILLS' : 'WITHOUT_SKILLS',
+          tenantId: TENANT,
+          permissions: { SKILLS: { USE } },
+        })),
+      );
+      await mongoose.models.Agent.create({
+        id: 'agent_writer',
+        name: 'Writer',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  it.each([
+    ['WITH_SKILLS', { catalog: true, manual: true, always: true }],
+    ['WITHOUT_SKILLS', { catalog: false, manual: false, always: false }],
+  ])('reach the model as the role %s allows', async (role, expected) => {
+    visible = skillIds;
+    const caller = user;
+    user = { ...user, role } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post('/responses')
+        .send({ model: 'agent_writer', input: 'Hi', store: false, manualSkills: ['signing'] })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+    expect(asked).toHaveLength(1);
+    const sent = JSON.stringify(asked[0]);
+    expect({
+      catalog: sent.includes(texts.catalog),
+      manual: sent.includes(texts.manual),
+      always: sent.includes(texts.always),
+    }).toEqual(expected);
   });
 });
 

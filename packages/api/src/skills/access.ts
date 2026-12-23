@@ -22,6 +22,8 @@ export interface SkillAccessDeps<TId> extends Pick<LoadSkillStatesParams, 'getUs
   /** Adds the deployment skills every user can read to the VIEW set. */
   withDeploymentSkillIds: (ids: TId[]) => TId[];
   canCreateSkill: () => Promise<boolean>;
+  /** Whether the user's role may use skills at all, deployment skills included. */
+  canUseSkills: () => Promise<boolean>;
 }
 
 export interface SkillAccess<TId> extends LoadedSkillStates {
@@ -34,6 +36,7 @@ export interface SkillAccess<TId> extends LoadedSkillStates {
  * Resolves which skills a user can read and edit, whether they may create one, and which ones
  * they switched on or off, for an agent run. Only the last read waits for another one, so it
  * starts as soon as the readable skills are known; with the capability off nothing is read.
+ * The role is checked beside the other reads, and without its grant the run gets no skill.
  */
 export async function loadSkillAccess<TId>(
   { enabled, userId, role, idOnTheSource, appConfig }: SkillAccessParams,
@@ -44,10 +47,16 @@ export async function loadSkillAccess<TId>(
     accessibleSkillIds,
     ...(await loadSkillStates({ userId, appConfig, getUserById, accessibleSkillIds })),
   });
+  const none = async () => ({
+    ...(await loadStates([])),
+    editableSkillIds: [],
+    skillCreateAllowed: false,
+  });
   if (!enabled) {
-    return { ...(await loadStates([])), editableSkillIds: [], skillCreateAllowed: false };
+    return none();
   }
-  const [viewable, editableSkillIds, skillCreateAllowed] = await Promise.all([
+  const [allowed, viewable, editableSkillIds, skillCreateAllowed] = await Promise.all([
+    deps.canUseSkills(),
     deps
       .findAccessibleResources({
         userId,
@@ -66,5 +75,8 @@ export async function loadSkillAccess<TId>(
     }),
     deps.canCreateSkill(),
   ]);
+  if (!allowed) {
+    return none();
+  }
   return { ...viewable, editableSkillIds, skillCreateAllowed };
 }

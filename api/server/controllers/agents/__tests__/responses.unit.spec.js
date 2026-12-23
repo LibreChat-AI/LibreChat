@@ -309,6 +309,7 @@ jest.mock('@librechat/api', () => ({
     runCode: true,
     fileSearch: true,
     webSearch: true,
+    skills: true,
   })),
   SAFE_CONVERSATION_TITLE: 'New Chat',
   resolveConversationTitle: (...args) => mockResolveConversationTitle(...args),

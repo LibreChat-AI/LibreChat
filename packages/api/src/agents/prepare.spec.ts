@@ -32,7 +32,12 @@ function setup({
       withDeploymentSkillIds: (ids) => ids,
     },
     loadTools: jest.fn(),
-    resolveToolRoleGrants: step('role', { runCode: true, fileSearch: false, webSearch: true }),
+    resolveToolRoleGrants: step('role', {
+      runCode: true,
+      fileSearch: false,
+      webSearch: true,
+      skills: true,
+    }),
     resolveMemoryAvailability: step('memory', true),
     initializeAgent: step('agent', config),
     discoverConnectedAgents: step('handoffs', {
@@ -90,7 +95,7 @@ describe('prepareAgentRun', () => {
     expect(access).toMatchObject({ codeEnvAvailable: true, fileSearchAvailable: false });
   });
 
-  it('does not read the role while code and file search are off', async () => {
+  it('does not read the role while code, file search and skills are off', async () => {
     const { run, host } = setup({ capabilities: [] });
     const { access } = await prepareAgentRun(run, host);
     expect(host.resolveToolRoleGrants).not.toHaveBeenCalled();
