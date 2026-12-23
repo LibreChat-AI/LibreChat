@@ -556,7 +556,7 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
         connectionDeferred: false,
         failure: null,
         attempt: null,
-        removing: false,
+        removing: null,
       },
     });
     renderProvider();
