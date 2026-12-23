@@ -58,6 +58,33 @@ describe('pptxToText', () => {
     );
   });
 
+  it.each([
+    ['another prefix', 'ns0:', 'xmlns:ns0'],
+    ['no prefix', '', 'xmlns'],
+  ])('reads a slide that writes DrawingML with %s', async (_, prefix, declaration) => {
+    const element = (name: string, inner: string): string =>
+      `<${prefix}${name}>${inner}</${prefix}${name}>`;
+    const rewritten =
+      `<${prefix}p ${declaration}="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+      element('r', element('t', 'Revenue up')) +
+      `<${prefix}br/>` +
+      element('r', element('t', 'Costs flat')) +
+      `</${prefix}p>`;
+
+    expect(await pptxToText(await pptx({ 1: paragraph('Agenda'), 2: rewritten }))).toBe(
+      'Slide 1\nAgenda\n\nSlide 2\nRevenue up\nCosts flat',
+    );
+  });
+
+  it('leaves out text of another namespace, also under the usual DrawingML prefix', async () => {
+    const foreign =
+      `<m:t xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">math</m:t>` +
+      `<a:t xmlns:a="urn:example:other">other</a:t>`;
+    const deck = await pptx({ 1: `<a:p>${foreign}${run('Shown')}</a:p>` });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nShown');
+  });
+
   it('follows the presentation order and numbers slides by position', async () => {
     const slides = { 1: paragraph('Agenda'), 2: paragraph('Closing'), 3: paragraph('Opening') };
 
