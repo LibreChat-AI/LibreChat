@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   isAgentsStream,
+  conversationRow,
   getAccessToken,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -441,6 +442,42 @@ test.describe('core chat loop', () => {
     response = await sendMessageAndWaitForCompletion(page, 'E2E_LIST_PROVIDER_FILES:taken-back');
     expect(response.ok()).toBeTruthy();
     await expect(listed('taken-back', filename)).toBeVisible();
+  });
+
+  test('moves the files of a deleted chat to Trash when asked to @scenario:delete-chat-moves-files-to-trash', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    const upload = await uploadProviderFile(page, {
+      name: 'deleted-with-chat.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('name,value\nalpha,1\n'),
+    });
+    const { file_id: fileId } = (await upload.json()) as { file_id: string };
+    const response = await sendMessageAndWaitForCompletion(page, replyPrompt('delete-with-files'));
+    expect(response.ok()).toBeTruthy();
+    await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
+
+    const row = conversationRow(page);
+    await row.hover();
+    await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete chat?' });
+    const box = dialog.getByRole('checkbox', { name: 'Also move its files to Trash' });
+    await expect(box).not.toBeChecked();
+    await box.click();
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(page).toHaveURL(/\/c\/new$/);
+
+    const token = await getAccessToken(page);
+    const trash = await page.request.get('/api/files/trash', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const { files } = (await trash.json()) as { files: { file_id: string }[] };
+    expect(files.map((file) => file.file_id)).toContain(fileId);
   });
 
   test('lists a chat’s files in the session rail and stops sending one switched off there @scenario:session-rail-files', async ({

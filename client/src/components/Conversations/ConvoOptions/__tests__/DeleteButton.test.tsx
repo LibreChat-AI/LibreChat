@@ -32,6 +32,9 @@ jest.mock('@librechat/client', () => {
   return {
     Button: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
     Spinner: () => <span role="status" />,
+    Label: Box,
+    Checkbox: () => <input type="checkbox" />,
+    InfoHoverCard: () => null,
     OGDialog: Box,
     OGDialogClose: Box,
     OGDialogTitle: Box,

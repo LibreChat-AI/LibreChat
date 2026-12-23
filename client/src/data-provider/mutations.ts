@@ -30,6 +30,7 @@ import { isTemporaryConversation } from '~/utils/conversation';
 import { markTitleGenerationProcessed } from './SSE/queries';
 import { mergeDraftApproval } from '~/utils/draftApproval';
 import { useConversationTagsQuery } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 export const useUpdateConversationMutation = (
   id: string,
@@ -1491,6 +1492,9 @@ export const useDeleteConversationMutation = (
         queryClient.invalidateQueries([QueryKeys.conversationTags]);
         if (deletedProjectId) {
           queryClient.invalidateQueries([QueryKeys.project, deletedProjectId]);
+        }
+        if (vars.trashFiles) {
+          refreshFileLists(queryClient, data?.filesPending);
         }
 
         options?.onSuccess?.(data, vars, context);

@@ -484,7 +484,11 @@ export type TDeleteConversationRequest = {
   conversationId?: string;
   endpoint?: string;
   source?: string;
+  /** Also moves the person's files that only this chat used to Trash. */
+  trashFiles?: boolean;
 };
+
+export type TClearConversationsRequest = Pick<TDeleteConversationRequest, 'trashFiles'>;
 
 export type TDeleteConversationResponse = {
   acknowledged: boolean;
@@ -493,6 +497,8 @@ export type TDeleteConversationResponse = {
     acknowledged: boolean;
     deletedCount: number;
   };
+  /** The files asked to move to Trash are still moving. */
+  filesPending?: boolean;
 };
 
 export type TArchiveConversationRequest = {

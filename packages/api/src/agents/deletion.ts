@@ -9,6 +9,7 @@ import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librech
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
+import type { UnusedFileDeps } from '../files/trash';
 import {
   mapAgentManagementError,
   toAgentManagementAccessCode,
@@ -18,7 +19,7 @@ import {
 import { checkAccessWithRequestCache } from '../middleware/access';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { collectToolResourceFileIds } from './orphans';
-import { trashFiles } from '../files/trash';
+import { trashUnusedFiles } from '../files/trash';
 
 type AgentManagementRecord = AgentManagementProjectionSource & { _id: Types.ObjectId };
 
@@ -28,13 +29,10 @@ type DeletionRequest = Request & {
 };
 type AgentSearch = { id: string; tenantId?: string };
 
-export type AgentFileDeletionDeps = {
+export type AgentFileDeletionDeps = UnusedFileDeps & {
   deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
   /** The ids among these that this user uploaded for an agent. */
   getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
-  /** The ids among these that anything still references. */
-  getUsedFileIds: (fileIds: string[], tenantId?: string | null) => Promise<string[]>;
-  trashFile: Parameters<typeof trashFiles>[0];
 };
 
 /** Never throws: the agent is already gone, and a file that does not move stays in the library. */
@@ -50,22 +48,7 @@ async function trashAgentUploads(
 
   try {
     const uploads = await deps.getAgentUploadIds(fileIds, userId);
-    if (uploads.length === 0) {
-      return;
-    }
-    const tenantId = req.user?.tenantId;
-    const used = new Set(await deps.getUsedFileIds(uploads, tenantId));
-    const unused = uploads.filter((fileId) => !used.has(fileId));
-    const results = await trashFiles(deps.trashFile, { userId, tenantId }, unused, req.config);
-    const kept = unused.filter((_, index) => {
-      const result = results[index];
-      return result.status === 'rejected' || !result.value;
-    });
-    if (kept.length > 0) {
-      logger.warn('[deleteAgentWithFiles] Some agent files could not be moved to Trash', {
-        fileIds: kept,
-      });
-    }
+    await trashUnusedFiles(uploads, { userId, tenantId: req.user?.tenantId }, deps, req.config);
   } catch (error) {
     logger.error(
       '[deleteAgentWithFiles] Error moving agent files to Trash',

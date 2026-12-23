@@ -17,5 +17,7 @@ export * from './read';
 export * from './retention';
 export * from './save';
 export * from './title';
+export * from './trash';
+export * from './wave';
 export * from './rename';
 export * from './metadata';
