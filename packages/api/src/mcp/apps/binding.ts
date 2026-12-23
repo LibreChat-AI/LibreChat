@@ -25,6 +25,11 @@ export interface MCPAppBindingSubject {
 export interface MCPAppBindingCodec {
   create(subject: MCPAppBindingSubject, scope?: MCPAppScope): string;
   verify(binding: string, subject: MCPAppBindingSubject): boolean;
+  /**
+   * Tells whether a server is still the same one for this person. Opens nothing, unlike a binding,
+   * so it can be stored and shown. Changes with the server's configuration, its address included.
+   */
+  identify(subject: MCPAppBindingSubject): string;
   /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
   readScope(binding: string): MCPAppScopeCheck | undefined;
 }
@@ -90,6 +95,10 @@ export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
       const expected = Buffer.from(seal(subject, getScope(binding)));
       return actual.length === expected.length && timingSafeEqual(actual, expected);
     },
+    identify: (subject) =>
+      createHmac('sha256', key)
+        .update(JSON.stringify(['identity', digest(subject)]))
+        .digest('base64url'),
     readScope(binding) {
       const scope = getScope(binding);
       if (scope === undefined) {

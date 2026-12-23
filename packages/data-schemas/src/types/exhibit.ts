@@ -210,6 +210,47 @@ export interface IArtifactReport extends ArtifactReport {
   updatedAt: Date;
 }
 
+/** One call that a person was asked about. */
+export interface ArtifactAnsweredCall {
+  /** Digest of the call as the version declares it, which says nothing about their servers. */
+  call: string;
+  /** Digest of everything they were shown about it. If any of it changes, they are asked again. */
+  seen: string;
+  isAllowed: boolean;
+}
+
+/** What a person has answered for all calls of a page together. */
+export interface ArtifactConsentAnswer {
+  /** Digest of who publishes the page and of all calls it declares. */
+  page: string;
+  calls: ArtifactAnsweredCall[];
+  /** When they are asked again. Answering for another page does not change it. */
+  expiresAt: Date;
+}
+
+/** What one person allows the pages of an artifact to do for them. */
+export interface ArtifactConsent {
+  /** The latest first. */
+  answers: ArtifactConsentAnswer[];
+  /** Another one each time it is saved. */
+  revision: string;
+}
+
+export interface IArtifactConsent extends ArtifactConsent {
+  /** The end of the answer that lasts longest. */
+  expiresAt: Date;
+  artifactId: string;
+  user: Types.ObjectId;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ArtifactConsentKey {
+  artifactId: string;
+  user: string;
+}
+
 /**
  * The public address of an artifact. Whoever has it may look, without an account. There is one for
  * each artifact at most, so that its owner sees at a glance whether the artifact is public.

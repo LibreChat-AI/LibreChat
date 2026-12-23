@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { PermissionBits, PrincipalType } from 'librechat-data-provider';
-import { audienceOf } from './audience';
+import { audienceOf, isOnlyKeeper } from './audience';
 
 const now = new Date('2026-01-01T12:00:00Z');
 const past = new Date(now.getTime() - 1);
@@ -46,5 +46,35 @@ describe('audienceOf', () => {
     expect(audienceOf([one, { ...one, principalId: one.principalId.toString() }], now)).toBe(
       'owner',
     );
+  });
+});
+
+describe('isOnlyKeeper', () => {
+  const { VIEW, EDIT, SHARE } = PermissionBits;
+  const own = grant(USER, undefined, VIEW | EDIT | SHARE);
+  const me = own.principalId.toString();
+  const isMine = (...others: ReturnType<typeof grant>[]) => isOnlyKeeper([own, ...others], me, now);
+
+  it('is true for the one person who can change it, whoever else sees it', () => {
+    expect(isMine()).toBe(true);
+    expect(isMine(grant(USER), grant(GROUP), grant(PUBLIC))).toBe(true);
+    expect(isMine(grant(USER, past, VIEW | EDIT))).toBe(true);
+  });
+
+  it.each([
+    ['another person can change it', grant(USER, undefined, VIEW | EDIT)],
+    ['another person can pass it on', grant(USER, undefined, VIEW | SHARE)],
+    ['a group can change it', grant(GROUP, undefined, VIEW | EDIT)],
+    ['a role can change it', grant(ROLE, future, VIEW | EDIT)],
+  ])('is false when %s', (_reason, other) => {
+    expect(isMine(other)).toBe(false);
+  });
+
+  it('is false for somebody who cannot change it themselves', () => {
+    const other = new Types.ObjectId().toString();
+    expect(isOnlyKeeper([own], other, now)).toBe(false);
+    expect(isOnlyKeeper([], other, now)).toBe(false);
+    expect(isOnlyKeeper([{ ...own, permBits: VIEW | SHARE }], me, now)).toBe(false);
+    expect(isOnlyKeeper([{ ...own, expiredAt: past }], me, now)).toBe(false);
   });
 });

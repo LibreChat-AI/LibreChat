@@ -17,7 +17,7 @@ const MAX_ERRORS = 10;
 const MAX_MESSAGE = 200;
 const DAY_MS = DAY_SECONDS * 1000;
 
-const isDay = (value: string): boolean => {
+export const isDay = (value: string): boolean => {
   const at = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === value;
 };

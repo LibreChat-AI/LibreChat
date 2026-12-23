@@ -21,7 +21,7 @@ export interface ExhibitReportMethods {
   ) => Promise<ArtifactAnswer>;
 }
 
-const isDuplicate = (error: unknown): boolean =>
+export const isDuplicate = (error: unknown): boolean =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 
 export function createExhibitReportMethods(

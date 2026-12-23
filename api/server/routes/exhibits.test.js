@@ -116,6 +116,9 @@ describe('/api/artifacts', () => {
       ['patch', `${url}/versions/1`, { label: 'Final' }],
       ['post', `${url}/versions/1/report`, report],
       ['get', `${url}/versions/1/files/index.html`],
+      ['get', `${url}/versions/1/consent`],
+      ['post', `${url}/versions/1/consent`, { stamp: 'a', allow: [] }],
+      ['post', `${url}/versions/1/calls`, { calls: [{ name: 'sales' }] }],
     ];
     for (const exhibits of [undefined, exhibitsConfigSchema.parse({})]) {
       mockExhibits = exhibits;
@@ -127,6 +130,19 @@ describe('/api/artifacts', () => {
       }
       expect(commands).toEqual([]);
     }
+  });
+
+  it('lets people take back consent when they may use nothing of it any more', async () => {
+    const { body } = await call('post', '', page);
+    const { artifactId } = body.artifact;
+    const expiresAt = new Date(Date.now() + 60_000);
+    const answers = [{ page: 'one', calls: [], expiresAt }];
+    await db.saveArtifactConsent({ artifactId, user, answers, revision: null });
+    mockExhibits = undefined;
+    await allow({ [Permissions.USE]: false });
+    const response = await call('delete', `/${artifactId}/consent`);
+    expect([response.status, response.body]).toEqual([200, { withdrawn: true }]);
+    expect(await db.getArtifactConsent({ artifactId, user })).toBeNull();
   });
 
   it('refuses a banned account on every route, before anything is looked up or written', async () => {
