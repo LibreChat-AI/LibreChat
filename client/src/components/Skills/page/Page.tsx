@@ -13,6 +13,7 @@ import {
 import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import SkillState from '~/components/Skills/display/SkillState';
+import { useSkillOpened } from '~/hooks/Skills/useSkillOpened';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -56,6 +57,7 @@ export default function SkillPage({ skillId, onLeave, onOpen }: SkillPageProps) 
   const isNew = skillId === NEW_SKILL;
   const query = useGetSkillQuery(isNew ? null : skillId);
   const permissions = useSkillPermissions(query.data);
+  useSkillOpened(skillId, query.data, !isNew && query.isSuccess);
 
   let content = (
     <SkillForm

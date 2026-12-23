@@ -59,6 +59,7 @@ import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { withSkillRevision, recoverSkillRevision } from './revisions';
+import { trackRequestProductFact } from '~/tracking/request';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
@@ -629,6 +630,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
 
       // A freshly created skill has no PUBLIC ACL entry, so `isPublic` is
       // always false. Skip the DB round-trip.
+      trackRequestProductFact(req, {
+        name: 'librechat.skills.added',
+        feature: 'skills',
+        skillId: skill._id.toString(),
+        source: skill.source ?? 'inline',
+      });
       return res
         .status(201)
         .json(attachWarnings(serializeSkill(skill, new Set<string>()), warnings));
@@ -663,6 +670,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
 
   /** The response a compare-and-swap skill write earns, shared by PATCH and a revision restore. */
   async function respondWithUpdate(
+    req: ServerRequest,
     res: Response,
     id: string,
     result: UpdateSkillResult,
@@ -679,6 +687,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       };
       return res.status(409).json(conflict);
     }
+    trackRequestProductFact(req, {
+      name: 'librechat.skills.updated',
+      feature: 'skills',
+      skillId: result.skill._id.toString(),
+      source: result.skill.source ?? 'inline',
+    });
     return res.status(200).json(attachWarnings(serializeSkill(result.skill, pub), result.warnings));
   }
 
@@ -763,7 +777,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         throw error;
       }
 
-      return await respondWithUpdate(res, id, result, options);
+      return await respondWithUpdate(req, res, id, result, options);
     } catch (error) {
       logger.error('[PATCH /skills/:id] Error updating skill', error);
       return res.status(500).json({ error: 'Error updating skill' });
@@ -885,7 +899,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res;
       }
       if (skill.version !== expectedVersion) {
-        return await respondWithUpdate(res, id, { status: 'conflict', current: skill });
+        return await respondWithUpdate(req, res, id, { status: 'conflict', current: skill });
       }
 
       const { revisions } = resolveSkillLearningConfig(
@@ -927,7 +941,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         }
         throw error;
       }
-      return await respondWithUpdate(res, id, result);
+      return await respondWithUpdate(req, res, id, result);
     } catch (error) {
       logger.error(
         '[POST /skills/:id/revisions/:revisionId/restore] Error',
@@ -1127,7 +1141,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           );
         }
       }
-      return await respondWithUpdate(res, id, result);
+      return await respondWithUpdate(req, res, id, result);
     } catch (error) {
       logger.error(
         '[POST /skills/:id/suggestions/:suggestionId/approve] Error',
@@ -1172,6 +1186,13 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         deleted: true,
         cleanupComplete: progress.cleanupComplete,
       };
+      if (progress.removed) {
+        trackRequestProductFact(req, {
+          name: 'librechat.skills.removed',
+          feature: 'skills',
+          skillId: id,
+        });
+      }
       return res.status(200).json(response);
     } catch (error) {
       logger.error('[DELETE /skills/:id] Error deleting skill', getSafeErrorMetadata(error));
