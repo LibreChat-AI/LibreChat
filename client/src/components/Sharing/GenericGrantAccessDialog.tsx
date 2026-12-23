@@ -29,6 +29,7 @@ import {
 } from '~/hooks';
 import { computeShareChanges, dedupeNewShares, principalKey } from './shareChanges';
 import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
+import { useProductTracking } from '~/Providers/TrackingContext';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
@@ -85,6 +86,7 @@ export default function GenericGrantAccessDialog({
   sharedWith?: number;
 }) {
   const localize = useLocalize();
+  const track = useProductTracking();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
   const [isCopying, setIsCopying] = useState(false);
@@ -284,6 +286,21 @@ export default function GenericGrantAccessDialog({
   };
 
   const handleModalOpenChange = (next: boolean) => {
+    if (next && !isModalOpen && resourceDbId) {
+      if (resourceType === ResourceType.PROMPTGROUP) {
+        track({
+          name: 'librechat.prompts.sharing.opened',
+          feature: 'prompts',
+          groupId: resourceDbId,
+        });
+      } else if (resourceType === ResourceType.SKILL) {
+        track({
+          name: 'librechat.skills.sharing.opened',
+          feature: 'skills',
+          skillId: resourceDbId,
+        });
+      }
+    }
     if (!next) {
       resetDraft();
     }
