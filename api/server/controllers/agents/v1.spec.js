@@ -35,6 +35,7 @@ jest.mock('~/server/services/Config', () => ({
     execute_code: true,
     file_search: true,
   }),
+  getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -113,6 +114,7 @@ const {
   findPubliclyAccessibleResources,
   getResourcePermissionsMap,
 } = require('~/server/services/PermissionService');
+const { getAppConfig } = require('~/server/services/Config');
 
 const {
   CONTENT_TRAVERSAL_MAX_DEPTH,
@@ -3819,7 +3821,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         bind(agentA3, 'secret-removed'),
       ]);
       mockReq.user = { id: userB.toString(), role: 'USER', idOnTheSource: null };
-      mockReq.config = {
+      // The route loads no config for the request, so the handler has to read it.
+      delete mockReq.config;
+      getAppConfig.mockResolvedValueOnce({
         endpoints: {
           agents: {
             sdkRuntimes: {
@@ -3828,7 +3832,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
             },
           },
         },
-      };
+      });
       findAccessibleResources.mockResolvedValue([
         agentA1._id,
         agentA2._id,
@@ -3847,6 +3851,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         [agentB1.id]: undefined,
       });
       expect(JSON.stringify(response)).not.toMatch(/secret|sdk_runtime/);
+      expect(getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
     });
 
     test('lets a manage:agents role discover unshared agents by search', async () => {

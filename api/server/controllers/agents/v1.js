@@ -79,7 +79,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { filterFile } = require('~/server/services/Files/process');
-const { getCachedTools } = require('~/server/services/Config');
+const { getCachedTools, getAppConfig } = require('~/server/services/Config');
 const {
   createMCPPermissionContext,
   resolveConfigServers,
@@ -885,6 +885,7 @@ const getListAgentsHandler = async (req, res) => {
       publiclyAccessibleIds,
       cachedRefreshEntry,
       accessibleSkillIds,
+      baseConfig,
     ] = await Promise.all([
       getAgentListAccess(req.user, requiredPermission, { hasCapability, findAccessibleResources }),
       findPubliclyAccessibleResources({
@@ -901,6 +902,8 @@ const getListAgentsHandler = async (req, res) => {
             resourceType: ResourceType.SKILL,
             requiredPermissions: PermissionBits.VIEW,
           }),
+      /** Runtimes are set in the base config only, and reading it takes no database query. */
+      getAppConfig({ baseOnly: true }),
     ]);
 
     // Use the ACL-aware function before refreshing so the requested ordering and page
@@ -916,7 +919,7 @@ const getListAgentsHandler = async (req, res) => {
       includeRuntime: true,
       sort: sortMode,
     });
-    const agents = listRuntimeKinds(data?.data ?? [], req.config?.endpoints?.agents);
+    const agents = listRuntimeKinds(data?.data ?? [], baseConfig?.endpoints?.agents);
 
     const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
