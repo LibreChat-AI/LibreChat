@@ -1460,7 +1460,6 @@ class GenerationJobManagerClass {
     this.jobStore.setCompactionRetirement?.(handler);
   }
 
-  /** Installs a durable, generation-fenced terminal lifecycle adapter. */
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1504,6 +1503,7 @@ class GenerationJobManagerClass {
     });
   }
 
+  /** Installs a durable, generation-fenced terminal lifecycle adapter. */
   setTerminalHostActionHandler(handler?: TerminalHostActionHandler): void {
     this.terminalHostActionHandler = handler;
   }
