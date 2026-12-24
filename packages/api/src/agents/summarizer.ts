@@ -1,6 +1,6 @@
 import path from 'path';
 import { Providers } from '@librechat/agents';
-import { AuthKeys, EModelEndpoint } from 'librechat-data-provider';
+import { AuthKeys, AuthType, EModelEndpoint } from 'librechat-data-provider';
 import type { SummarizationConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { GoogleServiceKey } from '~/utils/key';
@@ -133,17 +133,18 @@ function getGoogleCredentials({
   serviceKey,
 }: SummaryTarget): SummaryCredentials {
   const { GOOGLE_KEY, GOOGLE_API_KEY } = env;
-  const apiKey = firstSet(parameters?.apiKey, GOOGLE_KEY, GOOGLE_API_KEY);
-  if (isUserProvided(apiKey)) {
+  const serverKeys = [GOOGLE_KEY, GOOGLE_API_KEY].filter((value) => !isUserProvided(value));
+  const apiKey = firstSet(parameters?.apiKey, ...serverKeys);
+  if (isUserProvided(apiKey) || (!apiKey && serverKeys.length < 2)) {
     return PER_USER;
   }
   if (apiKey) {
     return { ok: true, value: { options: { apiKey } } };
   }
-  if (!serviceKey || !isGoogleVertex(env, parameters)) {
+  if (!isGoogleVertex(env, parameters)) {
     return AS_CONFIGURED;
   }
-  if (!serviceKey.project_id) {
+  if (!serviceKey?.project_id) {
     return NO_SERVICE_KEY;
   }
   const { provider, llmConfig } = getGoogleConfig(
@@ -155,6 +156,25 @@ function getGoogleCredentials({
     ok: true,
     value: { provider, options: { authOptions, location, ...(endpoint != null && { endpoint }) } },
   };
+}
+
+/**
+ * Whether the client can use credentials of the server while users enter some of the endpoint's. Its
+ * order: a bearer token, a complete pair of static keys, the default AWS chain. The chain may end at
+ * an instance role or a profile file, which no variable shows, so it is left to find out. Without a
+ * region the client reads itself it never started, so there is no working setup to keep.
+ */
+function canUseServerCredentials(env: Environment, parameters: SummaryParameters): boolean {
+  if (firstSet(parameters?.region, env.AWS_DEFAULT_REGION) == null) {
+    return false;
+  }
+  const id = parameters?.bedrockApiKey ?? env.BEDROCK_AWS_ACCESS_KEY_ID;
+  const secret = parameters?.bedrockApiSecret ?? env.BEDROCK_AWS_SECRET_ACCESS_KEY;
+  if (firstSet(env.AWS_BEARER_TOKEN_BEDROCK) || !id || !secret) {
+    return true;
+  }
+  const session = parameters?.bedrockApiSessionToken ?? env.BEDROCK_AWS_SESSION_TOKEN;
+  return ![id, secret, session].some((value) => value === AuthType.USER_PROVIDED);
 }
 
 /** The client itself reads the static `BEDROCK_AWS_*` keys, and then the default AWS chain. */
@@ -172,6 +192,10 @@ function getBedrockCredentials({ env, parameters }: SummaryTarget): SummaryCrede
   const options: Record<string, unknown> = region ? { region } : {};
   const { bedrockBearerToken, bedrockApiKey, bedrockApiSecret } = parameters ?? {};
   if (firstSet(bedrockBearerToken) || (firstSet(bedrockApiKey) && firstSet(bedrockApiSecret))) {
+    if (isUserProvided(BEDROCK_AWS_SESSION_TOKEN)) {
+      /** Empty, so the client does not send the placeholder; one the parameters set replaces it. */
+      options.bedrockApiSessionToken = '';
+    }
     return { ok: true, value: { options } };
   }
   const isPerUser = [
@@ -181,7 +205,8 @@ function getBedrockCredentials({ env, parameters }: SummaryTarget): SummaryCrede
     BEDROCK_AWS_SECRET_ACCESS_KEY,
   ].some(isUserProvided);
   if (isPerUser) {
-    return PER_USER;
+    /** Without the endpoint's profile, which would move a working setup to another AWS account. */
+    return canUseServerCredentials(env, parameters) ? AS_CONFIGURED : PER_USER;
   }
   if (firstSet(BEDROCK_AWS_BEARER_TOKEN)) {
     options.bedrockBearerToken = BEDROCK_AWS_BEARER_TOKEN;
@@ -207,7 +232,8 @@ export interface SummaryTarget {
 /**
  * The credentials of the built-in endpoint a summary goes to, for an agent on another provider: the
  * SDK builds that client from these options alone, and by itself reads other variables than the
- * endpoint does. Refused when each user enters them, which takes a database read to resolve.
+ * endpoint does. Refused when each user enters them, which takes a database read to resolve, unless
+ * the Google or Bedrock client can use credentials of the server instead.
  */
 export function resolveSummaryCredentials(target: SummaryTarget): SummaryCredentials {
   if (isUserProvided(target.address)) {

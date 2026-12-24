@@ -1,6 +1,9 @@
+import path from 'path';
 import { z } from 'zod';
+import { tmpdir } from 'os';
 import http2 from 'node:http2';
 import { JWT } from 'google-auth-library';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { HumanMessage, AIMessage } from '@langchain/core/messages';
@@ -4237,6 +4240,17 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         });
       });
 
+      it('makes no Google summary, with one warning, without a key and the account', async () => {
+        const missing = { ...env, GOOGLE_SERVICE_KEY_FILE: '/missing/account.json' };
+        const { input, requests } = await send('google', missing);
+        expect(input.summarizationEnabled).toBe(false);
+        expect(requests).toEqual([]);
+        const lines = jest.mocked(logger.warn).mock.calls.map(([line]) => String(line));
+        expect(lines).toEqual([
+          expect.stringContaining('"google" is disabled: the Google service'),
+        ]);
+      });
+
       it.each([
         ['the account', { GOOGLE_SERVICE_KEY_FILE: '/missing/account.json' }, 'claude-deployment'],
         ['a usable deployment name', env, '../m'],
@@ -4248,6 +4262,16 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         expect(requests).toEqual([]);
       });
     });
+
+    const awsDefaults = {
+      AWS_ACCESS_KEY_ID: 'default-id',
+      AWS_SECRET_ACCESS_KEY: 'default-secret',
+      AWS_DEFAULT_REGION: 'us-west-2',
+    };
+    const perUserPair = {
+      BEDROCK_AWS_ACCESS_KEY_ID: 'user_provided',
+      BEDROCK_AWS_SECRET_ACCESS_KEY: 'user_provided',
+    };
 
     it.each<[string, Record<string, string>, RegExp]>([
       [
@@ -4266,13 +4290,33 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       ],
       [
         'the default AWS variables',
-        {
-          AWS_ACCESS_KEY_ID: 'default-id',
-          AWS_SECRET_ACCESS_KEY: 'default-secret',
-          AWS_DEFAULT_REGION: 'us-west-2',
-          BEDROCK_AWS_DEFAULT_REGION: 'eu-west-1',
-        },
+        { ...awsDefaults, BEDROCK_AWS_DEFAULT_REGION: 'eu-west-1' },
         /Credential=default-id\/\d+\/us-west-2\//,
+      ],
+      [
+        'the default AWS variables when users enter an API key',
+        { ...awsDefaults, BEDROCK_AWS_BEARER_TOKEN: 'user_provided' },
+        /Credential=default-id\/\d+\/us-west-2\//,
+      ],
+      [
+        'the default AWS variables when users enter one of the static keys',
+        { ...awsDefaults, BEDROCK_AWS_ACCESS_KEY_ID: 'user_provided' },
+        /Credential=default-id\/\d+\/us-west-2\//,
+      ],
+      [
+        'its static keys when users enter an API key',
+        {
+          ...awsDefaults,
+          BEDROCK_AWS_ACCESS_KEY_ID: 'own-id',
+          BEDROCK_AWS_SECRET_ACCESS_KEY: 'own-secret',
+          BEDROCK_AWS_BEARER_TOKEN: 'user_provided',
+        },
+        /Credential=own-id\/\d+\/us-west-2\//,
+      ],
+      [
+        'the default Bedrock API key when users enter the static keys',
+        { ...awsDefaults, ...perUserPair, AWS_BEARER_TOKEN_BEDROCK: 'default-token' },
+        /^Bearer default-token$/,
       ],
     ])('signs Bedrock summaries with %s', async (_label, env, authorization) => {
       const handle = jest
@@ -4283,6 +4327,27 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         Object.entries(handle.mock.calls[0][0].headers).filter(([name]) => !name.startsWith(':')),
       );
       expect(headers.get('authorization')).toMatch(authorization);
+    });
+
+    it('signs Bedrock summaries with the default AWS profile, which no variable shows, when users enter an API key', async () => {
+      const directory = mkdtempSync(path.join(tmpdir(), 'aws-'));
+      const file = path.join(directory, 'credentials');
+      writeFileSync(
+        file,
+        '[default]\naws_access_key_id = profile-id\naws_secret_access_key = profile-secret\n',
+      );
+      const handle = jest
+        .spyOn(NodeHttp2Handler.prototype, 'handle')
+        .mockRejectedValue(new Error('offline'));
+      await send('bedrock', {
+        BEDROCK_AWS_BEARER_TOKEN: 'user_provided',
+        AWS_DEFAULT_REGION: 'us-west-2',
+        AWS_SHARED_CREDENTIALS_FILE: file,
+      });
+      rmSync(directory, { recursive: true });
+      expect(handle.mock.calls[0][0].headers.authorization).toMatch(
+        /Credential=profile-id\/\d+\/us-west-2\//,
+      );
     });
 
     it('uses the AWS profile of the Bedrock endpoint', async () => {
@@ -4297,10 +4362,23 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       ['openAI', { OPENAI_API_KEY: 'user_provided' }],
       ['anthropic', { ANTHROPIC_API_KEY: 'user_provided' }],
       ['anthropic', { ANTHROPIC_REVERSE_PROXY: 'user_provided' }],
-      ['google', { GOOGLE_KEY: 'user_provided' }],
+      ['google', { GOOGLE_KEY: 'user_provided', GOOGLE_API_KEY: '' }],
+      ['google', { GOOGLE_KEY: 'user_provided', GOOGLE_API_KEY: 'user_provided' }],
       ['google', { GOOGLE_REVERSE_PROXY: 'user_provided' }],
-      ['bedrock', { BEDROCK_AWS_BEARER_TOKEN: 'user_provided', AWS_DEFAULT_REGION: 'eu-west-1' }],
-      ['bedrock', { BEDROCK_AWS_ACCESS_KEY_ID: 'user_provided', AWS_DEFAULT_REGION: 'eu-west-1' }],
+      ['bedrock', { ...awsDefaults, ...perUserPair }],
+      [
+        'bedrock',
+        { ...awsDefaults, BEDROCK_AWS_BEARER_TOKEN: 'user_provided', AWS_DEFAULT_REGION: '' },
+      ],
+      [
+        'bedrock',
+        {
+          ...awsDefaults,
+          BEDROCK_AWS_ACCESS_KEY_ID: 'own-id',
+          BEDROCK_AWS_SECRET_ACCESS_KEY: 'own-secret',
+          BEDROCK_AWS_SESSION_TOKEN: 'user_provided',
+        },
+      ],
     ])('makes no %s summary, with one warning, when users enter %j', async (provider, env) => {
       const { input, requests } = await send(provider, env);
       expect(input.summarizationEnabled).toBe(false);
@@ -4308,6 +4386,34 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       const lines = jest.mocked(logger.warn).mock.calls.map(([line]) => String(line));
       expect(lines).toEqual([expect.stringContaining(`"${provider}" is disabled: each user`)]);
       expect(lines[0]).not.toMatch(/-value/);
+    });
+
+    it("uses the server's GOOGLE_API_KEY when users enter GOOGLE_KEY", async () => {
+      const env = {
+        GOOGLE_KEY: 'user_provided',
+        GOOGLE_AUTH_HEADER: 'true',
+        GOOGLE_REVERSE_PROXY: PROXY,
+      };
+      const { requests } = await send('google', env);
+      expect(requests.map(({ origin }) => origin)).toEqual([PROXY]);
+      expect(requests[0].headers.get('x-goog-api-key')).toBe('google-value');
+      expect(requests[0].headers.get('authorization')).toBe('Bearer google-value');
+    });
+
+    it('sends no session token users enter along with keys the parameters set', async () => {
+      const handle = jest
+        .spyOn(NodeHttp2Handler.prototype, 'handle')
+        .mockRejectedValue(new Error('offline'));
+      const env = { ...awsDefaults, ...perUserPair, BEDROCK_AWS_SESSION_TOKEN: 'user_provided' };
+      const keys = { bedrockApiKey: 'summary-id', bedrockApiSecret: 'summary-secret' };
+      await send('bedrock', env, endpoints, keys);
+      const { headers } = handle.mock.calls[0][0];
+      expect(headers.authorization).toMatch(/Credential=summary-id\//);
+      expect(headers['x-amz-security-token']).toBeUndefined();
+
+      handle.mockClear();
+      await send('bedrock', env, endpoints, { ...keys, bedrockApiSessionToken: 'summary-session' });
+      expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
     it('still uses a key the parameters set when users enter their own', async () => {
