@@ -64,6 +64,7 @@ import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
+import { responseContextMeta, responseSubagents } from './types';
 import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
@@ -81,7 +82,6 @@ import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
 import { withTimeout } from '~/utils/promise';
 import { mergeResponseFiles } from './files';
-import { responseSubagents } from './types';
 import { responseTenantId } from './scope';
 
 /** The default of `remoteApi.background.stoppedOutputTimeoutMs`, for a config without the block. */
@@ -177,6 +177,8 @@ export interface ResponseExecutionRuntime {
   ) => Promise<T | undefined>;
   /** The skills that the model called in this turn before it paused; none for a new turn. */
   pausedSkills: () => string[];
+  /** How the turn counted and shortened its context before it paused; nothing for a new turn. */
+  pausedContextMeta: () => Response[typeof responseContextMeta];
   /** Call with the run's own tool handler, not a wrapped one: the skills that the agent writes stay
    *  known to it after a pause. */
   keepAuthoredSkills: (handler: EventHandler) => void;
@@ -933,6 +935,7 @@ export function createResponseExecutionRuntime(
       );
       return content ? [...extractInvokedSkillsFromPayload([{ role: 'assistant', content }])] : [];
     },
+    pausedContextMeta: () => previous()?.[responseContextMeta],
     keepAuthoredSkills(handler) {
       toolHandler = handler;
       if (!admission?.resume) return;

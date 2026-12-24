@@ -3,6 +3,13 @@ import { ContentTypes as PartTypes } from 'librechat-data-provider';
 import type { SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
+  responseSummary,
+  responseSubagents,
+  responseContextMeta,
+  responseToolRound,
+  responsePrivateReasoning,
+} from './types';
+import {
   pausedOutput,
   stoppedOutput,
   withoutOpenCalls,
@@ -14,14 +21,9 @@ import {
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
-import {
-  responseSummary,
-  responseSubagents,
-  responseToolRound,
-  responsePrivateReasoning,
-} from './types';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
+import { projectStoredResponseMessage } from './foreground';
 import { projectResponseMessage } from './persistence';
 
 const usage = (count: number): Usage => ({
@@ -413,6 +415,42 @@ describe('the summary of a conversation too long for its model', () => {
     expect(() => readResponseProjectionState(paused(), state)).toThrow(
       'Invalid private response turn projection',
     );
+  });
+});
+
+describe('how a run counted and shortened its context', () => {
+  const state = (calibrationRatio: number) => ({ calibrationRatio, encoding: 'claude' });
+  const reply = (ratio?: number) => {
+    const value = response([message('text', 'Done.')], 1, '0.1');
+    if (ratio) value[responseContextMeta] = state(ratio);
+    return value;
+  };
+  const restore = (from: Response) => {
+    const value: Response = JSON.parse(JSON.stringify(from));
+    readResponseProjectionState(
+      value,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(from) ?? {})),
+    );
+    return value;
+  };
+
+  it('is stored with the reply, and shown to no caller', () => {
+    expect(projectStoredResponseMessage(reply(1.2), 'parent').contextMeta).toEqual(state(1.2));
+    expect(projectStoredResponseMessage(reply(), 'parent')).not.toHaveProperty('contextMeta');
+    expect(JSON.stringify(reply(1.2))).not.toContain('claude');
+  });
+
+  it('outlives a pause, and the part after it has the last word', () => {
+    const paused = restore(reply(1.2));
+    const kept = combineResponseSegments(paused, reply(), 'resume');
+    expect(kept[responseContextMeta]).toEqual(state(1.2));
+    const newer = combineResponseSegments(paused, reply(1.4), 'resume');
+    expect(newer[responseContextMeta]).toEqual(state(1.4));
+  });
+
+  it('is refused when what was stored is something else', () => {
+    const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
+    expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
   });
 });
 

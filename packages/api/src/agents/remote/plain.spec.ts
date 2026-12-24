@@ -454,6 +454,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
       pausedSkills: () => [],
+      pausedContextMeta: () => undefined,
       keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
@@ -1562,28 +1563,34 @@ describe('a stored conversation that has outgrown the window', () => {
     }),
   );
 
+  /** A conversation over the route. Each question gives back what every model call of it was sent. */
+  function converse(stream: boolean) {
+    let previous: string | undefined;
+    const ask = async (input: string) => {
+      const before = asked.length;
+      const answer = await request(createApp())
+        .post('/responses')
+        .send({
+          model: 'agent_small',
+          store: true,
+          stream,
+          input,
+          previous_response_id: previous,
+        })
+        .expect(200);
+      previous = stream ? /"id":"(resp_[^"]+)"/.exec(answer.text)?.[1] : answer.body.id;
+      await settled;
+      return asked
+        .slice(before)
+        .map(({ messages }) => messages.map(({ content }) => text(content)));
+    };
+    return { ask, reply: () => mongoose.models.Message.findOne({ messageId: previous }) };
+  }
+
   it.each([false, true])(
     'is summarized once, and the next turn goes on from there (stream: %s)',
     async (stream) => {
-      let previous: string | undefined;
-      const ask = async (input: string) => {
-        const before = asked.length;
-        const answer = await request(createApp())
-          .post('/responses')
-          .send({
-            model: 'agent_small',
-            store: true,
-            stream,
-            input,
-            previous_response_id: previous,
-          })
-          .expect(200);
-        previous = stream ? /"id":"(resp_[^"]+)"/.exec(answer.text)?.[1] : answer.body.id;
-        await settled;
-        return asked
-          .slice(before)
-          .map(({ messages }) => messages.map(({ content }) => text(content)));
-      };
+      const { ask } = converse(stream);
       await ask(long('One'));
       expect(await ask(long('Two'))).toHaveLength(2);
       const third = await ask('And now?');
@@ -1595,6 +1602,29 @@ describe('a stored conversation that has outgrown the window', () => {
           'And now?',
         ],
       ]);
+    },
+  );
+
+  it.each([false, true])(
+    'counts a turn as the one before it had learned to, and hands that on (stream: %s)',
+    async (stream) => {
+      const { ask, reply } = converse(stream);
+      const learn = async (encoding: string) => {
+        const contextMeta = { calibrationRatio: 4, encoding };
+        await mongoose.models.Message.updateOne(
+          { messageId: (await reply())?.messageId },
+          { contextMeta },
+        );
+        return contextMeta;
+      };
+      await ask(long('One'));
+      expect(await ask('Short.')).toHaveLength(1);
+      await learn('claude');
+      expect(await ask('Measured for another model.')).toHaveLength(1);
+      const learned = await learn('o200k_base');
+      /** What fitted before now needs a summary first. */
+      expect(await ask('Four times as many tokens.')).toHaveLength(2);
+      expect((await reply())?.contextMeta).toMatchObject(learned);
     },
   );
 });

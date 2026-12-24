@@ -8,8 +8,8 @@
  * @see https://openresponses.org/specification
  */
 
+import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librechat/data-schemas';
 import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
-import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { SummaryContentBlock } from '@librechat/agents';
 import type { SubagentBuffer } from '../aggregation';
 
@@ -533,8 +533,13 @@ export const responseSummary: unique symbol = Symbol('responseSummary');
  *  reply. Omitted by JSON serialization: no caller sees it. */
 export const responseSubagents: unique symbol = Symbol('responseSubagents');
 
+/** How the run counted and shortened its context, for the next turn. Omitted by JSON serialization:
+ *  no caller sees it. */
+export const responseContextMeta: unique symbol = Symbol('responseContextMeta');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  [responseContextMeta]?: IAgentEventActorContextMeta;
   [responseSummary]?: RunSummary;
   [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */

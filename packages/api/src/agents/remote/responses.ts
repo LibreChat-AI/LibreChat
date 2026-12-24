@@ -73,6 +73,7 @@ import {
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
+import { responseContextMeta, responseSubagents, responseSummary } from '../responses/types';
 import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -81,7 +82,6 @@ import { createResponseAccountingSnapshot } from '../responses/accounting';
 import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
-import { responseSubagents, responseSummary } from '../responses/types';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
@@ -890,7 +890,7 @@ export async function runRemoteResponse(
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute, readSummary } = await helpers.createRemoteRun(
+        const { run, execute, readSummary, readContextMeta } = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
@@ -918,15 +918,19 @@ export async function runRemoteResponse(
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
             preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),
+            contextMeta:
+              responseRuntime.pausedContextMeta() ??
+              previousMessages[previousMessages.length - 1]?.contextMeta,
           },
           services,
         );
-        return { run, ending: await execute(), summary: readSummary() };
+        const ending = await execute();
+        return { run, ending, summary: readSummary(), contextMeta: readContextMeta() };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        { run, summary }: Awaited<ReturnType<typeof runGraph>>,
+        { run, summary, contextMeta }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
         { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -939,6 +943,7 @@ export async function runRemoteResponse(
             response: {
               ...response,
               ...(summary && { [responseSummary]: summary }),
+              ...(contextMeta && { [responseContextMeta]: contextMeta }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),
             },
             visibleOutputTokens: usage.outputTokens,
