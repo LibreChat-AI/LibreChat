@@ -10,6 +10,8 @@ import { COUNTED, createConfig } from './config.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
+/** Ports tried for one server before its start fails. */
+const PORT_TRIES = 3;
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
@@ -128,14 +130,28 @@ export class Server {
 
     this.mongo = first ? first.mongo : await this.createDatabase();
 
-    const port = await (this.setup.port ?? freePort)();
+    const pick = this.setup.port ?? freePort;
+    /* Another process can take a picked port before the server binds it. */
+    for (let tries = 1; !(await this.launch(await pick(), urls)); tries++) {
+      if (tries === PORT_TRIES) throw new Error(`Every port was taken:\n${this.tail()}`);
+    }
+    const written = parse(fs.readFileSync(path.join(this.home, 'runtime.json'), 'utf8'));
+    this.tick = `http://127.0.0.1:${at(written, 'scheduleTickPort')}/tick`;
+  }
+
+  /** False when another process holds the port. Any other failure to start throws. */
+  private async launch(
+    port: number,
+    urls: { provider: string; code?: string; search?: string },
+  ): Promise<boolean> {
     this.origin = `http://127.0.0.1:${port}`;
-    const runtime = path.join(this.home, 'runtime.json');
+    /* `boot.cjs` makes this link, and fails on one that an earlier try left. */
+    fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
     const log = fs.openSync(this.log, 'w');
     this.env = {
       ...environment(),
       GOLDEN_HOME: this.home,
-      CONFIG_PATH: config,
+      CONFIG_PATH: path.join(this.home, 'librechat.yaml'),
       LIBRECHAT_LOG_DIR: path.join(this.home, 'logs'),
       NODE_ENV: 'CI',
       HOST: '127.0.0.1',
@@ -144,7 +160,7 @@ export class Server {
       DOMAIN_SERVER: this.origin,
       MONGO_URI: this.mongo,
       E2E_USE_MEMORY_MONGO: 'false',
-      E2E_RUNTIME_ENV_PATH: runtime,
+      E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && REDIS),
       ...(urls.code && {
@@ -176,14 +192,17 @@ export class Server {
     fs.closeSync(log);
 
     const deadline = Date.now() + STARTUP_MS;
-    while (!(await ready(this.origin))) {
-      if (this.child.exitCode != null)
+    /* Whatever holds the port can answer `/readyz` too, so the server has to say it has it. */
+    const listening = `Server listening at ${this.origin}`;
+    while (!(this.printed(listening) && (await ready(this.origin)))) {
+      if (this.child.exitCode != null) {
+        if (this.printed(`EADDRINUSE: address already in use 127.0.0.1:${port}`)) return false;
         throw new Error(`Server exited early (code ${this.child.exitCode}):\n${this.tail()}`);
+      }
       if (Date.now() > deadline) throw new Error(`Server did not start:\n${this.tail()}`);
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    const written = parse(fs.readFileSync(runtime, 'utf8'));
-    this.tick = `http://127.0.0.1:${at(written, 'scheduleTickPort')}/tick`;
+    return true;
   }
 
   private async createDatabase(): Promise<string> {
@@ -201,6 +220,10 @@ export class Server {
   /** Everything the server printed. */
   get log(): string {
     return path.join(this.home, 'server.log');
+  }
+
+  private printed(text: string): boolean {
+    return fs.readFileSync(this.log, 'utf8').includes(text);
   }
 
   tail(lines = 60): string {
