@@ -60,6 +60,8 @@ const CLASSIFIED = {
   /** Config normalization only: strips stale `tool_options` when the capability
    *  is off. Execution is gated by the loaders, so this needs no grant. */
   'packages/api/src/agents/creates.ts': 1,
+  /** The admin's setup command: a name it writes to `capabilities` in librechat.yaml. */
+  'packages/api/src/code/operator/plan.ts': 1,
 };
 
 /** @returns {string[]} repo-relative files under `dir`, excluding tests. */

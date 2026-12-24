@@ -1,4 +1,8 @@
-import { STATEFUL_CODE_ENVIRONMENTS } from 'librechat-data-provider';
+import {
+  AgentCapabilities,
+  STATEFUL_CODE_ENVIRONMENTS,
+  defaultAgentCapabilities,
+} from 'librechat-data-provider';
 import type {
   CodeEnvironmentUserConfigSchema,
   agentsEndpointSchema,
@@ -10,12 +14,11 @@ import { normalizeCodeBaseURL } from '../url';
 export const ACCESS_LIMITS = ['look', 'edit', 'run'] as const;
 export type AccessLimit = (typeof ACCESS_LIMITS)[number];
 /** librechat.yaml as an admin writes it, before the schema fills in defaults. */
+export type AgentSettings = NonNullable<z.input<typeof agentsEndpointSchema>>;
 export interface WrittenConfig {
-  endpoints?: { agents?: z.input<typeof agentsEndpointSchema> };
+  endpoints?: { agents?: AgentSettings };
 }
-export type Sessions = NonNullable<
-  NonNullable<z.input<typeof agentsEndpointSchema>>['statefulCodeSessions']
->;
+export type Sessions = NonNullable<AgentSettings['statefulCodeSessions']>;
 export type Plane = NonNullable<Sessions['environments']>[number];
 type Permissions = NonNullable<CodeEnvironmentUserConfigSchema['permissions']>;
 
@@ -66,6 +69,19 @@ export function findPlane(sessions?: Sessions): Plane | undefined {
       plane.owner !== 'principal' &&
       plane.pairing?.allowPrincipalWorkers === true,
   );
+}
+
+/** What agents need to work on a connected computer, and Settings to show it. */
+const NEEDED: string[] = [AgentCapabilities.execute_code, AgentCapabilities.stateful_code_sessions];
+
+export function missingCapabilities(written?: readonly string[]): string[] {
+  const current = new Set<string>(written ?? defaultAgentCapabilities);
+  return NEEDED.filter((capability) => !current.has(capability));
+}
+
+/** Listing any capability replaces LibreChat's own list, so a new list starts from that one. */
+export function planCapabilities(written?: readonly string[]): string[] {
+  return [...(written ?? defaultAgentCapabilities), ...missingCapabilities(written)];
 }
 
 function freeId(environments: readonly { id?: unknown }[]): string {
