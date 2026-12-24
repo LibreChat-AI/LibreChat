@@ -9,13 +9,19 @@ const {
   createMCPServerKind,
   createSkillFileReader,
   createMarketplaceRouter,
+  getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const { distributedLock } = require('~/cache/distributedLock');
 const { installers, listingMCP } = require('~/server/services/MarketplaceInstallers');
 const { requireJwtAuth, checkBan } = require('~/server/middleware');
 const configMiddleware = require('~/server/middleware/config/app');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
+const {
+  checkPermission,
+  grantPermission,
+  bulkUpdateResourcePermissions,
+} = require('~/server/services/PermissionService');
+const { getAppConfig } = require('~/server/services/Config');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
@@ -38,9 +44,13 @@ router.use(
     db,
     checkPermission,
     grantPermission,
+    updatePermissions: bulkUpdateResourcePermissions,
+    getUserById: db.getUserById,
+    loadConfig: (user) => getAppConfig(getAppConfigOptionsFromUser(user)),
     installers,
     lock: distributedLock,
     recordAuditEntry: db.recordAuditEntry,
+    recordAuditEntries: db.recordAuditEntries,
     limiter: { limiterCache, removePorts },
     beforeApprove: listingMCP.materialize,
     kinds: createKindRegistry([

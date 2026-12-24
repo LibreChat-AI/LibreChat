@@ -791,6 +791,7 @@ export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
 export { deriveListingVisibility } from './listing';
 export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
 export type {
+  AudienceRequest,
   PendingVersion,
   ReviewQueueItem,
   ReviewQueuePage,

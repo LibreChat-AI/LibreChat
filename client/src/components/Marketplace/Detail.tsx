@@ -114,6 +114,16 @@ function ReviewHistory({ id }: { id: string }) {
   );
 }
 
+/** Tells the owner when the approval could not share the listing with all users as they asked. */
+function UnsharedNotice({ id }: { id: string }) {
+  const localize = useLocalize();
+  const { data } = useListingReviewsQuery(id);
+  if (!data?.some((review) => review.unshared === true)) {
+    return null;
+  }
+  return <Alert variant="warning">{localize('com_marketplace_unshared')}</Alert>;
+}
+
 function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
@@ -250,6 +260,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             : localize('com_marketplace_removed_reason', { 0: detail.removal.reason })}
         </Alert>
       )}
+      {isOwner && offered && listing.visibility !== 'tenant' && <UnsharedNotice id={listing.id} />}
       {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
       {status.isError && (
         <Alert variant="error">

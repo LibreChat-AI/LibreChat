@@ -427,10 +427,14 @@ describe('Listing detail', () => {
     expect(screen.getByText('search_docs')).toBeInTheDocument();
   });
 
-  const renderDetail = (mine: boolean, state: TListingSummary['state'] = 'published') => {
+  const renderDetail = (
+    mine: boolean,
+    state: TListingSummary['state'] = 'published',
+    visibility: TListingSummary['visibility'] = 'tenant',
+  ) => {
     mockCanShare = mine;
     mockService.getListing.mockResolvedValue({
-      listing: { ...listing('own', 'skill'), mine, state },
+      listing: { ...listing('own', 'skill'), mine, state, visibility },
       version: { version: 2, payload: {}, capabilities: [], requires: [] },
       versions: [{ version: 2 }],
     });
@@ -465,6 +469,15 @@ describe('Listing detail', () => {
 
     expect(await screen.findByText('Remove the API key')).toBeInTheDocument();
     expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
+  });
+
+  it('tells the author when an approval could not share the listing with all users', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([
+      { versionId: 'v1', version: 1, state: 'approved', unshared: true },
+    ]);
+    renderDetail(true, 'published', 'private');
+    expect(await screen.findByText(en.com_marketplace_unshared)).toBeInTheDocument();
   });
 
   it('lets only the owner share a listing, whether or not it is listed', async () => {

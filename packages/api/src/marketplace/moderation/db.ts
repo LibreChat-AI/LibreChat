@@ -2,6 +2,7 @@ import type {
   ListingKind,
   TListingCard,
   TListingJob,
+  ListingAudience,
   ListingCapability,
   ListingVisibility,
 } from 'librechat-data-provider';
@@ -39,6 +40,8 @@ export interface QueueItem {
     visibility?: ListingVisibility;
     promoted?: boolean;
   };
+  /** Who approving shares the listing with; absent when the version leaves its sharing as it is. */
+  audience?: ListingAudience;
   approvedCapabilities: ListingCapability[];
 }
 
@@ -50,6 +53,7 @@ export interface PendingItem {
   submittedBy?: string;
   name: string;
   kind: ListingKind;
+  audience?: ListingAudience;
 }
 
 export interface ReviewedVersion {
@@ -62,6 +66,7 @@ export interface ReviewedVersion {
   payload: Record<string, unknown>;
   files: Array<{ path: string; size: number; sha256: string }>;
   capabilities: ListingCapability[];
+  audience?: ListingAudience;
   scanWarnings: Array<{ path: string; rule: string }>;
   listing: { id: string; kind: ListingKind; slug: string; state: string };
 }
@@ -91,6 +96,7 @@ export interface ReviewItem {
   version: number;
   state: string;
   notes?: string;
+  unshared?: boolean;
   reviewedAt?: Date;
   createdAt?: Date;
 }

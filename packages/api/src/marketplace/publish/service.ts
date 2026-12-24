@@ -6,7 +6,9 @@ import {
   ListingErrorCodes,
 } from 'librechat-data-provider';
 import type {
+  ListingAudience,
   ListingErrorCode,
+  ListingVisibility,
   ListingCapability,
   ListingReviewState,
   ListingState,
@@ -22,6 +24,7 @@ import type {
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { KindRegistry, MarketplaceKind, Projection } from '../kinds';
 import type { Activation, BeforeApprove } from '../approval';
+import type { ApplyAudience } from '../audience';
 import type { ServerRequest } from '~/types';
 import { scanListingContent, canonicalJson, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
@@ -43,6 +46,7 @@ export interface PublishListing {
   ownerId: Ref;
   source?: { id: Ref };
   state: ListingState;
+  visibility?: ListingVisibility;
   latestVersionId?: Ref;
   promoted?: boolean;
   card: TListingCard;
@@ -63,6 +67,8 @@ export interface PublishVersionInput {
   requires: Array<{ listingId: string; minVersion: number }>;
   capabilities: ListingCapability[];
   changelog?: string;
+  /** Who the author asked to share the listing with once this version is approved. */
+  audience?: ListingAudience;
   scan: {
     blocked: boolean;
     warnings: TListingScanFinding[];
@@ -137,6 +143,8 @@ export interface PublishDeps {
   /** See `MarketplaceModerationDeps.beforeApprove`; auto-approval runs it too. */
   beforeApprove?: BeforeApprove;
   db: PublishMethods;
+  /** Applies an approved version's audience; auto-approval runs it as a moderator's approval does. */
+  applyAudience: ApplyAudience;
   /** Whether the user holds all of `requiredPermission` on the resource. */
   checkPermission: (params: PermissionParams) => Promise<boolean>;
   grantPermission: (params: {
@@ -192,9 +200,23 @@ const digestOf = (
     }),
   );
 
-/** What a submission stores: identical bytes, card and changelog are the same submission. */
-const contentOf = (prepared: { hash: string; card: TListingCard }, changelog?: string): string =>
-  sha256(canonicalJson({ hash: prepared.hash, card: prepared.card, changelog: changelog ?? '' }));
+/**
+ * What a submission stores: identical bytes, card, changelog and audience are the same submission.
+ * Another audience is another version, so the one a moderator read never changes under them. No
+ * choice and `private` share nothing alike, so they are one submission.
+ */
+const contentOf = (
+  prepared: { hash: string; card: TListingCard },
+  { changelog, audience }: Pick<TPublishVersionRequest, 'changelog' | 'audience'>,
+): string =>
+  sha256(
+    canonicalJson({
+      hash: prepared.hash,
+      card: prepared.card,
+      changelog: changelog ?? '',
+      ...(audience === 'tenant' && { audience }),
+    }),
+  );
 
 /** A publish must carry the digest of the preview it reviewed, and always does when it acknowledges warnings. */
 const changed = (
@@ -214,9 +236,11 @@ const previewOf = (
     files: Array<{ path: string; size: number }>;
     scan: { warnings: TListingScanFinding[] };
   },
-  changelog?: string,
+  changelog: string | undefined,
+  published: boolean,
 ): TPublishPreview => ({
   dryRun: true,
+  published,
   digest: digestOf(prepared, changelog),
   card: prepared.card,
   payload: prepared.projection.payload,
@@ -356,7 +380,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
     kind: MarketplaceKind,
     listing: Pick<PublishListing, '_id' | 'card'>,
     prepared: Prepared,
-    input: Pick<TPublishVersionRequest, 'changelog'>,
+    input: Pick<TPublishVersionRequest, 'changelog' | 'audience'>,
     /** Skips auto-approval, so a moderator decides. */
     review = false,
   ): Promise<PublishResult> {
@@ -368,6 +392,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
     }
     await db.saveListingBlobs(prepared.blobs);
     const { card } = prepared;
+    /** Without a choice a first publish shares nothing and an update leaves the sharing alone. */
+    const audience = input.audience ?? (base.id ? undefined : 'private');
     const version = await db.createListingVersion(
       {
         listingId,
@@ -377,13 +403,14 @@ export function createPublishService(deps: PublishDeps): PublishService {
         payload: prepared.projection.payload,
         ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
         payloadHash: prepared.hash,
-        contentDigest: contentOf(prepared, input.changelog),
+        contentDigest: contentOf(prepared, input),
         requires: (kind.requires?.(prepared.projection) ?? []).map((entry) => ({
           listingId: entry.listingId,
           minVersion: entry.minVersion,
         })),
         capabilities: prepared.capabilities,
         ...(input.changelog ? { changelog: input.changelog } : {}),
+        ...(audience ? { audience } : {}),
         scan: prepared.scan,
       },
       context.config.publish.versionAttempts,
@@ -412,6 +439,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
     /** What inspection revealed beyond the payload: it counts toward the decision like the declared ones. */
     let revealed: readonly string[] = [];
     let activation: Activation = 'live';
+    let shared: boolean | undefined;
     /** Approval is bound to the baseline compared here; another approval landing first forces a recheck. */
     for (
       let attempt = 0;
@@ -455,6 +483,9 @@ export function createPublishService(deps: PublishDeps): PublishService {
       if (result.ok) {
         /** The approval stands either way; a failed commit leaves its activation to a queued job. */
         activation = await runApprovalCommit(gate.commit);
+        if (input.audience === 'tenant') {
+          shared = await deps.applyAudience(context.req, version._id.toString());
+        }
         auto = true;
         listingState = result.listing.state;
         break;
@@ -470,6 +501,10 @@ export function createPublishService(deps: PublishDeps): PublishService {
           primary: true,
         });
         decided = row?.review?.state ?? 'pending';
+        /** Its approver may still be sharing it, so only a grant already made is reported. */
+        if (input.audience === 'tenant' && now?.visibility === 'tenant') {
+          shared = true;
+        }
         listingState = now?.state;
         break;
       }
@@ -495,6 +530,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         capabilities: [...new Set([...prepared.capabilities, ...revealed])] as ListingCapability[],
         warnings: prepared.scan.warnings,
         ...(activation === 'pending' ? { activation } : {}),
+        ...(shared !== undefined ? { shared } : {}),
       },
     };
   }
@@ -596,7 +632,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         return fail(ListingErrorCodes.NAME_RESERVED);
       }
       if (dryRun) {
-        return { ok: true, preview: previewOf(prepared.value, request.changelog) };
+        return { ok: true, preview: previewOf(prepared.value, request.changelog, false) };
       }
       const created = await db.createListing({
         kind: kind.kind,
@@ -612,7 +648,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
       }
       listing = created.listing;
     } else if (dryRun) {
-      return { ok: true, preview: previewOf(prepared.value, request.changelog) };
+      return { ok: true, preview: previewOf(prepared.value, request.changelog, false) };
     }
     await deps.grantPermission({
       principalType: PrincipalType.USER,
@@ -682,7 +718,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
       return prepared;
     }
     if (dryRun) {
-      return { ok: true, preview: previewOf(prepared.value, request.changelog) };
+      const published = listing.latestVersionId != null;
+      return { ok: true, preview: previewOf(prepared.value, request.changelog, published) };
     }
     if (changed(prepared.value, request)) {
       return fail(ListingErrorCodes.PREVIEW_CHANGED);
@@ -693,7 +730,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
       !(await db.hasPendingVersion({
         listingId,
         submittedBy: context.user.id,
-        contentDigest: contentOf(prepared.value, request.changelog),
+        contentDigest: contentOf(prepared.value, request),
       }))
     ) {
       return fail(ListingErrorCodes.LIMIT_REACHED);

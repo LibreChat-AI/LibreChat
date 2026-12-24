@@ -19,12 +19,14 @@ import type {
   TReviewQueueItem,
   TReviewQueuePage,
   TReviewVersion,
+  TApproveVersionResponse,
   TReviewFile,
   TReportedPage,
   TListingReportPage,
   TListingReview,
   TListingJob,
   TListingJobPage,
+  ListingAudience,
 } from 'librechat-data-provider';
 import type { ModerationResult, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
@@ -32,6 +34,7 @@ import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { Activation, BeforeApprove } from '../approval';
 import type { PermissionParams } from '../publish/service';
+import type { ApplyAudience } from '../audience';
 import type { ServerRequest } from '~/types';
 import type { ModerationDb } from './db';
 import { runApprovalCommit, runBeforeApprove } from '../approval';
@@ -55,6 +58,8 @@ export interface MarketplaceModerationDeps {
    * step it returns applies the change once the approval has landed.
    */
   beforeApprove?: BeforeApprove;
+  /** Runs once a version is approved: shares its listing with the audience its author asked for. */
+  applyAudience: ApplyAudience;
 }
 
 const STATE_CODE: Record<string, string> = {
@@ -255,6 +260,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
           card: item.card,
           capabilities: item.capabilities,
           added: item.capabilities.filter((capability) => !approved.has(capability)),
+          audience: item.audience,
           scanWarnings: item.scanWarnings,
           listing: {
             id: item.listing.id,
@@ -292,6 +298,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         payload: version.payload,
         files: version.files.map(({ path, size }) => ({ path, size })),
         capabilities: version.capabilities,
+        audience: version.audience,
         scanWarnings: version.scanWarnings,
         listing: {
           id: version.listing.id,
@@ -366,6 +373,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         version: row.version,
         state: row.state as TListingReview['state'],
         notes: moderates || row.state === 'rejected' ? row.notes : undefined,
+        unshared: row.unshared,
         reviewedAt: row.reviewedAt?.toISOString(),
         createdAt: row.createdAt?.toISOString(),
       }));
@@ -431,8 +439,15 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         await deps.db.addListingVersionCapabilities(pending.value.versionId, [...unreviewed]);
         return sendFailure(res, ModerationErrorCodes.CAPABILITIES_CHANGED);
       }
-      const metadata: { versionId: string; activation?: Activation } = {
+      const { audience } = pending.value;
+      const metadata: {
+        versionId: string;
+        activation?: Activation;
+        audience?: ListingAudience;
+        shared?: boolean;
+      } = {
         versionId: pending.value.versionId,
+        ...(audience && { audience }),
       };
       const done = await audited(
         req,
@@ -460,6 +475,12 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
           if (activation === 'pending') {
             metadata.activation = activation;
           }
+          if (audience === 'tenant') {
+            metadata.shared = await deps.applyAudience(
+              req as ServerRequest,
+              pending.value.versionId,
+            );
+          }
           return { ok: true, value: activation };
         },
       );
@@ -467,7 +488,13 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         return undefined;
       }
       const activation = done.value;
-      return res.json(activation === 'pending' ? { ok: true, activation } : { ok: true });
+      const { shared } = metadata;
+      const body: TApproveVersionResponse = {
+        ok: true,
+        ...(activation === 'pending' && { activation }),
+        ...(shared !== undefined && { shared }),
+      };
+      return res.json(body);
     }),
   );
 
