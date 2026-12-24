@@ -14,6 +14,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
+import { settle } from './scenarios/style.helpers';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
 import { login } from '../../setup/authenticate';
 import cleanupUser from '../../setup/cleanupUser';
@@ -917,6 +918,7 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
     await choose(title, 'Edit details');
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByLabel('Title')).toBeFocused();
+    await settle(dialog);
     await accessible('[role=dialog]');
     await dialog.getByLabel('Title').fill(renamed);
     await dialog.getByRole('button', { name: 'Save' }).press('Enter');
@@ -930,6 +932,7 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
 
     await choose(renamed, 'Delete');
     const question = page.getByRole('alertdialog');
+    await settle(question);
     await accessible('[role=alertdialog]');
     await question.getByRole('button', { name: 'Delete' }).press('Enter');
     await expect(entry(renamed)).toHaveCount(0);
