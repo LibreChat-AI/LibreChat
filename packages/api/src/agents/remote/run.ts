@@ -15,6 +15,7 @@ import type {
   SubagentUpdateEvent,
   SummarizeCompleteEvent,
 } from '@librechat/agents';
+import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ChannelRunActivity } from 'librechat-data-provider';
 import type {
@@ -44,6 +45,7 @@ import {
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { captureRunContextMeta, resolveRunSeeds } from '../fading';
 import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -243,6 +245,8 @@ export interface RemoteRunParams
   preview?: AnswerPreview;
   /** Takes what the run's subagents do, for an answer that is stored. */
   subagents?: SubagentBuffers;
+  /** The state stored with the reply before this one, or with the part before a pause. */
+  contextMeta?: Partial<IAgentEventActorContextMeta>;
 }
 
 export interface RemoteRun {
@@ -252,6 +256,8 @@ export interface RemoteRun {
   execute: () => Promise<EarlyEnding | undefined>;
   /** The newest summary the run made of a conversation too long for its model. */
   readSummary: () => RunSummary | undefined;
+  /** How the run counted and shortened its context, for the next turn. */
+  readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
 
 interface RunHelpers {
@@ -439,6 +445,7 @@ export async function createRemoteRun(
     logPrefix,
     preview,
     subagents,
+    contextMeta,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -455,9 +462,7 @@ export async function createRemoteRun(
   const model = primaryConfig.model_parameters?.model || primaryConfig.model || '';
   const encoding = encodingForModel(model);
   /** Passed on every run: the SDK makes its own only when counts come with the messages, and
-   *  without a counter it neither shortens nor summarizes a history that is too long. The
-   *  calibration and fading state of earlier turns (`contextMeta`), which the web chat carries over,
-   *  is left out on purpose: it changes few prompts and would have to be stored with each response. */
+   *  without a counter it neither shortens nor summarizes a history that is too long. */
   const tokenCounter = await helpers.createCachedTokenCounter(
     encoding,
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
@@ -481,6 +486,7 @@ export async function createRemoteRun(
     indexTokenCountMap,
     initialSessions,
     initialSummary,
+    ...resolveRunSeeds(contextMeta, () => encoding),
     runId,
     summarizationConfig: appConfig?.summarization,
     appConfig,
@@ -563,5 +569,10 @@ export async function createRemoteRun(
     );
     return ending.read();
   };
-  return { run: loop.run, execute, readSummary: answer.readSummary };
+  return {
+    run: loop.run,
+    execute,
+    readSummary: answer.readSummary,
+    readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
+  };
 }

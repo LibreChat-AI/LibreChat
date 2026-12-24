@@ -6,7 +6,11 @@ import {
   isAllDataRetention,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
-import type { AppConfig, ResponseTurnWrites } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  ResponseTurnWrites,
+  IAgentEventActorContextMeta,
+} from '@librechat/data-schemas';
 import type { Response as HttpResponse } from 'express';
 import type { RequestHandler } from 'express';
 import type {
@@ -43,6 +47,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 import { storedFinishReason } from './segments';
+import { responseContextMeta } from './types';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -72,6 +77,7 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
 export interface ResponseHistoryMessage extends StoredResponseMessage {
   content?: unknown;
   metadata?: Record<string, unknown>;
+  contextMeta?: Partial<IAgentEventActorContextMeta>;
   responseFileReplay?: string;
   expiredAt?: Date | null;
   isUserSubmitted?: boolean;
@@ -85,6 +91,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'messageId'
     | 'isCreatedByUser'
     | 'text'
+    | 'contextMeta'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -268,6 +275,9 @@ export async function loadForegroundResponseHistory(
         content,
         ...(calls?.length && { pendingClientCalls: calls }),
         ...(verified && { clientToolOrigin: verified }),
+        ...(message.contextMeta &&
+          !message.isUserSubmitted &&
+          !message.isCreatedByUser && { contextMeta: message.contextMeta }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.text !== undefined && { text: message.text }),
@@ -293,6 +303,7 @@ export function projectStoredResponseMessage(
   privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
+  contextMeta?: IAgentEventActorContextMeta;
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       toolsJson?: string;
@@ -307,6 +318,7 @@ export function projectStoredResponseMessage(
   const pending = pendingResponseCalls(response);
   return {
     ...projectResponseMessage(response, mcpServerNames),
+    ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
       responseReceipt: {

@@ -246,9 +246,8 @@ const {
   settleA2AAnswer,
   getA2ARunContext,
   createA2ARunOptions,
-  isCurrentAgentFadingTier,
-  resolveRunContextMeta,
-  resolveRunFadingTiers,
+  resolveRunSeeds: resolveContextSeeds,
+  captureRunContextMeta: captureContextMeta,
   createContextMetaPublisher,
   selectRunContextMetaToPublish,
   resolveToolRoleGrants,
@@ -318,13 +317,6 @@ const loadAgent = (params) =>
 const MEMORY_INPUT_CHARS_PER_TOKEN = 8;
 
 /**
- * Seeds for a new run from the previous run's contextMeta: the calibration
- * ratio when the tokenizer encoding still matches, and the fading tiers, which
- * are character-based and so seed regardless of encoding. The default agent's
- * tier and the per-agent map are both passed; the SDK restores each agent from
- * its own entry and falls back to the default tier for the first agent.
- */
-/**
  * Request values `langfuse.trace.conversationMetadataFields` may export.
  * The model label rides the trace-only `options.traceContext`: the
  * initialized agent's `model_parameters` drop it (`extractLibreChatParams`),
@@ -342,45 +334,18 @@ function buildTraceContext(options) {
   };
 }
 
-function resolveRunSeeds(client) {
-  const prevMeta = client.contextMeta;
-  if (prevMeta == null) {
-    return {};
-  }
-  const currentEncoding = client.getEncoding();
-  const encodingMatch = prevMeta.encoding === currentEncoding;
-  const calibrationRatio =
-    encodingMatch && prevMeta.calibrationRatio > 0 ? prevMeta.calibrationRatio : undefined;
-  const fadingTier = isCurrentAgentFadingTier(prevMeta.fading) ? prevMeta.fading : undefined;
-  const fadingTiers = resolveRunFadingTiers(prevMeta.fadingTiers);
-  logger.debug(
-    `[AgentClient] contextMeta from parent: ratio=${prevMeta.calibrationRatio}, encoding=${prevMeta.encoding}, current=${currentEncoding}, seeded=${calibrationRatio ?? 'none'}, fading=${fadingTier ? `${fadingTier.budgetTokens}/${fadingTier.masked}` : 'none'}, agents=${fadingTiers ? Object.keys(fadingTiers).length : 0}`,
-  );
-  return { calibrationRatio, fadingTier, fadingTiers };
-}
+const resolveRunSeeds = (client) =>
+  resolveContextSeeds(client.contextMeta, () => client.getEncoding());
 
 /**
- * Captures the compact context state of a run for persistence on the response
- * message: calibration plus the latched fading tiers, never message content.
- * Called from `finally`, so values survive an abort. The tier getters are
- * optional so SDK versions without them persist calibration alone, and they
- * already return only tiers that carry information; the encoding is only
- * resolved when there is something to persist.
+ * The compact context state of a run, for its response message: never message content. Called from
+ * `finally`, so values survive an abort.
  */
-function captureRunContextMeta(client) {
-  const run = client.run;
-  /** `Run` refreshes its own getters only after `processStream` settles, so a
-   * capture taken mid-run (a HITL pause, a Stop) reads the live graph state. */
-  const graph = run?.Graph;
-  const source = graph ?? run;
-  return resolveRunContextMeta({
-    calibrationRatio: source?.getCalibrationRatio?.() ?? 0,
-    fadingTier: source?.getFadingTier?.(),
-    fadingTiers: source?.getFadingTiers?.(),
-    a2a: getA2ARunContext(run),
+const captureRunContextMeta = (client) =>
+  captureContextMeta(client.run, {
+    a2a: getA2ARunContext(client.run),
     getEncoding: () => client.getEncoding(),
   });
-}
 
 class AgentClient extends BaseClient {
   isUnbilled() {
