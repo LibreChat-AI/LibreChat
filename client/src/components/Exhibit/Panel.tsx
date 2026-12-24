@@ -14,7 +14,7 @@ import type {
 import type { ReactNode } from 'react';
 import type { ArtifactAddress } from './Viewer';
 import type { Ended } from './edit/useEdit';
-import type { Draft } from './edit/drafts';
+import type { Draft } from './edit/store';
 import {
   artifactError,
   isArtifactGone,
@@ -159,6 +159,10 @@ export default function Panel({
   /** The version being edited stays on screen, even when another one is published meanwhile. */
   const version = edit.draft?.from ?? chosen;
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
+  /** Edits that are not saved stay on screen, whatever becomes of the artifact meanwhile. */
+  const isUnsaved = edit.changed.length > 0;
+  /** A refused address does not say what became of the access, which saving depends on. */
+  const isRefused = error != null && isArtifactGone(error);
   /** Also keeps the title and the versions in place while another version loads. */
   const { data: known } = useArtifactQuery(artifactId);
   const refresh = useRefreshSharedArtifact(artifactId);
@@ -197,14 +201,15 @@ export default function Panel({
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
-  /** Edits that are not saved stay on screen, whatever becomes of the artifact meanwhile. */
-  const isUnsaved = edit.changed.length > 0;
-  /** A refused address does not say what became of the access, which saving depends on. */
-  const isRefused = error != null && isArtifactGone(error);
-  /** With nothing known of the artifact, as when it is opened again, the refusal is all there is. */
-  const ended = isUnsaved
-    ? (endedOf(known) ?? (isRefused && known === undefined ? 'gone' : undefined))
-    : undefined;
+  const lost = endedOf(known) ?? (isRefused ? 'gone' : undefined);
+  const ended = isUnsaved ? lost : undefined;
+  /** An edit with nothing changed would stay behind, and open by itself once the right is back. */
+  const isSpent = lost !== undefined && !isUnsaved && edit.draft !== undefined;
+  useEffect(() => {
+    if (isSpent) {
+      drop();
+    }
+  }, [isSpent, drop]);
   const edited = editedOf(data?.version, edit.draft, edit.changed);
   const { clear } = edit;
   useEffect(() => {
@@ -215,11 +220,16 @@ export default function Panel({
     /** What a save met while the right was gone says nothing once it is back. */
     return clear;
   }, [ended, clear]);
+  /**
+   * A refused address is not asked for again by itself. A refusal also says that there is no
+   * artifact to see, so one that is known since then has to be asked about.
+   */
+  const isOutdated = isUnsaved && isRefused && known != null;
   useEffect(() => {
-    if (isUnsaved && isRefused) {
-      refresh();
+    if (isOutdated) {
+      void refetch();
     }
-  }, [isUnsaved, isRefused, refresh]);
+  }, [isOutdated, refetch]);
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   /** Not known of the newest version until it has answered. */
   const shown =

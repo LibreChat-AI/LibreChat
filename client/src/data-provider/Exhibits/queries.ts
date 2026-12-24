@@ -91,14 +91,25 @@ export const useArtifactAddressQuery = (id: string, version: TArtifactVersionRef
     async () => {
       const key = [QueryKeys.artifact, id];
       const askedAt = Date.now();
+      /** Nor may this replace an answer to what was asked later, so it counts from when it was asked. */
+      const tell = (artifact: TArtifact | null) => {
+        if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
+          client.setQueryData<TArtifact | null>(key, artifact, { updatedAt: askedAt });
+        }
+      };
       /** What was asked before this must not arrive after it. */
       void client.cancelQueries(key, { exact: true });
-      const address = await dataService.getArtifactAddress(id, version);
-      /** Nor may this replace an answer to what was asked later, so it counts from when it was asked. */
-      if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
-        client.setQueryData<TArtifact | null>(key, address.artifact, { updatedAt: askedAt });
+      try {
+        const address = await dataService.getArtifactAddress(id, version);
+        tell(address.artifact);
+        return address;
+      } catch (error) {
+        /** A refusal is an answer about the artifact too, and is asked about again with it. */
+        if (isArtifactGone(error)) {
+          tell(null);
+        }
+        throw error;
       }
-      return address;
     },
     {
       retry: false,

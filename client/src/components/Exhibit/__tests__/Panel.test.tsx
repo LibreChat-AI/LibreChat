@@ -15,8 +15,10 @@ import type {
   TArtifactErrorCode,
 } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
+import type { TAuthContext } from '~/common';
 import type { FrameProps } from '../Frame';
 import { followExhibitAtom, settleExhibitAtom } from '../state';
+import { AuthContext } from '~/hooks/AuthContext';
 import Panel from '../Panel';
 
 let mockTell: (findings: TArtifactFindings) => void = () => {};
@@ -1061,6 +1063,28 @@ describe('editing the text', () => {
     }
   };
   const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+  /** Only the answer to Save arrives. */
+  const demoteUnheard = () => {
+    demote();
+    get.mockRejectedValue(new AxiosError('offline'));
+  };
+  /** Only the address is refused. What is known of the artifact stays as it was. */
+  const refuseAddress = () => {
+    view.mockRejectedValue(failure(404, 'not_found'));
+    get.mockRejectedValue(new AxiosError('offline'));
+  };
+  /** Returns what gives the person their right back. */
+  const remember = () => {
+    const answers = [get, view, publish].map(
+      (request) => [request, request.getMockImplementation()] as const,
+    );
+    return () => {
+      permissions = ALL;
+      for (const [request, answer] of answers) {
+        request.mockImplementation(answer as never);
+      }
+    };
+  };
   const comeBack = () => act(async () => void window.dispatchEvent(new Event('visibilitychange')));
   const meet = {
     save: () => press('Save'),
@@ -1076,14 +1100,14 @@ describe('editing the text', () => {
     ['made a viewer, heard on Save', demote, 'save', viewOnly],
     ['made a viewer, heard on return', demote, 'return', viewOnly],
     ['made a viewer, heard on Save and leave', demote, 'leave', viewOnly],
+    ['made a viewer, and nothing else answers', demoteUnheard, 'save', viewOnly],
+    ['the address refused, and nothing else answers', refuseAddress, 'renew', gone],
     ['access removed, heard on return', refuse(403, 'forbidden'), 'return', gone],
     ['access removed, heard when the page asks again', refuse(404, 'not_found'), 'renew', gone],
     ['deleted, heard on Save', refuse(404, 'not_found'), 'save', gone],
     ['role may no longer use artifacts', refuse(403), 'return', gone],
   ] as const)('keeps the unsaved text on screen: %s', async (_case, end, how, reason) => {
-    const answers = [get, view, publish].map(
-      (request) => [request, request.getMockImplementation()] as const,
-    );
+    const restore = remember();
     let time = Date.now();
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => time);
     start(3);
@@ -1101,13 +1125,11 @@ describe('editing the text', () => {
     expect(mockCopy).toHaveBeenLastCalledWith('<h1>Mine</h1>');
     expect(onClose).not.toHaveBeenCalled();
 
-    permissions = ALL;
-    for (const [request, answer] of answers) {
-      request.mockImplementation(answer as never);
-    }
+    restore();
     time += 60_000;
     await comeBack();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(await screen.findByRole('button', { name: 'Preview' })).toBeInTheDocument();
     expect(screen.queryByText(reason)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
     clock.mockRestore();
@@ -1120,10 +1142,15 @@ describe('editing the text', () => {
     demote();
     await press('Save');
     expect(await screen.findByText(viewOnly)).toBeInTheDocument();
-    expect(screen.getByLabelText('Text of index.html')).toHaveAttribute('readonly');
-    await press('Close artifact');
+    const text = screen.getByLabelText('Text of index.html');
+    expect(text).toHaveAttribute('readonly');
+    /** Save had the focus and is switched off. */
+    expect(text).toHaveFocus();
+    expect(screen.getByLabelText('Note for this version (optional)')).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
     const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
     expect(within(asked).getByText(viewOnly)).toBeInTheDocument();
+    expect(within(asked).getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     expect(within(asked).getByRole('button', { name: 'Save and leave' })).toBeDisabled();
   });
 
@@ -1163,11 +1190,85 @@ describe('editing the text', () => {
     await frame(3);
     await edit('<h1>Mine</h1>');
     first.unmount();
+    const restore = remember();
     refuse(404, 'not_found')();
+    read.mockClear();
+    let time = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time);
     start(3);
     expect(await screen.findByText(gone)).toBeInTheDocument();
     expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    /** The changed file is the person's own, so it is not asked for. */
+    expect(read).not.toHaveBeenCalled();
+
+    restore();
+    time += 60_000;
+    await comeBack();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(await screen.findByRole('button', { name: 'Preview' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    await press('Discard changes');
+    await frame(3);
+    expect(screen.queryByText(/This artifact is not available/)).not.toBeInTheDocument();
+    clock.mockRestore();
+  });
+
+  it('keeps saying that a save failed when only the save is refused', async () => {
+    publish.mockRejectedValue(failure(403));
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await press('Save');
+    await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(gone);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('does not open an unchanged edit again after the right was gone', async () => {
+    const restore = remember();
+    let time = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time);
+    start(3);
+    await frame(3);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
+    await screen.findByLabelText('Text of index.html');
+    time += 60_000;
+    demote();
+    await comeBack();
+    await waitFor(() => expect(screen.queryByLabelText('Text of index.html')).toBeNull());
+
+    restore();
+    time += 60_000;
+    await comeBack();
+    expect(await screen.findByRole('button', { name: 'Edit index.html' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Text of index.html')).toBeNull();
+    clock.mockRestore();
+  });
+
+  it('does not show unsaved text to another account in the same tab', async () => {
+    const startAs = (id: string) =>
+      render(
+        <AuthContext.Provider value={{ user: { id } } as TAuthContext}>
+          <Provider store={store}>
+            <QueryClientProvider client={new QueryClient()}>
+              <Host first={3} />
+            </QueryClientProvider>
+          </Provider>
+        </AuthContext.Provider>,
+      );
+    const first = startAs('ana');
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    first.unmount();
+
+    startAs('ben');
+    await frame(3);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    expect(await screen.findByLabelText('Content of index.html')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('<h1>Mine</h1>')).not.toBeInTheDocument();
+    expect(button('Discard changes')).toBeNull();
   });
 
   it('is not offered to a person who may only view', async () => {

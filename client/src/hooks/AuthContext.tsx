@@ -35,6 +35,8 @@ import {
   isLogoutPending,
   markLogoutPending,
   clearLogoutPending,
+  watchOtherSessions,
+  announceSignOut,
   retryLogout,
   waitForLogoutRetry,
   withBasePath,
@@ -65,6 +67,7 @@ import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
 import { mcpPinnedAtom, resetMCPStateAtom } from '~/store/mcp';
+import { draftsAtom } from '~/components/Exhibit/edit/store';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
@@ -75,6 +78,9 @@ const AuthContext = (import.meta.hot?.data?.__AuthContext ??
 if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
+
+/** Unsaved artifact text is for the person who typed it. */
+const dropDrafts = (): void => getDefaultStore().set(draftsAtom, {});
 
 /** Client state belonging to the session that is ending. Drafts go out with the retained
  * deletions rather than being left to the next sign-in: a social sign-in returns through the
@@ -88,6 +94,7 @@ const endSessionClientState = (): void => {
   getDefaultStore().set(resetChatFilterSessionAtom);
   getDefaultStore().set(resetMCPStateAtom);
   getDefaultStore().set(resetFacetsAtom);
+  dropDrafts();
   clearRetainedFileDeletions();
   clearComposerDraftStorage();
   endPullRequestSession();
@@ -300,6 +307,7 @@ const AuthContextProvider = ({
   const { mutate: logoutMutate } = useLogoutUserMutation({
     onSuccess: (data) => {
       clearLogoutPending();
+      announceSignOut();
       if (data.redirect) {
         /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
          * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
@@ -322,6 +330,7 @@ const AuthContextProvider = ({
     onError: (error) => {
       /** The refresh cookie may have survived; keep this browser signed out until it is gone. */
       markLogoutPending();
+      announceSignOut();
       endSession();
       doSetError((error as Error).message);
       setUserContext({
@@ -618,8 +627,12 @@ const AuthContextProvider = ({
     };
   }, [setUserContext, user]);
 
+  useEffect(() => watchOtherSessions(dropDrafts), []);
+
   useEffect(() => {
     const handleAuthRedirect = (event: CustomEvent<{ inDocument?: boolean }>) => {
+      /** The session is over, also if the browser is told to stay on the page. */
+      dropDrafts();
       if (event.detail?.inDocument !== true) {
         return;
       }

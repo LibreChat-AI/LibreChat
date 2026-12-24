@@ -6,7 +6,7 @@ import { VIEWED_BRANCHES_PREFIX } from './branch';
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
 /** The account whose choices and last conversation this browser's storage holds. */
-const STORAGE_OWNER_KEY = 'librechat-storage-owner';
+export const STORAGE_OWNER_KEY = 'librechat-storage-owner';
 /** Choices that outlive a sign-out for the same account but do not pass to another one. */
 const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,

@@ -1,27 +1,8 @@
-import { useCallback, useMemo } from 'react';
-import { atom, useAtom } from 'jotai';
-import type { Stored } from './text';
-
-export interface DraftFile extends Stored {
-  text: string;
-  /** The text as it was read, to tell whether it changed. */
-  original: string;
-}
-
-/**
- * The edits to one artifact that are not saved. They stay in memory only, never in the browser's
- * storage, because a computer may be shared.
- */
-export interface Draft {
-  /** The version the text was read from. */
-  from: number;
-  /** The newest version when editing began. Saving publishes on top of it, or meets a conflict. */
-  base: number;
-  files: Record<string, DraftFile>;
-}
-
-/** Keyed by artifact. Above the frame, so switching between the page and the code loses nothing. */
-export const draftsAtom = atom<Record<string, Draft>>({});
+import { useCallback, useContext, useMemo } from 'react';
+import { useAtom } from 'jotai';
+import type { Draft, DraftFile } from './store';
+import { AuthContext } from '~/hooks/AuthContext';
+import { draftsAtom } from './store';
 
 /** Paths whose text differs from what was read, in the order they were first changed. */
 export const changedOf = (draft: Draft | undefined): string[] =>
@@ -33,15 +14,22 @@ export const changedOf = (draft: Draft | undefined): string[] =>
 
 export function useDraft(artifactId: string) {
   const [drafts, setDrafts] = useAtom(draftsAtom);
-  const draft: Draft | undefined = drafts[artifactId];
+  /**
+   * Another tab can change whose session this is without ending it. A session restored on load
+   * names the account `_id` until the account has been asked for.
+   */
+  const user: { id?: string; _id?: string } | undefined = useContext(AuthContext)?.user;
+  const account = user?.id ?? user?._id;
+  const key = `${account}/${artifactId}`;
+  const draft: Draft | undefined = drafts[key];
   const put = useCallback(
     (next: (current: Draft | undefined) => Draft | undefined) =>
       setDrafts((all) => {
-        const { [artifactId]: current, ...rest } = all;
+        const { [key]: current, ...rest } = all;
         const value = next(current);
-        return value ? { ...rest, [artifactId]: value } : rest;
+        return value ? { ...rest, [key]: value } : rest;
       }),
-    [artifactId, setDrafts],
+    [key, setDrafts],
   );
   const changed = useMemo(() => changedOf(draft), [draft]);
   return {

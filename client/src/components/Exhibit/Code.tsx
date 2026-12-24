@@ -144,21 +144,21 @@ export default function Code({
   const file =
     files.find((one) => one.path === path) ?? files.find((one) => one.path === entry) ?? files[0];
   const isLarge = (file?.size ?? 0) > SHOWN_SIZE;
+  /** The draft of this version, while the person edits it. */
+  const draft = edit?.draft?.from === number ? edit.draft : undefined;
+  /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
+  const own = file && draft?.files[file.path];
   const { data, isError, refetch } = useArtifactFileQuery(
     artifactId,
     number,
     file?.path ?? '',
-    file !== undefined && !isLarge,
+    file !== undefined && !isLarge && !own,
   );
   if (!file) {
     return null;
   }
-  /** The draft of this version, while the person edits it. */
-  const draft = edit?.draft?.from === number ? edit.draft : undefined;
   /** Mixed line endings could not be given back as they were, so such a file is only shown. */
   const read = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
-  /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
-  const own = draft?.files[file.path];
   const editable = own ? { text: own.original, crlf: own.crlf, bom: own.bom } : read;
   const copied = own?.text ?? data?.text;
 

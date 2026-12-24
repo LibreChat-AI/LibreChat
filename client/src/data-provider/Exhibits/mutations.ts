@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider';
 import type {
   TArtifact,
   TArtifactView,
@@ -14,6 +14,7 @@ import type {
   TArtifactLinkState,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
+import { artifactError } from './errors';
 import { triggerDownload } from '~/utils/downloadFile';
 
 /**
@@ -64,6 +65,20 @@ export const usePublishArtifactMutation = (id: string) => {
   return useMutation<TArtifactDetail, unknown, TPublishArtifact>(
     (payload) => dataService.publishArtifact(id, payload),
     {
+      /** A refusal says what is left of the access, also if asking about it again fails. */
+      onError: (error) => {
+        const key = [QueryKeys.artifact, id];
+        /** A status without a code can come from a proxy, so asking again decides that one. */
+        const code = artifactError(error)?.code;
+        if (code === 'forbidden') {
+          client.setQueryData<TArtifact | null>(
+            key,
+            (known) => known && { ...known, permissions: known.permissions & ~PermissionBits.EDIT },
+          );
+        } else if (code === 'not_found') {
+          client.setQueryData<TArtifact | null>(key, null);
+        }
+      },
       /** After a failure too: a conflict or a refusal means that what is cached is out of date. */
       onSettled: () => {
         void client.invalidateQueries([QueryKeys.artifactVersions, id]);

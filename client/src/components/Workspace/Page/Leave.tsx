@@ -45,7 +45,8 @@ export default function Leave({
           </Button>
           <OGDialogClose asChild>
             <Button type="button" variant="outline" className="sm:ms-auto">
-              {localize('com_agents_editor_leave_keep')}
+              {/* With nothing left to save there is nothing left to edit either. */}
+              {localize(canSave ? 'com_agents_editor_leave_keep' : 'com_ui_cancel')}
             </Button>
           </OGDialogClose>
           <Button type="button" variant="submit" onClick={onSave} disabled={!canSave}>

@@ -286,6 +286,7 @@ export default function Bar({
           value={note}
           maxLength={MAX_NOTE}
           onChange={(event) => setNote(event.target.value)}
+          disabled={ended !== undefined}
           placeholder={localize('com_ui_exhibit_editor_note')}
           aria-label={localize('com_ui_exhibit_editor_note')}
           className="h-8 min-w-32 flex-1"

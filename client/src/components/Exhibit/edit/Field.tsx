@@ -106,8 +106,16 @@ export default function Field({
       ?.scrollIntoView({ block: 'center' });
   }, [cursor]);
 
+  /** The control that had the focus may have gone, or been switched off, with the right to save. */
+  useEffect(() => {
+    const active = document.activeElement;
+    if (readOnly && (!active || active === document.body || active.matches(':disabled'))) {
+      field.current?.focus({ preventScroll: true });
+    }
+  }, [readOnly]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Escape' && !isLeaving) {
+    if (event.key === 'Escape' && !isLeaving && !readOnly) {
       /** Handled, so the panel does not close at the first Escape. */
       event.preventDefault();
       setLeaving(true);

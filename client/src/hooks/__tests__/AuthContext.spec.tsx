@@ -44,6 +44,7 @@ import { useCodeApprovalModePreference } from '../Agents/codeApprovalPreference'
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
+import { draftsAtom } from '~/components/Exhibit/edit/store';
 import store from '~/store';
 
 const mockNavigate = jest.fn();
@@ -540,6 +541,35 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
     expect(jotaiStore.get(chatFilterTagsAtom)).toEqual([]);
     expect(jotaiStore.get(chatSortAtom)).toEqual({ field: 'title', direction: 'asc' });
     jotaiStore.set(resetChatFilterSessionAtom);
+  });
+
+  it.each([
+    ['logout', () => mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' })],
+    [
+      'another tab signing out',
+      () => window.dispatchEvent(new StorageEvent('storage', { key: 'librechat-signed-out' })),
+    ],
+    [
+      'another tab signing in as someone else',
+      () => window.dispatchEvent(new StorageEvent('storage', { key: 'librechat-storage-owner' })),
+    ],
+    [
+      'a refused session that leaves the page',
+      () =>
+        window.dispatchEvent(
+          new CustomEvent('authRedirectStarted', { detail: { inDocument: false } }),
+        ),
+    ],
+  ])('drops unsaved artifact text on %s', (_case, end) => {
+    const session = getDefaultStore();
+    session.set(draftsAtom, { 'account/one': { from: 1, base: 1, files: {} } });
+    renderProvider();
+
+    act(() => {
+      end();
+    });
+
+    expect(session.get(draftsAtom)).toEqual({});
   });
 
   it('clears MCP connection results and pending OAuth at logout', () => {
