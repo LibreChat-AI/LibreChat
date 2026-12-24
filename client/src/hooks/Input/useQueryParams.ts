@@ -33,6 +33,7 @@ import {
   mergeQuerySettingsWithSpec,
   getModelSpecPreset,
   getConvoSwitchLogic,
+  hasOpenPopup,
   logger,
 } from '~/utils';
 import {
@@ -855,8 +856,10 @@ export default function useQueryParams({
         promptTextRef.current = decodedPrompt;
         onBeforePrompt?.();
         methods.setValue('text', decodedPrompt, { shouldValidate: true });
-        textAreaRef.current.focus();
-        textAreaRef.current.setSelectionRange(decodedPrompt.length, decodedPrompt.length);
+        if (!hasOpenPopup()) {
+          textAreaRef.current.focus();
+          textAreaRef.current.setSelectionRange(decodedPrompt.length, decodedPrompt.length);
+        }
       }
 
       const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));

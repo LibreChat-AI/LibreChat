@@ -77,6 +77,7 @@ jest.mock('~/store', () => ({
 }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/drafts'),
+  ...jest.requireActual('~/utils/focus'),
   processValidSettings: (settings: Record<string, string>) => settings,
   logger: { log: jest.fn() },
 }));

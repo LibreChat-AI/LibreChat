@@ -149,7 +149,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         keepAddedConvos?: boolean,
         disableFocus?: boolean,
         _disableParams?: boolean,
-        replaceNavigation = false,
+        replaceNavigation?: boolean,
       ) => {
         const { endpoint = null } = conversation;
         const readOnly =
@@ -318,7 +318,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
 
         const path = `/c/${conversation.conversationId}${getParams(conversation)}`;
         if (!disableFocus) {
-          requestChatFocus();
+          requestChatFocus({ yields: replaceNavigation });
         }
         navigate(path, { replace: true, ...(queueState && { state: queueState }) });
       },
