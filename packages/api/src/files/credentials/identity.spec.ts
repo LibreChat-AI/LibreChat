@@ -46,7 +46,10 @@ describe('signing identity', () => {
     if (files) {
       await write(files.key, files.chain);
     }
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
 
     await expect(store.load()).resolves.toBeNull();
     await expect(store.load()).resolves.toBeNull();
@@ -58,7 +61,10 @@ describe('signing identity', () => {
   it('warns once from 30 days before expiry', async () => {
     const soon = createTestIdentity(-60, 20);
     await write(soon.key, soon.chain);
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
 
     await store.load();
     await expect(store.load()).resolves.toMatchObject({ alg: 'es256' });
@@ -67,7 +73,10 @@ describe('signing identity', () => {
 
   it('keeps the last good pair through a half-finished renewal and then takes the new one', async () => {
     await write(good.key, good.chain);
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
     await store.load();
 
     await write(other.key, good.chain);
@@ -75,5 +84,61 @@ describe('signing identity', () => {
     await write(other.key, other.chain);
     await expect(store.load()).resolves.toMatchObject({ key: other.key });
     expect(logs).toEqual([expect.stringContaining('(mismatch)')]);
+  });
+
+  it('tries a replacement once and keeps the last good pair when it cannot sign', async () => {
+    const trials: string[] = [];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async ({ key }) => {
+        trials.push(key);
+        return key === good.key;
+      },
+    );
+    await store.load();
+    await write(other.key, other.chain);
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    expect(trials).toEqual([good.key, other.key]);
+    expect(logs).toEqual([
+      expect.stringMatching(/Keeping the previous certificate.*\(unsuitable_certificate\)/),
+    ]);
+  });
+
+  it('stops using a pair without an answer once it turns out that it cannot sign', async () => {
+    const answers = [undefined, false];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async () => answers.shift(),
+    );
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([
+      expect.stringMatching(/Images are not signed.*\(unsuitable_certificate\)/),
+    ]);
+  });
+
+  it('asks again after a trial without an answer and reports nothing until there is one', async () => {
+    const answers = [undefined, true, undefined, false];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async () => answers.shift(),
+    );
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await write(other.key, other.chain);
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    expect(logs).toEqual([]);
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    expect(answers).toEqual([]);
+    expect(logs).toEqual([expect.stringContaining('(unsuitable_certificate)')]);
   });
 });

@@ -10,6 +10,7 @@ export type UnsignedCode =
   | 'timeout'
   | 'worker_stopped'
   | 'sign_failed'
+  | 'certificate_refused'
   | 'unsupported_format';
 
 export type SignResult =
@@ -88,7 +89,7 @@ export function createImageSigner(
         return;
       }
       if (!reply.ok) {
-        finish(running, { ok: false, code: 'sign_failed' });
+        finish(running, { ok: false, code: reply.refused ? 'certificate_refused' : 'sign_failed' });
         return;
       }
       const { buffer, byteOffset, byteLength } = reply.image;

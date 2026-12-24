@@ -35,7 +35,8 @@ export interface SignJob {
 
 export type SignReply =
   | { id: number; ok: true; image: Uint8Array; stamp?: boolean }
-  | { id: number; ok: false };
+  /** `refused`: the C2PA module does not accept the certificate, whatever the image. */
+  | { id: number; ok: false; refused: boolean };
 
 const SOURCE_TYPES = {
   generated: 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
@@ -59,6 +60,9 @@ const FINISH_MS = 2_000;
 
 /** What the module reports for a file without a record, as opposed to one it cannot read. */
 const NO_RECORD = 'C2pa(JumbfNotFound)';
+
+/** The C2PA status code in the module's error when a certificate does not fit its profile. */
+const CERTIFICATE_REFUSED = 'signingCredential.invalid';
 
 /** The time stamp call below imports its own `fetch`, so this only stops the C2PA module. */
 const refuse = () => Promise.reject(new TypeError('Network access is disabled'));
@@ -202,8 +206,8 @@ parentPort?.on('message', async (job: SignJob) => {
   let reply: SignReply;
   try {
     reply = { id: job.id, ok: true, ...(await signJob(job)) };
-  } catch {
-    reply = { id: job.id, ok: false };
+  } catch (error) {
+    reply = { id: job.id, ok: false, refused: String(error).includes(CERTIFICATE_REFUSED) };
   }
   parentPort?.postMessage(reply);
 });
