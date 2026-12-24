@@ -1088,7 +1088,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         allowedAddresses: null,
         useSSRFProtection: false,
       });
-      mockIsMCPDomainAllowed.mockResolvedValue(false);
 
       const result = await getServerConnectionStatus(
         mockUserId,
@@ -1110,11 +1109,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         userId: mockUserId,
         role: 'user',
       });
-      expect(mockIsMCPDomainAllowed).toHaveBeenCalledWith(
-        expect.objectContaining({ url: 'https://blocked.example.com/' }),
-        ['allowed.example.com'],
-        null,
-      );
       expect(findToken).not.toHaveBeenCalled();
     });
 
