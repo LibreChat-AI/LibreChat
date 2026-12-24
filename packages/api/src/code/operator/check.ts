@@ -18,6 +18,8 @@ export interface CheckResult {
 }
 
 export interface CheckDependencies {
+  /** Whether LibreChat runs in a container, where localhost is the container itself. */
+  container: boolean;
   readSecret: (name: string) => string | undefined;
   signingEnabled: () => boolean;
   assertSigningReady: () => void;
@@ -75,7 +77,11 @@ function checkSigning(deps: CheckDependencies): CheckResult {
   }
 }
 
-async function checkHealth(baseURL: string, fetchImpl: CodeBridgeFetch): Promise<CheckResult> {
+async function checkHealth(
+  baseURL: string,
+  fetchImpl: CodeBridgeFetch,
+  container: boolean,
+): Promise<CheckResult> {
   try {
     const response = await fetchImpl(`${baseURL}/health`, {
       redirect: 'error',
@@ -96,7 +102,12 @@ async function checkHealth(baseURL: string, fetchImpl: CodeBridgeFetch): Promise
     return {
       ok: false,
       message: `Code API does not answer at ${baseURL}.`,
-      fix: ['Check that it is running and that this machine can reach the address.'],
+      fix: [
+        'Check that it is running and that this machine can reach the address.',
+        ...(container && baseURL.startsWith('http:')
+          ? ['In Docker, localhost is this container. Use the https:// address of Code API.']
+          : []),
+      ],
     };
   }
 }
@@ -233,7 +244,7 @@ export async function checkSetup(
         ...codeApiSettings(tokenEnv, baseURL, browser),
       ],
     });
-    results.push(await checkHealth(baseURL, fetchImpl));
+    results.push(await checkHealth(baseURL, fetchImpl, deps.container));
     return results;
   }
   if (token.length < MIN_SECRET_LENGTH) {
@@ -243,7 +254,7 @@ export async function checkSetup(
       fix: ['Make a new one with: openssl rand -hex 32', 'Set it here and on Code API.'],
     });
   }
-  const health = await checkHealth(baseURL, fetchImpl);
+  const health = await checkHealth(baseURL, fetchImpl, deps.container);
   results.push(health);
   if (health.ok) {
     results.push(...(await checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl)));

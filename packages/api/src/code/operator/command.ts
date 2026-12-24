@@ -40,8 +40,6 @@ export interface CodeSetupDependencies extends CheckDependencies {
   /** Where librechat.yaml is: a path, or an address LibreChat downloads it from. */
   configPath: string;
   interactive: boolean;
-  /** A file made inside a container is lost with it, so a missing one is only printed there. */
-  container: boolean;
   /** LibreChat's public address from its environment, offered as the answer. */
   publicURL?: string;
   ask: (question: string) => Promise<string>;
@@ -255,7 +253,8 @@ async function whyNotWritable(
 ): Promise<string | undefined> {
   if (ready == null) {
     return container
-      ? 'There is no librechat.yaml in this container. Save this next to your compose file and mount it at /app/librechat.yaml:'
+      ? /** A file made here would be lost with the container. */
+        'There is no librechat.yaml in this container. Save this next to your compose file and mount it at /app/librechat.yaml:'
       : undefined;
   }
   if (ready.remote) {
@@ -355,7 +354,7 @@ async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies)
       write('A backup could not be made next to librechat.yaml, so nothing was changed.');
       return 1;
     }
-    write(`Written. The old file is ${backup}`);
+    write(`Written. The old file is ${backup}${deps.container ? ' in this container' : ''}`);
   }
   write('Restart LibreChat to use it.');
   return finish(result, deps);

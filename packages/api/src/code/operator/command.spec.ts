@@ -215,6 +215,15 @@ it.each([
   },
 );
 
+it('says that localhost is the container itself in Docker', async () => {
+  await writeFile(configPath, 'version: 1.3.0\n');
+  const { output } = await run(['--code-api', 'http://localhost:3112/v1', '--yes'], {
+    container: true,
+    fetchImpl: () => Promise.reject(new Error('down')),
+  });
+  expect(output).toContain('In Docker, localhost is this container.');
+});
+
 it('does not write over a file that changed while it asked', async () => {
   await writeFile(configPath, 'version: 1.3.0\n');
   const { code } = await run(FLAGS, {
