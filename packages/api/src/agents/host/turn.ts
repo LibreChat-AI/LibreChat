@@ -14,6 +14,9 @@ import { readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 /** Where the web process has the routes of each protocol. */
 const ROUTES = { chat: '/api/agents/chat', handoff: '/api/agents/session-handoff' } as const;
 
+/** Read by `getRequestedGenerationProtocol` in the chat controllers. */
+const VERSION_QUERY = 'generationProtocolVersion';
+
 type TurnProtocol = keyof typeof ROUTES;
 
 /** Whether it is a turn a person or the server's own trigger sent, not a caller of the API. */
@@ -24,6 +27,11 @@ export const isTurn = (protocol: string): protocol is TurnProtocol =>
 export interface ChatTurnRecord {
   /** The turn's own route below the one of its protocol, such as `/resume`. */
   path: string;
+  /**
+   * The protocol version the query string names. It is all that a turn reads there, so the rest
+   * is left behind. A body and a header can name one too, and the lowest counts.
+   */
+  protocolVersion?: string;
   origin: ChatTurnOrigin;
   /** How the person signed in, which decides whose tokens the run may use. */
   authStrategy?: string;
@@ -96,6 +104,7 @@ const handoffSchema = z.object({
 
 export const turnSchema: z.ZodType<ChatTurnRecord> = z.object({
   path: z.string().startsWith('/'),
+  protocolVersion: z.string().optional(),
   origin: originSchema,
   authStrategy: z.string().optional(),
   arrivedAt: z.number().optional(),
@@ -115,9 +124,11 @@ export function createTurnRecord(req: TurnRequest): ChatTurnRecord {
   const dispatch = readFixedDispatch(req);
   const privateText = readSealedPrivateText(req);
   const handoff = readConfirmedHandoff(req);
+  const { [VERSION_QUERY]: version } = req.query;
   return {
-    /** Without the query: no chat turn reads one, and there it would not have been sanitized. */
     path: req.path,
+    /** One that is no single value stays unreadable, which counts as the oldest version. */
+    ...(version == null ? {} : { protocolVersion: typeof version === 'string' ? version : '' }),
     origin,
     ...(authStrategy ? { authStrategy } : {}),
     ...(arrivedAt == null ? {} : { arrivedAt }),
@@ -150,11 +161,13 @@ export function restoreTurn(
   { getTextKey }: TurnDependencies,
   protocol: TurnProtocol,
 ): void {
-  const { path, origin, authStrategy, arrivedAt, dispatch, privateText } = turn;
+  const { path, protocolVersion, origin, authStrategy, arrivedAt, dispatch, privateText } = turn;
   const base = ROUTES[protocol];
-  req.url = path;
+  const query =
+    protocolVersion == null ? '' : `?${new URLSearchParams({ [VERSION_QUERY]: protocolVersion })}`;
+  req.url = path + query;
   req.baseUrl = base;
-  req.originalUrl = path === '/' ? base : `${base}${path}`;
+  req.originalUrl = (path === '/' ? base : base + path) + query;
   restoreChatTurnOrigin(req, origin);
   if (authStrategy) req.authStrategy = authStrategy;
   if (arrivedAt != null) restoreAgentStartupArrival(req, arrivedAt);

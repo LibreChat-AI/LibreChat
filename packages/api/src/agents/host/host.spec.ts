@@ -186,7 +186,7 @@ describe('a chat turn on a host', () => {
           cookie: 'refreshToken=secret',
         },
       },
-      `${turnPath}?from=link`,
+      `${turnPath}?from=link&generationProtocolVersion=1`,
     );
 
     expect(await response.json()).toEqual({ streamId: 'chat-1' });
@@ -196,8 +196,8 @@ describe('a chat turn on a host', () => {
     ]);
     expect(seen).toEqual({
       path: '/agents',
-      query: {},
-      originalUrl: turnPath,
+      query: { generationProtocolVersion: '1' },
+      originalUrl: `${turnPath}?generationProtocolVersion=1`,
       origin: fire,
       dispatch,
       sealed,
@@ -218,6 +218,26 @@ describe('a chat turn on a host', () => {
     });
     /* The run decides about the private text; nobody is kept waiting for it here. */
     await expect(requirePrivateTextAdmission(kept)).rejects.toThrow();
+  });
+
+  it.each([
+    ['', {}],
+    ['?generationProtocolVersion=2', { generationProtocolVersion: '2' }],
+    ['?generationProtocolVersion=', { generationProtocolVersion: '' }],
+    ['?generationProtocolVersion=2&generationProtocolVersion=1', { generationProtocolVersion: '' }],
+    ['?generationProtocolVersion[$ne]=2', {}],
+  ])('keeps of its query only the protocol version: %s', async (query, expected) => {
+    let seen: unknown;
+    const url = await host((req, res) => {
+      seen = req.query;
+      res.json({});
+    });
+    const origin = await chatWeb({ url, token }, (req, _res, next) => {
+      restoreChatTurnOrigin(req, fire);
+      next();
+    });
+    await post(origin, { text: 'Hi' }, {}, turnPath + query);
+    expect({ ...(seen as object) }).toEqual(expected);
   });
 
   it('is not handed over while nobody has said who sent it', async () => {

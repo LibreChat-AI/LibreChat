@@ -43,6 +43,8 @@ const UNSET = new Set<string>([
   'field apiKeyBound',
   'field apiKeyMCPStrict',
   'field apiKeyOwnChatsOnly',
+  /* Handed over when the caller sends it there. The web chat uses the body and a header. */
+  'query generationProtocolVersion',
   /* Set by the run itself, after the place where it is handed over. */
   'field observedHistory',
   'field chatProjectContext',

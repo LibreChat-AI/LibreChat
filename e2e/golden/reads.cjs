@@ -4,7 +4,7 @@ const express = require('express');
 
 /**
  * Notes, one per line in `file`, what this process looks for on a request and does not have: a
- * header that is not handed over, or a field nothing here has set. Each line is a possible
+ * header or query field that is not handed over, or a field nothing here has set. Each line is a possible
  * difference between a run in the app's own process and one that was handed over.
  */
 function noteMissing(file) {
@@ -35,6 +35,22 @@ function noteMissing(file) {
       });
       set.call(this, watched);
       handedOver.add(this);
+    },
+  });
+
+  /* A request always has a query, so what it lacks is seen only field by field. */
+  const query = Object.getOwnPropertyDescriptor(request, 'query');
+  Object.defineProperty(request, 'query', {
+    ...query,
+    get() {
+      const fields = query.get.call(this);
+      if (!handedOver.has(this)) return fields;
+      return new Proxy(fields, {
+        get(target, name) {
+          if (typeof name === 'string' && !(name in target)) note(`query ${name}`);
+          return target[name];
+        },
+      });
     },
   });
 
