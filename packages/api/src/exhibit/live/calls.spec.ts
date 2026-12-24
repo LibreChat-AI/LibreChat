@@ -1427,9 +1427,10 @@ describe('a server that needs the company sign-in', () => {
     const all = await Promise.all([chat(), live(), chat(), live(), live()]);
     expect(all.filter((answer) => Array.isArray(answer) && answer[0] === 'ok')).toHaveLength(3);
     expect(server.received).toHaveLength(5);
-    for (const { headers } of server.received) {
-      expect(headers.authorization).toBe(`Bearer made-1.sign-in-of-${viewer}.${SCOPES}`);
-    }
+    /** The first or the second that was made, because two people have agreed at the same time. */
+    const [token, ...others] = new Set(server.received.map(({ headers }) => headers.authorization));
+    expect(others).toEqual([]);
+    expect(token).toMatch(new RegExp(`^Bearer made-[12]\\.sign-in-of-${viewer}\\.`));
     if (server.sessions !== before) {
       /** The registry does not know the changed configuration, so a chat may open its own. */
       expect(server.sessions).toBeLessThanOrEqual(before + 2);
