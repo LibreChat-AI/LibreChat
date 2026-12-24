@@ -21,6 +21,7 @@ export type IdentityProblem =
   | 'invalid_key'
   | 'unsupported_key'
   | 'mismatch'
+  | 'unsuitable_certificate'
   | 'not_yet_valid'
   | 'expired';
 
@@ -31,6 +32,8 @@ const PROBLEMS: Record<IdentityProblem, string> = {
   invalid_key: 'the key file is not an unencrypted PEM private key',
   unsupported_key: 'the key must be EC P-256, P-384 or P-521, Ed25519, or RSA of 2048 bits or more',
   mismatch: 'the key does not belong to the first certificate in the certificate file',
+  unsuitable_certificate:
+    'the certificate is not allowed to sign images; it must not be a certificate authority, and it needs an authority key identifier, the digital signature key usage and the email protection or document signing extended key usage',
   not_yet_valid: 'the certificate is not valid yet',
   expired: 'the certificate has expired',
 };
@@ -121,17 +124,27 @@ export interface IdentityPaths {
   chain?: string;
 }
 
+/** Whether the pair can sign, or `undefined` when there was no answer this time. */
+export type TrySigning = (identity: SigningIdentity) => Promise<boolean | undefined>;
+
 /**
  * Reads the signing key and certificate from the paths the caller names. Both files are checked again on
  * every call and read only when they changed, so a renewed pair applies without a restart. While a
  * replacement is unusable, the last good pair stays in use until it expires. Each distinct problem
  * is logged once, without paths or file contents.
+ *
+ * A new pair is tried once with `trySigning`. Without an answer it is asked again on the next call;
+ * until then the previous pair stays in use, or the new one when there is no other.
  */
-export function createIdentityStore(getPaths: () => IdentityPaths): IdentityStore {
+export function createIdentityStore(
+  getPaths: () => IdentityPaths,
+  trySigning: TrySigning,
+): IdentityStore {
   let version = '';
   let problem: IdentityProblem | undefined;
   let identity: SigningIdentity | null = null;
   let warnedAt = 0;
+  let tried: { key: string; chain: string; signs: boolean } | undefined;
 
   const refresh = async (): Promise<void> => {
     const { key: keyPath, chain: chainPath } = getPaths();
@@ -148,7 +161,20 @@ export function createIdentityStore(getPaths: () => IdentityPaths): IdentityStor
       fs.readFile(keyPath, 'utf8'),
       fs.readFile(chainPath, 'utf8'),
     ]);
-    identity = parseIdentity(key, chain);
+    const next = parseIdentity(key, chain);
+    if (tried?.key !== key || tried.chain !== chain) {
+      const signs = await trySigning(next);
+      tried = signs === undefined ? undefined : { key, chain, signs };
+    }
+    if (!tried) {
+      identity = identity && identity.notAfter > Date.now() ? identity : next;
+      version = '';
+      return;
+    }
+    if (!tried.signs) {
+      throw new IdentityError('unsuitable_certificate');
+    }
+    identity = next;
     version = files.every((file) => file.settled) ? current : '';
   };
 

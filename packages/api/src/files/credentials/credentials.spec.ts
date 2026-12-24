@@ -21,7 +21,7 @@ import {
   getClientFileConfig,
   getProviderImage,
 } from './index';
-import { createTestIdentity } from './certificate.helper';
+import { createTestIdentity, SERVER_AUTH } from './certificate.helper';
 import { readRecord } from './record.helper';
 
 const AI = 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia';
@@ -85,6 +85,46 @@ describe('Content Credentials on generated images', () => {
   afterAll(async () => {
     process.env = env;
     await fs.rm(folder, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['a usable certificate', undefined, null, 'Valid'],
+    ['a TLS server certificate', SERVER_AUTH, '(unsuitable_certificate)', undefined],
+  ])('checks at startup whether %s can sign', async (_name, usage, report, state) => {
+    const errors: string[] = [];
+    const files = [process.env.IMAGE_SIGNING_KEY_PATH, process.env.IMAGE_SIGNING_CERT_PATH];
+    const { key, chain } = createTestIdentity(-1, 90, { usage });
+    process.env.IMAGE_SIGNING_KEY_PATH = path.join(folder, 'startup.key');
+    process.env.IMAGE_SIGNING_CERT_PATH = path.join(folder, 'startup.pem');
+    try {
+      await fs.writeFile(process.env.IMAGE_SIGNING_KEY_PATH, key);
+      await fs.writeFile(process.env.IMAGE_SIGNING_CERT_PATH, chain);
+      await jest.isolateModulesAsync(async () => {
+        const [fresh, logs] = await Promise.all([
+          import('./index'),
+          import('@librechat/data-schemas'),
+        ]);
+        jest.spyOn(logs.logger, 'error').mockImplementation((entry: unknown) => {
+          errors.push(String(entry));
+          return logs.logger;
+        });
+        await fresh.configureImageCredentials({ enabled: true });
+        expect(errors).toEqual(report ? [expect.stringContaining(report)] : []);
+
+        const image = { buffer: original, type: 'image/png' };
+        const signed = await fresh.signImage({
+          image,
+          original: image,
+          labelled: false,
+          toolName: 'image_gen_oai',
+          setting: settings({}),
+        });
+        expect(signed && (await readRecord(signed)).state).toBe(state ?? null);
+        expect(errors).toHaveLength(report ? 1 : 0);
+      });
+    } finally {
+      [process.env.IMAGE_SIGNING_KEY_PATH, process.env.IMAGE_SIGNING_CERT_PATH] = files;
+    }
   });
 
   it('states only what is known about each source', async () => {

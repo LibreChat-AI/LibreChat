@@ -129,7 +129,13 @@ describe('built signing worker', () => {
       };
       await fs.writeFile(paths.key, rsa.key);
       await fs.writeFile(paths.chain, rsa.chain);
-      signer = createImageSigner(built, createIdentityStore(() => paths).load);
+      signer = createImageSigner(
+        built,
+        createIdentityStore(
+          () => paths,
+          async () => true,
+        ).load,
+      );
       const { image } = await sign();
 
       await expect(readRecord(image)).resolves.toMatchObject({

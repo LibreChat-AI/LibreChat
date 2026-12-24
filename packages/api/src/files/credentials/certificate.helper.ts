@@ -27,6 +27,7 @@ const ECDSA_SHA256 = seq(oid('2a8648ce3d040302'));
 const SHA256 = seq(oid('608648016503040201'));
 const AUTHORITY = 'Test Authority';
 const EMAIL = '2b06010505070304';
+export const SERVER_AUTH = '2b06010505070301';
 const TIME_STAMPING = '2b06010505070308';
 
 const name = (value: string) =>
