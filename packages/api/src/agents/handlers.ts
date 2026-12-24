@@ -193,6 +193,7 @@ import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
+import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -837,6 +838,8 @@ export interface ToolExecuteOptions {
 
 const MAX_READABLE_BYTES = 262_144;
 const MAX_BINARY_BYTES = 5 * 1024 * 1024;
+/** Text that only skill storage has is read in parts up to the size a skill file can have. */
+const MAX_STORED_TEXT_BYTES = DEFAULT_SKILL_IMPORT_LIMITS.maxSingleFileBytes;
 
 function truncateUtf8(value: string, maxBytes: number): string {
   const bytes = Buffer.from(value, 'utf8');
@@ -5419,9 +5422,9 @@ async function handleReadFileCall(
 
   // Early size check from DB metadata before streaming
   const isImage = IMAGE_MIMES.has(file.mimeType);
-  const readLimit = paged ? MAX_BINARY_BYTES : MAX_READABLE_BYTES;
+  const readLimit = paged ? MAX_STORED_TEXT_BYTES : MAX_READABLE_BYTES;
   if (!isImage && file.bytes > readLimit) {
-    const storedHint = file.bytes > MAX_BINARY_BYTES ? storedNote : pagingHint;
+    const storedHint = file.bytes > MAX_STORED_TEXT_BYTES ? storedNote : pagingHint;
     return {
       toolCallId: tc.id,
       status: 'success',
@@ -5461,7 +5464,7 @@ async function handleReadFileCall(
     const chunks: Uint8Array[] = [];
     // Use the larger binary limit as streaming cap; cheaper type-specific
     // checks happen after binary detection on the assembled buffer.
-    const streamLimit = MAX_BINARY_BYTES;
+    const streamLimit = paged && !isImage ? MAX_STORED_TEXT_BYTES : MAX_BINARY_BYTES;
     let streamedBytes = 0;
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
       streamedBytes += chunk.byteLength;

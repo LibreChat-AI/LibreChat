@@ -2716,7 +2716,7 @@ describe('createToolExecuteHandler', () => {
 
     describe('read_file on a reference that only skill storage has', () => {
       const line = 'reference text\n';
-      const read = async (file: object, args: object = {}) => {
+      const read = async (file: object, args: object = {}, lines = 20_000) => {
         const handler = createToolExecuteHandler({
           loadTools: jest.fn(async () => ({
             loadedTools: [],
@@ -2744,7 +2744,7 @@ describe('createToolExecuteHandler', () => {
             ...file,
           })) as unknown as ToolExecuteOptions['getSkillFileByPath'],
           getStrategyFunctions: jest.fn(() => ({
-            getDownloadStream: jest.fn(async () => Readable.from(Buffer.from(line.repeat(20_000)))),
+            getDownloadStream: jest.fn(async () => Readable.from(Buffer.from(line.repeat(lines)))),
           })),
         });
         const [result] = await invokeHandler(handler, [
@@ -2765,12 +2765,16 @@ describe('createToolExecuteHandler', () => {
         expect(await read({}, { start_line: 2, max_lines: 1 })).toContain('reference text');
       });
 
-      it('does not offer parts of one that is too large to stream', async () => {
-        for (const range of [{}, { start_line: 1, max_lines: 1 }]) {
-          const refused = await read({ bytes: 6 * 1024 * 1024 }, range);
-          expect(refused).toContain('not in the code environment');
-          expect(refused).not.toContain('Call read_file again');
-        }
+      it('serves a part of the largest text a skill can hold, and offers none beyond that', async () => {
+        const lines = Math.floor((10 * 1024 * 1024) / line.length);
+        const range = { start_line: lines, max_lines: 1 };
+        const bytes = lines * line.length;
+        expect(await read({ bytes })).toContain('Call read_file again');
+        expect(await read({ bytes }, range, lines)).toContain(`${lines} | reference text`);
+
+        const refused = await read({ bytes: 10 * 1024 * 1024 + 1 }, range);
+        expect(refused).toContain('not in the code environment');
+        expect(refused).not.toContain('Call read_file again');
       });
 
       it('does not send the model to bash for a binary one', async () => {
