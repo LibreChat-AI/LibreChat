@@ -27,7 +27,7 @@ export const CODE_SETUP_USAGE: string = [
   '  --yes                  Write without asking',
   '  -h, --help             Show this help',
   '',
-  'With Docker: docker compose exec api npm run setup-code',
+  'With Docker: docker compose exec api npm --prefix /app run setup-code',
 ].join('\n');
 
 const LIMITS: Record<AccessLimit, string> = {

@@ -77,6 +77,19 @@ function checkSigning(deps: CheckDependencies): CheckResult {
   }
 }
 
+/** Node's code for the failure, such as ENOTFOUND. The message is left out: it may hold the URL. */
+function failureCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error == null) return undefined;
+  if ('name' in error && error.name === 'TimeoutError') return 'timeout';
+  const cause = 'cause' in error ? error.cause : undefined;
+  if (typeof cause !== 'object' || cause == null || !('code' in cause)) return undefined;
+  return typeof cause.code === 'string' && /^[A-Z_]+$/.test(cause.code) ? cause.code : undefined;
+}
+
+function isLoopbackAddress(address: string): boolean {
+  return /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(address).hostname);
+}
+
 async function checkHealth(
   baseURL: string,
   fetchImpl: CodeBridgeFetch,
@@ -98,14 +111,20 @@ async function checkHealth(
           : 'Look at the Code API log. It may still be starting, or cannot reach Redis.',
       ],
     };
-  } catch {
+  } catch (error) {
+    const code = failureCode(error);
     return {
       ok: false,
-      message: `Code API does not answer at ${baseURL}.`,
+      message: `Code API does not answer at ${baseURL}${code == null ? '' : ` (${code})`}.`,
       fix: [
         'Check that it is running and that this machine can reach the address.',
-        ...(container && baseURL.startsWith('http:')
-          ? ['In Docker, localhost is this container. Use the https:// address of Code API.']
+        ...(code != null && /CERT|SELF_SIGNED/.test(code)
+          ? [
+              'Its certificate is not trusted here. NODE_EXTRA_CA_CERTS can name your own authority.',
+            ]
+          : []),
+        ...(container && isLoopbackAddress(baseURL)
+          ? ['In Docker, localhost is this container. Use an https:// address it can reach.']
           : []),
       ],
     };

@@ -224,6 +224,24 @@ it('says that localhost is the container itself in Docker', async () => {
   expect(output).toContain('In Docker, localhost is this container.');
 });
 
+it.each([
+  ['ENOTFOUND', '(ENOTFOUND)'],
+  ['SELF_SIGNED_CERT_IN_CHAIN', 'Its certificate is not trusted here.'],
+])('says why Code API cannot be reached: %s', async (code, message) => {
+  await writeFile(configPath, 'version: 1.3.0\n');
+  const { output } = await run([...FLAGS, '--yes'], {
+    fetchImpl: () =>
+      Promise.reject(new TypeError('fetch failed: secret-detail', { cause: { code } })),
+  });
+  expect(output).toContain(message);
+  expect(output).not.toContain('secret-detail');
+});
+
+it('gives a Docker command that also works in the image that starts in /app/api', async () => {
+  const { output } = await run(['--help']);
+  expect(output).toContain('npm --prefix /app run setup-code');
+});
+
 it('does not write over a file that changed while it asked', async () => {
   await writeFile(configPath, 'version: 1.3.0\n');
   const { code } = await run(FLAGS, {
