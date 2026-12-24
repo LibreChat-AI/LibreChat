@@ -191,6 +191,7 @@ import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
@@ -200,7 +201,6 @@ import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
-import { explainWorkspacePathRejection } from '~/code/paths';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
@@ -2352,6 +2352,10 @@ async function handleSandboxFileFallback(
   onSuccess?: () => void,
   signal?: AbortSignal,
 ): Promise<ToolExecuteResult> {
+  /** An attached machine has no managed sandbox behind it, so a relative path is a workspace path. */
+  if (codeExecutionContext?.environmentType === 'attached' && !filePath.startsWith('/')) {
+    return handleWorkspaceFileRead(tc, filePath, options, req, codeExecutionContext, signal);
+  }
   const ext = lowercaseExtension(filePath);
   if (SANDBOX_IMAGE_EXTENSIONS.has(ext)) {
     return handleSandboxImageRead(
@@ -2606,6 +2610,7 @@ async function handleWorkspaceSearchCall(
   ) {
     return errorResult(tc, 'query, path, or max_results is invalid for workspace search.');
   }
+  const path = toWorkspaceRelativePath(args.path ?? '');
 
   try {
     const result = await options.searchWorkspace({
@@ -2615,7 +2620,7 @@ async function handleWorkspaceSearchCall(
         ? { workspace_instance_id: codeExecutionContext.codeWorkspace.workspaceInstanceId }
         : {}),
       ...(codeExecutionContext.codeWorkspace?.linkedWorktrees ? { linked_worktrees: true } : {}),
-      ...(typeof args.path === 'string' && args.path.length > 0 ? { path: args.path } : {}),
+      ...(path.length > 0 ? { path } : {}),
       max_results: Number(maxResults),
       codeApiBaseUrl: codeExecutionContext.baseUrl,
       ...attachedWorkspaceRequestLimits(codeExecutionContext),
@@ -2653,11 +2658,7 @@ async function handleWorkspaceSearchCall(
     };
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      throw explainWorkspacePathRejection(
-        error,
-        'search',
-        `workspace/${typeof args.path === 'string' ? args.path : ''}`,
-      );
+      throw explainWorkspacePathRejection(error, 'search', `workspace/${path}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;
     logger.warn(
@@ -2702,6 +2703,7 @@ async function handleWorkspaceListCall(
       'path, after_path, or max_results is invalid for workspace file listing.',
     );
   }
+  const path = toWorkspaceRelativePath(args.path ?? '');
 
   try {
     const result = await options.listWorkspaceFiles({
@@ -2710,7 +2712,7 @@ async function handleWorkspaceListCall(
         ? { workspace_instance_id: codeExecutionContext.codeWorkspace.workspaceInstanceId }
         : {}),
       ...(codeExecutionContext.codeWorkspace?.linkedWorktrees ? { linked_worktrees: true } : {}),
-      ...(typeof args.path === 'string' && args.path.length > 0 ? { path: args.path } : {}),
+      ...(path.length > 0 ? { path } : {}),
       ...(typeof args.after_path === 'string' && args.after_path.length > 0
         ? { after_path: args.after_path }
         : {}),
@@ -2769,11 +2771,7 @@ async function handleWorkspaceListCall(
     };
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      throw explainWorkspacePathRejection(
-        error,
-        'list',
-        `workspace/${typeof args.path === 'string' ? args.path : ''}`,
-      );
+      throw explainWorkspacePathRejection(error, 'list', `workspace/${path}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;
     logger.warn(
@@ -4234,10 +4232,10 @@ function attachedWorkspaceAuthoringPath(
   tc: ToolCallRequest,
   filePath: string,
 ): { filePath: string } | ToolExecuteResult {
-  if (!filePath.startsWith('workspace/')) {
+  if (filePath.startsWith('/')) {
     return errorResult(tc, 'Attached environment file paths must use "workspace/{relativePath}".');
   }
-  const relativePath = filePath.slice('workspace/'.length);
+  const relativePath = toWorkspaceRelativePath(filePath);
   const pathError = invalidSandboxAuthoringPath(relativePath);
   return pathError ? errorResult(tc, pathError) : { filePath: relativePath };
 }

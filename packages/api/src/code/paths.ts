@@ -1,5 +1,16 @@
 import type { WorkspaceToolHttpError } from './workspace';
 
+/** Prefix the attached tools print before every workspace path. */
+export const WORKSPACE_PATH_PREFIX = 'workspace/';
+
+/**
+ * Attached tools print `workspace/src/app.ts` and the worker expects `src/app.ts`. Every tool
+ * takes either, so a path copied from one tool's result works in the next.
+ */
+export function toWorkspaceRelativePath(path: string): string {
+  return path.startsWith(WORKSPACE_PATH_PREFIX) ? path.slice(WORKSPACE_PATH_PREFIX.length) : path;
+}
+
 /** The attached file tools whose path rejections LibreChat explains to the model. */
 export type WorkspacePathOperation = 'read' | 'write' | 'edit' | 'search' | 'list';
 

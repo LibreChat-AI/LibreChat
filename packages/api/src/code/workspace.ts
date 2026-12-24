@@ -962,16 +962,19 @@ function isWithinRequestedPath(candidate: string, requestedPath: string | undefi
   return normalizedCandidate === prefix || normalizedCandidate.startsWith(`${prefix}/`);
 }
 
+/** Workers list depth first, segment by segment, so `src/actions/x.ts` precedes `src/actions.ts`. */
 function comparePortablePaths(left: string, right: string): number {
-  const encoder = new TextEncoder();
-  const leftBytes = encoder.encode(left);
-  const rightBytes = encoder.encode(right);
-  const sharedLength = Math.min(leftBytes.length, rightBytes.length);
-  for (let index = 0; index < sharedLength; index += 1) {
-    const difference = leftBytes[index] - rightBytes[index];
+  const leftSegments = left.split('/');
+  const rightSegments = right.split('/');
+  const shared = Math.min(leftSegments.length, rightSegments.length);
+  for (let index = 0; index < shared; index += 1) {
+    const difference = Buffer.compare(
+      Buffer.from(leftSegments[index]),
+      Buffer.from(rightSegments[index]),
+    );
     if (difference !== 0) return difference;
   }
-  return leftBytes.length - rightBytes.length;
+  return leftSegments.length - rightSegments.length;
 }
 
 async function readBoundedJson(

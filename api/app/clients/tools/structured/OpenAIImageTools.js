@@ -9,9 +9,8 @@ const {
   formatToolError,
   oaiToolkit,
   assertImagePrompt,
-  getImageData,
   extractBaseURL,
-  EMPTY_IMAGE_MESSAGE,
+  readImageResult,
   applyAxiosProxyConfig,
   getOutboundDispatcher,
   configuredRequestBudget,
@@ -66,6 +65,7 @@ function createAbortHandler() {
  * @param {MongoFile[]} [fields.imageFiles] - The images to be used for editing
  * @param {string} [fields.imageOutputType] - The image output type configuration
  * @param {string} [fields.fileStrategy] - The file storage strategy
+ * @param {(url: string, options?: object) => Promise<Buffer>} [fields.readRemoteFileBuffer] - Guarded remote file reader, for images returned as a URL
  * @returns {Array<ReturnType<tool>>} - Array of image tools
  */
 function createOpenAIImageTools(fields = {}) {
@@ -75,7 +75,7 @@ function createOpenAIImageTools(fields = {}) {
   if (!override && !fields.isAgent) {
     throw new Error('This tool is only available for agents.');
   }
-  const { req } = fields;
+  const { req, readRemoteFileBuffer } = fields;
   const imageOutputType = fields.imageOutputType || EImageOutputType.PNG;
   const appFileStrategy = fields.fileStrategy;
 
@@ -188,19 +188,25 @@ function createOpenAIImageTools(fields = {}) {
         );
       }
 
-      // For gpt-image-1, the response contains base64-encoded images
+      // GPT image models answer with base64; compatible servers may answer with a URL
       // TODO: handle cost in `resp.usage`
-      const base64Image = getImageData(resp);
+      const image = await readImageResult({
+        response: resp,
+        format: output_format,
+        read: readRemoteFileBuffer,
+        baseUrl: baseURL,
+        signal: runnableConfig?.signal,
+      });
 
-      if (!base64Image) {
-        return returnValue(EMPTY_IMAGE_MESSAGE);
+      if (!image.ok) {
+        return returnValue(image.message);
       }
 
       const content = [
         {
           type: ContentTypes.IMAGE_URL,
           image_url: {
-            url: `data:image/${output_format};base64,${base64Image}`,
+            url: image.url,
           },
         },
       ];
@@ -329,16 +335,22 @@ function createOpenAIImageTools(fields = {}) {
         }
         const response = await axios.post('/images/edits', formData, axiosConfig);
 
-        const base64Image = getImageData(response.data);
-        if (!base64Image) {
-          return returnValue(EMPTY_IMAGE_MESSAGE);
+        const image = await readImageResult({
+          response: response.data,
+          format: output_format,
+          read: readRemoteFileBuffer,
+          baseUrl: baseURL,
+          signal: derivedSignal,
+        });
+        if (!image.ok) {
+          return returnValue(image.message);
         }
 
         const content = [
           {
             type: ContentTypes.IMAGE_URL,
             image_url: {
-              url: `data:image/${output_format};base64,${base64Image}`,
+              url: image.url,
             },
           },
         ];

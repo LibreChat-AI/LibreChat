@@ -6,7 +6,11 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ArtifactCaller } from '../service';
 import type { ServerOwner } from './rules';
-import { getMissingCustomUserVars, requiresUserScopedConnection } from '~/mcp/utils';
+import {
+  getOpenIDCredential,
+  getMissingCustomUserVars,
+  requiresUserScopedConnection,
+} from '~/mcp/utils';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
 import { resolveEffectiveAppServerConfig } from '~/mcp/apps';
 import { ownerOf } from './rules';
@@ -27,6 +31,8 @@ export interface LiveServer {
   /** Who made it, if a user did. */
   authorId?: string;
   isShared: boolean;
+  /** Its configuration passes on the token of the person's sign-in. */
+  getsSignIn: boolean;
   /** Changes when another server takes its place, or its configuration changes. */
   identity: string;
   /** Tells servers of one name apart where calls are counted. */
@@ -129,6 +135,7 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
           id: serverConfig.dbId ?? `config:${name}`,
           ...(owner !== 'deployment' && serverConfig.author && { authorId: serverConfig.author }),
           isShared: owner !== 'viewer' && !requiresUserScopedConnection(serverConfig),
+          getsSignIn: getOpenIDCredential(serverConfig) !== undefined,
           use: (work, signal) => manager.withServer({ ...context, signal }, work),
         },
       };

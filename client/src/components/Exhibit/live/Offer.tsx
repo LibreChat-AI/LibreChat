@@ -61,7 +61,7 @@ export default function Offer({
   const localize = useLocalize();
   const id = useId();
   const range = useRange();
-  const { server, tool, owner, ownerName, isShared, kind, params } = offer;
+  const { server, tool, owner, ownerName, isShared, getsSignIn, kind, params } = offer;
   const fixed = Object.entries(offer.arguments);
   const chosen = Object.entries(params);
   return (
@@ -91,6 +91,7 @@ export default function Offer({
               <bdi className="text-text-primary font-medium wrap-anywhere">{reveal(ownerName)}</bdi>
             </p>
           )}
+          {getsSignIn && <p>{localize('com_ui_exhibit_live_sign_in')}</p>}
           {kind === 'silent' && (
             <p className="text-status-warning">{localize('com_ui_exhibit_live_silent')}</p>
           )}

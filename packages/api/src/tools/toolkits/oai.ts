@@ -1,10 +1,14 @@
+import { logger } from '@librechat/data-schemas';
 import { EImageOutputType } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
 import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import type { RemoteFileDownloader } from '~/storage/url';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
+import { sniffImageMimeType } from '~/files/mime';
+import { getSafeErrorText } from '~/utils/errors';
 import { ToolInputError } from '../format';
 
 /** Default descriptions for image generation tool  */
@@ -276,6 +280,66 @@ export function getImageData(
   response?: { data?: Array<{ b64_json?: string | null }> | null } | null,
 ): string | undefined {
   return response?.data?.[0]?.b64_json ?? undefined;
+}
+
+/** The largest image downloaded from a URL, the per-image limit of OpenAI's own image API. */
+export const MAX_IMAGE_URL_BYTES: number = 50 * 1024 * 1024;
+
+/** Text the model receives when the image API's URL cannot be downloaded. */
+export const IMAGE_DOWNLOAD_MESSAGE: string =
+  'Error: The image API returned a URL that could not be downloaded as an image: it was unreachable, refused (only http and https on a public address or on the configured image API origin), larger than 50 MB, or not an image. Ask the user to have an administrator check the image API configuration.';
+
+export type ImageResult = { ok: true; url: string } | { ok: false; message: string };
+
+export interface ImageResultParams {
+  response?: { data?: Array<{ b64_json?: string | null; url?: string | null }> | null } | null;
+  /** The requested output format, which names the type of a base64 image. */
+  format: string;
+  read: RemoteFileDownloader['readRemoteFileBuffer'];
+  /** The operator's image API: an image on its origin may be on a private network. */
+  baseUrl: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * The image of an OpenAI-compatible images response as a data URL. A compatible server may
+ * answer with a URL it chose instead of base64, which is downloaded without any of the API's
+ * credentials.
+ */
+export async function readImageResult({
+  response,
+  format,
+  read,
+  baseUrl,
+  signal,
+}: ImageResultParams): Promise<ImageResult> {
+  const base64 = getImageData(response);
+  if (base64) {
+    return { ok: true, url: `data:image/${format};base64,${base64}` };
+  }
+  const source = response?.data?.[0]?.url;
+  if (!source) {
+    return { ok: false, message: EMPTY_IMAGE_MESSAGE };
+  }
+  try {
+    const buffer = await read(source, {
+      trustedUrl: baseUrl,
+      maxBytes: MAX_IMAGE_URL_BYTES,
+      signal,
+    });
+    const type = sniffImageMimeType(buffer);
+    if (!type) {
+      logger.warn('[ImageTool] The URL returned by the image API is not an image');
+      return { ok: false, message: IMAGE_DOWNLOAD_MESSAGE };
+    }
+    return { ok: true, url: `data:${type};base64,${buffer.toString('base64')}` };
+  } catch (error) {
+    const cause = error instanceof Error && error.cause ? error.cause : error;
+    /** Only the host is logged: the rest of the URL can be a signature. */
+    const host = URL.canParse(source) ? new URL(source).host : 'an invalid URL';
+    logger.warn(`[ImageTool] Image download from ${host} failed: ${getSafeErrorText(cause)}`);
+    return { ok: false, message: IMAGE_DOWNLOAD_MESSAGE };
+  }
 }
 
 export type ImageGenDispatcherFactory = (options: DispatcherTimeoutOptions) => Dispatcher;
