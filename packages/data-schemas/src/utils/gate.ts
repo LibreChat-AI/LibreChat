@@ -105,9 +105,10 @@ export function createIndexGate(
 }
 
 /**
- * For work that is only slower without an index, never wrong: waits as `createIndexGate` does,
- * then logs and goes on. A later call retries the build. It takes one index, so that one which
- * cannot be built never holds back another. Never use it for a unique index.
+ * For work that is never wrong without an index, only slower or, for an expiry index whose date
+ * readers check themselves, keeping rows longer: waits as `createIndexGate` does, then logs and
+ * goes on. A later call retries the build. It takes one index, so that one which cannot be built
+ * never holds back another. Never use it for a unique index.
  */
 export function createOptionalIndexGate(model: () => Indexed): () => Promise<void> {
   const ready = createIndexGate(model);

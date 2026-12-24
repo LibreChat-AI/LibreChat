@@ -1,20 +1,30 @@
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { eraseChannelPersistenceForUser, resolveChannelErasureConfig } from './channelErasure';
 import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
 import { createOpenIDRefreshFlightMethods } from './openidRefreshFlight';
 import { createRefreshTokenBridgeMethods } from './refreshTokenBridge';
+import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
+import { createGenerationFenceStorage } from './generationFence';
+import { createRestoreAdmissionStore } from './restoreAdmission';
 import { createCodeEnvironmentMethods } from './codeEnvironment';
 import { createChatPublicationMethods } from './chatPublication';
 import { createExhibitConsentMethods } from './exhibit/consent';
+import { setupCheckpointIndexes } from '~/checkpoints/indexes';
 import { createChannelIndexGate } from './channelIndexes';
 import { createChatProjectMethods } from './chatProject';
+import { createBrowserSetupStore } from './browserSetup';
 import { tenantStorage } from '~/config/tenantContext';
 import { createMCPServerMethods } from './mcpServer';
+import { deletionJournal } from './deletionJournal';
+import { playgroundStage } from './playgroundStage';
 import { createAclEntryMethods } from './aclEntry';
 import { createResponseStorage } from './response';
 import { createAuditLogMethods } from './auditLog';
 import { createSessionMethods } from './session';
 import { createPasskeyMethods } from './passkey';
+import { createHandoffStore } from './handoff';
 import { createIndexGate } from '~/utils/gate';
 import { createTokenMethods } from './token';
 import { createModels } from '~/models';
@@ -228,6 +238,25 @@ async function abandonPublication() {
   await publications().dropIndexes();
 }
 
+const journal = () =>
+  deletionJournal(mongoose, { user: userId, conversationId: 'conversation' }, null);
+const owner = { userId, tenantId: 'tenant' };
+
+function browserSession() {
+  const requestCanonical = JSON.stringify({ machineName: 'Machine' });
+  return {
+    attemptId: 'attempt',
+    requestCanonical,
+    requestHash: createHash('sha256').update(requestCanonical).digest('hex'),
+    createdAt: new Date().toISOString(),
+    expiresAt: later().toISOString(),
+    verificationCode: 'ABCD-1234',
+    workerId: 'worker',
+    status: 'pending' as const,
+    revision: 0,
+  };
+}
+
 interface RawCaller {
   collection: string;
   /** Index names in the order their builds start. */
@@ -238,7 +267,7 @@ interface RawCaller {
   done: unknown;
 }
 
-/** Each caller of an index build on a raw collection. None of these indexes is unique. */
+/** Each caller that goes on without its raw collection index. None of these indexes is unique. */
 const rawCallers: Array<[string, RawCaller]> = [
   [
     'reserveChatPublication',
@@ -290,10 +319,156 @@ const rawCallers: Array<[string, RawCaller]> = [
       done: ['one'],
     },
   ],
+  [
+    'the generation lane advance',
+    {
+      collection: 'generationWriteFences',
+      indexes: ['expiredAt_1'],
+      arrange: async () => undefined,
+      create: () => {
+        const fence = createGenerationFenceStorage(mongoose);
+        const scope = { user: userId, conversationId: 'conversation' };
+        let epoch = 0;
+        return () => fence.advance(scope, ++epoch);
+      },
+      done: true,
+    },
+  ],
+  [
+    'expiring a deletion journal',
+    {
+      collection: 'messageDeletionJournal',
+      indexes: ['expiredAt_1'],
+      arrange: async () => undefined,
+      create: () => {
+        const entries = journal();
+        let marked = 0;
+        return async () => {
+          const id = `message-${++marked}`;
+          await entries.mark(id, 'parent', new mongoose.Types.ObjectId());
+          await entries.expire(later());
+          return (await entries.read(id))?.expiredAt != null;
+        };
+      },
+      done: true,
+    },
+  ],
+  [
+    'preparing a playground turn',
+    {
+      collection: 'playgroundStaging',
+      indexes: ['deadline_1', 'checkAt_1'],
+      arrange: async () => undefined,
+      create: () => {
+        /** Readiness is kept per connection, which outlives a reconnect. */
+        const connection = mongoose.connection.useDb(mongoose.connection.name, { useCache: false });
+        const stage = playgroundStage(connection);
+        const scope = { user: userId, conversationId: 'conversation' };
+        return async () => {
+          const operation = await stage.prepare(scope, {
+            action: 'insert',
+            target: 'target',
+            requestId: 'request',
+            base: null,
+            messageId: 'message',
+            rowId: new mongoose.Types.ObjectId(),
+            role: 'user',
+            text: 'question',
+            tokenCount: 1,
+          });
+          return (await stage.read(scope, operation))?.text;
+        };
+      },
+      done: 'question',
+    },
+  ],
+  [
+    'starting a browser setup',
+    {
+      collection: 'browser_setup_sessions',
+      indexes: ['deleteAfter_1'],
+      arrange: async () => undefined,
+      create: () => {
+        const store = createBrowserSetupStore(mongoose);
+        const session = browserSession();
+        return async () => {
+          const { status } = await store.start({
+            session,
+            ipHash: createHash('sha256').update('peer').digest('hex'),
+            now: Date.now(),
+            limits: { global: 4, perIp: 2, windowMs: 60_000 },
+          });
+          return status;
+        };
+      },
+      done: 'created',
+    },
+  ],
+  [
+    'listing browser setups to reconcile',
+    {
+      collection: 'browser_setup_sessions',
+      indexes: ['deleteAfter_1', 'reconciledAt_1_expiresAt_1__id_1'],
+      arrange: async () => undefined,
+      create: () => {
+        const store = createBrowserSetupStore(mongoose);
+        return () => store.listReconcile(1);
+      },
+      done: [],
+    },
+  ],
+  [
+    'issuing a handoff proposal',
+    {
+      collection: 'session_handoffs',
+      indexes: ['intent.expiresAt_1'],
+      arrange: async () => undefined,
+      create: () => {
+        let store: Awaited<ReturnType<typeof createHandoffStore>> | undefined;
+        return () =>
+          tenantStorage.run(owner, async () => {
+            store ??= await createHandoffStore(mongoose.connection.db!);
+            const { id } = await store.issue(owner, {
+              selection: {
+                conversationId: 'source',
+                anchor: 'tip',
+                lineage: ['tip'],
+                transcript: 'a'.repeat(64),
+              },
+              targetAgent: 'target',
+              inputDigest: 'digest',
+              expiresAt: later(),
+            });
+            return (await store.read(owner, id))?.intent.targetAgent;
+          });
+      },
+      done: 'target',
+    },
+  ],
 ];
 
 const indexNames = async (collection: string) =>
   (await raw(collection).indexes()).map(({ name }) => name);
+
+/** The driver method every raw collection build reaches. */
+const stallBuilds = () =>
+  jest
+    .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+    .mockReturnValue(new Promise<never>(() => undefined));
+
+/** A caller may start a build without waiting for it, so this waits for the index to appear. */
+async function built(collection: string, indexes: string[]) {
+  const deadline = Date.now.bind(Date);
+  const until = deadline() + 5000;
+  const missing = async () => {
+    const names = await indexNames(collection);
+    return indexes.filter((index) => !names.includes(index));
+  };
+  while ((await missing()).length > 0 && deadline() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  expect(await missing()).toEqual([]);
+}
 
 /** Runs out the wait once the caller is at the gate, which a read before it delays. */
 async function expireWait(init: jest.SpyInstance, builds = 1) {
@@ -321,6 +496,9 @@ afterAll(async () => {
 beforeEach(async () => {
   jest.mocked(logger.warn).mockClear();
   await mongoose.connection.dropDatabase();
+  /** Some readiness is kept per database handle, so each test connects anew. */
+  await mongoose.disconnect();
+  await mongoose.connect(mongoServer.getUri());
 });
 
 afterEach(() => {
@@ -354,9 +532,7 @@ describe('index build wait', () => {
     async (_name, { collection, indexes, arrange, create, done }) => {
       await arrange();
       /** A raw collection has no init() to stall, so its build stands in. */
-      const build = jest
-        .spyOn(raw(collection), 'createIndex')
-        .mockReturnValue(new Promise<never>(() => undefined));
+      const build = stallBuilds();
       const call = create();
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
       const expire = async () => {
@@ -374,16 +550,16 @@ describe('index build wait', () => {
       const now = Date.now.bind(Date);
       jest.spyOn(Date, 'now').mockImplementation(() => now() + 60_000);
       await call();
-      expect(await indexNames(collection)).toEqual(expect.arrayContaining(indexes));
+      await built(collection, indexes);
     },
   );
 
   it.each(rawCallers)(
     '@scenario:index-wait %s goes on when its index cannot be built',
-    async (_name, { collection, arrange, create, done }) => {
+    async (_name, { arrange, create, done }) => {
       await arrange();
       const build = jest
-        .spyOn(raw(collection), 'createIndex')
+        .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
         .mockRejectedValue(new Error('not authorized to create indexes'));
 
       await expect(create()()).resolves.toEqual(done);
@@ -548,5 +724,74 @@ describe('index build wait', () => {
     await Promise.all([expect(ready()).rejects.toThrow(), jest.advanceTimersByTimeAsync(15_000)]);
 
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('@scenario:index-wait hands out no restore admission store without its unique indexes', async () => {
+    const database = mongoose.connection.db!;
+    const build = stallBuilds();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      expect(createRestoreAdmissionStore(database)).rejects.toThrow(/not ready within/),
+      expireWait(build),
+    ]);
+    jest.useRealTimers();
+    build.mockRestore();
+
+    await createRestoreAdmissionStore(database);
+
+    const unique = (await raw('workspace_restore_admission').indexes()).filter(
+      (index) => index.unique,
+    );
+    expect(unique).toHaveLength(2);
+  });
+
+  it('@scenario:index-wait checkpoint setup goes on past builds that never settle, then builds them', async () => {
+    const repository = createMongoCheckpointRepository({
+      checkpointCollectionName: 'cp',
+      checkpointWritesCollectionName: 'writes',
+      ttl: 3600,
+    });
+    const build = stallBuilds();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const [errors] = await Promise.all([setupCheckpointIndexes(repository), expireWait(build, 4)]);
+    /** Cleanup indexes are built in turn, two collections at a time. */
+    await Promise.all([
+      repository.setupOwnershipIndexes(),
+      (async () => {
+        for (const started of [6, 8, 10]) await expireWait(build, started);
+      })(),
+    ]);
+    jest.useRealTimers();
+    expect(errors).toHaveLength(4);
+    errors.forEach((error) => expect(error.message).toMatch(/not ready within/));
+
+    build.mockRestore();
+    expect(await setupCheckpointIndexes(repository)).toEqual([]);
+    await repository.setupOwnershipIndexes();
+
+    for (const name of ['cp', 'writes']) {
+      expect((await indexNames(name)).length).toBe(6);
+    }
+  });
+
+  it("@scenario:index-wait erases an account's channels when their index is not ready in time", async () => {
+    const channels = mongoose.models.AgentChannel;
+    await channels.collection.insertOne({
+      channelId: 'channel',
+      tenantId: 'tenant',
+      createdBy: userId,
+      agentId: 'agent',
+      status: 'active',
+    });
+    const init = jest.spyOn(channels, 'init').mockReturnValue(new Promise<never>(() => undefined));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    /** The erasure goes on after the wait, on a driver that needs real timers again. */
+    await Promise.all([
+      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
+      expireWait(init).then(() => jest.useRealTimers()),
+    ]);
+
+    expect(await channels.collection.countDocuments()).toBe(0);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/AgentChannel.*not ready/));
   });
 });
