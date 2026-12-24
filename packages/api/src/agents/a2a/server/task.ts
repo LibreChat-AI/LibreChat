@@ -15,6 +15,8 @@ const FILES_ARTIFACT = 'files';
 export interface TaskDetails {
   /** The answer so far, of a task that has not ended. */
   text?: string;
+  /** Whether an answer to the question it asks, or a decision, is accepted now (`isAnswerable`). */
+  answerable?: boolean;
   /** Names of the files the agent made. */
   files?: readonly string[];
   /** Where the owner of the key finds the chat the task belongs to. */
@@ -40,7 +42,7 @@ export function storedStatuses(state: TaskState): StoredResponseStatus[] {
     case TaskState.TASK_STATE_SUBMITTED:
       return ['queued'];
     case TaskState.TASK_STATE_WORKING:
-      return ['in_progress', 'materializing'];
+      return ['in_progress', 'materializing', 'requires_action'];
     case TaskState.TASK_STATE_INPUT_REQUIRED:
     case TaskState.TASK_STATE_AUTH_REQUIRED:
       return ['requires_action'];
@@ -70,11 +72,20 @@ export function readPendingAction(record: StoredResponseRecord): Agents.PendingA
   return parse<Agents.PendingAction>(record.review?.pendingActionJSON);
 }
 
-function readPause(record: StoredResponseRecord, response?: Response): Pause | undefined {
+/**
+ * What a paused run waits for. A question or approval is stored before the run has let go, and an
+ * answer is refused until then, so it is shown only once it can be given.
+ */
+function readPause(
+  record: StoredResponseRecord,
+  answerable: boolean,
+  response?: Response,
+): Pause | undefined {
   if (record.status !== 'requires_action') return undefined;
   const action = response?.required_action;
   if (action?.kind === 'oauth')
     return { kind: 'sign_in', url: action.review_url, expiresAt: action.expires_at * 1000 };
+  if (!answerable) return undefined;
   const payload = readPendingAction(record)?.payload;
   if (payload?.type === 'ask_user_question')
     return { kind: 'question', questions: payload.questions ?? [payload.question] };
@@ -144,8 +155,12 @@ function describeEnd(record: StoredResponseRecord, response?: Response): Part[] 
     : [textPart('The agent could not finish this task.'), dataPart({ code: 'task_failed' })];
 }
 
-function readStatus(record: StoredResponseRecord, response?: Response): TaskStatus {
-  const pause = readPause(record, response);
+function readStatus(
+  record: StoredResponseRecord,
+  answerable: boolean,
+  response?: Response,
+): TaskStatus {
+  const pause = readPause(record, answerable, response);
   const paused =
     pause?.kind === 'question'
       ? TaskState.TASK_STATE_INPUT_REQUIRED
@@ -214,14 +229,14 @@ const filesArtifact = (files: readonly string[], url: string | undefined): Artif
  * is passed on as a whole, so what it records of tools, reasoning, usage and causes stays inside.
  */
 export function toTask(record: StoredResponseRecord, details: TaskDetails = {}): Task {
-  const { files = [], chatURL, historyLength, artifacts = true } = details;
+  const { files = [], chatURL, historyLength, artifacts = true, answerable = false } = details;
   const response = readResponse(record);
   const text = isEnded(record) && response ? responseOutputText(response) : (details.text ?? '');
   const history = historyLength === 0 ? [] : readHistory(record);
   return {
     id: record.responseId,
     contextId: record.conversationId,
-    status: readStatus(record, response),
+    status: readStatus(record, answerable, response),
     artifacts: artifacts
       ? [
           ...(text ? [answerArtifact(text)] : []),
