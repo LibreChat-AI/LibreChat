@@ -79,7 +79,8 @@ logins also needs a key file.
 
 On `docker compose stop` the run process takes no new runs and finishes or saves its own within 60
 seconds. Both processes have to run the same release. Update them together with
-`docker compose pull` and `up -d`.
+`docker compose pull` and `up -d`. If `mcpServers` changed, a run process that starts before the
+new web process knows only the old servers until the web process is up.
 
 ## Health and metrics
 

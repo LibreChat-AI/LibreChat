@@ -197,6 +197,8 @@ Setup:
 
 **Shutdown.** The run process has the same 60 seconds as described above and the same rule for `agentHost.terminationGracePeriodSeconds`; a longer value alone does not give runs more time. `agentHost.lifecycle` waits 5 seconds before SIGTERM so that the Service stops sending runs there first.
 
+**Upgrades.** Both Deployments roll at the same time, in no particular order. If `mcpServers` changed, a run process that starts before the new web process knows only the old servers until the web process is up.
+
 **Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is sent. Add the new one as the second line, then move it to the first, then remove the old one, and restart both Deployments after each step.
 
 ## Generation protocol compatibility
