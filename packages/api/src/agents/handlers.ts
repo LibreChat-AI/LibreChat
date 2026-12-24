@@ -1700,10 +1700,12 @@ function splitSkillFrontmatter(content: string):
   | {
       block: string;
       body: string;
+      /** Each fence stands alone on its line, so every reader finds the same block. */
+      isFenced: boolean;
     }
   | { error: string }
   | null {
-  const trimmed = content.trim();
+  const trimmed = content.trimStart();
   if (!trimmed.startsWith('---')) {
     return null;
   }
@@ -1715,14 +1717,14 @@ function splitSkillFrontmatter(content: string):
   const afterClosing = afterOpening.slice(closingIdx + '\n---'.length);
   return {
     block: afterOpening.slice(0, closingIdx),
-    body: afterClosing.startsWith('\n') ? afterClosing.slice(1) : afterClosing,
+    body: afterClosing.replace(/^[ \t]*\r?\n/, ''),
+    isFenced: /^[ \t]*\r?\n/.test(afterOpening) && /^[ \t]*(?:\r?\n|\r?$)/.test(afterClosing),
   };
 }
 
 function buildSkillMdContent(frontmatter: Record<string, unknown>, body: string): string {
   const dumped = yaml.dump(frontmatter, { lineWidth: -1 }).trimEnd();
-  const normalizedBody = body.trimStart();
-  return `---\n${dumped}\n---\n${normalizedBody}`;
+  return `---\n${dumped}\n---\n${body}`;
 }
 
 function skillNameMismatchError(frontmatterName: string, skillName: string): string {
@@ -1745,7 +1747,7 @@ function normalizeSkillMdContent(
         name: skillName,
         description: deriveSkillDescription(content, skillName),
       },
-      content,
+      content.trimStart(),
     );
   } else {
     const structured = parseStructuredSkillFrontmatter(content);
@@ -1762,14 +1764,23 @@ function normalizeSkillMdContent(
         error: skillNameMismatchError(frontmatterName, skillName),
       };
     }
-    frontmatter.name = skillName;
-    const frontmatterDescription =
-      typeof frontmatter.description === 'string'
-        ? frontmatter.description
-        : parsed.description || undefined;
-    frontmatter.description =
-      frontmatterDescription || deriveSkillDescription(split.body, skillName);
-    normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    /** A block that already names and describes the skill is kept as written: writing it again
+     *  from its parsed values would change quoting, comments and spacing the edit never touched. */
+    const isComplete =
+      split.isFenced &&
+      typeof frontmatter.name === 'string' &&
+      typeof frontmatter.description === 'string' &&
+      frontmatter.description !== '';
+    if (!isComplete) {
+      frontmatter.name = skillName;
+      const frontmatterDescription =
+        typeof frontmatter.description === 'string'
+          ? frontmatter.description
+          : parsed.description || undefined;
+      frontmatter.description =
+        frontmatterDescription || deriveSkillDescription(split.body, skillName);
+      normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    }
   }
 
   const parsed = parseFrontmatter(normalizedContent);

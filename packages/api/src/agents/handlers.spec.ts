@@ -6074,6 +6074,55 @@ describe('createToolExecuteHandler', () => {
       expect(saveSkillFileContent).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        'keeps the rest of the file as written',
+        '---\n# Reviewed every quarter\nname: "notes"\ndescription: \'Use for notes\'\n---\n\n# Notes\n\nOne.\n',
+        '---\n# Reviewed every quarter\nname: "notes"\ndescription: \'Use for notes\'\n---\n\n# Notes\n\nTwo.\n',
+      ],
+      [
+        'keeps the body when a missing description is filled in',
+        '---\nname: notes\n---\n\n# Notes\n\nOne.\n',
+        '---\nname: notes\ndescription: Two.\n---\n\n# Notes\n\nTwo.\n',
+      ],
+      [
+        'fills in a description beside Windows line endings',
+        '---\r\nname: notes\r\n---\r\n# Notes\r\n\r\nOne.\r\n',
+        '---\nname: notes\ndescription: Two.\n---\n# Notes\r\n\r\nTwo.\r\n',
+      ],
+      [
+        'rewrites a fence other readers would not accept',
+        '---\nname: notes\ndescription: Use for notes\n---- \n# Notes\n\nOne.\n',
+        '---\nname: notes\ndescription: Use for notes\n---\n- \n# Notes\n\nTwo.\n',
+      ],
+    ])('changes only the edited line of SKILL.md: %s', async (_case, body, expected) => {
+      const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
+        status: 'updated',
+        skill: { _id: SKILL_ID, name: 'notes', body: update.body, version: 2 },
+      }));
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => ({
+          _id: SKILL_ID,
+          name: 'notes',
+          body,
+          fileCount: 0,
+          version: 1,
+        })),
+        updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_edit_one_line',
+          name: 'edit_file',
+          args: { path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(updateSkill.mock.calls[0][0].update.body).toBe(expected);
+    });
+
     it('passes structured frontmatter when editing SKILL.md', async () => {
       const oldBody =
         '---\nname: runtime-skill\ndescription: Use before\naction: ignored\n---\n# Body\n';

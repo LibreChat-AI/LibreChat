@@ -4891,6 +4891,7 @@
   "com_ui_submit": "Submit",
   "com_ui_submit_decisions": "Submit {{0}} decisions",
   "com_ui_submitting": "Submitting…",
+  "com_ui_suggested_file": "Suggested a change to {{0}}",
   "com_ui_summarize_failed": "Summarization failed",
   "com_ui_summarized": "Summarized",
   "com_ui_summarizing": "Summarizing...",

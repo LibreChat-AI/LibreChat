@@ -134,6 +134,32 @@ describe('FileAuthoringCall', () => {
     expect(document.querySelector('.lucide-file-pen-line')).not.toBeNull();
   });
 
+  it.each(['edit_file', 'create_file'] as const)(
+    'says a %s change to a skill was suggested while it waits for review',
+    (toolName) => {
+      render(
+        <FileAuthoringCall
+          toolName={toolName}
+          initialProgress={1}
+          isSubmitting={false}
+          args={{ path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' }}
+          output='Saved as a suggestion for the author of skill "notes" to review; the skill is unchanged.'
+          skillLearning={{
+            skillId: 'skill1',
+            fromVersion: 1,
+            mode: 'automatic',
+            verdict: 'suggested',
+            held: 'tainted',
+          }}
+        />,
+      );
+
+      expect(screen.getByTestId('progress-text')).toHaveTextContent(
+        'Suggested a change to SKILL.md',
+      );
+    },
+  );
+
   it('prefers the output diff over the args preview after edit_file completes', () => {
     const output = [
       'Edited skills/demo/SKILL.md (exact match).',

@@ -199,9 +199,15 @@ export default function FileAuthoringCall({
   const showOutputSection =
     hasOutputSection && (phase === 'failed' || !SUCCESS_SUMMARY.test(output.trimEnd()));
   const Icon = isCreate && !overwrote ? FilePlus2 : FilePenLine;
-  let finishedKey: 'com_ui_created_file' | 'com_ui_updated_file' | 'com_ui_edited_file' =
-    'com_ui_edited_file';
-  if (isCreate) {
+  let finishedKey:
+    | 'com_ui_created_file'
+    | 'com_ui_updated_file'
+    | 'com_ui_edited_file'
+    | 'com_ui_suggested_file' = 'com_ui_edited_file';
+  if (skillLearning?.verdict === 'suggested') {
+    /** The skill is unchanged until its author approves, whichever tool proposed the text. */
+    finishedKey = 'com_ui_suggested_file';
+  } else if (isCreate) {
     finishedKey = overwrote ? 'com_ui_updated_file' : 'com_ui_created_file';
   }
 
