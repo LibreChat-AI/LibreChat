@@ -313,15 +313,16 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
 
     describe('over SOCKS', () => {
       const named = jest.fn();
+      const login = jest.fn();
       let socks: Server;
 
       beforeEach(async () => {
         named.mockClear();
-        /** Greeting, CONNECT with a host name, then a plain tunnel to the test's endpoint. */
+        login.mockClear();
+        /** Greeting, a login when offered, CONNECT with a host name, then a plain tunnel. */
         socks = createServer((client) => {
           client.on('error', () => undefined);
-          client.once('data', () => {
-            client.write(Buffer.from([5, 0]));
+          const tunnel = () =>
             client.once('data', (request: Buffer) => {
               named(request.subarray(5, 5 + request[4]).toString());
               const upstream = connect(target.port, '127.0.0.1', () => {
@@ -330,9 +331,23 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
               });
               upstream.on('error', () => client.destroy());
             });
+          client.once('data', (greeting: Buffer) => {
+            const method = greeting.includes(2, 2) ? 2 : 0;
+            client.write(Buffer.from([5, method]));
+            if (method === 0) {
+              tunnel();
+              return;
+            }
+            client.once('data', (auth: Buffer) => {
+              const user = auth.subarray(2, 2 + auth[1]).toString();
+              login(user, auth.subarray(3 + auth[1]).toString());
+              client.write(Buffer.from([1, 0]));
+              tunnel();
+            });
           });
         });
-        await new Promise<void>((resolve) => socks.listen(0, '127.0.0.1', resolve));
+        /** Both loopback addresses. */
+        await new Promise<void>((resolve) => socks.listen(0, resolve));
       });
 
       afterEach(async () => {
@@ -351,6 +366,17 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
         const response = await socksFetch(['auth.example.com:80']);
         await expect(response.json()).resolves.toEqual({ ok: true });
         expect(named.mock.calls).toEqual([['auth.example.com']]);
+      });
+
+      it('of librechat.yaml at an IPv6 address gets its login decoded', async () => {
+        const { port } = socks.address() as AddressInfo;
+        const response = await createHardenedOAuthFetch({
+          allowedAddresses: ['auth.example.com:80'],
+          proxy: { proxyUrl: `socks5://ag%40nt:p%40ss@[::1]:${port}` },
+        })('http://auth.example.com/token');
+
+        await expect(response.json()).resolves.toEqual({ ok: true });
+        expect(login.mock.calls).toEqual([['ag@nt', 'p@ss']]);
       });
 
       it('that librechat.yaml does not set is reached only when its address is exempt', async () => {

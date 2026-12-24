@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { logger } from '@librechat/data-schemas';
 import { ProxyAgent, buildConnector, Socks5ProxyAgent } from 'undici';
+import type { Dispatcher } from 'undici';
 import type { BlockedDestinationHandler } from '~/auth';
 import type { ParsedServerConfig } from './types';
 import { createSSRFSafeUndiciConnect, isSSRFTarget } from '~/auth';
@@ -52,23 +53,55 @@ export function getProxyConnect(
   return createSSRFSafeUndiciConnect(allowedAddresses, getProxyPort(proxy.proxyUrl));
 }
 
+/** An IPv6 address as a socket takes it: a URL keeps its brackets. */
+const unbracket = (host: string): string => host.replace(/^\[|\]$/g, '');
+
+/** The login of a proxy URL as it was meant. A `%` that starts no escape was typed as is. */
+const decodeLogin = (value: string): string =>
+  value.replace(/(?:%[\da-f]{2})+/gi, (escapes) => {
+    try {
+      return decodeURIComponent(escapes);
+    } catch {
+      return escapes;
+    }
+  });
+
+/**
+ * undici's SOCKS agent. `ProxyAgent` would build it with the login still URL-encoded and without
+ * the request timeouts, and the agent would look up an IPv6 address with its brackets. Without
+ * them no lookup runs, so a checked proxy at a literal address relies on {@link assertProxyAllowed}.
+ * The agent builds its pools without the timeouts, so each request carries them.
+ */
+function createSocksAgent(
+  { uri, headersTimeout, bodyTimeout }: ProxyAgent.Options & { uri: string },
+  connect?: ReturnType<typeof getProxyConnect>,
+): Dispatcher {
+  const { username, password } = new URL(uri);
+  const dial = buildConnector({ ...connect });
+  const agent = new Socks5ProxyAgent(uri, {
+    username: decodeLogin(username),
+    password: decodeLogin(password),
+    connect: (options, callback) =>
+      dial({ ...options, hostname: unbracket(options.hostname) }, callback),
+  });
+  return agent.compose(
+    (dispatch) => (options, handler) =>
+      dispatch({ headersTimeout, bodyTimeout, ...options }, handler),
+  );
+}
+
 /**
  * The dispatcher of a proxy, with the connector of {@link getProxyConnect} when it has one.
- * `ProxyAgent` takes that only as `proxyTls`, which makes it speak TLS to a SOCKS proxy, so a
- * checked SOCKS proxy gets undici's SOCKS agent directly. That agent sets no timeouts, as when
- * `ProxyAgent` builds it.
+ * `ProxyAgent` takes that only as `proxyTls`, which makes it speak TLS to a SOCKS proxy.
  */
 export function createProxyAgent(
   options: ProxyAgent.Options & { uri: string },
   connect?: ReturnType<typeof getProxyConnect>,
-): ProxyAgent | Socks5ProxyAgent {
-  if (!connect) {
-    return new ProxyAgent(options);
+): Dispatcher {
+  if (/^socks5?:/i.test(options.uri)) {
+    return createSocksAgent(options, connect);
   }
-  if (isHttpProxy(options.uri)) {
-    return new ProxyAgent({ ...options, proxyTls: connect });
-  }
-  return new Socks5ProxyAgent(options.uri, { connect: buildConnector(connect) });
+  return new ProxyAgent(connect ? { ...options, proxyTls: connect } : options);
 }
 
 /** Refuses such a proxy by name or IP literal, which a connection does not look up. */
@@ -117,7 +150,7 @@ export function isUncheckedName(
   const url = new URL(target);
   return (
     !isHttpProxy(proxyUrl) &&
-    !isIP(url.hostname.replace(/^\[|\]$/g, '')) &&
+    !isIP(unbracket(url.hostname)) &&
     !isAddressAllowed(url.hostname, allowedAddresses, getOAuthUrlPort(url))
   );
 }
