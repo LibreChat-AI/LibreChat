@@ -72,6 +72,9 @@
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
     ],
+    "packages/api/src/agents/checkpoints/versions.integration.spec.ts": [
+      "packages/api/src/agents/checkpoints/fixtures/"
+    ],
     "packages/api/src/agents/events/boundary.spec.ts": [
       "packages/api/src/admin/connections.ts",
       "packages/api/src/agents/events/"
