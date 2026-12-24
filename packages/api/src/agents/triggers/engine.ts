@@ -20,10 +20,11 @@ const DEFAULT_DEFER_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 /**
  * How long before a source that could not take note of a failed delivery is told again: this
- * long at first, then as long again as it failed already, up to the cap.
+ * long at first, then as long again as it failed already, up to the cap. One try falls on the
+ * cap itself, so a source that gives up then does so in time.
  */
 const SETTLE_RETRY_MS = 30_000;
-const SETTLE_RETRY_CAP_MS = 15 * 60_000;
+export const SETTLE_RETRY_CAP_MS: number = 15 * 60_000;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
@@ -469,7 +470,9 @@ export function createAgentTriggerDeliveryEngine(
       });
       const failedAt = now().getTime();
       const elapsed = failedAt - recorded.attemptedAt.getTime();
-      const delay = Math.min(Math.max(elapsed, SETTLE_RETRY_MS), SETTLE_RETRY_CAP_MS);
+      const left = SETTLE_RETRY_CAP_MS - elapsed;
+      const delay =
+        left > 0 ? Math.min(Math.max(elapsed, SETTLE_RETRY_MS), left) : SETTLE_RETRY_CAP_MS;
       const availableAt = new Date(failedAt + delay);
       noteEligibleAt(availableAt);
       await deps.store.retry({ ...claim, error: recorded, availableAt });

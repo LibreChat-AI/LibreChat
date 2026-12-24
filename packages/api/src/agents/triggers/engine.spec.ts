@@ -916,7 +916,7 @@ describe('createAgentTriggerDeliveryEngine', () => {
     );
 
     for (let i = 0; i < 8; i += 1) await engine.runTick();
-    expect(waits).toEqual([30, 30, 60, 120, 240, 480, 900, 900]);
+    expect(waits).toEqual([30, 30, 60, 120, 240, 420, 900, 900]);
     expect(store.dead).not.toHaveBeenCalled();
 
     writable = true;
