@@ -4532,6 +4532,133 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     });
   });
 
+  describe('for an agent on Azure OpenAI that summarizes there, once the parameters name an address', () => {
+    const SUMMARY = 'https://summary.example.com';
+    const DEPLOYMENTS = 'openai/deployments/${DEPLOYMENT_NAME}';
+    const USER_INSTANCE = 'https://user-instance.openai.azure.com';
+    const USER_GATEWAY = 'https://user-gateway.example.com';
+    /** Spares the address a user entered the DNS lookup. */
+    const allowedAddresses = ['user-gateway.example.com:443'];
+    const server = {
+      AZURE_API_KEY: 'server-key',
+      AZURE_OPENAI_API_INSTANCE_NAME: 'server-instance',
+      AZURE_OPENAI_API_DEPLOYMENT_NAME: 'server-deployment',
+      AZURE_OPENAI_API_VERSION: '2024-10-21',
+    };
+    const perUser = { AZURE_API_KEY: 'user_provided' };
+    const perUserAddress = { ...server, AZURE_OPENAI_BASEURL: 'user_provided' };
+    const group = {
+      azureOpenAI: validateAzureGroups([
+        {
+          group: 'g',
+          apiKey: 'group-key',
+          instanceName: 'group-instance',
+          version: '2024-10-21',
+          models: { 'gpt-4.1': { deploymentName: 'group-deployment' } },
+        },
+      ]),
+    } as AppConfig['endpoints'];
+
+    /** Summarizes for an agent whose client the endpoint itself set up. */
+    const send = async (
+      env: Record<string, string>,
+      parameters: Record<string, string | boolean>,
+      {
+        served = {},
+        isStored = false,
+      }: { served?: AppConfig['endpoints']; isStored?: boolean } = {},
+    ) => {
+      jest.replaceProperty(process, 'env', { ...env });
+      const model = 'gpt-4.1';
+      const options = await initializeOpenAI({
+        endpoint: EModelEndpoint.azureOpenAI,
+        model_parameters: { model },
+        runtime: {
+          appConfig: { ...makeAppConfig([]), endpoints: { allowedAddresses, ...served } },
+          user: { id: 'user-1' },
+          requestBody: {},
+        },
+        db: {
+          getUserKeyValues: async () => ({
+            apiKey: JSON.stringify({
+              azureOpenAIApiKey: 'user-key',
+              azureOpenAIApiInstanceName: 'user-instance',
+              azureOpenAIApiDeploymentName: 'user-deployment',
+              azureOpenAIApiVersion: '2024-10-21',
+            }),
+            baseURL: `${USER_GATEWAY}/${DEPLOYMENTS}`,
+          }),
+        },
+      } as unknown as Parameters<typeof initializeOpenAI>[0]);
+      const { input, requests } = await summarize({
+        env,
+        served,
+        configured: served as never,
+        agent: makeAgent({
+          model,
+          endpoint: EModelEndpoint.azureOpenAI,
+          provider: Providers.AZURE,
+          azureOptions: options.azureOptions,
+          model_parameters: { ...options.llmConfig, configuration: options.configOptions },
+        }),
+        summarization: { model, parameters: { streaming: false, ...parameters } },
+        ...(isStored && { configuredSummarization: { model, parameters: {} } }),
+      });
+      return {
+        input,
+        sent: requests.map(({ origin, pathname, headers }) => [
+          `${origin}${pathname}`,
+          headers.get('api-key'),
+        ]),
+      };
+    };
+
+    const baseURL = `${SUMMARY}/${DEPLOYMENTS}`;
+
+    it.each<[string, Record<string, string>, Parameters<typeof send>[2]]>([
+      ['users enter the key', perUser, {}],
+      ['a stored document set the address', {}, { served: group, isStored: true }],
+    ])(
+      'makes no summary, with one warning, when %s, unless a key was set with it',
+      async (_label, env, options) => {
+        const { input, sent } = await send(env, { baseURL }, options);
+        expect(sent).toEqual([]);
+        expect(input.summarizationEnabled).toBe(false);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+
+        const keyed = await send(env, { baseURL, apiKey: 'typed-key' }, options);
+        expect(keyed.sent).toEqual([[expect.stringContaining(SUMMARY), 'typed-key']]);
+      },
+    );
+
+    it.each([
+      [false, 'openai/deployments/server-deployment/chat/completions'],
+      [true, 'openai/v1/responses'],
+    ])(
+      "goes there with the server's key and deployment for an agent on a user's address: Responses %s",
+      async (useResponsesApi, pathname) => {
+        const { input, sent } = await send(perUserAddress, { baseURL, useResponsesApi });
+        expect(sent).toEqual([[`${SUMMARY}/${pathname}`, 'server-key']]);
+        expect(JSON.stringify(input.summarizationConfig)).not.toContain('user-');
+      },
+    );
+
+    it('goes there with the key and deployment of the group', async () => {
+      const { sent } = await send({}, { baseURL }, { served: group });
+      expect(sent).toEqual([
+        [`${SUMMARY}/openai/deployments/group-deployment/chat/completions`, 'group-key'],
+      ]);
+    });
+
+    it.each([
+      ['the instance', perUser, 'https://${INSTANCE_NAME}.openai.azure.com', USER_INSTANCE],
+      ['the address', perUserAddress, `${USER_GATEWAY}/openai/v1`, USER_GATEWAY],
+    ])('keeps the key a user entered for %s it names', async (_label, env, own, origin) => {
+      const { sent } = await send(env, { baseURL: own });
+      expect(sent).toEqual([[expect.stringContaining(origin), 'user-key']]);
+    });
+  });
+
   it('covers headers, which go out with the key of the environment', async () => {
     const openAI = await summarize({
       ...stored,
