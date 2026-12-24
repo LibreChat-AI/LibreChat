@@ -19,6 +19,16 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 type PermissionUpdate = Parameters<typeof runPermissionUpdate>[0];
 
+export interface PermissionParams {
+  userId: string;
+  role?: string;
+  /** The user's external id, `null` without one; left out, it is looked up again. */
+  idOnTheSource?: string | null;
+  resourceType: string;
+  resourceId: string;
+  requiredPermission: number;
+}
+
 export interface AudienceDeps {
   db: PermissionUpdate['listing'] & {
     getAudienceRequest: (versionId: string) => Promise<AudienceRequest | null>;
@@ -34,13 +44,7 @@ export interface AudienceDeps {
     fields: string,
   ) => Promise<{ role?: string; tenantId?: string | null; idOnTheSource?: string | null } | null>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
-  checkPermission: (params: {
-    userId: string;
-    role?: string;
-    resourceType: string;
-    resourceId: string;
-    requiredPermission: number;
-  }) => Promise<boolean>;
+  checkPermission: (params: PermissionParams) => Promise<boolean>;
   /** Read for the author: Marketplace can be off for some roles or users. */
   getAppConfig: Parameters<typeof resolveStrictAppConfig>[0];
   /** The grant write behind the permission routes; it reports a grant it could not make in `errors`. */
@@ -107,6 +111,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     return deps.checkPermission({
       userId: author,
       role: user.role,
+      idOnTheSource: account.idOnTheSource,
       resourceType: ResourceType.LISTING,
       resourceId: listing.id,
       requiredPermission: PermissionBits.SHARE,

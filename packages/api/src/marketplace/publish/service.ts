@@ -23,8 +23,8 @@ import type {
 } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { KindRegistry, MarketplaceKind, Projection } from '../kinds';
+import type { ApplyAudience, PermissionParams } from '../audience';
 import type { Activation, BeforeApprove } from '../approval';
-import type { ApplyAudience } from '../audience';
 import type { ServerRequest } from '~/types';
 import { scanListingContent, canonicalJson, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
@@ -130,13 +130,7 @@ export interface PublishMethods {
   saveListingBlobs: (blobs: Array<{ sha256: string; content: string }>) => Promise<void>;
 }
 
-export interface PermissionParams {
-  userId: string;
-  role?: string;
-  resourceType: string;
-  resourceId: string;
-  requiredPermission: number;
-}
+export type { PermissionParams };
 
 export interface PublishDeps {
   kinds: KindRegistry;

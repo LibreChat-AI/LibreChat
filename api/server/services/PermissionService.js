@@ -127,12 +127,20 @@ const grantPermission = async ({
  * @param {Object} params - Parameters for checking permissions
  * @param {string|mongoose.Types.ObjectId} params.userId - The ID of the user
  * @param {string} [params.role] - Optional user role (if not provided, will query from DB)
+ * @param {string|null} [params.idOnTheSource] - The user's external id, null when they have none (if not provided, will query from DB)
  * @param {string} params.resourceType - Type of resource (e.g., 'agent')
  * @param {string|mongoose.Types.ObjectId} params.resourceId - The ID of the resource
  * @param {number} params.requiredPermissions - The permission bits required (e.g., 1 for VIEW, 3 for VIEW+EDIT)
  * @returns {Promise<boolean>} Whether the user has the required permission bits
  */
-const checkPermission = async ({ userId, role, resourceType, resourceId, requiredPermission }) => {
+const checkPermission = async ({
+  userId,
+  role,
+  idOnTheSource,
+  resourceType,
+  resourceId,
+  requiredPermission,
+}) => {
   try {
     if (typeof requiredPermission !== 'number' || requiredPermission < 1) {
       throw new Error('requiredPermission must be a positive number');
@@ -140,7 +148,7 @@ const checkPermission = async ({ userId, role, resourceType, resourceId, require
 
     validateResourceType(resourceType);
 
-    const principals = await db.getUserPrincipals({ userId, role });
+    const principals = await db.getUserPrincipals({ userId, role, idOnTheSource });
 
     if (principals.length === 0) {
       return false;
