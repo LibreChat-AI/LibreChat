@@ -51,24 +51,14 @@
 
 ## 🚀 What's New in v0.9.0-rc1
 
-- Unified Automations workspace, with opt-in schedules that continue an existing chat
-- Agent Channels (beta) adds live Slack replies, Slack file reading, Slack requests that follow a chat's approval mode, a workspace routing table, and Discord slash commands
-- Run an agent on a remote agent that speaks the A2A protocol, use one as a subagent, or opt in to offering your own agents to A2A clients
-- Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
-- Opt-in Artifact Library with editing, saved versions, and optional public links, React artifacts, artifacts inside artifacts, and live data from MCP servers (Chrome 152 or later and current Edge)
-- Install skills from public GitHub repositories, or opt in to skills that agents improve under review; skills an agent's creator selected are on for everyone who may use them
-- Choose for each agent what it does with a person's memories
-- New MCP server dialog that saves your values and connects in one step
-- Projects open beside chat, with opt-in sharing of projects and read-only chats; My Files adds Trash and restore
-- Conversation imports accept ZIP exports, show a preview, and run in the background
-- Conversation Playground edits chat history without calling a model
-- Session rail for Subagents and background work, grouped approval cards, and opt-in session handoffs
-- Redesigned Insights with opt-in item usage, full-page prompt editors, an Integrations tab, and a choice of where notifications appear
-- Opt-in Content Credentials (C2PA) and visible watermarks for generated images
-- Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, plus Claude Fable on Bedrock and Vertex AI
-- Agent API adds file inputs, downloads of generated files, stored completions, the caller's time zone, YouTube videos for Gemini agents, and background Responses on standalone MongoDB
-- Experimental SDK Agents gain host model and file adapters; highly experimental BYOM adds linked worktree tools
-- Embeddable React chat panel, transcript recovery, and tool rendering in `@librechat/chat`
+- **Shared projects:** Share a project with people or groups. Members use its instructions and files, and chats stay private until their author shares them.
+- **Slack (beta):** Mention an agent in a channel or message it directly. It answers in the thread, reads files, and asks for approvals in Slack.
+- **Automations:** Run an agent on a schedule, or when something happens in GitHub or Linear. More integrations are coming soon.
+- **Artifacts:** Agents save pages, documents and diagrams to their own page, with versions, sharing, public links and live data from MCP servers. Artifacts in chats stay as they are.
+- **Skills:** Install skills from GitHub, and let agents suggest improvements that you approve.
+- **Side chats:** Open a second chat beside the one you are in, and quote, ask or dictate from selected text.
+- **Your own computer (experimental):** Run `lc-code setup` from `@librechat/code`, and agents can work in a folder on your machine, with the access you choose.
+- **Models:** Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, and Mistral 5 Flash and Nano.
 
 Before upgrading, read which settings saved in the admin panel now need an entry in `librechat.yaml`: [Config v1.3.20](https://www.librechat.ai/changelog/config_v1.3.20#settings-saved-in-the-admin-panel).
 
