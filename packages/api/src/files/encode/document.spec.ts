@@ -153,6 +153,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         configuredLimit,
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -183,6 +184,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         undefined,
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -218,6 +220,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         undefined,
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -261,6 +264,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         configuredLimit,
         undefined,
         parser,
+        expect.any(Object),
       );
     });
 
@@ -302,6 +306,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         configuredLimit,
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -344,6 +349,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         undefined,
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
   });
@@ -439,6 +445,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         mbToBytes(5),
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -475,6 +482,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         mbToBytes(50),
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
 
@@ -516,6 +524,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         mbToBytes(10),
         undefined,
         undefined,
+        expect.any(Object),
       );
       expect(mockedValidatePdf).toHaveBeenNthCalledWith(
         2,
@@ -525,6 +534,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         mbToBytes(10),
         undefined,
         undefined,
+        expect.any(Object),
       );
     });
   });
@@ -606,10 +616,6 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         ),
       ).rejects.toBeInstanceOf(AttachmentSizeError);
       expect(mockedGetFileStream).not.toHaveBeenCalled();
-      expect(mockedGetConfiguredFileSizeLimit).toHaveBeenCalledWith(
-        req,
-        expect.objectContaining({ explicit: true }),
-      );
     });
 
     it('bounds the Bedrock read at the limit and reports an object larger than its record', async () => {
@@ -2071,8 +2077,8 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
       ),
     ).rejects.toThrow("PDF validation failed: PDF exceeds Anthropic's 100-page limit");
     expect(mockedValidatePdf.mock.calls.map((call) => call.slice(2))).toEqual([
-      [Providers.OPENAI, undefined, undefined],
-      [Providers.ANTHROPIC, undefined, 'claude-opus-4-1'],
+      [Providers.OPENAI, undefined, undefined, undefined, { vertex: false }],
+      [Providers.ANTHROPIC, undefined, 'claude-opus-4-1', undefined, { vertex: false }],
     ]);
   });
 

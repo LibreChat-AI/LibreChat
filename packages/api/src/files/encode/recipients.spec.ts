@@ -433,12 +433,12 @@ describe('audio and video in a history that agents on different providers read',
   });
 
   it("refuses audio over a Gemini agent's inline limit, with Gemini's reason", async () => {
-    const large = Buffer.alloc(21 * 1024 * 1024, 1);
+    const large = Buffer.alloc(101 * 1024 * 1024, 1);
     const file = createFile('audio/mpeg', 'long.mp3', large.length);
 
     await expect(encodeMedia(openrouter, [], file, large)).resolves.toBeDefined();
     await expect(encodeMedia(openrouter, [gemini], file, large)).rejects.toThrow(
-      'Audio validation failed: Audio file size (21MB) exceeds the 20MB limit',
+      'Audio validation failed: Audio file size (101MB) exceeds the 100MB limit',
     );
   });
 });
