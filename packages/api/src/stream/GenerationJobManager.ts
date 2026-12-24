@@ -1477,7 +1477,13 @@ class GenerationJobManagerClass {
         store: {
           findLostProviders: findLostProviders.bind(store),
           claimLostProvider: claimLostProvider.bind(store),
-          releaseLostProvider: releaseLostProvider.bind(store),
+          releaseLostProvider: async (lost, epoch) =>
+            (await releaseLostProvider.call(store, lost, epoch)) &&
+            (await this.eventTransport.recordProviderDrain?.(
+              lost.streamId,
+              lost.createdAt,
+              lost.provider,
+            )) !== false,
           getJob: (streamId) => store.getJob(streamId),
         },
         fence: this.generationFence,
@@ -5447,6 +5453,8 @@ class GenerationJobManagerClass {
       beforePublish?: (result: AbortResult) => void | Promise<void>;
       /** The external protocol owns terminal publication and releases this exact drained proof. */
       retainTerminalPersistence?: true;
+      /** Nobody stopped it: the run ends as failed, with the same final event. */
+      failed?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5552,6 +5560,7 @@ class GenerationJobManagerClass {
       };
     }
 
+    const terminalStatus = options?.failed ? 'error' : 'aborted';
     const abortableStatus = jobData.status;
     const expectedStatus = options?.expectedActiveStatus;
     if (
@@ -5646,7 +5655,7 @@ class GenerationJobManagerClass {
       }
       drainedSteers = await this.jobStore.transitionStatusAndDrainSteers(streamId, {
         from: transitionFrom,
-        to: 'aborted',
+        to: terminalStatus,
         expectCreatedAt: jobData.createdAt,
         ...(provider && { expectProviderExecutionId: provider }),
         ...(expectedActionId != null && { expectActionId: expectedActionId }),
@@ -5742,12 +5751,14 @@ class GenerationJobManagerClass {
         conversationId: jobData.conversationId,
       }),
       ...(jobData.userId != null && { userId: jobData.userId }),
-      status: 'aborted',
+      status: terminalStatus,
       persistencePending: true,
       ...(externalPersistence && { terminalPersistenceOwner: 'external' as const }),
       drainedSteers: Object.freeze([...drainedSteers]),
     });
     this.terminalClaimRuntimes.set(terminalClaim, runtime ?? null);
+    /* The final event already says that it failed. */
+    if (options?.failed) this.terminalErrorPublicationSuppressions.add(terminalClaim);
 
     try {
       const pendingSteers = drainedSteers.map(toPendingSteer);
@@ -9608,6 +9619,7 @@ class GenerationJobManagerClass {
     providerExecutionId: string,
     terminalPersistencePending?: true,
     outcome?: FixedResumeOutcome,
+    alreadyDrained = false,
   ): Promise<boolean> {
     if (providerExecutionId.length === 0 || providerExecutionId.length > 128) {
       return false;
@@ -9654,14 +9666,15 @@ class GenerationJobManagerClass {
       }
       return true;
     };
-    const mark = () =>
-      store.markProviderExecutionDrained?.(
+    const mark = async () =>
+      alreadyDrained ||
+      (await store.markProviderExecutionDrained?.(
         streamId,
         expectedCreatedAt,
         providerExecutionId,
         terminalPersistencePending,
         ...(outcome ? [outcome] : []),
-      ) ?? Promise.resolve(false);
+      )) === true;
     const recovery = terminalPersistencePending !== true ? owner?.redisRecovery : undefined;
     if (!(await retryRedisFinalization(recovery, recover))) return false;
     if (privateStream && this.openProviderExecutions.get(key) !== owner) return false;
@@ -9763,7 +9776,17 @@ class GenerationJobManagerClass {
       )
         return false;
     }
-    if (await this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId))
+    /* Drained as read above. Another mark would be refused for a run that was taken over. */
+    if (
+      await this.recordProviderExecutionDrain(
+        streamId,
+        expectedCreatedAt,
+        providerExecutionId,
+        undefined,
+        undefined,
+        true,
+      )
+    )
       return true;
     // The worker and a reader may release together: the first one removes the job.
     return (await this.jobStore.getJob(streamId)) == null;

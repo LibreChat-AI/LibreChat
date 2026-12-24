@@ -34,6 +34,7 @@ import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { BoundAddress } from '~/app/origin';
+import type { ResponseError } from './types';
 import {
   createBackgroundResponseWorkerAdmission,
   createBackgroundResponseWorkerAuth,
@@ -64,6 +65,12 @@ import { createResponseReview } from './review';
 import { isTriggered } from '../chat/origin';
 import { responseTenantId } from './scope';
 import { REVIEW_EXPIRED } from './expiry';
+
+const RUN_LOST: ResponseError = {
+  type: 'server_error',
+  code: 'execution_failed',
+  message: 'The server stopped before the Agent finished this request.',
+};
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
@@ -123,6 +130,8 @@ export interface BackgroundResponsesHost {
   submitReview: RequestHandler;
   cancelReview: RequestHandler;
   retireResponse: (owner: ResponseOwner, responseId: string) => Promise<'stopped' | 'pending'>;
+  /** Ends the response of a run whose process is gone as failed. */
+  failResponse: (owner: ResponseOwner, responseId: string) => Promise<void>;
   readResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
   /** Only the trusted channel projection may call this for a bound run with a member Stop. */
   cancelResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
@@ -463,6 +472,13 @@ export function createBackgroundResponsesHost(
       }
     },
     retireResponse: retire,
+    failResponse: async (owner, responseId) => {
+      const record = await deps.storage.read(owner, responseId);
+      const refusal = record ? { record, error: RUN_LOST, lost: true } : undefined;
+      const ended = await retire(owner, responseId, undefined, refusal);
+      await deps.runs?.release(owner.userId, responseId);
+      if (ended === 'pending') throw new Error('The response of a lost run could not be ended');
+    },
     readResponse: (owner, responseId) => service().retrieve(owner, responseId),
     cancelResponse: (owner, responseId) => service(undefined, true).cancel(owner, responseId),
     sourceDispatchers: new Map([

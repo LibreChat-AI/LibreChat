@@ -8401,6 +8401,10 @@ export enum ErrorTypes {
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
   /**
+   * The server that was writing the answer is gone.
+   */
+  RUN_PROCESS_LOST = 'run_process_lost',
+  /**
    * Moderation error
    */
   MODERATION = 'moderation',

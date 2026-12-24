@@ -35,6 +35,7 @@ const { resumeAgentEventDetachedAction } = require('./Agents/detachedActionResum
 const { configureTitleStream } = require('./Endpoints/agents/titles');
 const configureGenerationStorage = require('./GenerationStorage');
 const { recordExpiredScheduleApproval } = require('./Schedules');
+const endLostRun = require('./Agents/lost');
 const getLogStores = require('~/cache/getLogStores');
 const agentEventMethods = require('~/models');
 
@@ -57,6 +58,7 @@ const configureGenerationStreams = (appConfig) => {
     }),
   );
   GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
+  GenerationJobManager.setLostRunHandler(endLostRun);
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(

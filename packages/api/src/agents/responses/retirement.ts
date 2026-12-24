@@ -55,6 +55,8 @@ function readReviewA2APausedTasks(
 export interface RefusedDelivery {
   record: StoredResponseRecord;
   error: ResponseError;
+  /** Its run did start, in a process that is gone, so nobody else ends it. */
+  lost?: boolean;
 }
 
 const terminal = (record: StoredResponseRecord) =>
@@ -356,6 +358,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       refusal &&
       (record.resume?.providerExecutionId !== refusal.record.resume?.providerExecutionId ||
         (record.resume &&
+          !refusal.lost &&
           job.metadata.providerExecutionStartedId === record.resume.providerExecutionId))
     )
       return 'stopped';

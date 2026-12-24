@@ -634,6 +634,39 @@ describe('a refused delivery', () => {
       expect(releaseDecision.mock.calls.map(([{ resume }]) => resume?.intentId)).toEqual(['older']);
     }));
 
+  it.each([
+    ['leaves a resumed run alone that did start', false],
+    ['ends a resumed run that did start when its process is gone', true],
+  ])('%s', (_name, lost) =>
+    scoped(async () => {
+      const f = await fixture();
+      const saved = (await storage.read(owner, f.responseId))!;
+      const started = (await jobs.getJob(f.responseId))!.metadata.providerExecutionStartedId!;
+      const record: StoredResponseRecord = {
+        ...saved,
+        resume: {
+          intentId: 'intent',
+          actionId: 'action',
+          previousProviderExecutionId: 'before',
+          providerExecutionId: started,
+          fingerprint: 'intent',
+          resolutionJSON: '{}',
+          state: 'admitted',
+          reservedAt: 1,
+        },
+      };
+      jest.spyOn(storage, 'read').mockResolvedValueOnce(record);
+      const abort = jest.spyOn(jobs, 'abortJob');
+      const refused = { record, error, lost };
+      expect(await f.retire(owner, f.responseId, undefined, refused)).toBe('stopped');
+      expect(abort).toHaveBeenCalledTimes(lost ? 1 : 0);
+      expect((await storage.read(owner, f.responseId))?.status).toBe(
+        lost ? 'failed' : 'in_progress',
+      );
+      await f.execution.settle();
+    }),
+  );
+
   it('leaves a run alone that enrolled after the delivery was given up', () =>
     scoped(async () => {
       const f = await fixture();
