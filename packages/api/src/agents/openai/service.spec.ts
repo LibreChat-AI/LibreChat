@@ -147,6 +147,9 @@ describe('the parameters of a caller', () => {
     ['reasoning_effort', 'enormous'],
     ['timezone', 'Nowhere/Town'],
     ['timezone', 2],
+    ['memory', 'read'],
+    ['memory', ''],
+    ['memory', null],
   ])('refuses %s=%p and names it', (field, value) => {
     const result = validateRequest({ ...base, [field]: value });
     expect(result).toEqual({ valid: false, error: expect.stringContaining(field) });
@@ -155,6 +158,7 @@ describe('the parameters of a caller', () => {
   it('takes the ones that the API knows, and null as not set', () => {
     const values = { temperature: 2, top_p: 1, presence_penalty: -2, max_completion_tokens: 1 };
     expect(validateRequest({ ...base, timezone: 'Europe/Berlin' }).valid).toBe(true);
+    expect(validateRequest({ ...base, memory: 'none' }).valid).toBe(true);
     expect(validateRequest({ ...base, ...values, reasoning_effort: 'high' }).valid).toBe(true);
     const unset = { temperature: null, max_tokens: null, reasoning_effort: null, timezone: '' };
     expect(validateRequest({ ...base, ...unset }).valid).toBe(true);

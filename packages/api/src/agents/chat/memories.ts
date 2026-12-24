@@ -1,17 +1,18 @@
 import { logger } from '@librechat/data-schemas';
 import { hasActivePiiPatterns } from 'librechat-data-provider';
 import type { FormattedMemoriesResult, MemoryMethods } from '@librechat/data-schemas';
+import type { MemoryRun } from '../memory';
 import type { TurnCaller } from '../scope';
 import {
   getMemoryAgentId,
   getRequestMemories,
   formatMemoryContext,
-  agentHasInlineMemoryTools,
+  getMemoryAccess,
 } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isMemoryAgentEnabled } from '~/memory';
 
-type MemoryAgent = Parameters<typeof agentHasInlineMemoryTools>[0];
+type MemoryAgent = Parameters<typeof getMemoryAccess>[0];
 type MemoryEntries = Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
 type LoadedMemories = Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys'>;
 
@@ -24,23 +25,28 @@ export interface AgentMemories {
 }
 
 /**
- * Reads what each agent of a chat run is told about the person: before its first model call, and
- * again when the run goes on after a pause. An agent that can change memories sees their keys. The
- * run's first agent sees the values without them, and the others do when a memory agent is set up.
+ * Reads what each agent of a run is told about the person: before its first model call, and again
+ * when the run goes on after a pause. `getMemoryAccess` says which agent is told any; one that can
+ * change memories also sees their keys.
  */
 export function createMemoryReader({
   req,
   primary,
   memories,
+  allowed = memories != null,
+  reader,
   getUserMemories,
   getFormattedMemories,
 }: {
   req: TurnCaller;
-  /** The run's first agent, whose `memories` are loaded already. */
+  /** The run's first agent. */
   primary: MemoryAgent;
-  /** Missing when the person may not use memories or has turned them off: no agent sees any. */
+  /** The ones of the first agent, if they are loaded already. */
   memories?: LoadedMemories;
-} & Pick<MemoryMethods, 'getUserMemories' | 'getFormattedMemories'>): (
+  /** Whether the person may use memories and has them on. If not, no agent sees any. */
+  allowed?: boolean;
+} & Pick<MemoryRun, 'reader'> &
+  Pick<MemoryMethods, 'getUserMemories' | 'getFormattedMemories'>): (
   agent: MemoryAgent,
 ) => Promise<AgentMemories> {
   const userId = `${req.user?.id}`;
@@ -51,7 +57,8 @@ export function createMemoryReader({
   const entries = new Map<string | undefined, Promise<MemoryEntries>>();
 
   const read = async (agentId?: string): Promise<LoadedMemories | undefined> => {
-    if (!memories || agentId === loaded) return memories;
+    if (!allowed) return undefined;
+    if (memories && agentId === loaded) return memories;
     try {
       return await getRequestMemories({ req, userId, agentId, getFormattedMemories });
     } catch (error) {
@@ -67,8 +74,9 @@ export function createMemoryReader({
   };
 
   return async (agent) => {
-    const edits = agentHasInlineMemoryTools(agent);
-    if (agent?.id !== primaryId && !extracts && !edits) return { contents: [] };
+    const access = getMemoryAccess(agent, { first: agent?.id === primaryId, extracts, reader });
+    if (access === 'none') return { contents: [] };
+    const edits = access === 'edit';
     const agentId = getMemoryAgentId(agent);
     const found = await read(agentId);
     if (!found) return { contents: [] };

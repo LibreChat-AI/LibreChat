@@ -5,6 +5,7 @@ import {
   ResourceType,
   getMarketplaceConfig,
   SkillsScope,
+  MemoryAccess,
   actionDelimiter,
   isActionTool,
   ListingErrorCodes,
@@ -78,6 +79,7 @@ export type AgentPayload = {
   end_after_tools?: boolean;
   allow_parameter_overrides?: boolean;
   allow_caller_instructions?: boolean;
+  memory_access?: MemoryAccess;
   /** Marketplace MCP servers the tools use, by the name the author's tool keys carry. */
   mcpServers: Array<{ name: string; listingId: string; minVersion: number }>;
   skills: Array<{ listingId: string; minVersion: number }>;
@@ -153,6 +155,7 @@ export const createAgentSchema = (bounds: AgentBounds = AGENT_DEFAULTS): z.ZodTy
       end_after_tools: z.boolean().optional(),
       allow_parameter_overrides: z.boolean().optional(),
       allow_caller_instructions: z.boolean().optional(),
+      memory_access: z.nativeEnum(MemoryAccess).optional(),
       mcpServers: z
         .array(referenceSchema.extend({ name: z.string().min(1).max(256) }).strict())
         .max(bounds.maxDependencies),
@@ -240,6 +243,7 @@ export interface AgentDoc {
   end_after_tools?: boolean;
   allow_parameter_overrides?: boolean | null;
   allow_caller_instructions?: boolean | null;
+  memory_access?: MemoryAccess | null;
   edges?: unknown[];
   agent_ids?: string[];
   subagents?: {
@@ -423,6 +427,7 @@ export function projectAgent(source: AgentSource, bounds?: AgentBounds): KindRes
     ...(agent.allow_caller_instructions != null && {
       allow_caller_instructions: agent.allow_caller_instructions,
     }),
+    ...(agent.memory_access != null && { memory_access: agent.memory_access }),
     mcpServers,
     skills,
     actions,

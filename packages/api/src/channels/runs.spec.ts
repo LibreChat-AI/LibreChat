@@ -393,6 +393,27 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     ]);
   });
 
+  it.each([
+    ['a private chat', 'D1', {}],
+    ['a channel', 'C1', { memory: 'none' }],
+    ['a group chat', 'G1', { memory: 'none' }],
+  ])('keeps memories out of an answer in %s that others read', async (_name, id, expected) => {
+    const queued = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+    });
+    const run = { ...queued, admission: { ...queued.admission, externalChannelId: id } };
+    const { app } = setupPrepare({ run });
+    const { body } = await request(app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    const { memory } = body.request;
+    expect(memory === undefined ? {} : { memory }).toEqual(expected);
+  });
+
   it('starts a run without a time zone when Slack gives none', async () => {
     const run = failedRun({
       runId: 'run-ctx-1',
@@ -577,7 +598,11 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       lifetimeMs: async () => 60_000,
       now: () => 5000,
     });
-    const check = (input: unknown, timezone: string | undefined = 'Asia/Tokyo') =>
+    const check = (
+      input: unknown,
+      timezone: string | undefined = 'Asia/Tokyo',
+      memory: string | undefined = 'none',
+    ) =>
       credentials.authorizeRequest({
         keyId: 'key-1',
         binding,
@@ -593,12 +618,15 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             store: true,
             stream: false,
             timezone,
+            ...(memory && { memory }),
           },
         } as never,
       });
 
     expect(await check(buildChannelResponseInput(pinnedRun))).toBe(true);
     expect(await check(buildChannelResponseInput(pinnedRun), 'Europe/Berlin')).toBe(false);
+    /** The gateway may not leave out that others read the answer. */
+    expect(await check(buildChannelResponseInput(pinnedRun), undefined, '')).toBe(false);
     expect(await check(pinnedRun.admission.input)).toBe(false);
     expect(await check('tampered input')).toBe(false);
 
@@ -673,6 +701,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             store: true,
             stream: false,
             timezone: 'Asia/Tokyo',
+            memory: 'none',
           },
         } as never,
       });

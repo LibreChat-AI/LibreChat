@@ -165,7 +165,7 @@ const {
   getMemoryAgentInstructions,
   createMemoryProcessor,
   selectMemoryWindow,
-  agentHasInlineMemoryTools,
+  getMemoryAccess,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
   createHistoryRowMapping,
@@ -670,6 +670,7 @@ class AgentClient extends BaseClient {
             recursion_limit: agent.recursion_limit,
             subagents: agent.subagents,
             memory_scope: agent.memory_scope,
+            memory_access: agent.memory_access ?? undefined,
             skills_enabled: agent.skills_enabled,
             skill_authoring_enabled: agent.skill_authoring_enabled,
             skills_scope: agent.skills_scope,
@@ -2851,7 +2852,10 @@ class AgentClient extends BaseClient {
       getFormattedMemories: db.getFormattedMemories,
     };
 
-    if (!isMemoryAgentEnabled(memoryConfig)) {
+    if (
+      !isMemoryAgentEnabled(memoryConfig) ||
+      getMemoryAccess(this.options.agent, { first: true }) === 'none'
+    ) {
       return loadRequestMemories(memoryParams);
     }
 
@@ -3035,10 +3039,13 @@ class AgentClient extends BaseClient {
     }
     const userId = this.options.req.user.id + '';
     const primaryScope = getMemoryAgentId(this.options.agent);
-    const scopes = new Map([[primaryScope ?? '', primary]]);
+    const scopes = new Map();
+    if (getMemoryAccess(this.options.agent, { first: true }) !== 'none') {
+      scopes.set(primaryScope ?? '', primary);
+    }
     await Promise.all(
       agents.map(async (agent) => {
-        if (agent !== this.options.agent && !agentHasInlineMemoryTools(agent)) {
+        if (getMemoryAccess(agent, { first: agent === this.options.agent }) === 'none') {
           return;
         }
         const agentId = getMemoryAgentId(agent);

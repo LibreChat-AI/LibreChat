@@ -54,12 +54,12 @@ import {
 } from '~/protection/adapters/nested';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
-import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { ContentFilterError } from '~/middleware/contentFilter';
+import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
@@ -737,15 +737,14 @@ async function getResumeMemorySnapshots({
       permissions: [Permissions.USE, Permissions.CREATE, Permissions.UPDATE],
       getRoleByName: dependencies.getRoleByName,
     }));
-  const automaticMemoryEnabled = isMemoryAgentEnabled(memoryConfig);
-  const partitionIds = new Set([getMemoryAgentId(primaryAgent)]);
-  for (const agent of agents) {
-    if (
-      agent.id !== primaryAgent.id &&
-      (automaticMemoryEnabled || (inlineMemoryAvailable && agentHasInlineMemoryTools(agent)))
-    ) {
-      partitionIds.add(getMemoryAgentId(agent));
-    }
+  const extracts = isMemoryAgentEnabled(memoryConfig);
+  const partitionIds = new Set<string | undefined>();
+  for (const agent of [primaryAgent, ...agents]) {
+    const access = getMemoryAccess(
+      inlineMemoryAvailable ? agent : { ...agent, memoryToolsRegistered: false },
+      { first: agent.id === primaryAgent.id, extracts },
+    );
+    if (access !== 'none') partitionIds.add(getMemoryAgentId(agent));
   }
 
   const memories = await Promise.all(

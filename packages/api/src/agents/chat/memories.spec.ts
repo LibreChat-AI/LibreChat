@@ -1,4 +1,4 @@
-import { EImageOutputType, FileSources, MemoryScope } from 'librechat-data-provider';
+import { EImageOutputType, FileSources, MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { createMemoryReader } from './memories';
 
@@ -63,6 +63,16 @@ describe('createMemoryReader', () => {
     const other = { id: 'other', tools: [] };
     expect(await setup().read(other)).toEqual({ contents: [] });
     expect((await setup(extracting).read(other)).context).toMatch(/about the user:\ngreen$/);
+  });
+
+  it('tells every agent what its owner chose, the first one or not', async () => {
+    const { read } = setup(extracting);
+    for (const { id } of [primary, editor]) {
+      const chosen = { id, memory_access: MemoryAccess.read };
+      expect((await setup().read(chosen)).context).toMatch(/about the user:\ngreen$/);
+      const refused = { id, tools: ['memory'], memory_access: MemoryAccess.none };
+      expect(await read(refused)).toEqual({ contents: [] });
+    }
   });
 
   it('reads the memories of an agent that keeps its own', async () => {

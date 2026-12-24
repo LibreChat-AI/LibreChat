@@ -415,7 +415,7 @@ export async function runRemoteChat(
       );
       const {
         primaryConfig,
-        memoryAvailable,
+        readMemories,
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
@@ -487,10 +487,7 @@ export async function runRemoteChat(
         applyContext,
         {
           runAgents,
-          userId: principal.userId,
-          memoryAvailable,
-          getUserMemories: deps.db.getUserMemories,
-          getFormattedMemories: deps.db.getFormattedMemories,
+          readMemories,
           mcpManager,
           configServers,
           user: services.user,
@@ -498,7 +495,6 @@ export async function runRemoteChat(
         },
         {
           buildAgentScopedContext: services.buildScopedContext,
-          buildInlineMemoryContext: services.buildMemory,
           applyContextToAgent: helpers.applyContextToAgent,
         },
       );

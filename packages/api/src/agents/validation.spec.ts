@@ -693,6 +693,16 @@ describe('what callers of an agent may change', () => {
   );
 });
 
+describe('what an agent does with memories', () => {
+  it('is read, none or not set', () => {
+    for (const memory_access of ['read', 'none', null]) {
+      expect(agentUpdateSchema.parse({ memory_access })).toEqual({ memory_access });
+    }
+    /** The memory tool says so, and nothing else. */
+    expect(agentUpdateSchema.safeParse({ memory_access: 'edit' }).success).toBe(false);
+  });
+});
+
 describe('agentUpdateSchema with subagents', () => {
   it('accepts a partial update with only the disabled flag set', () => {
     const result = agentUpdateSchema.safeParse({

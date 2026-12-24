@@ -311,6 +311,7 @@ export function projectAgentManagementResponse(
     allow_parameter_overrides: source.allow_parameter_overrides,
     allow_caller_instructions: source.allow_caller_instructions,
     memory_scope: source.memory_scope,
+    memory_access: source.memory_access,
     agent_ids: source.agent_ids,
     edges: source.edges,
     end_after_tools: source.end_after_tools,

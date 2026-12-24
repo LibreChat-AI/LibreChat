@@ -471,7 +471,7 @@ describe('createRemoteAgentExecutor', () => {
       resolveParameters: async () => undefined,
       getConfigServers: async () => undefined,
       applyContext: async () => undefined,
-      buildMemory: async () => '',
+      openMemories: () => async () => ({ contents: [] }),
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,
       openRunFiles: () => runFileTurn,

@@ -382,6 +382,8 @@ export interface ResponseRequest {
   code_workspaces?: import('librechat-data-provider').CodeWorkspaceSelection[];
   /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
   timezone?: string;
+  /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
+  memory?: 'none';
   /** Model/agent ID to use */
   model: string;
 

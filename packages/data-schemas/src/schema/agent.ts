@@ -217,6 +217,12 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: ['user', 'agent'],
       default: undefined,
     },
+    /** What the agent does with a person's memories: 'read' or 'none'; unset, the entry point decides */
+    memory_access: {
+      type: String,
+      enum: ['read', 'none', null],
+      default: undefined,
+    },
     /**
      * Distinct users of this agent's tenant whose favourites name it, kept in step by the
      * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular

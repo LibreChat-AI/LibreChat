@@ -57,15 +57,11 @@ describe('prepareOpenAIRunPrompt', () => {
       {
         runAgents: [primaryConfig],
         req: {} as never,
-        userId: 'user-1',
-        memoryAvailable: false,
-        getUserMemories: jest.fn(),
-        getFormattedMemories: jest.fn(),
+        readMemories: async () => ({ contents: [] }),
         mcpManager: {} as never,
       },
       {
         buildAgentScopedContext: jest.fn().mockResolvedValue(new Map()),
-        buildInlineMemoryContext: jest.fn().mockResolvedValue(''),
         applyContextToAgent: applyContextToAgent as never,
       },
     );
@@ -116,15 +112,11 @@ describe('prepareOpenAIRunPrompt', () => {
       {
         runAgents: [primaryConfig, handoffAgent],
         req: {} as never,
-        userId: 'user-1',
-        memoryAvailable: false,
-        getUserMemories: jest.fn(),
-        getFormattedMemories: jest.fn(),
+        readMemories: async () => ({ contents: [] }),
         mcpManager: {} as never,
       },
       {
         buildAgentScopedContext: jest.fn().mockResolvedValue(new Map()),
-        buildInlineMemoryContext: jest.fn().mockResolvedValue(''),
         applyContextToAgent: jest.fn().mockResolvedValue(undefined) as never,
       },
     );

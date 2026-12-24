@@ -830,6 +830,49 @@ describe('assertResumeRuntimeContentAllowed', () => {
     });
   });
 
+  it.each([
+    ['chose nothing', {}, true],
+    ['chose none', { memory_access: 'none' }, false],
+    ['chose none and kept the tool', { memory_access: 'none', tools: ['memory'] }, false],
+  ])('checks the memories of an agent whose owner %s: %s', async (_name, agent, isRead) => {
+    const dependencies: ResumeContentProtectionDependencies = {
+      ...createDependencies(),
+      checkAccess: jest.fn().mockResolvedValue(true),
+      getAgent: jest.fn(),
+      getActions: jest.fn().mockResolvedValue([]),
+      getUserMemories: jest.fn().mockResolvedValue([{ key: 'note', value: 'PRIVATE-NOTE' }]),
+      getRoleByName: jest.fn(),
+      decryptMetadata: jest.fn(),
+      canAccessAgent: jest.fn().mockResolvedValue(true),
+    };
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'private', label: 'private', regex: 'PRIVATE-[A-Z]+' }],
+    };
+    const input = {
+      appConfig: {
+        memory: { personalize: true },
+        endpoints: { agents: { capabilities: ['memory'] } },
+        filters: { memories: { pii } },
+      },
+      endpointOption: {
+        agent: Promise.resolve({ id: 'agent-1', provider: 'openai', model: 'm', ...agent }),
+      },
+      conversationId: 'conversation-1',
+      targetMessageId: null,
+      user,
+      storedMessages: [],
+      seedContent: [],
+      liveFiles: [],
+    } as unknown as Parameters<typeof assertResumeContentAllowed>[0];
+
+    const checked = assertResumeContentAllowed(input, dependencies);
+    await (isRead
+      ? expect(checked).rejects.toMatchObject({ code: 'content_filter_block' })
+      : expect(checked).resolves.toBeUndefined());
+    expect(dependencies.getUserMemories).toHaveBeenCalledTimes(isRead ? 1 : 0);
+  });
+
   it('does not load inactive action or memory siblings of an active agent policy', async () => {
     const dependencies: ResumeContentProtectionDependencies = {
       ...createDependencies(),

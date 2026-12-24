@@ -25,6 +25,7 @@ import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import type { ResponseTitleHost } from '../responses/title';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
+import type { RemoteMemoryDb } from './memories';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
@@ -53,11 +54,11 @@ import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
 import { maybePrewarmCodeSandbox } from '../prewarm';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
-import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
 import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
 import { createRemoteRunFileTurn } from './files';
+import { openRemoteMemories } from './memories';
 import { setupStreamingResponse } from '../sse';
 import { writeSSE } from '../openai/handlers';
 
@@ -111,6 +112,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
     getRoleByName: ResolveToolRoleGrantsParams['getRoleByName'];
     getRunFileCandidates: FileMethods['getRunFileCandidates'];
   } & RemoteRunDb &
+    RemoteMemoryDb &
     Omit<
       RemoteAgentDeps['initializerDb'],
       keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
@@ -172,7 +174,6 @@ export interface RemoteAgentHelpers {
   buildAgentScopedContext: typeof buildAgentScopedContext;
   discoverRemoteHandoffs: typeof discoverRemoteHandoffs;
   resolveRemoteSubagents: typeof resolveRemoteSubagents;
-  buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
   primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
 }
@@ -294,7 +295,7 @@ function bindServices(
         },
       ),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
-    buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
+    openMemories: (params) => openRemoteMemories({ ...params, req }, db),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
     files: (host) => ({ ...host, req }),
   };
@@ -452,8 +453,6 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getOwnedFiles: db.getOwnedFiles,
       getProjectFiles: db.getProjectFiles,
       getChatProjectGrant: db.getChatProjectGrant,
-      getUserMemories: db.getUserMemories,
-      getFormattedMemories: db.getFormattedMemories,
       spendTokens: db.spendTokens,
       spendStructuredTokens: db.spendStructuredTokens,
       getValueKey: db.getValueKey,
@@ -519,7 +518,6 @@ export function createRemoteAgentPorts(
     buildAgentScopedContext,
     discoverRemoteHandoffs,
     resolveRemoteSubagents,
-    buildInlineMemoryContext,
     sendResponsesErrorResponse,
     primeInvokedSkillsForProfiles,
   },

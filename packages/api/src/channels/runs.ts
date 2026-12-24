@@ -524,6 +524,11 @@ export type ChannelRunHandlers = Record<
   RequestHandler
 >;
 
+/** The person's memories stay out of an answer that others may read. Only a chat with the app itself,
+ *  whose id starts with `D`, has no other readers. */
+export const channelMemory = (run: Pick<ChannelRunRecord, 'admission'>): 'none' | undefined =>
+  run.admission.externalChannelId.startsWith('D') ? undefined : 'none';
+
 export async function hasChannelRunAuthority(
   channel: AgentChannelRecord,
   run: ChannelRunRecord,
@@ -1380,6 +1385,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_authority_changed' });
         return;
       }
+      const memory = channelMemory(run);
       res.json({
         apiKey,
         requestKey: `channel:${run.runId}`,
@@ -1393,6 +1399,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
             ? {}
             : { previous_response_id: run.execution!.parentMessageId }),
           ...(run.execution!.timezone ? { timezone: run.execution!.timezone } : {}),
+          ...(memory && { memory }),
         },
       } satisfies ChannelResponsePreparation);
     }),

@@ -2819,6 +2819,17 @@
               "agent"
             ]
           },
+          "memory_access": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "read",
+              "none",
+              null
+            ]
+          },
           "agent_ids": {
             "type": "array",
             "items": {
@@ -3332,6 +3343,17 @@
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "read",
+              "none",
+              null
             ]
           },
           "agent_ids": {
@@ -3885,6 +3907,17 @@
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "read",
+              "none",
+              null
             ]
           },
           "agent_ids": {

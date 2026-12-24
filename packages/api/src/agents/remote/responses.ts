@@ -581,7 +581,7 @@ export async function runRemoteResponse(
       );
       const {
         primaryConfig,
-        memoryAvailable,
+        readMemories,
         accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
@@ -638,10 +638,7 @@ export async function runRemoteResponse(
         applyRemoteAgentContext,
         {
           runAgents: modelBoundAgents,
-          userId: principal.userId,
-          memoryAvailable,
-          getUserMemories: deps.db.getUserMemories,
-          getFormattedMemories: deps.db.getFormattedMemories,
+          readMemories,
           mcpManager,
           configServers,
           user: services.user,
@@ -649,7 +646,6 @@ export async function runRemoteResponse(
         },
         {
           buildAgentScopedContext: services.buildScopedContext,
-          buildInlineMemoryContext: services.buildMemory,
           applyContextToAgent: helpers.applyContextToAgent,
         },
       );
