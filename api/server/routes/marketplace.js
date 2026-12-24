@@ -9,7 +9,6 @@ const {
   createMCPServerKind,
   createSkillFileReader,
   createMarketplaceRouter,
-  getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const { distributedLock } = require('~/cache/distributedLock');
 const { installers, listingMCP } = require('~/server/services/MarketplaceInstallers');
@@ -46,7 +45,7 @@ router.use(
     grantPermission,
     updatePermissions: bulkUpdateResourcePermissions,
     getUserById: db.getUserById,
-    loadConfig: (user) => getAppConfig(getAppConfigOptionsFromUser(user)),
+    getAppConfig,
     installers,
     lock: distributedLock,
     recordAuditEntry: db.recordAuditEntry,

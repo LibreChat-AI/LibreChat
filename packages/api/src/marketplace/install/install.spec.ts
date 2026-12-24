@@ -262,7 +262,7 @@ function app(registry = installers()) {
     '/api/marketplace',
     createMarketplaceRouter({
       updatePermissions: async () => ({ errors: [] }),
-      loadConfig: async () => null,
+      getAppConfig: async () => undefined,
       ...methods,
       getUserPrincipals: async () => [],
       hasCapability: async () => false,
@@ -760,7 +760,7 @@ describe('marketplace install', () => {
       '/api/marketplace',
       createMarketplaceRouter({
         updatePermissions: async () => ({ errors: [] }),
-        loadConfig: async () => null,
+        getAppConfig: async () => undefined,
         ...methods,
         getUserPrincipals: async () => [],
         hasCapability: async () => false,

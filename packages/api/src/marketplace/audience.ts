@@ -14,6 +14,7 @@ import type { PermissionWriteOptions } from '~/middleware/resources';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types';
 import { runPermissionUpdate } from '~/middleware/resources';
+import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type PermissionUpdate = Parameters<typeof runPermissionUpdate>[0];
@@ -32,12 +33,8 @@ export interface AudienceDeps {
     resourceId: string;
     requiredPermission: number;
   }) => Promise<boolean>;
-  /** The config as the given account sees it; Marketplace can be off for some roles or users. */
-  loadConfig: (account: {
-    id: string;
-    role: string;
-    tenantId?: string;
-  }) => Promise<{ config?: Parameters<typeof isMarketplaceEnabled>[0] } | null | undefined>;
+  /** Read for the author: Marketplace can be off for some roles or users. */
+  getAppConfig: Parameters<typeof resolveStrictAppConfig>[0];
   /** The grant write behind the permission routes; it reports a grant it could not make in `errors`. */
   updatePermissions: (
     params: PermissionWriteOptions & {
@@ -72,7 +69,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     }
     const account = { id: author, role: user.role, tenantId: user.tenantId };
     const [config, role] = await Promise.all([
-      deps.loadConfig(account),
+      resolveStrictAppConfig(deps.getAppConfig, account),
       deps.getRoleByName(user.role),
     ]);
     if (!isMarketplaceEnabled(config?.config)) {
@@ -103,7 +100,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     req: ServerRequest,
     versionId: string,
     author: string,
-    id: string,
+    { chosenBy, listing: { id } }: AudienceRequest,
     listing: AudienceDeps['db'],
   ) {
     const result = await runPermissionUpdate({
@@ -128,7 +125,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
           beforeWrite: async (plan) => {
             /** Read again right before the write: a takedown or a change of sharing may have landed. */
             const current = await db.getAudienceRequest(versionId);
-            if (!current?.asks || !current.live) {
+            if (!current?.asks || !current.live || current.chosenBy !== chosenBy) {
               throw new Error('Listing changed before its audience was applied');
             }
             await options.beforeWrite(plan);
@@ -152,7 +149,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     let moves = 0;
     let shared = false;
     try {
-      shared = await write(req, versionId, author, id, {
+      shared = await write(req, versionId, author, from, {
         ...db,
         syncListingVisibility: async (...args) => {
           const visibility = await db.syncListingVisibility(...args);
@@ -170,14 +167,18 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
 
   /** One attempt at the grant; a refusal and a failure both leave the listing as it was. */
   async function attempt(req: ServerRequest, versionId: string, request: AudienceRequest) {
-    const { submittedBy } = request;
+    const { submittedBy, chosenBy, live } = request;
+    if (!submittedBy || !chosenBy || !live) {
+      return false;
+    }
     try {
-      return (
-        submittedBy != null &&
-        request.live &&
-        (await mayShare(submittedBy, request, req.user?.tenantId)) &&
-        (await grant(req, versionId, submittedBy, request))
+      /** The choice may be a collaborator's: it must not borrow the rights of the version's author. */
+      const allowed = await Promise.all(
+        [...new Set([submittedBy, chosenBy])].map((id) =>
+          mayShare(id, request, req.user?.tenantId),
+        ),
       );
+      return allowed.every(Boolean) && (await grant(req, versionId, submittedBy, request));
     } catch (error) {
       logger.error('[marketplace] Could not apply the audience', getSafeErrorMetadata(error));
       return false;

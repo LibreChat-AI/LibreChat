@@ -107,7 +107,10 @@ export interface PendingVersion {
 
 /** What applying an approved version's audience depends on, as stored now. */
 export interface AudienceRequest {
+  /** Who submitted the version. */
   submittedBy?: string;
+  /** Who made the choice that counts, which may have come with a later version of someone else. */
+  chosenBy?: string;
   /** Its author asked for all users and nothing since says otherwise. */
   asks: boolean;
   /** The listing is published and the resource it was published from still exists. */
@@ -551,10 +554,13 @@ export function createListingModerationMethods(
   /** The latest audience chosen on a listing, whichever version it came with. */
   const latestChoice = (listingId: Id) =>
     Version()
-      .findOne({ listingId, audience: { $exists: true } }, { audience: 1, audienceRev: 1 })
+      .findOne(
+        { listingId, audience: { $exists: true } },
+        { audience: 1, audienceRev: 1, submittedBy: 1 },
+      )
       .sort({ audienceSeq: -1 })
       .read('primary')
-      .lean<Choice>();
+      .lean<Choice & Pick<IListingVersionDocument, 'submittedBy'>>();
 
   async function getAudienceRequest(versionId: Id): Promise<AudienceRequest | null> {
     const id = toId(versionId);
@@ -585,6 +591,7 @@ export function createListingModerationMethods(
     }
     return {
       submittedBy: version.submittedBy?.toString(),
+      chosenBy: latest?.submittedBy?.toString(),
       asks: version.review?.state === 'approved' && stillAsks(version, latest, listing),
       live: listing.state === 'published' && listing.source != null,
       rev: listing.visibilityRev ?? 0,

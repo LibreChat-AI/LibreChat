@@ -6,6 +6,7 @@ import { createModels, createMethods, tenantStorage } from '@librechat/data-sche
 import { Permissions, ResourceType, PrincipalType, PermissionTypes } from 'librechat-data-provider';
 import type { ListingAudience, ListingKind } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { MarketplaceRequest } from './http';
 import type { MarketplaceDeps } from './router';
 import { AccessControlService } from '~/acl/accessControlService';
@@ -30,6 +31,8 @@ let caller: Types.ObjectId;
 let autoApprove: ListingKind[];
 /** Whether the config the author gets has the marketplace on. */
 let marketplaceOn: boolean;
+/** Whether reading that config fails; only a strict read hears of it. */
+let configDown: boolean;
 /** Runs once the author's access was checked, right before the grant is written. */
 let beforeGrant: (() => Promise<unknown>) | undefined;
 
@@ -78,7 +81,12 @@ function app() {
           role?._id,
         );
       },
-      loadConfig: async () => ({ config: { marketplace: { enabled: marketplaceOn } } }),
+      getAppConfig: async ({ failClosed }) => {
+        if (configDown && failClosed) {
+          throw new Error('database unavailable');
+        }
+        return { config: { marketplace: { enabled: marketplaceOn } } } as AppConfig;
+      },
       updatePermissions: async (params) => {
         await beforeGrant?.();
         return acl.bulkUpdateResourcePermissions(params);
@@ -229,6 +237,7 @@ afterAll(async () => {
 beforeEach(async () => {
   autoApprove = [];
   marketplaceOn = true;
+  configDown = false;
   beforeGrant = undefined;
   author = new Types.ObjectId();
   await setRole(CAN_PUBLISH, CAN_SHARE);
@@ -287,6 +296,7 @@ describe('the audience of a version a moderator approves', () => {
           .updateOne({ _id: author }, { $set: { tenantId: 'tenant-b' } }),
     ],
     ['lost the marketplace in their config', async () => (marketplaceOn = false)],
+    ['has a config that cannot be read', async () => (configDown = true)],
     ['was deleted', () => mongoose.models.User.deleteOne({ _id: author })],
     [
       'lost access to the listing',
@@ -326,6 +336,35 @@ describe('the audience of a version a moderator approves', () => {
     expect((await approve(next).expect(200)).body).toEqual({ ok: true, shared: false });
     expect((await outcome(next)).visibility).toBe('shared');
     expect((await reviews(next))[0]).toMatchObject({ state: 'approved', unshared: true });
+  });
+
+  it('checks the rights of a collaborator whose later choice counts', async () => {
+    const version = await submit('tenant');
+    const owner = author;
+    const collaborator = new Types.ObjectId();
+    await mongoose.models.User.create({
+      _id: collaborator,
+      email: `${collaborator}@example.com`,
+      provider: 'local',
+      role: 'USER',
+      tenantId: TENANT,
+    });
+    await inTenant(async () => {
+      const resources = [
+        [ResourceType.LISTING, version.listingId],
+        [ResourceType.PROMPTGROUP, version.id],
+      ] as const;
+      for (const [type, id] of resources) {
+        await methods.grantPermission(PrincipalType.USER, collaborator, type, id, 15, owner);
+      }
+      await methods.syncListingVisibility(version.listingId);
+    });
+    author = collaborator;
+    await submit('tenant', version, 'Shorter');
+    author = owner;
+
+    expect((await approve(version).expect(200)).body).toEqual({ ok: true, shared: false });
+    expect((await outcome(version)).everyone).toEqual([]);
   });
 
   it('stops telling the author once they decided on the sharing themselves', async () => {
