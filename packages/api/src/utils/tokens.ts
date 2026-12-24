@@ -814,30 +814,27 @@ export function matchModelName(
   return matchedPattern || modelName;
 }
 
-/** A malformed cache price is dropped on its own, so it never rejects the rest of the list. */
-const cachePriceSchema: z.ZodCatch<z.ZodOptional<z.ZodString>> = z
-  .string()
-  .optional()
-  .catch(undefined);
+/** A malformed price is dropped on its own, so it never rejects the rest of the list. */
+const priceSchema: z.ZodCatch<z.ZodOptional<z.ZodString>> = z.string().optional().catch(undefined);
 
 export const modelSchema: z.ZodObject<{
   id: z.ZodString;
   pricing: z.ZodObject<{
-    prompt: z.ZodString;
-    completion: z.ZodString;
-    input_cache_read: typeof cachePriceSchema;
-    input_cache_write: typeof cachePriceSchema;
-    input_cache_write_1h: typeof cachePriceSchema;
+    prompt: typeof priceSchema;
+    completion: typeof priceSchema;
+    input_cache_read: typeof priceSchema;
+    input_cache_write: typeof priceSchema;
+    input_cache_write_1h: typeof priceSchema;
   }>;
   context_length: z.ZodNumber;
 }> = z.object({
   id: z.string(),
   pricing: z.object({
-    prompt: z.string(),
-    completion: z.string(),
-    input_cache_read: cachePriceSchema,
-    input_cache_write: cachePriceSchema,
-    input_cache_write_1h: cachePriceSchema,
+    prompt: priceSchema,
+    completion: priceSchema,
+    input_cache_read: priceSchema,
+    input_cache_write: priceSchema,
+    input_cache_write_1h: priceSchema,
   }),
   context_length: z.number(),
 });
@@ -845,7 +842,14 @@ export const modelSchema: z.ZodObject<{
 export const inputSchema: z.ZodObject<{
   data: z.ZodArray<typeof modelSchema>;
 }> = z.object({
-  data: z.array(modelSchema),
+  /** A list in which no model states both prices as text is not a price list. */
+  data: z
+    .array(modelSchema)
+    .refine(
+      (models) =>
+        models.length === 0 ||
+        models.some(({ pricing }) => pricing.prompt != null && pricing.completion != null),
+    ),
 });
 
 /** A fetched price field, with the key admins use for it and the key billing reads. */
@@ -854,6 +858,12 @@ const CACHE_PRICES = [
   ['input_cache_write', 'cacheWrite', 'write'],
   ['input_cache_write_1h', 'cacheWrite1h', 'write1h'],
 ] as const;
+
+/** A listed price per million tokens, or nothing when it is negative or not a finite number. */
+function toRate(price?: string): number | undefined {
+  const rate = parseFloat(price ?? '') * 1000000;
+  return Number.isFinite(rate) && rate >= 0 ? rate : undefined;
+}
 
 /**
  * Processes a list of model data from an API and organizes it into structured data based on URL and specifics of rates and context.
@@ -878,18 +888,18 @@ export function processModelData(input: z.infer<typeof inputSchema>): EndpointTo
         completion: '0.00003',
       };
     }
-    const prompt = parseFloat(model.pricing.prompt) * 1000000;
-    const completion = parseFloat(model.pricing.completion) * 1000000;
-
-    const rates: TokenConfig = {
-      prompt,
-      completion,
-      context: model.context_length,
-    };
+    const rates: TokenConfig = { context: model.context_length };
+    /** A price left out here is billed like that of a model the list does not have. */
+    for (const key of ['prompt', 'completion'] as const) {
+      const rate = toRate(model.pricing[key]);
+      if (rate != null) {
+        rates[key] = rate;
+      }
+    }
     /** Only a positive price is kept: otherwise billing falls back as it does for an unlisted one. */
     for (const [field, key, billingKey] of CACHE_PRICES) {
-      const rate = parseFloat(model.pricing[field] ?? '') * 1000000;
-      if (Number.isFinite(rate) && rate > 0) {
+      const rate = toRate(model.pricing[field]);
+      if (rate != null && rate > 0) {
         rates[key] = rate;
         rates[billingKey] = rate;
       }
