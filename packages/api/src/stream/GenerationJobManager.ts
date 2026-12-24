@@ -1173,7 +1173,8 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private lostRunHandler: LostRunHandler | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
-  private endingLostRuns = false;
+  /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
+  private lostRunSweep: Promise<void> | null = null;
 
   constructor(options?: GenerationJobManagerOptions) {
     const jobStore =
@@ -1469,28 +1470,30 @@ class GenerationJobManagerClass {
     const store = this.jobStore;
     const { findLostProviders, claimLostProvider, releaseLostProvider } = store;
     if (!this._isRedis || !findLostProviders || !claimLostProvider || !releaseLostProvider) return;
-    if (this.endingLostRuns || this.shuttingDown) return;
-    this.endingLostRuns = true;
+    if (this.lostRunSweep || this.shuttingDown) return;
+    const sweep = endLostProviders({
+      store: {
+        findLostProviders: findLostProviders.bind(store),
+        claimLostProvider: claimLostProvider.bind(store),
+        releaseLostProvider: async (lost, epoch) =>
+          (await releaseLostProvider.call(store, lost, epoch)) &&
+          (await this.eventTransport.recordProviderDrain?.(
+            lost.streamId,
+            lost.createdAt,
+            lost.provider,
+          )) !== false,
+        getJob: (streamId) => store.getJob(streamId),
+      },
+      fence: this.generationFence,
+      afterMs: this.recoverAfterMs,
+      stopping: () => this.shuttingDown,
+      end: ({ streamId, createdAt, provider }) => this.endLostRun(streamId, createdAt, provider),
+    });
+    this.lostRunSweep = sweep.catch(() => undefined);
     try {
-      await endLostProviders({
-        store: {
-          findLostProviders: findLostProviders.bind(store),
-          claimLostProvider: claimLostProvider.bind(store),
-          releaseLostProvider: async (lost, epoch) =>
-            (await releaseLostProvider.call(store, lost, epoch)) &&
-            (await this.eventTransport.recordProviderDrain?.(
-              lost.streamId,
-              lost.createdAt,
-              lost.provider,
-            )) !== false,
-          getJob: (streamId) => store.getJob(streamId),
-        },
-        fence: this.generationFence,
-        afterMs: this.recoverAfterMs,
-        end: ({ streamId, createdAt, provider }) => this.endLostRun(streamId, createdAt, provider),
-      });
+      await sweep;
     } finally {
-      this.endingLostRuns = false;
+      this.lostRunSweep = null;
     }
   }
 
@@ -11323,16 +11326,16 @@ class GenerationJobManagerClass {
     }
   }
 
-  /** Lets a cleanup that is still using the store finish before shutdown closes it, for at most
-   *  `budget` ms. A cleanup that outlasts it reports its own failure. */
+  /** Lets a cleanup, or the end of a lost run, that is still using the store finish before shutdown
+   *  closes it, for at most `budget` ms. One that outlasts it reports its own failure. */
   private async awaitCleanupRun(budget: number): Promise<void> {
-    if (this.cleanupRun == null || budget <= 0) {
+    if ((this.cleanupRun == null && this.lostRunSweep == null) || budget <= 0) {
       return;
     }
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        this.cleanupRun,
+        Promise.all([this.cleanupRun, this.lostRunSweep]),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, budget);
         }),

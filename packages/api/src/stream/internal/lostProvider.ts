@@ -94,15 +94,19 @@ export async function endLostProviders({
   store,
   fence,
   afterMs,
+  stopping,
   end,
 }: {
   store: LostProviderStore;
   fence?: Pick<GenerationFenceStorage, 'advance'>;
   afterMs: number;
+  /** Set when this server shuts down: the runs it has not taken over yet are left to another. */
+  stopping: () => boolean;
   end: (lost: LostProvider) => Promise<void>;
 }): Promise<void> {
   const found = await store.findLostProviders(afterMs, LOST_PROVIDER_LOOK_MS);
   for (const lost of found) {
+    if (stopping()) return;
     try {
       if (!(await store.claimLostProvider(lost, afterMs, LOST_PROVIDER_CLAIM_MS))) continue;
       const job = await store.getJob(lost.streamId);
