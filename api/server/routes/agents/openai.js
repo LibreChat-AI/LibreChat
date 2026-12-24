@@ -37,10 +37,10 @@ const {
 const {
   checkBan,
   agentRunLimiters,
-  configMiddleware,
   agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
+  strictConfigMiddleware,
 } = require('~/server/middleware');
 const {
   enqueueAgentTrigger,
@@ -74,7 +74,7 @@ router.use(preAuthTenantMiddleware);
 router.use(requireRemoteAgentAuth);
 router.use(checkBan);
 router.use(requireTermsAcceptance);
-router.use(configMiddleware);
+router.use(strictConfigMiddleware);
 router.use(checkRemoteAgentsFeature);
 router.use(keyRunContext);
 

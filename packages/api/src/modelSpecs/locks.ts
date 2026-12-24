@@ -34,13 +34,3 @@ export function isAgentOffered(modelSpecs: AppConfig['modelSpecs'], agentId: str
   if (!modelSpecs?.enforce || !modelSpecs.list?.length) return true;
   return modelSpecs.list.some((spec) => namesAgent(spec, agentId));
 }
-
-/** The agents of a list that may be run by name. An agent that was not found is left out. */
-export function getOfferedAgents<T extends { id: string }>(
-  modelSpecs: AppConfig['modelSpecs'],
-  agents: (T | null)[],
-): T[] {
-  return agents.filter(
-    (agent): agent is T => agent != null && isAgentOffered(modelSpecs, agent.id),
-  );
-}

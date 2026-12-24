@@ -1,6 +1,6 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
-import { getOfferedAgents, isAgentOffered } from './locks';
+import { isAgentOffered } from './locks';
 
 const spec = (name: string, preset: TModelSpec['preset'], extra?: Partial<TModelSpec>) => ({
   name,
@@ -34,14 +34,5 @@ describe('isAgentOffered', () => {
     ['while there is no spec to enforce', { ...enforced, list: [] }],
   ])('offers every agent %s', (_name, modelSpecs) => {
     expect(offered(modelSpecs)).toHaveLength(4);
-  });
-});
-
-describe('getOfferedAgents', () => {
-  const agents = [{ id: 'agent_other' }, null, { id: 'agent_named' }];
-
-  it('keeps the agents that may be run by name', () => {
-    expect(getOfferedAgents(enforced, agents)).toEqual([{ id: 'agent_named' }]);
-    expect(getOfferedAgents(undefined, agents)).toEqual([agents[0], agents[2]]);
   });
 });
