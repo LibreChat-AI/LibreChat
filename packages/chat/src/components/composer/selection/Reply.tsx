@@ -39,8 +39,8 @@ export type ReplyDictation = {
  *  through the toast context is shown at the field. */
 export type UseReplyDictation = (field: ReplyField) => ReplyDictation;
 
-/** The name the passage is marked under while the field has the focus, see `style.css`. */
-const HIGHLIGHT = 'librechat-passage';
+/** The name the passage is marked under while the field has the focus, see the theme's `parts.css`. */
+const HIGHLIGHT = 'lc-quoted-passage';
 
 const mark = (ranges: Range[]): void => {
   if (typeof Highlight !== 'undefined') {
