@@ -1,5 +1,6 @@
 import { RecoilRoot } from 'recoil';
 import { createStore, Provider } from 'jotai';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -34,16 +35,14 @@ const mockHttp = {
   getDiscordGuilds: jest.fn(),
   getDiscordCommands: jest.fn(),
   getChannelLinksSummary: jest.fn(),
+  getLangfuseConnection: jest.fn(),
 };
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     getIntegrations: async () => ({ providers: [], accounts: [] }),
-    getLangfuseConnection: async () => ({
-      configured: false,
-      destinations: [{ key: 'eu', baseUrl: 'https://cloud.langfuse.com' }],
-    }),
+    getLangfuseConnection: () => mockHttp.getLangfuseConnection(),
     updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
     getChannelLinksSummary: () => mockHttp.getChannelLinksSummary(),
     getChannelProviderLinks: async () => ({ items: [] }),
@@ -84,7 +83,10 @@ const mockState: Record<keyof typeof initial, object> = { ...initial };
 const answer = (value: object) =>
   value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
 
+const destinations = [{ key: 'eu', baseUrl: 'https://cloud.langfuse.com' }];
+
 beforeEach(() => {
+  mockHttp.getLangfuseConnection.mockResolvedValue({ configured: false, destinations });
   mockHttp.getStartupConfig.mockImplementation(() => answer(mockState.startup));
   mockHttp.getPullRequestConnection.mockImplementation(() => answer(mockState.pull));
   mockHttp.getAgentEventSetupAccess.mockImplementation(() => answer(mockState.access));
@@ -278,6 +280,38 @@ describe('Integrations', () => {
       expect(screen.queryAllByText(hint)).toHaveLength(works ? 1 : 0);
     },
   );
+
+  it.each([
+    { state: 'not_configured', connection: { configured: false } },
+    {
+      state: 'not_verified',
+      connection: { configured: true, enabled: true, destination: 'eu', publicKey: 'example' },
+    },
+  ])('explains the Langfuse dot on hover and on focus: $state', async ({ state, connection }) => {
+    Object.assign(mockState, { startup: { langfuseConnectionAccess: true } });
+    mockHttp.getLangfuseConnection.mockResolvedValue({ ...connection, destinations });
+    renderList();
+    const name = `com_ui_langfuse_status_${state}`;
+    const tile = await screen.findByRole('img', { name });
+
+    fireEvent.mouseEnter(tile);
+    fireEvent.mouseMove(tile, { screenX: 10, screenY: 10 });
+    fireEvent.mouseMove(tile, { screenX: 20, screenY: 20 });
+    expect(await screen.findByRole('tooltip', undefined, { timeout: 3000 })).toHaveTextContent(
+      name,
+    );
+    fireEvent.mouseLeave(tile);
+    fireEvent.mouseMove(document.body, { screenX: 900, screenY: 900 });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument());
+
+    await userEvent.tab();
+    expect(tile).toHaveFocus();
+    expect(await screen.findByRole('tooltip', undefined, { timeout: 3000 })).toHaveTextContent(
+      name,
+    );
+    /** The name already says it, so the tooltip must not be read as a description as well. */
+    expect(tile).not.toHaveAccessibleDescription();
+  });
 
   it('saves a connection from the Langfuse dialog', async () => {
     Object.assign(mockState, { startup: { langfuseConnectionAccess: true } });

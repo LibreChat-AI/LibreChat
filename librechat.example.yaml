@@ -316,6 +316,14 @@ projects:
 #         # first, or use a new source id for the new tenant.
 #         # tenantId: your-tenant-id
 
+# Permanent removal of deleted skills
+# By default a deleted skill is hidden right away, but its instructions, files and
+# sharing entries stay stored. Set `finalizationEnabled: true` to remove them for
+# good, including skills deleted earlier. With several servers, turn it on only
+# after every one of them runs a version that has this setting.
+# skillDeletion:
+#   finalizationEnabled: true
+
 # Custom interface configuration
 interface:
   # Force desktop sidebar labels (true) or icons only (false) for every user.
@@ -1466,6 +1474,7 @@ endpoints:
   #       allowAttachDetach: false
   #     allowedEnvironments: ["user", "agent-user", "conversation"]
   #     # Personal BYOM enrollment. Requires allowPrincipalWorkers on a control plane.
+  #     # `npm run setup-code` writes these settings and checks Code API; add `-- --check` to only check.
   #     # Omitted values default to enabled and five registered environments per user.
   #     # Principal config overrides may tighten, but cannot raise, this ceiling.
   #     # Lowering the limit, or disabling enrollment, does not revoke existing machines.

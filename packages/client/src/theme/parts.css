@@ -385,9 +385,12 @@
 /**
  * The passage a reply is being written to in the chat. The field takes the page's selection along
  * with the focus, and no utility class reaches a range of text that is not an element.
+ * The fill has to show on the page and on a message bubble alike, which the surface steps do not; the
+ * primary text color keeps links and quieter text in the passage readable on it.
  */
 ::highlight(lc-quoted-passage) {
-  background-color: rgb(var(--surface-active-alt));
+  background-color: rgb(var(--status-info-border));
+  color: rgb(var(--text-primary));
 }
 html.high-contrast ::highlight(lc-quoted-passage) {
   background-color: rgb(var(--text-primary));
