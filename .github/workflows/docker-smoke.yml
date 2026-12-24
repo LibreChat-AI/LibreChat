@@ -8,6 +8,10 @@ on:
       - '.dockerignore'
       - 'Dockerfile'
       - 'Dockerfile.multi'
+      - 'docker-compose.yml'
+      - 'docker-compose.agent-host.yml'
+      - 'agent-host.env.example'
+      - 'utils/docker/mongo-logins.js'
       - 'package.json'
       - 'package-lock.json'
       - 'api/**'
@@ -154,3 +158,52 @@ jobs:
             echo "::error::Production image failed to reach a ready /readyz within timeout"
             exit 1
           fi
+
+      # Both processes of docker-compose.agent-host.yml, from the image built above: the logins are
+      # made first, the health check passes, and each process reaches the other.
+      - name: Start the agent host overlay
+        run: |
+          set -euo pipefail
+          docker tag librechat-api-smoke:ci ghcr.io/librechat-ai/librechat:smoke
+          cp .env.example .env
+          mkdir -p data-node images uploads logs
+          secret() { openssl rand -hex "$1"; }
+          shared=$(printf '%s\n' "CREDS_KEY=$(secret 32)" "CREDS_IV=$(secret 16)" \
+            "JWT_SECRET=$(secret 32)" "JWT_REFRESH_SECRET=$(secret 32)")
+          echo "$shared" > .env.agent-host
+          cat >> .env <<EOF_ENV
+          $shared
+          UID=$(id -u)
+          GID=$(id -g)
+          SEARCH=false
+          LIBRECHAT_IMAGE_TAG=smoke
+          AGENT_HOST_TOKEN=$(secret 32)
+          MONGO_ROOT_PASSWORD=$(secret 16)
+          MONGO_APP_PASSWORD=$(secret 16)
+          MONGO_AGENT_HOST_PASSWORD=$(secret 16)
+          REDIS_PASSWORD=$(secret 16)
+          EOF_ENV
+          cat > librechat.yaml <<'EOF_YAML'
+          version: 1.3.19
+          endpoints:
+            agents:
+              host:
+                url: http://agent-host:3081
+                webUrl: http://api:3080
+                tokenFile: /run/secrets/agent-host-token
+          EOF_YAML
+          overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml "$@"; }
+          ready() {
+            overlay exec -T "$1" node -e "fetch('$2/readyz',{signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"
+          }
+          trap 'overlay ps -a; overlay logs --tail 60 api agent-host mongodb-logins; overlay down -v --remove-orphans' EXIT
+          # With what it depends on; `api` without, since the RAG services are not needed here.
+          overlay up -d agent-host
+          overlay up -d --no-deps api
+          overlay up -d --no-deps --wait --wait-timeout 180 agent-host
+          for direction in 'api http://agent-host:3081' 'agent-host http://api:3080'; do
+            for _ in $(seq 60); do ready $direction && continue 2; sleep 2; done
+            echo "::error::Not ready: $direction"
+            exit 1
+          done
+          test -z "$(docker port "$(overlay ps -q agent-host)")"
