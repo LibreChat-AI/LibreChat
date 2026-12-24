@@ -42,9 +42,7 @@ jest.mock('@librechat/api', () => ({
   resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
   appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
   planAreaEdit: jest.requireActual('@librechat/api').planAreaEdit,
-  readImageStream: jest.requireActual('@librechat/api').readImageStream,
-  attachEditSource: jest.requireActual('@librechat/api').attachEditSource,
-  prepareAreaInputs: jest.requireActual('@librechat/api').prepareAreaInputs,
+  appendAreaParts: jest.requireActual('@librechat/api').appendAreaParts,
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({

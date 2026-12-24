@@ -18,9 +18,7 @@ const {
   appendImageEditOptions,
   resolveImageEditFiles,
   planAreaEdit,
-  readImageStream,
-  attachEditSource,
-  prepareAreaInputs,
+  appendAreaParts,
   resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -270,6 +268,7 @@ function createOpenAIImageTools(fields = {}) {
         ),
       );
       let areaNote = '';
+      let attachArea = (artifact) => artifact;
       for (const [index, imageFile] of orderedFiles.entries()) {
         /** @type {NodeStream<File>} */
         let stream;
@@ -293,15 +292,7 @@ function createOpenAIImageTools(fields = {}) {
           throw new Error('Failed to get download stream for image file');
         }
         if (area && index === 0) {
-          const inputs = await prepareAreaInputs(await readImageStream(stream), area);
-          for (const { buffer, filename, type } of inputs.images) {
-            formData.append('image[]', buffer, { filename, contentType: type });
-          }
-          if (inputs.mask) {
-            const { buffer, filename, type } = inputs.mask;
-            formData.append('mask', buffer, { filename, contentType: type });
-          }
-          areaNote = inputs.note ? `\n\n${inputs.note}` : '';
+          ({ note: areaNote, attach: attachArea } = await appendAreaParts(formData, stream, area));
           continue;
         }
         formData.append('image[]', stream, {
@@ -382,10 +373,7 @@ function createOpenAIImageTools(fields = {}) {
           },
         ];
         const artifact = { content, file_ids };
-        return [
-          textResponse,
-          area ? attachEditSource(artifact, { file_id: area.edit.file_id }) : artifact,
-        ];
+        return [textResponse, attachArea(artifact)];
       } catch (error) {
         return returnValue(formatToolError(error, 'OpenAI image editing'));
       } finally {

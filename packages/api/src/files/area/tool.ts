@@ -5,6 +5,8 @@ import { imageAreaTools, resolveToolArea } from './capability';
 import { drawArea, drawMask, readAreaImage } from './render';
 import { MAX_AREA_SOURCE_BYTES, getImageArea } from './turn';
 import { ToolInputError } from '~/tools/format';
+import { attachEditSource } from './artifact';
+import { readImageStream } from './stream';
 
 /** Sent with a marked copy, after the prompt the model wrote. */
 export const MARKED_AREA_NOTE =
@@ -129,5 +131,67 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
       type: 'image/png',
       filename: 'mask.png',
     },
+  };
+}
+
+/** A multipart request, as far as an area edit fills one. */
+interface AreaForm {
+  append(name: string, value: Buffer, options: { filename: string; contentType: string }): void;
+}
+
+/** Records on a tool's artifact what its images were edited from. */
+export type AttachArea = <T extends object>(artifact: T) => T;
+
+function attachArea({ edit }: AreaCall): AttachArea {
+  return (artifact) => attachEditSource(artifact, { file_id: edit.file_id });
+}
+
+/**
+ * Appends the source of an area edit to an image edit request, with its mask or marked copy.
+ * Returns what to add to the prompt and how to record the source on the result.
+ */
+export async function appendAreaParts(
+  form: AreaForm,
+  stream: AsyncIterable<Buffer | string>,
+  call: AreaCall,
+): Promise<{ note: string; attach: AttachArea }> {
+  const source = await readImageStream(stream);
+  const { images, mask, note } = await prepareAreaInputs(source, call);
+  for (const { buffer, filename, type } of images) {
+    form.append('image[]', buffer, { filename, contentType: type });
+  }
+  if (mask) {
+    form.append('mask', mask.buffer, { filename: mask.filename, contentType: mask.type });
+  }
+  return { note: note ? `\n\n${note}` : '', attach: attachArea(call) };
+}
+
+interface InlinePart {
+  inlineData: { mimeType: string; data: string };
+}
+
+/**
+ * The request parts of an area edit for a service that takes no mask: the source upright, its
+ * marked copy, then any other requested image. The source is loaded on its own, so no other
+ * image can take its place.
+ */
+export async function loadAreaParts(
+  call: AreaCall,
+  load: (ids: string[]) => Promise<InlinePart[]>,
+): Promise<{ parts: InlinePart[]; note: string; attach: AttachArea }> {
+  const [sourceId, ...otherIds] = call.ids;
+  const [stored] = await load([sourceId]);
+  if (!stored) {
+    throw new ToolInputError('The image of the selected area could not be read.');
+  }
+  const source = Buffer.from(stored.inlineData.data, 'base64');
+  const { images, note = '' } = await prepareAreaInputs(source, { ...call, mode: 'marked' });
+  const parts = images.map(({ buffer, type }) => ({
+    inlineData: { mimeType: type, data: buffer.toString('base64') },
+  }));
+  return {
+    parts: [...parts, ...(await load(otherIds))],
+    note: `\n\n${note}`,
+    attach: attachArea(call),
   };
 }

@@ -12,8 +12,7 @@ const {
   assertImagePrompt,
   attachProviderImage,
   planAreaEdit,
-  attachEditSource,
-  prepareAreaInputs,
+  loadAreaParts,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
@@ -215,29 +214,6 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
 }
 
 /**
- * The request parts of an area edit: the source upright, its marked copy, then any other
- * requested images. The source is read on its own, so no other image can take its place.
- * @param {Object} params - The parameters of `convertImagesToInlineData`, and `area`
- * @returns {Promise<{parts: Array, note: string}>}
- */
-async function getAreaParts({ area, ...params }) {
-  const [sourceId, ...otherIds] = area.ids;
-  const [source] = await convertImagesToInlineData({ ...params, image_ids: [sourceId] });
-  if (!source) {
-    throw new ToolInputError('The image of the selected area could not be read.');
-  }
-  const inputs = await prepareAreaInputs(Buffer.from(source.inlineData.data, 'base64'), {
-    ...area,
-    mode: 'marked',
-  });
-  const images = inputs.images.map(({ buffer, type }) => ({
-    inlineData: { mimeType: type, data: buffer.toString('base64') },
-  }));
-  const others = await convertImagesToInlineData({ ...params, image_ids: otherIds });
-  return { parts: [...images, ...others], note: inputs.note };
-}
-
-/**
  * Check for safety blocks in API response
  * @param {Object} response - The API response
  * @returns {Object|null} - Safety block info or null
@@ -374,10 +350,14 @@ function createGeminiImageTool(fields = {}) {
       /** Set when this call edits the image the user selected an area of. */
       const area = planAreaEdit(req, 'gemini_image_gen', image_ids);
 
+      let attachArea = (artifact) => artifact;
       if (area) {
-        const { parts, note } = await getAreaParts({ area, imageFiles, req, fileStrategy });
-        contents[0] = { text: `${contents[0].text}\n\n${note}` };
+        const { parts, note, attach } = await loadAreaParts(area, (ids) =>
+          convertImagesToInlineData({ imageFiles, image_ids: ids, req, fileStrategy }),
+        );
+        contents[0] = { text: `${contents[0].text}${note}` };
         contents.push(...parts);
+        attachArea = attach;
       } else if (image_ids?.length > 0) {
         const contextImages = await convertImagesToInlineData({
           imageFiles,
@@ -494,9 +474,7 @@ function createGeminiImageTool(fields = {}) {
       });
 
       const artifact = attachProviderImage(
-        area
-          ? attachEditSource({ content, file_ids }, { file_id: area.edit.file_id })
-          : { content, file_ids },
+        attachArea({ content, file_ids }),
         { buffer: rawBuffer, contents },
         {
           toolName: geminiImageGenTool.name,
