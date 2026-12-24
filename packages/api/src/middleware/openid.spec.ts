@@ -13,10 +13,10 @@ import {
 } from './openid';
 import { bindUpstreamTokens, readUpstreamSource, readUpstreamTokens } from '~/auth/openid/upstream';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
-import { resolveGraphTokenPlaceholder } from '~/utils/graph';
 import { processMCPEnv, resolveHeaders } from '~/utils/env';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getAgentErrorMetadata } from '~/agents/errors';
+import { preProcessGraphTokens } from '~/utils/graph';
 import { loadAddedAgent } from '~/agents/added';
 import { ErrorController } from './error';
 
@@ -277,16 +277,19 @@ describe('createOpenIDTokenRefresh', () => {
     bindUpstreamTokens(req, user.id, async () => ({ ...FRESH, id_token: idToken() }));
     await run(req);
     await expect(
-      resolveGraphTokenPlaceholder('Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}', {
-        user,
-        graphTokenResolver: async (_user, access) => ({
-          access_token: 'graph-' + access,
-          token_type: 'Bearer',
-          expires_in: 600,
-          scope: 'read',
-        }),
-      }),
-    ).resolves.toBe('Bearer graph-fresh-access-token');
+      preProcessGraphTokens(
+        { headers: { Authorization: 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}' } },
+        {
+          user,
+          graphTokenResolver: async (_user, access) => ({
+            access_token: 'graph-' + access,
+            token_type: 'Bearer',
+            expires_in: 600,
+            scope: 'read',
+          }),
+        },
+      ),
+    ).resolves.toEqual({ headers: { Authorization: 'Bearer graph-fresh-access-token' } });
   });
 
   it.each([true, false])(

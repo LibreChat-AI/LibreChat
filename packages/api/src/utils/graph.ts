@@ -1,11 +1,14 @@
-import { logger } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
+import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
+import type { AuthIdentityContext } from './identity';
 import {
-  GRAPH_TOKEN_PLACEHOLDER,
-  DEFAULT_GRAPH_SCOPES,
-  extractOpenIDTokenInfo,
-  isOpenIDTokenValid,
-} from './oidc';
+  resolveOboToken,
+  awaitOboOperation,
+  OboTokenResolutionError,
+  createLazyOboUpstreamTokenProvider,
+} from '~/mcp/oauth/obo';
+import { GRAPH_TOKEN_PLACEHOLDER, DEFAULT_GRAPH_SCOPES } from './oidc';
+import { isPluginSourced } from './source';
 
 /**
  * Pre-computed regex for matching the Graph token placeholder.
@@ -51,13 +54,17 @@ export interface GraphTokenResolver {
 /** The scopes that a token for Microsoft Graph is asked with. */
 export const getGraphScopes = (): string => process.env.GRAPH_API_SCOPES || DEFAULT_GRAPH_SCOPES;
 
-/**
- * Options for processing Graph token placeholders.
- */
+/** For whom a token for Microsoft Graph is made, and from which sign-in. */
 export interface GraphTokenOptions {
   user?: IUser;
   graphTokenResolver?: GraphTokenResolver;
   scopes?: string;
+  serverName?: string;
+  /** The sign-in of the session, which can be renewed. Without one, the sign-in of the request. */
+  upstreamTokenProvider?: UpstreamTokenProvider | null;
+  upstreamTokenProviderResolver?: UpstreamTokenProviderResolver | null;
+  oboIdentityContext?: AuthIdentityContext;
+  signal?: AbortSignal;
 }
 
 /**
@@ -83,17 +90,31 @@ export function recordContainsGraphTokenPlaceholder(
   return Object.values(record).some(containsGraphTokenPlaceholder);
 }
 
-/** The headers with this token in each place that asks for one. */
+const fill = (value: string, token: string): string =>
+  containsGraphTokenPlaceholder(value) ? value.replace(GRAPH_TOKEN_REGEX, () => token) : value;
+
+/** The values with this token in each place that asks for one. */
 export const fillGraphToken = (
-  headers: Record<string, string>,
+  values: Record<string, string>,
   token: string,
 ): Record<string, string> =>
-  Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [
-      key,
-      value.replace(GRAPH_TOKEN_REGEX, () => token),
-    ]),
+  Object.fromEntries(Object.entries(values).map(([key, value]) => [key, fill(value, token)]));
+
+/** Without a token, a header that asks for one is left out. */
+function fillHeaders(
+  headers: Record<string, string> | undefined,
+  token: string | undefined,
+): Record<string, string> | undefined {
+  if (!headers || !recordContainsGraphTokenPlaceholder(headers)) {
+    return headers;
+  }
+  if (token != null) {
+    return fillGraphToken(headers, token);
+  }
+  return Object.fromEntries(
+    Object.entries(headers).filter(([, value]) => !containsGraphTokenPlaceholder(value)),
   );
+}
 
 function valueContainsGraphTokenPlaceholder(value: GraphTokenResolvable): boolean {
   if (typeof value === 'string') {
@@ -117,7 +138,7 @@ export function mcpOptionsContainGraphTokenPlaceholder(options: {
   args?: string[];
   headers?: Record<string, string>;
   env?: Record<string, string>;
-  oauth?: Record<string, string | string[] | boolean | number | null | undefined>;
+  oauth?: OAuthFields;
   oauth_headers?: Record<string, string>;
   url?: string;
 }): boolean {
@@ -139,180 +160,159 @@ export function mcpOptionsContainGraphTokenPlaceholder(options: {
   return valueContainsGraphTokenPlaceholder(options.oauth);
 }
 
-/**
- * Asynchronously resolves Graph token placeholders in a string.
- * This function must be called before the synchronous processMCPEnv pipeline.
- *
- * @param value - The string containing the placeholder
- * @param options - Options including user and graph token resolver
- * @returns The string with Graph token placeholder replaced
- */
-export async function resolveGraphTokenPlaceholder(
-  value: string,
-  options: GraphTokenOptions,
-): Promise<string> {
-  if (!containsGraphTokenPlaceholder(value)) {
-    return value;
-  }
+type OAuthFields = Record<string, string | string[] | boolean | number | null | undefined>;
 
-  const { user, graphTokenResolver, scopes } = options;
-  const held = graphTokenResolver?.held;
-  if (held) {
-    return value.replace(GRAPH_TOKEN_REGEX, () => held);
-  }
+const fillOAuth = (oauth: OAuthFields, token: string): OAuthFields =>
+  Object.fromEntries(
+    Object.entries(oauth).map(([key, value]) => {
+      if (typeof value === 'string') {
+        return [key, fill(value, token)];
+      }
+      return [key, Array.isArray(value) ? value.map((entry) => fill(entry, token)) : value];
+    }),
+  );
 
-  if (!user || !graphTokenResolver) {
-    logger.warn(
-      '[resolveGraphTokenPlaceholder] User or graphTokenResolver not provided, cannot resolve Graph token',
-    );
-    return value;
+/** What the person has to do, for an error that ends up in a chat. */
+function explain(error: OboTokenResolutionError): OboTokenResolutionError {
+  let advice = 'Please sign in again with your company account.';
+  if (error.retryable) {
+    advice = 'Please retry.';
+  } else if (error.reason === 'exchange_failed') {
+    advice = 'Please sign in again, or check the scopes for Microsoft Graph.';
   }
+  return new OboTokenResolutionError(
+    error.reason,
+    `No token for Microsoft Graph. ${advice}`,
+    error.retryable,
+    error,
+  );
+}
 
-  const tokenInfo = extractOpenIDTokenInfo(user);
-  if (!tokenInfo || !isOpenIDTokenValid(tokenInfo)) {
-    logger.warn(
-      '[resolveGraphTokenPlaceholder] No valid OpenID token available for Graph token exchange',
-    );
-    return value;
+/** Gives nothing where there is nothing to renew. Then the sign-in of the request is used. */
+function getProvider(options: GraphTokenOptions, scopes: string): UpstreamTokenProvider {
+  const { upstreamTokenProvider, upstreamTokenProviderResolver, serverName = '', signal } = options;
+  if (upstreamTokenProvider) {
+    return upstreamTokenProvider;
   }
-
-  if (!tokenInfo.accessToken) {
-    logger.warn('[resolveGraphTokenPlaceholder] No access token available for OBO exchange');
-    return value;
+  if (!upstreamTokenProviderResolver) {
+    return async () => null;
   }
+  const provider = createLazyOboUpstreamTokenProvider(upstreamTokenProviderResolver, signal, {
+    mcpServer: serverName,
+    scopes,
+  });
+  return async (request) => {
+    try {
+      return await provider(request);
+    } catch (error) {
+      if (
+        error instanceof OboTokenResolutionError &&
+        error.reason === 'missing_upstream_provider'
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  };
+}
 
+/** Undefined for somebody without a company account. Rejects if there is one and no token. */
+async function getGraphToken(options: GraphTokenOptions): Promise<string | undefined> {
+  const { user, graphTokenResolver, oboIdentityContext, signal } = options;
+  if (graphTokenResolver?.held) {
+    return graphTokenResolver.held;
+  }
+  if (!user || (user.provider !== 'openid' && !user.openidId)) {
+    return undefined;
+  }
   try {
-    const graphScopes = scopes || getGraphScopes();
-    const graphTokenResponse = await graphTokenResolver(
-      user,
-      tokenInfo.accessToken,
-      graphScopes,
-      true, // Use cache
-    );
-
-    if (graphTokenResponse?.access_token) {
-      return value.replace(GRAPH_TOKEN_REGEX, () => graphTokenResponse.access_token);
+    if (!graphTokenResolver) {
+      throw new OboTokenResolutionError(
+        'missing_upstream_token',
+        'Nothing here can make a token for Microsoft Graph.',
+      );
     }
-
-    logger.warn(
-      '[resolveGraphTokenPlaceholder] Graph token exchange did not return an access token',
+    const scopes = options.scopes || getGraphScopes();
+    const { access_token } = await awaitOboOperation(
+      resolveOboToken(
+        user,
+        { scopes },
+        graphTokenResolver,
+        getProvider(options, scopes),
+        oboIdentityContext,
+      ),
+      signal,
     );
-    return value;
+    return access_token;
   } catch (error) {
-    logger.error('[resolveGraphTokenPlaceholder] Failed to exchange token for Graph API:', error);
-    return value;
+    throw error instanceof OboTokenResolutionError ? explain(error) : error;
   }
 }
 
 /**
- * Asynchronously resolves Graph token placeholders in a record of string values.
+ * Puts a token for Microsoft Graph in each place that asks for one. This must be called before
+ * processMCPEnv, which cannot wait for it.
  *
- * @param record - The record containing placeholders (e.g., headers)
- * @param options - Options including user and graph token resolver
- * @returns The record with Graph token placeholders replaced
- */
-export async function resolveGraphTokensInRecord(
-  record: Record<string, string> | undefined,
-  options: GraphTokenOptions,
-): Promise<Record<string, string> | undefined> {
-  if (!record || typeof record !== 'object') {
-    return record;
-  }
-
-  if (!recordContainsGraphTokenPlaceholder(record)) {
-    return record;
-  }
-
-  const resolved: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record)) {
-    resolved[key] = await resolveGraphTokenPlaceholder(value, options);
-  }
-  return resolved;
-}
-
-async function resolveGraphTokensInArray(
-  values: string[] | undefined,
-  options: GraphTokenOptions,
-): Promise<string[] | undefined> {
-  if (!values || !values.some(containsGraphTokenPlaceholder)) {
-    return values;
-  }
-
-  const resolved: string[] = [];
-  for (const value of values) {
-    resolved.push(await resolveGraphTokenPlaceholder(value, options));
-  }
-  return resolved;
-}
-
-async function resolveGraphTokensInOAuth(
-  oauth: Record<string, string | string[] | boolean | number | null | undefined> | undefined,
-  options: GraphTokenOptions,
-): Promise<Record<string, string | string[] | boolean | number | null | undefined> | undefined> {
-  if (!oauth || !valueContainsGraphTokenPlaceholder(oauth)) {
-    return oauth;
-  }
-
-  const resolved: Record<string, string | string[] | boolean | number | null | undefined> = {};
-  for (const [key, value] of Object.entries(oauth)) {
-    if (typeof value === 'string') {
-      resolved[key] = await resolveGraphTokenPlaceholder(value, options);
-    } else if (Array.isArray(value)) {
-      resolved[key] = await resolveGraphTokensInArray(value, options);
-    } else {
-      resolved[key] = value;
-    }
-  }
-  return resolved;
-}
-
-/**
- * Pre-processes MCP options to resolve Graph token placeholders.
- * This must be called before processMCPEnv since Graph token resolution is async.
+ * What comes back never has the placeholder in it:
+ * - Somebody without a company account gets no such header, and the request goes on without it.
+ * - Anything else without a token rejects with {@link OboTokenResolutionError}, so nothing is sent.
  *
- * @param options - The MCP options object
- * @param graphOptions - Options for Graph token resolution
- * @returns The options with Graph token placeholders resolved
+ * The configuration of a plugin comes back as it is, since it may not ask for this. A caller must
+ * leave out the one of a user.
  */
 export async function preProcessGraphTokens<
   T extends {
     args?: string[];
     headers?: Record<string, string>;
     env?: Record<string, string>;
-    oauth?: Record<string, string | string[] | boolean | number | null | undefined>;
+    oauth?: OAuthFields;
     oauth_headers?: Record<string, string>;
     url?: string;
+    source?: string;
   },
 >(options: T, graphOptions: GraphTokenOptions): Promise<T> {
-  if (!mcpOptionsContainGraphTokenPlaceholder(options)) {
+  if (isPluginSourced(options) || !mcpOptionsContainGraphTokenPlaceholder(options)) {
     return options;
   }
 
-  const result = { ...options };
-
-  if (result.url && containsGraphTokenPlaceholder(result.url)) {
-    result.url = await resolveGraphTokenPlaceholder(result.url, graphOptions);
+  const token = await getGraphToken(graphOptions);
+  const headers = fillHeaders(options.headers, token);
+  const oauth_headers = fillHeaders(options.oauth_headers, token);
+  const result = {
+    ...options,
+    ...(headers && { headers }),
+    ...(oauth_headers && { oauth_headers }),
+  };
+  if (!mcpOptionsContainGraphTokenPlaceholder(result)) {
+    return result;
+  }
+  if (token == null) {
+    throw explain(
+      new OboTokenResolutionError('missing_upstream_token', 'This person has no company account.'),
+    );
   }
 
-  if (result.args) {
-    result.args = await resolveGraphTokensInArray(result.args, graphOptions);
-  }
+  const { url, args, env, oauth } = options;
+  return {
+    ...result,
+    ...(url && { url: fill(url, token) }),
+    ...(args && { args: args.map((arg) => fill(arg, token)) }),
+    ...(env && { env: fillGraphToken(env, token) }),
+    ...(oauth && { oauth: fillOAuth(oauth, token) }),
+  };
+}
 
-  if (result.headers) {
-    result.headers = await resolveGraphTokensInRecord(result.headers, graphOptions);
+/** For a status, which is no reason to stop: undefined as long as there is no token. */
+export async function findGraphTokens<T extends Parameters<typeof preProcessGraphTokens>[0]>(
+  options: T,
+  graphOptions: GraphTokenOptions,
+): Promise<T | undefined> {
+  try {
+    return await preProcessGraphTokens(options, graphOptions);
+  } catch (error) {
+    if (error instanceof OboTokenResolutionError) {
+      return undefined;
+    }
+    throw error;
   }
-
-  if (result.env) {
-    result.env = await resolveGraphTokensInRecord(result.env, graphOptions);
-  }
-
-  if (result.oauth_headers) {
-    result.oauth_headers = await resolveGraphTokensInRecord(result.oauth_headers, graphOptions);
-  }
-
-  if (result.oauth) {
-    result.oauth = await resolveGraphTokensInOAuth(result.oauth, graphOptions);
-  }
-
-  return result;
 }

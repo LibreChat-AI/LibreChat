@@ -23,7 +23,7 @@ const {
   createAgentMCPTool,
   reuseMCPAdmission,
   resolveMCPConfigSnapshot,
-  preProcessGraphTokens,
+  findGraphTokens,
   createMCPReauthenticationPrompt,
   createMCPInitializationOAuthPrompts,
   createMCPAuthStepEmitter,
@@ -1483,11 +1483,14 @@ async function hasDurableMCPAuthorization(userId, serverName, config, runtimeCon
   };
   const graphProcessedConfig = dbSourced
     ? bindingConfig
-    : await preProcessGraphTokens(bindingConfig, {
+    : await findGraphTokens(bindingConfig, {
         user: runtimeContext.user,
         graphTokenResolver: getGraphApiToken,
         scopes: process.env.GRAPH_API_SCOPES,
       });
+  if (!graphProcessedConfig) {
+    return false;
+  }
   const runtimeConfig = processMCPEnv({
     user: runtimeContext.user,
     options: graphProcessedConfig,

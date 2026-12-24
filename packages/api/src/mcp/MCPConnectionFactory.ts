@@ -378,14 +378,22 @@ export class MCPConnectionFactory {
     const connectionBasic = resolveRequestHeaders
       ? { ...preparedBasic, resolveRequestHeaders }
       : preparedBasic;
-    if (basic.dbSourced || !options?.graphTokenResolver) {
+    if (basic.dbSourced) {
       return connectionBasic;
     }
 
     const serverConfig = await preProcessGraphTokens(connectionBasic.serverConfig, {
-      user: options.user,
-      graphTokenResolver: options.graphTokenResolver,
+      user: options?.user,
+      signal: options?.signal,
+      serverName: basic.serverName,
       scopes: process.env.GRAPH_API_SCOPES,
+      graphTokenResolver: options?.graphTokenResolver,
+      upstreamTokenProvider: options?.upstreamTokenProvider,
+      upstreamTokenProviderResolver: options?.upstreamTokenProviderResolver,
+      ...(options &&
+        'oboIdentityContext' in options && {
+          oboIdentityContext: options.oboIdentityContext,
+        }),
     });
 
     return serverConfig === connectionBasic.serverConfig

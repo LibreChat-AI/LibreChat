@@ -1233,6 +1233,7 @@ describe('tests for the new helper functions used by the MCP connection status e
         'federated-access-token',
         'https://graph.microsoft.com/.default',
         true,
+        undefined,
       );
     });
 
