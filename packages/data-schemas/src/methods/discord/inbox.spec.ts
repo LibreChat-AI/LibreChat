@@ -28,6 +28,16 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     encryptedPayload: 'v3:' + 'cc'.repeat(16) + ':0123',
   };
   const make = (now: Date) => ({ ...input, expiresAt: new Date(+now + 60000) });
+  /**
+   * Holds the database clock at the start of the next minute. Reservation deadlines end with
+   * that clock's minute: a turn during a test refuses the admission, or makes it retry after
+   * claiming the recovery cooldown. MongoDB's own write stamps still precede the deadline.
+   */
+  const pinClock = () => {
+    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
+    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    return { now, sample };
+  };
   beforeAll(async () => {
     mongo =
       topology === 'standalone'
@@ -316,8 +326,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     }));
 
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
-    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
-    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    const { now, sample } = pinClock();
     try {
       const item = { ...make(now), applicationId: '6071' };
       const limits = {
@@ -377,9 +386,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   });
 
   it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
-    const now = new Date();
-    /** The limit counts per minute of the database clock, which must not turn during the test. */
-    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    const { now, sample } = pinClock();
     try {
       const item = { ...make(now), applicationId: '6089' };
       const limits = {
@@ -422,7 +429,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   it.each([false, true])(
     'releases a crashed direct execution lease with rate buckets %s',
     async (rates) => {
-      const now = new Date();
+      const { now } = pinClock();
       const item = { ...make(now), applicationId: rates ? '6097' : '6098' };
       const limits = {
         maxPendingPerActor: 1,
@@ -484,7 +491,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   });
 
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
-    const now = new Date();
+    const { now } = pinClock();
     const item = { ...make(now), applicationId: '6074' };
     const store = createDiscordInboxStorage(db, routingKey, async () => ({
       maxPendingPerApplication: 1,
