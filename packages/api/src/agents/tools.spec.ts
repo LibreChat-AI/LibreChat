@@ -1024,10 +1024,11 @@ describe('registerCodeExecutionTools', () => {
       );
       expect(readFile?.description).toContain('workspace/');
       expect(readFile?.description).toContain('attached');
-      expect(readFile?.description).toContain(
-        'Only the registered workspace persists for attached commands',
-      );
-      expect(readFile?.description).toContain('operator-managed');
+      for (const definition of [readFile, searchWorkspace, listWorkspaceFiles]) {
+        expect(definition?.description).not.toContain('/mnt/data');
+        expect(filePathDescription(definition)).toContain('exactly as another tool printed it');
+        expect(filePathDescription(definition)).not.toContain('/mnt/data');
+      }
       expect(readFile?.parameters).toMatchObject({
         properties: {
           start_line: { type: 'integer' },
@@ -1069,9 +1070,7 @@ describe('registerCodeExecutionTools', () => {
           },
         },
       });
-      expect(listWorkspaceFiles?.description).toContain('empty directory');
       expect(listWorkspaceFiles?.description).toContain('after_path');
-      expect(filePathDescription(listWorkspaceFiles)).toContain('canonical relative');
     });
 
     it('advertises the configured attached-command timeout ceiling', () => {

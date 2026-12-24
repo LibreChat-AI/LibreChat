@@ -31,6 +31,7 @@ import {
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
 import { unknownArguments, unknownArgumentsMessage } from './arguments';
 import { formatDuration, formatMemory } from './resources';
+import { toWorkspaceRelativePath } from './paths';
 
 const DEFAULT_OUTPUT_BYTES = 256 * 1024;
 
@@ -86,8 +87,8 @@ const ATTACHED_WORKSPACE_NATIVE_SANDBOX_SCRATCH =
 const ATTACHED_WORKSPACE_DETACHED_BACKGROUND =
   '- A run_in_background command runs alongside later commands in the same worktree; do not background one that later commands depend on finishing first (installs, git operations).';
 
-const ATTACHED_WORKSPACE_BASH_RULES = `- Results show the starting directory, not the final one; scripts are not rewritten.
-- Use cwd for directory-scoped commands; keep cd for shell state or root access.
+const ATTACHED_WORKSPACE_BASH_RULES = `- Set cwd to the folder a command belongs to instead of starting with cd; it takes the "workspace/..." paths tools print.
+- Results show the starting directory, not the final one.
 - Network and file access follow the sandbox policy; network may be unavailable.
 - Input code is already displayed; do not repeat unless asked.
 - Explicitly print every result the user should see.
@@ -121,7 +122,7 @@ const attachedWorkingDirectorySchema: BoundedWorkingDirectorySchema = {
   type: 'string',
   maxLength: 4096,
   description:
-    'Optional working directory relative to the selected workspace root, such as "packages/api". The command starts there; do not also cd into it. Absolute paths and parent traversal are rejected.',
+    'Optional folder to run in, such as "workspace/packages/api". Defaults to the workspace root. The command starts there; do not also cd into it. Absolute paths and ".." are rejected.',
 };
 
 /** Numeric bounds are valid JSON Schema, but the SDK's schema type omits them. */
@@ -654,6 +655,7 @@ export function createAttachedWorkspaceBashTool({
       const command =
         action ??
         commandWithGitIdentity(commandWithArguments(rawInput.command!, rawInput.args), gitIdentity);
+      const cwd = rawInput.cwd == null ? undefined : toWorkspaceRelativePath(rawInput.cwd);
       const background = config?.configurable?.[BACKGROUND_TOOL_INVOCATION_CONFIG_KEY] === true;
       const timeoutMs =
         rawInput.timeoutMs ?? (background ? effectiveMaxTimeoutMs : effectiveDefaultTimeoutMs);
@@ -685,7 +687,7 @@ export function createAttachedWorkspaceBashTool({
             ...(action && environment
               ? { environmentAction: { name: action, fingerprint: environment.fingerprint } }
               : {}),
-            ...(rawInput.cwd ? { cwd: rawInput.cwd } : {}),
+            ...(cwd ? { cwd } : {}),
             timeoutMs,
             maxOutputBytes: DEFAULT_OUTPUT_BYTES,
             ...(detached && background && action === undefined ? { detached: true } : {}),
@@ -717,12 +719,7 @@ export function createAttachedWorkspaceBashTool({
         if (target == null && result.laneGit != null) {
           onLaneGit?.(result.laneGit, `${result.stdout}\n${result.stderr}`);
         }
-        let content = formatCommandResult(
-          result,
-          selectedTimeoutMs,
-          selectedMaxTimeoutMs,
-          rawInput.cwd,
-        );
+        let content = formatCommandResult(result, selectedTimeoutMs, selectedMaxTimeoutMs, cwd);
         if (action === undefined && /^\s*cd(?:\s|$)/.test(rawInput.command!)) {
           content +=
             '\n[directory hint: For future commands scoped to a workspace subdirectory, pass cwd instead of a leading cd.' +
