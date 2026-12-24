@@ -78,8 +78,8 @@ export type TArtifactSlot =
       /** Only for a signed-in person. */
       artifactId?: string;
       version?: number;
-      /** Its calls may be answered here. */
-      isLive?: true;
+      /** Its calls may be answered here, and these are all that it has. */
+      live?: TArtifactLive;
     };
 
 /** What a page may fill in when it makes a call. There is no free text on purpose. */
@@ -260,8 +260,21 @@ export type TArtifactLink = {
   createdAt: string;
 };
 
-/** Null: the artifact has no public link. */
-export type TArtifactLinkState = { link: TArtifactLink | null };
+export type TArtifactLinkState = {
+  /** Null: the artifact has no public link. */
+  link: TArtifactLink | null;
+  /** Pages may show other artifacts here, which visitors may not see. */
+  hasEmbeds?: true;
+};
+
+/** A place of a page that visitors would see empty, and what would change that. */
+export type TArtifactHiddenPlace = {
+  name: string;
+  /** Only for someone who may open the artifact. */
+  title?: string;
+  reason: 'not_shared' | 'no_link' | 'other_version';
+};
+export type TArtifactHiddenPlaces = { places: TArtifactHiddenPlace[] };
 
 export type TSaveArtifactLink = {
   /** The link on the person's screen, or null when there was none. */

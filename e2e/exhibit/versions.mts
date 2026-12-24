@@ -15,7 +15,14 @@ export interface Fixture {
   /** A live version, with the addresses that its page may ask to open. */
   live?: { links: string[]; calls?: LiveCalls };
   /** What it shows inside itself, in version 1. */
-  embeds?: { name: string; artifactId: string }[];
+  embeds?: {
+    name: string;
+    artifactId: string;
+    /** It may read live data there. */
+    isLive?: true;
+    /** What goes wrong when it is asked for: only the first time, or for ten seconds. */
+    trouble?: 'fails' | 'waits';
+  }[];
 }
 
 const css = `

@@ -63,6 +63,7 @@ router.get('/:id/versions', handlers.listVersions);
 router.post('/:id/versions', limitWrites, handlers.publish);
 router.get('/:id/versions/:number', handlers.getVersion);
 router.get('/:id/versions/:number/view', handlers.view);
+router.get('/:id/versions/:number/embeds', linkHandlers.hidden);
 router.post('/:id/versions/:number/report', limitReports, handlers.report);
 router.post('/:id/versions/:number/calls', limitLive, liveHandlers.run);
 router.get('/:id/versions/:number/consent', limitLive, liveHandlers.ask);

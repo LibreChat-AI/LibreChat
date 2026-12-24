@@ -8,6 +8,7 @@
   const VARIABLE = /^--[a-z0-9-]{1,64}$/;
   const root = document.documentElement;
   const { parent } = window;
+  const { live, embeds } = document.currentScript.dataset;
   let port;
   /** Calls by a number of their own, with who waits for the answer. */
   const calls = new Map();
@@ -48,7 +49,7 @@
     ok ? { ok, data: readResult(result) } : { ok: false, code };
 
   /** The page of a live version can make the calls that are declared with it. */
-  if (document.currentScript.dataset.live !== undefined) {
+  if (live !== undefined) {
     window.librechat = {
       /** `fresh`: not a result from a moment ago, for a refresh button of the page. */
       call: async (name, params, { fresh = false } = {}) =>
@@ -81,7 +82,76 @@
     };
   }
 
-  const applyContext = ({ theme, styles } = {}) => {
+  /** The places for other artifacts, and what LibreChat has to say in them, once it is known. */
+  const places = new Set();
+  const names = new Set(embeds?.split(' '));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    ':host{display:block;height:320px}:host([hidden]){display:none}' +
+      'iframe{display:block;width:100%;height:100%;border:0}',
+  );
+  let words;
+
+  /** Also tells LibreChat's theme, for as long as nothing else can. */
+  const openPlace = (name) => {
+    const { failed, again } = words;
+    const place = document.createElement('iframe');
+    place.title = name;
+    place.loading = 'lazy';
+    place.src = `${base}embed/${name}#${new URLSearchParams({ failed, again, theme: root.dataset.theme ?? '' })}`;
+    return place;
+  };
+  /** An artifact inside another shows none of its own. */
+  const pointTo = ({ text, url }) => {
+    const line = document.createElement(url ? 'a' : 'span');
+    line.textContent = text;
+    if (url) {
+      line.href = url;
+    }
+    return line;
+  };
+
+  class Place extends HTMLElement {
+    static observedAttributes = ['name'];
+    #shadow = this.attachShadow({ mode: 'open' });
+    #shown;
+
+    constructor() {
+      super();
+      this.#shadow.adoptedStyleSheets = [sheet];
+    }
+    connectedCallback() {
+      places.add(this);
+      this.show();
+    }
+    disconnectedCallback() {
+      places.delete(this);
+    }
+    attributeChangedCallback() {
+      this.show();
+    }
+    /** Not before LibreChat has greeted the page: it would not hear a place that asks earlier. */
+    show() {
+      const name = this.getAttribute('name');
+      if (!words || !this.isConnected || name === this.#shown) {
+        return;
+      }
+      this.#shown = name;
+      if (words.nested) {
+        this.#shadow.replaceChildren(pointTo(words.nested));
+        return;
+      }
+      if (!names.has(name)) {
+        this.#shadow.replaceChildren();
+        noteError(`librechat-artifact: "${name}" is not declared in embeds`);
+        return;
+      }
+      this.#shadow.replaceChildren(openPlace(name));
+    }
+  }
+  customElements.define('librechat-artifact', Place);
+
+  const applyContext = ({ theme, styles, places: told } = {}) => {
     if (theme === 'light' || theme === 'dark') {
       root.dataset.theme = theme;
     }
@@ -89,6 +159,10 @@
       if (VARIABLE.test(name) && typeof value === 'string') {
         root.style.setProperty(name, value);
       }
+    }
+    if (told) {
+      words = told;
+      places.forEach((place) => place.show());
     }
   };
 

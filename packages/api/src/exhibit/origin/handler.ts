@@ -43,7 +43,9 @@ const FRAME_STYLE =
 const SLOT_STYLE =
   `${FRAME_STYLE}iframe[hidden]{display:none}` +
   'p{box-sizing:border-box;margin:0;height:100%;padding:8px;display:grid;place-content:center;' +
-  'text-align:center;font:14px/1.4 system-ui,sans-serif;color:#595959;background:#f4f4f4}' +
+  'gap:8px;text-align:center;font:14px/1.4 system-ui,sans-serif;color:#595959;background:#f4f4f4}' +
+  'button{justify-self:center;min-height:32px;padding:4px 12px;font:inherit;color:inherit;' +
+  'background:none;border:1px solid;border-radius:8px;cursor:pointer}' +
   '[data-theme=dark] p{color:#b4b4b4;background:#2f2f2f}';
 
 export interface ServedFile {
@@ -129,9 +131,14 @@ function skipDoctype(html: string): number {
 }
 
 /** Ours has to run first, but anything before the doctype would change how the page is laid out. */
-function injectShim(html: string, scriptUrl: string, isLive: boolean): string {
+function injectShim(
+  html: string,
+  scriptUrl: string,
+  { live, embeds }: Pick<ServedVersion, 'live' | 'embeds'>,
+): string {
+  const names = embeds?.map(({ name }) => name).join(' ');
   const start = skipDoctype(html);
-  const tag = `<script src="${scriptUrl}"${isLive ? ' data-live' : ''}></script>`;
+  const tag = `<script src="${scriptUrl}"${live ? ' data-live' : ''}${names ? ` data-embeds="${names}"` : ''}></script>`;
   return html.slice(0, start) + tag + html.slice(start);
 }
 
@@ -207,9 +214,30 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       );
   }
 
+  /**
+   * A place of an artifact whose address does not work any more. The browser loads places late, and
+   * then this is the first of the page to notice. It says so, and offers to load everything again.
+   */
+  function serveLost(host: string, res: Response): void {
+    const scriptUrl = `${origin.isSecure ? 'https' : 'http'}://${host}${PREFIX}${view.name}`;
+    const hosts = escapeAttribute(origin.ancestors.join(' '));
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Content-Security-Policy', slotPolicy({ scriptUrl, frameUrl: "'none'" }));
+    res
+      .status(404)
+      .type('text/html; charset=utf-8')
+      .send(
+        `<!doctype html><html><head><meta charset="utf-8"><style>${SLOT_STYLE}</style></head><body>` +
+          `<script src="${escapeAttribute(scriptUrl)}" data-lost data-hosts="${hosts}"></script></body></html>`,
+      );
+  }
+
   async function serve(path: string, host: string, res: Response): Promise<void> {
     const match = ROUTE.exec(path);
     const grant = match ? tokens.verify(match[1]) : undefined;
+    if (match?.[4] !== undefined && !grant) {
+      return serveLost(host, res);
+    }
     if (!match || !grant || !origin.serves(host, grant.artifactId)) {
       return notFound(res);
     }
@@ -225,7 +253,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     const { ancestors } = origin;
     const version = await loadVersion(grant);
     if (!version) {
-      return notFound(res);
+      return slot === undefined ? notFound(res) : serveLost(host, res);
     }
 
     const shimUrl = `${base}${PREFIX}${shim.name}`;
@@ -338,7 +366,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       res.send(Buffer.concat([Buffer.from(GUARD), Buffer.from(content)]));
       return;
     }
-    res.send(Buffer.from(isPage ? injectShim(content.toString(), shimUrl, isLive) : content));
+    res.send(Buffer.from(isPage ? injectShim(content.toString(), shimUrl, version) : content));
   }
 
   async function serveBundle(name: string, res: Response): Promise<void> {

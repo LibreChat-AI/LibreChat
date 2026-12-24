@@ -9,6 +9,7 @@ export * from './public';
 export * from './chat';
 export * from './links';
 export * from './embed/handlers';
+export * from './embed/hidden';
 export { createServedVersions } from './origin/versions';
 export * from './live/service';
 export * from './live/handlers';

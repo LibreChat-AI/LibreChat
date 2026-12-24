@@ -13,6 +13,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { createLimiter } from '~/middleware/limiter';
 import { publicLinkLimitsOf } from '../public';
 import { embedSettingsOf } from './settings';
+import { readCalls } from '../live/declare';
 import { isRead } from '../origin/content';
 
 const ticketSchema = z.object({ ticket: z.string().min(1).max(1024) }).strict();
@@ -105,7 +106,7 @@ export function createSlotHandlers({
           ...(isPlain && { isPlain }),
           ...(inner.live && !isRead(inner) && { links: inner.live.links }),
           ...(isPerson && { artifactId, version }),
-          ...(isLive && { isLive }),
+          ...(isLive && inner.live && { live: readCalls(inner.live.calls) }),
         };
         res.status(200).json(slot);
       } catch (error) {

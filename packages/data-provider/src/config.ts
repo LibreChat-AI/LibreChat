@@ -7041,16 +7041,16 @@ export const exhibitsConfigSchema = z
       .strict()
       .default({ enabled: false, timeoutMs: 30_000 }),
     /**
-     * Pages that show current data: a version lists the calls of MCP tools that its page may make.
-     * No server answers calls yet, so such a page is shown without them. Turn this on once every
-     * server runs a release that knows it. An older one cannot open these versions and drops the
-     * calls when it saves the next one.
+     * Pages that show current data: a version lists the calls of MCP tools that its page may make,
+     * with the access of whoever looks at it and after asking them. Turn this on once every server
+     * runs a release that knows it. An older one cannot open these versions and drops the calls when
+     * it saves the next one.
      */
     live: exhibitsLiveSchema.default(() => exhibitsLiveSchema.parse({})),
     /**
      * Pages that show other artifacts inside them. Each person sees there only what they may open
-     * themselves. The panel does not fill these places yet, so they stay empty. Turn this on once
-     * every server runs a release that knows it: an older one drops them when it saves a version.
+     * themselves. Turn this on once every server runs a release that knows it: an older one drops
+     * them when it saves a version.
      */
     embeds: z
       .object({

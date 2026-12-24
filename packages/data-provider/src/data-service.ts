@@ -2458,6 +2458,14 @@ export function getArtifactLink(id: string): Promise<ex.TArtifactLinkState> {
   return request.get(endpoints.artifactLink(id));
 }
 
+/** The places of a version that visitors would see empty, for people who may share it. */
+export function getArtifactHidden(
+  id: string,
+  version: ex.TArtifactVersionRef,
+): Promise<ex.TArtifactHiddenPlaces> {
+  return request.get(endpoints.artifactHidden(id, version));
+}
+
 export function saveArtifactLink(
   id: string,
   payload: ex.TSaveArtifactLink,
@@ -2487,6 +2495,21 @@ export function getSharedArtifact(
   version: number,
 ): Promise<ex.TPublicArtifact> {
   return request.get(endpoints.sharedArtifact(shareId, artifactId, version));
+}
+
+/** Exchanges the ticket of a place in a page for what this person may see there. */
+export function openArtifactEmbed(ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.artifactEmbeds(), { ticket });
+}
+
+/** The same for a visitor of the public link that shows the page. */
+export function openPublicEmbed(linkId: string, ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.publicArtifactEmbeds(linkId), { ticket });
+}
+
+/** The same for a reader of the shared chat that shows it. */
+export function openSharedEmbed(shareId: string, ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.sharedArtifactEmbeds(shareId), { ticket });
 }
 
 export function listArtifactVersions(
