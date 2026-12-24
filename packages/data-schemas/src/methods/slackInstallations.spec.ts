@@ -208,7 +208,7 @@ let resetPrepared: () => Promise<void>;
 const prepare = () => resetPrepared();
 const capture = () => snapshotCollections(mongoose, mutableCollections);
 
-const useTopology = (topology: 'standalone' | 'replica set') => {
+describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   let stop: () => Promise<unknown>;
   beforeAll(async () => {
     const server = await topologies[topology]();
@@ -240,10 +240,6 @@ const useTopology = (topology: 'standalone' | 'replica set') => {
     const hello = await mongoose.connection.db!.admin().command({ hello: 1 });
     expect(Boolean(hello.setName)).toBe(topology === 'replica set');
   });
-};
-
-describe('on a standalone', () => {
-  useTopology('standalone');
 
   /** Every state from which an installation can be completed. */
   const beginnings = {
@@ -404,10 +400,12 @@ describe('on a standalone', () => {
     'leaves the workspace of another organization alone that connects %s meanwhile',
     (teamId) =>
       scoped(async () => {
+        await prepare();
+        await start('late');
+        const callbackId = await claim('late');
+        const reset = await capture();
         for (let index = 1, ran = true; ran; index++) {
-          await prepare();
-          await start('late');
-          const callbackId = await claim('late');
+          await reset();
           const foreign: SlackWorkspaceInstallResult[] = [];
           const result = await interleave(
             index,
@@ -729,6 +727,64 @@ describe('on a standalone', () => {
         }
       }));
 
+    if (topology === 'replica set')
+      it.each(['goes on', 'stops'] as const)(
+        'leaves no entry beside those of an older server whose transaction was open, and %s',
+        (ending) =>
+          scoped(async () => {
+            let committed = 0;
+            let count = 2;
+            for (let first = 1; first < count; first++) {
+              for (let second = first + 1; second <= count; second++) {
+                await seed();
+                const { revision } = await workspace();
+                const session = await mongoose.startSession();
+                session.startTransaction({ readConcern: { level: 'snapshot' } });
+                let open = false;
+                const begin = async () => {
+                  open = (await workspace()).revision !== revision;
+                  if (open) await rows('SlackWorkspace').findOne({}, { session });
+                };
+                const commit = async () => {
+                  if (!open) return;
+                  try {
+                    await olderChange(ben, session);
+                    await session.commitTransaction();
+                    committed++;
+                  } catch (error) {
+                    // It would start over, and then finds everything this change has written.
+                    if (!(error instanceof mongoose.mongo.MongoServerError)) throw error;
+                    await session.abortTransaction();
+                    await olderChange(ben);
+                  }
+                };
+                const stop = async () => {
+                  if (ending === 'stops') throw new Error('Server stopped');
+                };
+                const done = await behind(
+                  new Map([
+                    [first, begin],
+                    [second, commit],
+                    [second + 1, stop],
+                  ]),
+                  () => setManagers([admin], revision),
+                );
+                count = Math.max(count, done);
+                await session.endSession();
+                // The change may have ended before the older server came to commit.
+                if ((await workspace()).revision !== `older-${ben}`) continue;
+                await maintain();
+                const lasting = await rows('AclEntry')
+                  .find({ expiredAt: { $exists: false } })
+                  .toArray();
+                expect(lasting.map(({ principalId }) => String(principalId))).toEqual([ben]);
+                if (ending === 'goes on') expect(await entries()).toEqual([ben]);
+              }
+            }
+            expect(committed).toBeGreaterThan(0);
+          }),
+      );
+
     it('leaves no lasting entry of a change that another one overtook', () =>
       scoped(async () => {
         let unconfirmed = 0;
@@ -811,105 +867,5 @@ describe('on a standalone', () => {
         expect(await managers()).toEqual([anna]);
         expect(await entries()).toEqual([anna]);
       }));
-  });
-});
-
-describe('on a replica set', () => {
-  useTopology('replica set');
-
-  it('runs installation, manager, disconnect, app removal, and erasure flows on a replica set', () =>
-    scoped(async () => {
-      const appRevision = await configure();
-      expect((await install('initial')).ok).toBe(true);
-      expect(await setManagers([anna, ben])).toMatchObject({ ok: true });
-      expect(await managers()).toEqual([anna, ben]);
-      expect(await entries()).toEqual([anna, ben]);
-
-      await eraseAccount(ben);
-      await maintain();
-      expect(await managers()).toEqual([anna]);
-      expect(await entries()).toEqual([anna]);
-
-      const { workspaceId } = await workspace();
-      expect(await store.disconnect(workspaceId)).toBe(true);
-      await expectNoStrayToken();
-      expect(await connected()).toBe(0);
-      expect(await managers()).toEqual([]);
-
-      const currentApp = (await store.app(appId))?.revision ?? appRevision;
-      expect(await store.removeApp(appId, currentApp)).toBe('removed');
-      expect(await store.app(appId)).toBeNull();
-    }));
-
-  describe('when the bot managers change', () => {
-    let resetSeed: () => Promise<void>;
-    beforeAll(() =>
-      scoped(async () => {
-        await prepare();
-        await install('earlier');
-        await setManagers([anna]);
-        resetSeed = await capture();
-      }),
-    );
-    const seed = () => resetSeed();
-
-    it.each(['goes on', 'stops'] as const)(
-      'leaves no entry beside those of an older server whose transaction was open, and %s',
-      (ending) =>
-        scoped(async () => {
-          let committed = 0;
-          let count = 2;
-          for (let first = 1; first < count; first++) {
-            for (let second = first + 1; second <= count; second++) {
-              await seed();
-              const { revision } = await workspace();
-              const session = await mongoose.startSession();
-              session.startTransaction({ readConcern: { level: 'snapshot' } });
-              let open = false;
-              const begin = async () => {
-                open = (await workspace()).revision !== revision;
-                if (open) await rows('SlackWorkspace').findOne({}, { session });
-              };
-              const commit = async () => {
-                if (!open) return;
-                try {
-                  await olderChange(ben, session);
-                  await session.commitTransaction();
-                  committed++;
-                } catch (error) {
-                  // It would start over, and then finds everything this change has written.
-                  if (!(error instanceof mongoose.mongo.MongoServerError)) throw error;
-                  await session.abortTransaction();
-                  await olderChange(ben);
-                }
-              };
-              const stop = async () => {
-                if (ending === 'stops') throw new Error('Server stopped');
-              };
-              const done = await behind(
-                new Map([
-                  [first, begin],
-                  [second, commit],
-                  [second + 1, stop],
-                ]),
-                () => setManagers([admin], revision),
-              );
-              count = Math.max(count, done);
-              await session.endSession();
-              // If `first` precedes the revision change, no later `second` can open the transaction.
-              if (!open) break;
-              // The change may have ended before the older server came to commit.
-              if ((await workspace()).revision !== `older-${ben}`) continue;
-              await maintain();
-              const lasting = await rows('AclEntry')
-                .find({ expiredAt: { $exists: false } })
-                .toArray();
-              expect(lasting.map(({ principalId }) => String(principalId))).toEqual([ben]);
-              if (ending === 'goes on') expect(await entries()).toEqual([ben]);
-            }
-          }
-          expect(committed).toBeGreaterThan(0);
-        }),
-    );
   });
 });

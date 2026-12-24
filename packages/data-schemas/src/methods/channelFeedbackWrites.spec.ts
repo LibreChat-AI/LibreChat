@@ -184,7 +184,7 @@ const seedInitial = async () => {
   ]);
 };
 
-const useTopology = (topology: 'standalone' | 'replica set') => {
+describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   let stop: () => Promise<unknown>;
   beforeAll(async () => {
     const server = await topologies[topology]();
@@ -211,10 +211,6 @@ const useTopology = (topology: 'standalone' | 'replica set') => {
     const indexes = await rows('ChannelRun').indexes();
     expect(indexes.map(({ name }) => name)).toContain('channel_run_shared_discovery');
   });
-};
-
-describe('on a standalone', () => {
-  useTopology('standalone');
 
   describe.each(Object.keys(writers) as Array<keyof typeof writers>)(
     'when %s is stored',
@@ -583,44 +579,5 @@ describe('on a standalone', () => {
       await expect(writers['a reply'].write()).rejects.toThrow('authority unavailable');
       restore();
       expect(written).toEqual([]);
-    }));
-});
-
-describe('on a replica set', () => {
-  useTopology('replica set');
-
-  it('runs reply, vote, rating, retention, deletion, export, and cleanup flows on a replica set', () =>
-    scoped(async () => {
-      const [one, two] = [event('one', 1), event('two', 2)];
-      await writers['a reply'].write();
-      await storage.admitChannelFeedbackEvent(one);
-      await storage.ensureChannelFeedback(ledger());
-      expect(await storage.saveChannelFeedback(ledger(1, one), 0)).toBe(true);
-      await storage.markChannelFeedbackEvent(one);
-
-      await storage.admitChannelFeedbackEvent(two);
-      expect(await storage.saveChannelFeedback(ledger(2, two), 1)).toBe(true);
-      await storage.markChannelFeedbackEvent(two);
-      expect(await receipts()).toEqual({ one: 'expires', two: 'kept' });
-
-      const current = (await storage.getChannelFeedback(tenantId, 'ledger'))!;
-      const now = Date.now();
-      const claimed = await storage.claimChannelFeedbackExport(current, 'lease', now, now + 1000);
-      expect(claimed).not.toBeNull();
-      await storage.finishChannelFeedbackExport(claimed!, 'lease', true, now, now);
-
-      const deadline = new Date(Date.now() + DAY);
-      await createResponseRetention(mongoose)(owner, mapping.conversationId, deadline);
-      for (const name of ['ChannelReply', 'ChannelFeedbackEvent', 'ChannelFeedback'])
-        expect((await rows(name).findOne({}))?.expiredAt).toEqual(deadline);
-
-      for (const deletion of Object.values(deletions)) {
-        await prepare();
-        for (const { write } of Object.values(writers)) await write();
-        expect(await stored()).toBe(3);
-        await deletion();
-        await maintain();
-        expect(await stored()).toBe(0);
-      }
     }));
 });
