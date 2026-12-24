@@ -443,6 +443,8 @@ export function guardSummarizationOptions({
       ...configuration,
       fetch: transport.fetch,
       fetchOptions: transport.fetchOptions,
+      /** Unset, the client would read the variable itself. */
+      ...(process.env.OPENAI_ORGANIZATION && !isOpenAIHost(url) && { organization: null }),
     },
   };
 }
