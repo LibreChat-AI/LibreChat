@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import { MAX_RUN_GRANT_ITEMS } from 'librechat-data-provider';
 import type {
   EventActivityOutcome,
   SubscriptionFilterKey,
@@ -363,6 +364,7 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_conflict: 'com_ui_events_error_conflict',
   subscription_limit: 'com_ui_events_error_limit',
   subscription_grant_changed: 'com_ui_events_error_grant',
+  subscription_grant_limit: 'com_ui_events_error_grant_limit',
   project_unavailable: 'com_ui_events_project_unavailable',
   project_selection_unavailable: 'com_ui_events_project_selection_unavailable',
   agent_unavailable: 'com_ui_events_error_agent',
@@ -398,6 +400,9 @@ export function eventErrorMessage(
   }
   if (refusal != null) {
     return localize('com_ui_events_error_hooks_target', { 0: refusal.target });
+  }
+  if (data?.code === 'subscription_grant_limit') {
+    return localize('com_ui_events_error_grant_limit', { max: MAX_RUN_GRANT_ITEMS });
   }
   return localize(eventErrorLabel(error));
 }

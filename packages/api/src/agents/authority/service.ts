@@ -4,6 +4,8 @@ import {
   Tools,
   canonicalizeCodeWorkspaceSelections,
   grantLifetime,
+  MAX_RUN_GRANT_ITEMS,
+  MAX_RUN_GRANT_AGENTS,
   codeWorkspaceDefaultsSchema,
   runGrantTargetSchema,
   splitMCPToolKey,
@@ -102,7 +104,9 @@ export class RunGrantError extends Error {
       | 'consent_forbidden'
       | 'consent_not_found'
       | 'consent_changed'
-      | 'consent_invalid',
+      | 'consent_invalid'
+      /** More tools for one agent, or more agents, than a grant can list. */
+      | 'consent_limit',
   ) {
     super(code);
     this.name = 'RunGrantError';
@@ -301,16 +305,14 @@ function toolNames(selections: readonly RunGrantToolSelection[]): string[] {
 
 /**
  * Of the agents' tools that are not MCP tools, the ones the owner allows, per agent that has
- * them. Each must be on offer. A confirmation that does not say keeps what the stored grant
- * allows, for the tools still on offer.
+ * them. Each must be on offer.
  */
 function selectTools(
   offered: readonly RunGrantToolSelection[],
-  chosen: readonly string[] | undefined,
-  stored: readonly RunGrantToolSelection[] = [],
+  chosen: readonly string[],
 ): RunGrantToolSelection[] {
   const onOffer = new Set(toolNames(offered));
-  const names = new Set(chosen ?? toolNames(stored).filter((tool) => onOffer.has(tool)));
+  const names = new Set(chosen);
   if ([...names].some((tool) => !onOffer.has(tool))) throw new RunGrantError('consent_invalid');
   return offered
     .map(({ agentId, tools }) => ({ agentId, tools: tools.filter((tool) => names.has(tool)) }))
@@ -331,6 +333,24 @@ function heldTools(
       return { agentId, tools: tools.filter((tool) => covers(held, tool)) };
     })
     .filter((selection) => selection.tools.length > 0);
+}
+
+/**
+ * The tools on offer that every agent with them is allowed already. One the owner allowed an
+ * agent, and another has since taken up, is not among them: choosing it by name would allow
+ * it for both.
+ */
+function keptTools(
+  offered: readonly RunGrantToolSelection[],
+  held: readonly RunGrantToolSelection[],
+): string[] {
+  const allowed = new Map(held.map(({ agentId, tools }) => [agentId, new Set(tools)]));
+  const missing = new Set(
+    offered.flatMap(({ agentId, tools }) =>
+      tools.filter((tool) => allowed.get(agentId)?.has(tool) !== true),
+    ),
+  );
+  return toolNames(offered).filter((tool) => !missing.has(tool));
 }
 
 /** What a renewal carries on, and for how long. */
@@ -738,6 +758,9 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       tools: {
         offered: toolNames(offeredOther),
         allowed: allowedOther,
+        ...(deps.listed === true && {
+          kept: keptTools(offeredOther, heldTools(offeredOther, enrollment?.tools ?? [])),
+        }),
         ...(used.length > 0 && { servers: [...used] }),
       },
       everything: whole,
@@ -770,6 +793,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     everything?: boolean;
     workspaceDigest?: string;
   }): RunGrant<Identity> {
+    if (
+      input.others.length > MAX_RUN_GRANT_AGENTS ||
+      input.others.some(({ tools }) => tools.length > MAX_RUN_GRANT_ITEMS)
+    )
+      throw new RunGrantError('consent_limit');
     const grantedAtMs = now();
     const absoluteExpiresAtMs = grantedAtMs + input.lifetimeHours * 3_600_000;
     const revision = randomUUID();
@@ -977,7 +1005,12 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     const everything = input.everything === true;
     if (everything && offer.everything !== true) throw new RunGrantError('consent_invalid');
     const chosen = everything ? servers : selectAllowed(current.targets, input.allow);
-    const others = everything ? [] : selectTools(offered, input.tools, snapshot.enrollment?.tools);
+    let others: RunGrantToolSelection[] = [];
+    if (!everything)
+      // A choice that does not say keeps what each agent is allowed, for the tools still on offer.
+      others = input.tools
+        ? selectTools(offered, input.tools)
+        : heldTools(offered, snapshot.enrollment?.tools ?? []);
     // A grant allows something: the whole agent, an MCP tool, or one of the other tools.
     if (!everything && chosen.length === 0 && others.length === 0)
       throw new RunGrantError('consent_invalid');

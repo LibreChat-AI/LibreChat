@@ -213,3 +213,37 @@ it('shows no section that has nothing in it: no workspaces, and no MCP server', 
     expect(within(list).queryAllByRole('listitem')).not.toHaveLength(0);
   }
 });
+
+it('starts a tool unticked that another of the agents took up since it was allowed', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    tools: { offered: ['a_tool', 'b_tool'], allowed: ['a_tool', 'b_tool'], kept: ['b_tool'] },
+  });
+  show();
+  expect(await screen.findByRole('checkbox', { name: 'a_tool' })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'b_tool' })).toBeChecked();
+});
+
+it('only shows the grant when there is nothing to choose from', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    tools: { offered: [], allowed: ['web_search'] },
+  });
+  show();
+  expect(await screen.findByText('com_ui_schedule_consent_other_allowed')).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_schedule_consent_confirm' }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+});
+
+it('says how many tools an agent can be allowed when a confirmation names more', async () => {
+  service.confirmAgentEventSubscriptionGrant.mockRejectedValue({
+    isAxiosError: true,
+    response: { data: { code: 'consent_limit' } },
+  });
+  show();
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  await userEvent.click(confirm());
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_schedule_consent_limit');
+});

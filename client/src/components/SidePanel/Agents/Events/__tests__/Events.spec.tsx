@@ -3,8 +3,8 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, QueryKeys, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ConnectionChoice,
   RunGrantView,
@@ -103,6 +103,9 @@ const grant = (state: RunGrantView['state']) =>
     tools: { offered: ['web_search'], allowed: [] },
   }) as Partial<RunGrantView> as RunGrantView;
 
+/** The queries of the editor on screen, for a refetch something else in the app sets off. */
+let queries: QueryClient;
+
 const newClient = () =>
   new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -123,6 +126,7 @@ function renderEditor({
   initialProvider?: ConnectionChoice['provider'];
 } = {}) {
   const client = newClient();
+  queries = client;
   const store = createStore();
   render(
     <JotaiProvider store={store}>
@@ -260,6 +264,17 @@ describe('event subscription editor invariants', () => {
       await submit(editor);
       expect(service.createAgentEventSubscription).toHaveBeenCalled();
       expect(sent()).toBeUndefined();
+    });
+
+    it('show one the agent gained while the untouched form was open unticked', async () => {
+      service.getAgentEventSubscriptionOffer
+        .mockResolvedValueOnce(offer(['a_tool']))
+        .mockResolvedValue(offer(['a_tool', 'new_tool'], 'offer-2'));
+      renderEditor();
+      await box('a_tool');
+      await act(() => queries.invalidateQueries([QueryKeys.agentEventSubscriptionOffer]));
+      expect(await box('new_tool')).not.toBeChecked();
+      expect(await box('a_tool')).toBeChecked();
     });
 
     it('show one the agent gained since unticked, after the create is turned down', async () => {

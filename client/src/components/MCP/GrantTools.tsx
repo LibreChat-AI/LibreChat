@@ -114,11 +114,15 @@ function startsFull(data: RunGrantView, listed: boolean): boolean {
   return listed ? data.revision == null || data.everything : startsWhole(data);
 }
 
-/** The other tools ticked where the offer starts, kept to the ones still on offer. */
-function initialOther(data: RunGrantView, listed: boolean): string[] {
-  return startsFull(data, listed)
-    ? data.tools.offered
-    : data.tools.allowed.filter((tool) => data.tools.offered.includes(tool));
+/**
+ * The other tools ticked where the offer starts, kept to the ones still on offer. `first` is
+ * what was on offer when the owner was first shown it: a tool added while they look is not
+ * ticked for them. Of a stored grant, a tool starts ticked where all who have it are allowed it.
+ */
+function initialOther(data: RunGrantView, listed: boolean, first: readonly string[]): string[] {
+  const { offered, allowed, kept = allowed } = data.tools;
+  if (!startsFull(data, listed)) return offered.filter((tool) => kept.includes(tool));
+  return listed ? offered.filter((tool) => first.includes(tool)) : offered;
 }
 
 /**
@@ -276,9 +280,13 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   } | null>(null);
   /** The agents' tools that are not MCP tools: each one allowed or left out, like an MCP tool. */
   const offeredOther = data?.tools.offered ?? [];
+  /** What was on offer when this grant, or the lack of one, was first shown. */
+  const [first, setFirst] = useState<{ revision: string | null; tools: string[] } | null>(null);
+  if (data && (first == null || first.revision !== data.revision))
+    setFirst({ revision: data.revision, tools: offeredOther });
+  const start = data ? initialOther(data, listed, first?.tools ?? offeredOther) : [];
   const other = (
-    (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ??
-    (data ? initialOther(data, listed) : [])
+    (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ?? start
   ).filter((tool) => offeredOther.includes(tool));
   /** Null until the owner ticks or unticks the whole agent, with the grant it was changed against. */
   const [editedWhole, setEditedWhole] = useState<{
@@ -348,7 +356,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
     keepsAsking &&
     canonical(choice) === canonical(initialChoice(data, listed)) &&
     canonical(asking) === canonical(data.asking) &&
-    canonical({ other }) === canonical({ other: initialOther(data, listed) });
+    canonical({ other }) === canonical({ other: start });
   return {
     choice,
     ask,
@@ -381,6 +389,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
       setEdited(null);
       setEditedAsking(null);
       setEditedOther(null);
+      setFirst(null);
     },
   };
 }

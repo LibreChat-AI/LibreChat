@@ -94,6 +94,7 @@ export type SubscriptionCode =
   | 'subscription_manual_ineligible'
   | 'subscription_grant_required'
   | 'subscription_grant_changed'
+  | 'subscription_grant_limit'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -113,6 +114,7 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_manual_ineligible: 409,
   subscription_grant_required: 403,
   subscription_grant_changed: 409,
+  subscription_grant_limit: 400,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -256,6 +258,7 @@ function identityOf(
 function refused(error: unknown): never {
   if (!(error instanceof RunGrantError)) throw error;
   if (error.code === 'consent_forbidden') throw new Refusal('agent_unavailable');
+  if (error.code === 'consent_limit') throw new Refusal('subscription_grant_limit');
   throw new Refusal('subscription_grant_changed');
 }
 

@@ -709,8 +709,6 @@ export function useEventForm({
       return;
     }
     const chosenFilters = filtersFrom(filters, shape.filters);
-    // Held as sent: if the agent has gained a tool since, the new list shows it unticked.
-    if (allowing) tools.setOther(tools.other);
     create.mutate(
       {
         events: nextFields.events,

@@ -8,6 +8,7 @@ import {
   PermissionTypes,
   FileSources,
   AgentCapabilities,
+  MAX_RUN_GRANT_ITEMS,
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import {
@@ -2494,6 +2495,7 @@ describe('saving a subscription, and the tool access it renews', () => {
     app.post('/offer', handlers.offer as express.RequestHandler);
     app.patch('/:id', handlers.update as express.RequestHandler);
     app.get('/:id/grant', handlers.grant.get as express.RequestHandler);
+    app.post('/:id/grant', handlers.grant.confirm as express.RequestHandler);
     app.get('/:id/runs', handlers.runs as express.RequestHandler);
   });
 
@@ -2731,9 +2733,62 @@ describe('saving a subscription, and the tool access it renews', () => {
     nodes.agent_helper = { tools: ['lookup_mcp_orders'] };
     const shown = await view(subscription);
     await save(subscription, shown).expect(200);
-    expect(await held(subscription)).toMatchObject({
-      tools: [{ agentId: AGENT, tools: ['lookup_mcp_orders'] }],
+    const only = { tools: [{ agentId: AGENT, tools: ['lookup_mcp_orders'] }] };
+    expect(await held(subscription)).toMatchObject(only);
+    // Tool access chooses by name, so it must not tick what would allow the helper too.
+    const { offer, revision, tools } = await view(subscription);
+    expect(tools).toMatchObject({
+      offered: expect.arrayContaining(['lookup_mcp_orders']),
+      kept: [],
     });
+    // Nor is the helper allowed by a confirmation that chooses no tools.
+    await host.service.confirm(identityOf(subscription), {
+      offerDigest: offer!.digest,
+      expectedRevision: revision,
+      lifetimeHours: 24,
+      allow: {},
+    });
+    expect(await held(subscription)).toMatchObject(only);
+  });
+
+  it('takes as many tools as a grant can hold, and says when one agent has more', async () => {
+    const many = (count: number, prefix = 'a') =>
+      Array.from({ length: count }, (_, i) => `${prefix}${i}_mcp_orders`);
+    const confirm = (id: string, { offer, revision }: RunGrantView, tools: string[]) =>
+      request(app).post(`/${id}/grant`).send({
+        offerDigest: offer!.digest,
+        expectedRevision: revision,
+        lifetimeHours: 24,
+        allow: {},
+        tools,
+      });
+    nodes[AGENT] = { tools: many(MAX_RUN_GRANT_ITEMS), agent_ids: ['agent_helper'] };
+    nodes.agent_helper = { tools: many(10, 'b') };
+    const subscription = await made();
+    const full = await view(subscription);
+    expect(full.tools.offered).toHaveLength(MAX_RUN_GRANT_ITEMS + 10);
+    await confirm(subscription.id, full, full.tools.offered).expect(200);
+
+    nodes[AGENT].tools = many(MAX_RUN_GRANT_ITEMS + 1);
+    const over = await view(subscription);
+    await confirm(subscription.id, over, over.tools.offered).expect(400, { code: 'consent_limit' });
+    const { body: offer } = await request(app).post('/offer').send({ agentId: AGENT }).expect(200);
+    const authorization = {
+      offerDigest: offer.offer.digest,
+      lifetimeHours: 24,
+      allow: {},
+      tools: offer.tools.offered,
+    };
+    await request(app)
+      .post('/')
+      .send({ ...draft, connection: connectionId, authorization })
+      .expect(400, { code: 'subscription_grant_limit' });
+    // One stored for the whole agent has no list of its own until a save names the tools.
+    const whole = await made();
+    await grant(whole, { everything: true });
+    const before = await held(whole);
+    await save(whole, await view(whole)).expect(400, { code: 'subscription_grant_limit' });
+    expect(await held(whole)).toEqual(before);
   });
 
   it('brings back no access that was revoked or never given', async () => {

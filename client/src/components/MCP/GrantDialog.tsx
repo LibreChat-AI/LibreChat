@@ -1,5 +1,6 @@
 import { useState, useId } from 'react';
-import { Tools } from 'librechat-data-provider';
+import { isAxiosError } from 'axios';
+import { Tools, MAX_RUN_GRANT_ITEMS } from 'librechat-data-provider';
 import { Button, Input, Label, Spinner, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
@@ -37,9 +38,16 @@ const statusKeys = {
 
 const messageKeys = {
   error: 'com_ui_schedule_consent_error',
+  limit: 'com_ui_schedule_consent_limit',
   revoked: 'com_ui_schedule_consent_revoked',
   success: 'com_ui_schedule_consent_confirmed',
 } as const;
+
+/** Why a confirmation was refused, where the server's code has words of its own. */
+const refusal = (error: unknown): 'limit' | 'error' =>
+  isAxiosError<{ code?: unknown }>(error) && error.response?.data?.code === 'consent_limit'
+    ? 'limit'
+    : 'error';
 
 /**
  * The owner's view of one grant: which MCP servers and tools a run may use while nobody is
@@ -128,10 +136,16 @@ function Grant({
   /** Null until the owner types one. `longest` starts at the most the operator allows. */
   const [typed, setHours] = useState<number | null>(null);
   const hours = typed ?? (longest ? query.data?.offer?.maxLifetimeHours : undefined) ?? 1;
-  const [message, setMessage] = useState<'success' | 'revoked' | 'error' | null>(null);
+  const [message, setMessage] = useState<keyof typeof messageKeys | null>(null);
   const busy = blocked || confirm.isLoading || revoke.isLoading || query.isFetching;
   const data: RunGrantView | undefined = query.data;
-  const choosing = canConfirm && data?.offer != null;
+  /** Something to choose: an offer can also say that there is nothing, which is only shown. */
+  const offered =
+    data?.offer != null &&
+    (data.offer.everything === true || data.targets.length > 0 || data.tools.offered.length > 0);
+  const choosing = canConfirm && offered;
+  const shown =
+    data?.state === 'missing' && data.offer != null && !offered ? 'unsupported' : data?.state;
   const state = useGrantChoice(data, listed);
   const needsCode =
     data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
@@ -151,7 +165,7 @@ function Grant({
           state.reset();
           setMessage('success');
         },
-        onError: () => setMessage('error'),
+        onError: (error) => setMessage(refusal(error)),
       },
     );
   };
@@ -174,9 +188,9 @@ function Grant({
           </Button>
         </div>
       )}
-      {!query.isLoading && !query.isError && data && (
+      {!query.isLoading && !query.isError && data && shown && (
         <>
-          <p role="status">{localize(copy.status?.[data.state] ?? statusKeys[data.state])}</p>
+          <p role="status">{localize(copy.status?.[shown] ?? statusKeys[shown])}</p>
           {data.required && (
             <p className="text-status-warning text-sm">
               {localize(copy.required ?? 'com_ui_schedule_consent_required')}
@@ -207,7 +221,7 @@ function Grant({
             </p>
           ) : null}
           <GrantTools data={data} choosing={choosing} state={state} busy={busy} />
-          {canConfirm && data.offer && (
+          {choosing && data.offer && (
             <>
               <Label variant="field" htmlFor={inputId}>
                 {localize('com_ui_schedule_consent_hours')}
@@ -256,9 +270,10 @@ function Grant({
         </>
       )}
       {message && (
-        <p role={message === 'error' ? 'alert' : 'status'}>
+        <p role={message === 'error' || message === 'limit' ? 'alert' : 'status'}>
           {localize(
             message === 'success' && copy.confirmed ? copy.confirmed : messageKeys[message],
+            message === 'limit' ? { max: MAX_RUN_GRANT_ITEMS } : undefined,
           )}
         </p>
       )}
