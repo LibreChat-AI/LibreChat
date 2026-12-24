@@ -2,12 +2,14 @@ import { registrationBootstrapSchema } from 'librechat-data-provider';
 import type { RegistrationBootstrap } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IResourceLock, ResourceLockAcquireData, ResourceLockReleaseData } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { buildIndexWithRetry, createIndexesWithRetry } from '~/utils/retry';
 import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** A stuck index build must surface as an error instead of hanging the request. */
 const INDEX_BUILD_WAIT_MS = 2_000;
+/** Ceiling on the growing delay between replacements of a build that never settles. */
+const MAX_STUCK_BUILD_MS = 60_000;
 
 class ResourceLockIndexesNotReadyError extends Error {
   readonly code = 'RESOURCE_LOCK_INDEXES_NOT_READY';
@@ -47,18 +49,51 @@ export function createResourceLockMethods(
   ) => Promise<T>;
 } {
   let indexesPromise: Promise<void> | null = null;
+  /** When a build that is still pending counts as stuck; infinite once it succeeds. */
+  let stuckAt = 0;
+  let replacements = 0;
 
+  /**
+   * Shares one build until it settles or outlives its deadline; the next caller then replaces it.
+   * Each replacement gets twice as long, so a stalled server does not collect pending builds.
+   */
   function ensureIndexes(indexBuildWaitMs: number): Promise<void> {
-    if (!indexesPromise) {
-      const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
-      indexesPromise = createIndexesWithRetry(ResourceLock, {
-        peerBuildDeadlineMs: indexBuildWaitMs,
-      }).catch((error) => {
-        indexesPromise = null;
-        throw error;
-      });
+    if (indexesPromise && Date.now() < stuckAt) {
+      return indexesPromise;
     }
-    return indexesPromise;
+    const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
+    const options = { peerBuildDeadlineMs: indexBuildWaitMs };
+    const replaced = indexesPromise;
+    replacements = replaced ? replacements + 1 : 0;
+    stuckAt = Date.now() + Math.min(indexBuildWaitMs * 2 ** replacements, MAX_STUCK_BUILD_MS);
+    let running: Promise<void>;
+    if (replaced) {
+      /** Mongoose memoizes `init()`, so a replacement that waited for it would hang again. */
+      const rebuild = buildIndexWithRetry(
+        () => ResourceLock.createIndexes(),
+        'createIndexes(ResourceLock)',
+        options,
+      );
+      /** The replaced build may only be slow; its success still serves everyone waiting. */
+      running = Promise.race([rebuild, replaced.catch(() => rebuild)]);
+    } else {
+      running = createIndexesWithRetry(ResourceLock, options);
+    }
+    const build: Promise<void> = running.then(
+      () => {
+        if (indexesPromise === build) {
+          stuckAt = Infinity;
+        }
+      },
+      (error) => {
+        if (indexesPromise === build) {
+          indexesPromise = null;
+        }
+        throw error;
+      },
+    );
+    indexesPromise = build;
+    return build;
   }
 
   /** Resolves false instead of waiting past the deadline on a stuck index build. */
