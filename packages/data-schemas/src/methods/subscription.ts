@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { subscriptionEnrollmentSchema } from 'librechat-data-provider';
 import type {
+  RunGrant,
   Connection,
   Subscription,
   SubscriptionUpdate,
@@ -12,6 +14,7 @@ import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
+import { unchangedRunGrant } from './runGrant';
 import { DUPLICATE_KEY } from './triggerRun';
 
 /** What an owner may edit. The connection and the agent are fixed when it is created. */
@@ -43,7 +46,13 @@ export type SubscriptionDraft = Omit<
 };
 
 /** An owner's edit. A `null` clears a field that may be left out. */
-export type SubscriptionPatch = Omit<SubscriptionUpdate, 'expectedRevision'>;
+export type SubscriptionPatch = Omit<SubscriptionUpdate, 'expectedRevision' | 'authorization'>;
+
+/** A grant to store with an edit, and the stored one it was decided against. */
+export interface SubscriptionRenewal {
+  enrollment: RunGrant<SubscriptionIdentity>;
+  basis: RunGrant<SubscriptionIdentity>;
+}
 
 /**
  * `missing`: the owner has no subscription by that id. `conflict`: it was edited after the
@@ -74,13 +83,16 @@ export type Subscriptions = {
    *
    * The grant the subscription holds was made for one revision. An edit that only turns the
    * subscription on or off takes the grant along, so it still stands for the new revision.
-   * Any other edit leaves it behind: it allows nothing until the owner grants again.
+   * Any other edit leaves it behind: it allows nothing until the owner grants again, unless
+   * the edit carries its `renewal`. That one is stored in the same write, which is refused as
+   * a conflict when the subscription or its grant has changed since the renewal was decided.
    */
   update: (
     id: string,
     owner: string,
     patch: SubscriptionPatch,
     expected?: number,
+    renewal?: SubscriptionRenewal,
   ) => Promise<SubscriptionWrite>;
   /** Deletes an owner's subscription and its watches; `false` when the owner had none by that id. */
   remove: (id: string, owner: string) => Promise<boolean>;
@@ -303,7 +315,10 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     owner: string,
     patch: SubscriptionPatch,
     expected?: number,
+    renewal?: SubscriptionRenewal,
   ): Promise<SubscriptionWrite> {
+    if (renewal && (expected == null || renewal.enrollment.scheduleRevision !== expected + 1))
+      throw new Error('A renewed grant must be for the revision its edit makes');
     const set: Record<string, unknown> = {};
     const unset: Record<string, 1> = {};
     for (const field of EDITABLE) {
@@ -314,6 +329,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     /** Turning it on or off, or letting the agent follow pull requests under it, changes nothing
      * the owner granted against: the same agent runs under the same grant either way. */
     const activation =
+      renewal == null &&
       Object.keys(unset).length === 0 &&
       Object.keys(set).every((field) => field === 'enabled' || field === 'watch');
     // An owner turning it on takes back what the server turned off, and starts the streak over.
@@ -321,6 +337,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       unset.suspended = 1;
       unset.failures = 1;
     }
+    if (renewal) set.grant = subscriptionEnrollmentSchema.parse(renewal.enrollment);
     const mine = { id, user: owner };
     const fenced = { ...mine, ...(expected !== undefined && { revision: expected }) };
     const write = (holds: Record<string, unknown>, along: Record<string, 1>) =>
@@ -337,7 +354,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     const row = activation
       ? ((await write({ grant: { $exists: true } }, { 'grant.scheduleRevision': 1 })) ??
         (await write({}, {})))
-      : await write({}, {});
+      : await write(renewal ? unchangedRunGrant(renewal.basis, 'grant') : {}, {});
     if (row != null) return { ok: true, value: view(row) };
     // Nothing matched: the owner has no such subscription, or its revision has moved.
     const exists = await Model.exists(mine);

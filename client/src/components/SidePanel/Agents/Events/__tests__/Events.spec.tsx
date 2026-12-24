@@ -95,7 +95,12 @@ const subscription: Subscription = {
   revision: 3,
 };
 
-const grant = (state: RunGrantView['state']) => ({ state }) as RunGrantView;
+const grant = (state: RunGrantView['state']) =>
+  ({
+    state,
+    targets: [],
+    tools: { offered: ['web_search'], allowed: [] },
+  }) as Partial<RunGrantView> as RunGrantView;
 
 const newClient = () =>
   new QueryClient({

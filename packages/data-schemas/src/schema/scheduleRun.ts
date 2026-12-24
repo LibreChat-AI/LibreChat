@@ -109,6 +109,8 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       type: String,
       maxlength: 2048,
     },
+    /** Why a run went without tools its agent has: its subject's grant was missing or refused. */
+    withheld: { type: String, enum: runGrantFailureReasonSchema.options },
     mcp: {
       type: [
         {

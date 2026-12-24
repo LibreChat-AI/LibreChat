@@ -157,6 +157,7 @@ export type {
   SubscriptionDraft,
   SubscriptionPatch,
   SubscriptionWrite,
+  SubscriptionRenewal,
 } from './methods/subscription';
 export { createWatches } from './methods/watch';
 export type {

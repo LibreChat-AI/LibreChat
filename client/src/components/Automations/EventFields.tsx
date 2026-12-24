@@ -25,9 +25,11 @@ import {
   filterLabels,
   filterNotes,
   groupWords,
-  reasonLabels,
+  ranWithoutTools,
   replyLabel,
+  runLabel,
   runLabels,
+  runReason,
 } from '~/components/SidePanel/Agents/Events/labels';
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
@@ -470,12 +472,12 @@ export function EventRecentRuns({
       {items.length > 0 && (
         <ul className="flex flex-col gap-1.5">
           {items.map((run, index) => {
-            const reason = run.reason != null ? reasonLabels[run.reason] : undefined;
+            const reason = runReason(run);
             const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
-            const statusText = localize(runLabels[run.status]);
+            const statusText = localize(runLabel(run, runLabels));
             const conversation = CHAT_RUNS.has(run.status) ? run.conversationId : undefined;
             let dotClass = 'bg-status-warning';
-            if (run.status === 'success') {
+            if (run.status === 'success' && !ranWithoutTools(run)) {
               dotClass = 'bg-status-success';
             } else if (run.status === 'error' || run.status === 'refused') {
               dotClass = 'bg-status-error';
