@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
+import { getProviderName } from '@librechat/chat';
+import { EModelEndpoint } from 'librechat-data-provider';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
-import { EModelEndpoint, alternateName } from 'librechat-data-provider';
 import {
   useRevokeUserKeyMutation,
   useRevokeAllUserKeysMutation,
@@ -291,7 +292,7 @@ const SetKeyDialog = ({
       <OGDialogContent className="w-11/12 max-w-2xl">
         <OGDialogHeader>
           <OGDialogTitle>
-            {`${localize('com_endpoint_config_key_for')} ${archiveLabel ?? alternateName[endpoint] ?? endpoint}`}
+            {`${localize('com_endpoint_config_key_for')} ${archiveLabel ?? getProviderName(endpoint, localize)}`}
           </OGDialogTitle>
           {archiveLabel && (
             <OGDialogDescription>{localize('com_ui_archive_key_description')}</OGDialogDescription>

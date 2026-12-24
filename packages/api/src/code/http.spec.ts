@@ -300,6 +300,65 @@ describe('code environment HTTP handlers', () => {
     expect(listAccessibleConfigurations).not.toHaveBeenCalled();
   });
 
+  describe('the address for approval in the browser', () => {
+    const plane = {
+      id: 'personal-computers',
+      name: 'Personal computers',
+      type: 'attached',
+      baseURL: 'https://code.example.com/v1',
+      owner: 'deployment',
+      pairing: { allowPrincipalWorkers: true, tokenEnv: 'CODE_BRIDGE_ADMIN_TOKEN' },
+    };
+    const browserSetup = { enabled: true, instance: 'https://chat.example.com' };
+    const policy = (principalWorkers: object, environments: object[] = [plane]) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: { statefulCodeSessions: { environments, principalWorkers } },
+        },
+      }) as unknown as AppConfig;
+    const on = policy({ enabled: true, browserSetup });
+
+    test.each<[string, AppConfig, AppConfig, string | undefined]>([
+      ['is given when it is on', on, on, 'https://chat.example.com'],
+      [
+        'is left out when it is off',
+        policy({ enabled: true }),
+        policy({ enabled: true }),
+        undefined,
+      ],
+      [
+        'is left out when it is off for this user',
+        on,
+        policy({ enabled: true, browserSetup: { ...browserSetup, enabled: false } }),
+        undefined,
+      ],
+      ['is left out when this user has nowhere to connect', on, policy({}, []), undefined],
+      [
+        'is left out when connecting is off',
+        policy({ enabled: false, browserSetup }),
+        on,
+        undefined,
+      ],
+    ])('%s', async (_name, base, effective, expected) => {
+      const handlers = createCodeEnvironmentHttpHandlers({
+        getAppConfig: jest.fn(async ({ baseOnly }) => (baseOnly ? base : effective)),
+        registry: {
+          register: jest.fn(),
+          listAccessible: jest.fn().mockResolvedValue([]),
+          remove: jest.fn(),
+        },
+        principalAuthEnabled: () => true,
+      });
+      const res = response();
+      await handlers.list(
+        { user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' } } as never,
+        res as never,
+      );
+      expect(res.statusCode).toBe(200);
+      expect((res.body as { setupInstance?: string }).setupInstance).toBe(expected);
+    });
+  });
+
   test('lists only principal control planes present in the caller effective policy', async () => {
     const getAppConfig = jest.fn().mockResolvedValue({
       endpoints: { [EModelEndpoint.agents]: { statefulCodeSessions: { environments: [] } } },

@@ -10,6 +10,7 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { isNothingToSendError } from './remote/empty';
 import { getRunRefusal } from '~/stream/admission';
 import { SdkAgentRuntimeError } from './sdk';
 import { A2ARunError } from './a2a/errors';
@@ -457,6 +458,10 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // The request left the model nothing to read, which its sender can put right.
+  if (isNothingToSendError(error)) {
+    return { status: 400, code: ErrorTypes.EMPTY_MESSAGES };
   }
   // Fixed host refusal code; names no submitted content so a content policy keeps it.
   if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {

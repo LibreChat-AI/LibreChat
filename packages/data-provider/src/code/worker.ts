@@ -21,6 +21,12 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+/** Installs the worker and starts setup against `instance`, quoted only when a shell needs it. */
+export function createComputerSetupCommand(instance: string): string {
+  const address = /^[\w:/.%-]+$/.test(instance) ? instance : quotePosix(instance);
+  return `npm install -g @librechat/code\nlc-code setup ${address}`;
+}
+
 export function createCodeWorkerSetupCommand(
   pairing: CodeWorkerPairing,
   shell: CodeWorkerShell,

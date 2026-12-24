@@ -1,4 +1,8 @@
-import { createCodeWorkerSetupCommand, isCodeWorkerShell } from './worker';
+import {
+  isCodeWorkerShell,
+  createComputerSetupCommand,
+  createCodeWorkerSetupCommand,
+} from './worker';
 
 const pairing = {
   endpoint: 'https://code.example.com/v1',
@@ -50,4 +54,14 @@ describe('createCodeWorkerSetupCommand', () => {
     expect(isCodeWorkerShell('powershell')).toBe(true);
     expect(isCodeWorkerShell('cmd')).toBe(false);
   });
+});
+
+it.each([
+  ['https://chat.example.com:8443/team', 'https://chat.example.com:8443/team'],
+  ['https://chat.example.com/team(blue)', "'https://chat.example.com/team(blue)'"],
+  ["https://chat.example.com/a'$(id)", "'https://chat.example.com/a'\\''$(id)'"],
+])('passes the address %s to setup as one argument', (instance, argument) => {
+  expect(createComputerSetupCommand(instance)).toBe(
+    `npm install -g @librechat/code\nlc-code setup ${argument}`,
+  );
 });

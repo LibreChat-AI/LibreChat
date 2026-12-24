@@ -49,7 +49,7 @@ function Page({ children }: { children: ReactNode }) {
 function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   const localize = useLocalize();
   const { logout } = useAuthContext();
-  const [controlPlaneId, setControlPlaneId] = useState('');
+  const [chosenPlaneId, setChosenPlaneId] = useState('');
   const [deadlinePassed, setDeadlinePassed] = useState(false);
   const configQuery = useGetStartupConfig();
   const termsConfig = configQuery.data?.interface?.termsOfService;
@@ -96,6 +96,12 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   const expired =
     canDecide && (deadlinePassed || (expiresAt != null && Date.parse(expiresAt) <= Date.now()));
   const status = expired ? 'expired' : attempt?.status;
+  /** One option is no choice. A choice already made is kept, so approval never moves to another. */
+  const onlyPlane =
+    chosenPlaneId === '' && attempt?.controlPlanes.length === 1
+      ? attempt.controlPlanes[0]
+      : undefined;
+  const controlPlaneId = onlyPlane?.id ?? chosenPlaneId;
   const selectedPlaneExists = attempt?.controlPlanes.some((plane) => plane.id === controlPlaneId);
   const mutationError = approve.error ?? deny.error;
   const unavailable = [400, 403, 404, 410].includes(getResponseStatus(query.error) ?? 0);
@@ -240,25 +246,29 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
             }}
             className="space-y-4"
           >
-            <fieldset disabled={isDeciding} className="space-y-3">
-              <legend className="mb-3 font-medium">{localize('com_ui_code_setup_plane')}</legend>
-              {attempt.controlPlanes.map((plane) => (
-                <div key={plane.id} className="flex items-center gap-3">
-                  <input
-                    id={`plane-${plane.id}`}
-                    type="radio"
-                    name="controlPlaneId"
-                    value={plane.id}
-                    checked={controlPlaneId === plane.id}
-                    onChange={() => setControlPlaneId(plane.id)}
-                  />
-                  <Label htmlFor={`plane-${plane.id}`}>{plane.name}</Label>
-                </div>
-              ))}
-              {attempt.controlPlanes.length === 0 && (
-                <p>{localize('com_ui_code_setup_no_planes')}</p>
-              )}
-            </fieldset>
+            {onlyPlane != null ? (
+              <p>{localize('com_ui_code_setup_only_plane', { 0: onlyPlane.name })}</p>
+            ) : (
+              <fieldset disabled={isDeciding} className="space-y-3">
+                <legend className="mb-3 font-medium">{localize('com_ui_code_setup_plane')}</legend>
+                {attempt.controlPlanes.map((plane) => (
+                  <div key={plane.id} className="flex items-center gap-3">
+                    <input
+                      id={`plane-${plane.id}`}
+                      type="radio"
+                      name="controlPlaneId"
+                      value={plane.id}
+                      checked={controlPlaneId === plane.id}
+                      onChange={() => setChosenPlaneId(plane.id)}
+                    />
+                    <Label htmlFor={`plane-${plane.id}`}>{plane.name}</Label>
+                  </div>
+                ))}
+                {attempt.controlPlanes.length === 0 && (
+                  <p>{localize('com_ui_code_setup_no_planes')}</p>
+                )}
+              </fieldset>
+            )}
             <div className="flex flex-wrap gap-3">
               <Button
                 type="submit"

@@ -2,11 +2,30 @@ import yaml from 'js-yaml';
 import { constants } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { access, copyFile, readFile, writeFile } from 'node:fs/promises';
-import { configSchema, Constants, setPiiRegexProgramSizer } from 'librechat-data-provider';
-import type { AccessLimit, Sessions, SetupChoices, WrittenConfig } from './plan';
+import {
+  AgentCapabilities,
+  configSchema,
+  Constants,
+  setPiiRegexProgramSizer,
+} from 'librechat-data-provider';
+import type { AccessLimit, AgentSettings, Sessions, SetupChoices, WrittenConfig } from './plan';
 import type { CheckDependencies, CheckResult } from './check';
-import { ACCESS_LIMITS, findPlane, planSessions, readLimit, replacedAddress } from './plan';
-import { ConfigEditError, describeChange, editSessions, renderSessions } from './edit';
+import {
+  ACCESS_LIMITS,
+  findPlane,
+  missingCapabilities,
+  planCapabilities,
+  planSessions,
+  readLimit,
+  replacedAddress,
+} from './plan';
+import {
+  ConfigEditError,
+  describeChange,
+  editCapabilities,
+  editSessions,
+  renderAgents,
+} from './edit';
 import { checkSetup, normalizeBaseURL, normalizeInstance } from './check';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
 import { checkConfigPolicyLinks } from '~/app/interface';
@@ -27,7 +46,7 @@ export const CODE_SETUP_USAGE: string = [
   '  --yes                  Write without asking',
   '  -h, --help             Show this help',
   '',
-  'With Docker: docker compose exec api npm run setup-code',
+  'With Docker: docker compose exec api npm --prefix /app run setup-code',
 ].join('\n');
 
 const LIMITS: Record<AccessLimit, string> = {
@@ -60,7 +79,7 @@ interface Flags {
 class SetupInputError extends Error {}
 
 type Loaded =
-  | { state: 'ready'; source: string; sessions?: Sessions; remote: boolean }
+  | { state: 'ready'; source: string; agents?: AgentSettings; remote: boolean }
   | { state: 'missing' }
   | { state: 'unreadable' }
   | { state: 'invalid'; places: string[] };
@@ -93,7 +112,7 @@ function isMissing(error: unknown): boolean {
 }
 
 /** Places only: a schema message can repeat a value from the file. */
-function validate(source: string): { sessions?: Sessions; places: string[] } {
+function validate(source: string): { agents?: AgentSettings; places: string[] } {
   let raw: unknown;
   try {
     raw = yaml.load(source);
@@ -108,7 +127,7 @@ function validate(source: string): { sessions?: Sessions; places: string[] } {
     return { places: [...new Set(places)] };
   }
   const written = raw as WrittenConfig;
-  return { sessions: written.endpoints?.agents?.statefulCodeSessions, places: [] };
+  return { agents: written.endpoints?.agents, places: [] };
 }
 
 async function readSource(path: string, deps: CodeSetupDependencies): Promise<string> {
@@ -125,9 +144,9 @@ async function load(deps: CodeSetupDependencies): Promise<Loaded> {
   } catch (error) {
     return { state: isMissing(error) ? 'missing' : 'unreadable' };
   }
-  const { sessions, places } = validate(source);
+  const { agents, places } = validate(source);
   if (places.length > 0) return { state: 'invalid', places };
-  return { state: 'ready', source, sessions, remote: isRemote(deps.configPath) };
+  return { state: 'ready', source, agents, remote: isRemote(deps.configPath) };
 }
 
 function report(results: CheckResult[], write: CodeSetupDependencies['write']): boolean {
@@ -290,24 +309,32 @@ async function save(path: string, before: string, after: string): Promise<string
 
 /** Checks the setup as it will be, so the admin sees what is left on LibreChat and Code API. */
 async function finish(source: string, deps: CodeSetupDependencies): Promise<number> {
-  const { sessions } = validate(source);
+  const { agents } = validate(source);
   deps.write('');
-  return report(await checkSetup(sessions, deps), deps.write) ? 0 : 1;
+  return report(await checkSetup(agents, deps), deps.write) ? 0 : 1;
 }
 
 async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies): Promise<number> {
   const { write } = deps;
   const ready = loaded.state === 'ready' ? loaded : undefined;
   const source = ready?.source ?? `version: ${Constants.CONFIG_VERSION}\n`;
-  const choices = await choose(flags, ready?.sessions, deps);
-  const next = planSessions(ready?.sessions, choices);
+  const written = ready?.agents;
+  const sessions = written?.statefulCodeSessions;
+  const choices = await choose(flags, sessions, deps);
+  const next = planSessions(sessions, choices);
+  const added = missingCapabilities(written?.capabilities);
+  const capabilities = planCapabilities(written?.capabilities);
+  const block = renderAgents({
+    ...(added.length > 0 && { capabilities }),
+    statefulCodeSessions: next,
+  });
   let result: string;
   try {
-    result = editSessions(source, next);
+    result = editCapabilities(editSessions(source, next), capabilities, added);
   } catch (error) {
     if (!(error instanceof ConfigEditError)) throw error;
     write(`librechat.yaml cannot be changed safely: ${error.message}. Set this in it yourself:`);
-    paste(renderSessions(next), write);
+    paste(block, write);
     return 1;
   }
   const { places } = validate(result);
@@ -322,7 +349,7 @@ async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies)
   const reason = await whyNotWritable(ready, deps);
   if (reason != null) {
     write(reason);
-    paste(ready == null ? result : renderSessions(next), write);
+    paste(ready == null ? result : block, write);
     await finish(result, deps);
     return 1;
   }
@@ -330,7 +357,12 @@ async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies)
   write('');
   for (const line of describeChange(ready == null ? '' : source, result)) write(line);
   write('');
-  const replaced = replacedAddress(ready?.sessions, choices.baseURL);
+  if (added.includes(AgentCapabilities.stateful_code_sessions)) {
+    write('This also lets agents keep a workspace between messages (stateful_code_sessions),');
+    write('which connected computers need. LibreChat still marks it as experimental.');
+    write('');
+  }
+  const replaced = replacedAddress(sessions, choices.baseURL);
   if (replaced != null) {
     write(`People have to remove computers they connected through ${replaced} before this change,`);
     write('and connect them again after it.');
@@ -386,8 +418,8 @@ export async function runCodeSetupCommand(
       return 1;
     }
     if (flags.check !== true) return await change(flags, loaded, deps);
-    const sessions = loaded.state === 'ready' ? loaded.sessions : undefined;
-    const ok = report(await checkSetup(sessions, deps), write);
+    const agents = loaded.state === 'ready' ? loaded.agents : undefined;
+    const ok = report(await checkSetup(agents, deps), write);
     write('');
     write(
       ok ? 'People can connect their computers.' : 'Not ready yet. See the lines marked TO DO.',

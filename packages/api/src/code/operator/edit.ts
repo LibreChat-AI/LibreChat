@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Document, Lexer, isCollection, isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml';
 import type { Pair, YAMLMap } from 'yaml';
 
-const PATH = ['endpoints', 'agents', 'statefulCodeSessions'] as const;
+const PARENTS = ['endpoints', 'agents'] as const;
 
 export type SessionValues = Record<string, unknown>;
 
@@ -32,9 +32,9 @@ function render(contents: unknown, padded = false): string {
   return document.toString({ lineWidth: 0, flowCollectionPadding: padded }).replace(/\n+$/, '');
 }
 
-/** The pasteable form of the settings, from the top of librechat.yaml down. */
-export function renderSessions(sessions: SessionValues): string {
-  return render({ endpoints: { agents: { statefulCodeSessions: sessions } } });
+/** The pasteable form of agent settings, from the top of librechat.yaml down. */
+export function renderAgents(settings: Record<string, unknown>): string {
+  return render({ endpoints: { agents: settings } });
 }
 
 function findPair(map: YAMLMap, name: string): Pair | undefined {
@@ -117,9 +117,29 @@ function replaceSessions(source: string, pair: Pair, document: Document, next: S
   return source.slice(0, start) + lead + body + tail + source.slice(value.range[2]);
 }
 
-function insertSessions(source: string, document: Document, next: SessionValues): string {
+/** Adds entries after the last one, in the style the list is written in. */
+function extendList(source: string, pair: Pair, added: string[]): string {
+  const list = pair.value;
+  const last: unknown = isSeq(list) ? list.items[list.items.length - 1] : undefined;
+  if (!isSeq(list) || !isScalar(last) || last.range == null) {
+    throw new ConfigEditError(`${String(pair.key)} is not written as a list with entries`);
+  }
+  if (list.flow) {
+    const end = last.range[1];
+    return `${source.slice(0, end)}${added.map((entry) => `, ${entry}`).join('')}${source.slice(end)}`;
+  }
+  const start = last.range[0];
+  const lead = source.slice(start - column(source, start), start);
+  if (!/^[ \t]*-[ \t]+$/.test(lead)) {
+    throw new ConfigEditError('its layout is not one this command can edit');
+  }
+  const end = lineEnd(source, start);
+  return `${source.slice(0, end)}${added.map((entry) => `\n${lead}${entry}`).join('')}${source.slice(end)}`;
+}
+
+function insertSetting(source: string, document: Document, name: string, next: unknown): string {
   if (document.contents == null) {
-    return `${source}${source === '' || source.endsWith('\n') ? '' : '\n'}${renderSessions(next)}\n`;
+    return `${source}${source === '' || source.endsWith('\n') ? '' : '\n'}${renderAgents({ [name]: next })}\n`;
   }
   if (!isMap(document.contents) || document.contents.flow) {
     throw new ConfigEditError('it is not written as indented settings');
@@ -127,25 +147,25 @@ function insertSessions(source: string, document: Document, next: SessionValues)
   let map: YAMLMap = document.contents;
   let depth = 0;
   let after: Pair | undefined;
-  while (depth < PATH.length - 1) {
-    const pair = findPair(map, PATH[depth]);
+  while (depth < PARENTS.length) {
+    const pair = findPair(map, PARENTS[depth]);
     if (pair == null) break;
     after = pair;
     depth += 1;
     if (!isMap(pair.value)) break;
     if (pair.value.flow || pair.value.anchor != null) {
-      throw new ConfigEditError(`${PATH[depth - 1]} is not written as an indented block`);
+      throw new ConfigEditError(`${PARENTS[depth - 1]} is not written as an indented block`);
     }
     map = pair.value;
   }
-  let block: unknown = next;
-  for (const name of [...PATH].slice(depth).reverse()) block = { [name]: block };
+  let block: unknown = { [name]: next };
+  for (const parent of [...PARENTS].slice(depth).reverse()) block = { [parent]: block };
   if (after == null) {
     return `${source}${source.endsWith('\n') ? '' : '\n'}\n${render(block)}\n`;
   }
   const value = after.value;
   if (!isMap(value) && !(value == null || (isScalar(value) && value.value == null))) {
-    throw new ConfigEditError(`${PATH[depth - 1]} does not hold settings`);
+    throw new ConfigEditError(`${PARENTS[depth - 1]} does not hold settings`);
   }
   const start = offset(after.key);
   const first = isMap(value) ? value.items[0] : undefined;
@@ -154,36 +174,39 @@ function insertSessions(source: string, document: Document, next: SessionValues)
   return `${source.slice(0, end)}\n${indented(render(block), indent)}${source.slice(end)}`;
 }
 
-function expected(source: string, next: SessionValues): unknown {
+function expected(source: string, name: string, next: unknown): unknown {
   const root = (yaml.load(source) ?? {}) as Record<string, unknown>;
   const endpoints = (root.endpoints ?? {}) as Record<string, unknown>;
   const agents = (endpoints.agents ?? {}) as Record<string, unknown>;
   return {
     ...root,
-    endpoints: { ...endpoints, agents: { ...agents, statefulCodeSessions: next } },
+    endpoints: { ...endpoints, agents: { ...agents, [name]: next } },
   };
 }
 
 /**
- * Sets `endpoints.agents.statefulCodeSessions` in the text of librechat.yaml and leaves every other
- * line as written. The result is read back with the parser LibreChat uses: it must hold the same
- * settings apart from this block, and every comment, or nothing is returned.
+ * Sets one setting of `endpoints.agents` in the text of librechat.yaml and leaves every other line
+ * as written. The result is read back with the parser LibreChat uses: it must hold the same settings
+ * apart from this one, and every comment, or nothing is returned.
  */
-export function editSessions(original: string, next: SessionValues): string {
+function editSetting(
+  original: string,
+  name: string,
+  next: unknown,
+  replace: (source: string, pair: Pair, document: Document) => string,
+): string {
   const windows = original.includes('\r\n');
   const source = windows ? original.replace(/\r\n/g, '\n') : original;
   const document = parseDocument(source);
   if (document.errors.length > 0) throw new ConfigEditError('it is not valid YAML');
   let holder: unknown = document.contents;
-  for (const name of PATH.slice(0, -1)) {
-    holder = isMap(holder) ? findPair(holder, name)?.value : undefined;
+  for (const parent of PARENTS) {
+    holder = isMap(holder) ? findPair(holder, parent)?.value : undefined;
   }
-  const pair = isMap(holder) ? findPair(holder, PATH[2]) : undefined;
-  const wanted = expected(source, next);
+  const pair = isMap(holder) ? findPair(holder, name) : undefined;
+  const wanted = expected(source, name, next);
   const result =
-    pair == null
-      ? insertSessions(source, document, next)
-      : replaceSessions(source, pair, document, next);
+    pair == null ? insertSetting(source, document, name, next) : replace(source, pair, document);
   let loaded: unknown;
   try {
     loaded = yaml.load(result);
@@ -197,6 +220,18 @@ export function editSessions(original: string, next: SessionValues): string {
     throw new ConfigEditError('its layout is not one this command can edit');
   }
   return windows ? result.replace(/\n/g, '\r\n') : result;
+}
+
+export function editSessions(source: string, next: SessionValues): string {
+  return editSetting(source, 'statefulCodeSessions', next, (text, pair, document) =>
+    replaceSessions(text, pair, document, next),
+  );
+}
+
+/** `next` is the list as written, or LibreChat's own when there is none, with entries at its end. */
+export function editCapabilities(source: string, next: string[], added: string[]): string {
+  if (added.length === 0) return source;
+  return editSetting(source, 'capabilities', next, (text, pair) => extendList(text, pair, added));
 }
 
 /** The changed lines with two lines around them, marked like a diff. */

@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 const {
   runCodeSetupCommand,
   readCodeBridgeSecret,
+  mintCodeApiToken,
   isCodeApiJwtAuthEnabled,
   assertCodeApiJwtSigningReady,
 } = require('@librechat/api');
@@ -17,6 +18,7 @@ runCodeSetupCommand(process.argv.slice(2), {
   readSecret: readCodeBridgeSecret,
   signingEnabled: isCodeApiJwtAuthEnabled,
   assertSigningReady: assertCodeApiJwtSigningReady,
+  signToken: () => mintCodeApiToken({ user: { id: 'librechat-setup-check' } }),
   ask: askQuestion,
   write: console.log,
 }).then((code) => {

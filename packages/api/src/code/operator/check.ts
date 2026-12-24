@@ -1,10 +1,10 @@
 import { isSecureCodeEnvironmentControlURL } from 'librechat-data-provider';
 import { normalizeBrowserEnrollmentInstance } from '@librechat/code/browser-enrollment';
 import type { CodeBridgeFetch } from '../bridge';
-import type { Sessions } from './plan';
+import type { AgentSettings } from './plan';
 import { createSetupBridge, SetupBridgeError } from '../setup/bridge';
 import { resolveCodeWorkerEnrollmentLimit } from '../enrollment';
-import { findPlane } from './plan';
+import { findPlane, missingCapabilities } from './plan';
 
 const PROBE_TIMEOUT_MS = 10_000;
 const PAIRING_REFUSED = 'Invalid bridge worker principal binding';
@@ -23,6 +23,8 @@ export interface CheckDependencies {
   readSecret: (name: string) => string | undefined;
   signingEnabled: () => boolean;
   assertSigningReady: () => void;
+  /** A request token as LibreChat signs them for its users. */
+  signToken: () => Promise<string>;
   fetchImpl?: CodeBridgeFetch;
 }
 
@@ -77,6 +79,19 @@ function checkSigning(deps: CheckDependencies): CheckResult {
   }
 }
 
+/** Node's code for the failure, such as ENOTFOUND. The message is left out: it may hold the URL. */
+function failureCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error == null) return undefined;
+  if ('name' in error && error.name === 'TimeoutError') return 'timeout';
+  const cause = 'cause' in error ? error.cause : undefined;
+  if (typeof cause !== 'object' || cause == null || !('code' in cause)) return undefined;
+  return typeof cause.code === 'string' && /^[A-Z_]+$/.test(cause.code) ? cause.code : undefined;
+}
+
+function isLoopbackAddress(address: string): boolean {
+  return /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(address).hostname);
+}
+
 async function checkHealth(
   baseURL: string,
   fetchImpl: CodeBridgeFetch,
@@ -98,14 +113,20 @@ async function checkHealth(
           : 'Look at the Code API log. It may still be starting, or cannot reach Redis.',
       ],
     };
-  } catch {
+  } catch (error) {
+    const code = failureCode(error);
     return {
       ok: false,
-      message: `Code API does not answer at ${baseURL}.`,
+      message: `Code API does not answer at ${baseURL}${code == null ? '' : ` (${code})`}.`,
       fix: [
         'Check that it is running and that this machine can reach the address.',
-        ...(container && baseURL.startsWith('http:')
-          ? ['In Docker, localhost is this container. Use the https:// address of Code API.']
+        ...(code != null && /CERT|SELF_SIGNED/.test(code)
+          ? [
+              'Its certificate is not trusted here. NODE_EXTRA_CA_CERTS can name your own authority.',
+            ]
+          : []),
+        ...(container && isLoopbackAddress(baseURL)
+          ? ['In Docker, localhost is this container. Use an https:// address it can reach.']
           : []),
       ],
     };
@@ -189,11 +210,93 @@ async function checkBridge(
   ];
 }
 
+/**
+ * Reads which workspace features Code API has, once with a token LibreChat signed and once with a
+ * made-up one. Only a Code API that trusts LibreChat refuses just the second.
+ */
+async function checkTrust(
+  baseURL: string,
+  deps: CheckDependencies,
+  fetchImpl: CodeBridgeFetch,
+): Promise<CheckResult[]> {
+  const ask = async (token: string): Promise<number> => {
+    const response = await fetchImpl(`${baseURL}/workspace-tools/capabilities`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    return response.status;
+  };
+  let signed: number;
+  let unknown: number;
+  try {
+    [signed, unknown] = await Promise.all([
+      deps.signToken().then(ask),
+      ask('librechat-setup-check'),
+    ]);
+  } catch {
+    return [
+      {
+        ok: false,
+        message: 'Whether Code API trusts LibreChat could not be checked.',
+        fix: ['Run this again. If it stays, look at the Code API log.'],
+      },
+    ];
+  }
+  if (signed === 401) {
+    return [
+      {
+        ok: false,
+        message: 'Code API refuses the requests LibreChat signs.',
+        fix: [
+          "On Code API, set CODEAPI_JWT_PUBLIC_KEY to the public half of LibreChat's key, and",
+          'CODEAPI_JWT_KID, CODEAPI_JWT_ISSUER and CODEAPI_JWT_AUDIENCE as in LibreChat.',
+          'Then restart it.',
+        ],
+      },
+    ];
+  }
+  if (unknown === 200) {
+    return [
+      {
+        ok: false,
+        message: 'Code API does not check who is calling, so it refuses commands on computers.',
+        fix: [
+          'On Code API, remove LOCAL_MODE=true, set CODEAPI_JWT_PUBLIC_KEY and CODEAPI_JWT_KID',
+          "to match LibreChat's key, and restart it.",
+        ],
+      },
+    ];
+  }
+  if (signed !== 200 || unknown !== 401) {
+    return [
+      {
+        ok: false,
+        message: `Code API answered ${signed === 200 ? unknown : signed} when asked whether it trusts LibreChat.`,
+        fix: ['Check that Code API is up to date and look at its log.'],
+      },
+    ];
+  }
+  return [{ ok: true, message: 'Code API trusts requests from LibreChat.' }];
+}
+
+function checkCapabilities(written?: readonly string[]): CheckResult {
+  const missing = missingCapabilities(written);
+  if (missing.length === 0) return { ok: true, message: 'Agents may use connected computers.' };
+  return {
+    ok: false,
+    message: 'Agents may not use connected computers yet.',
+    fix: [`In librechat.yaml, add to endpoints.agents.capabilities: ${missing.join(', ')}`],
+  };
+}
+
 /** Checks everything people need to connect a computer. Reads only: nothing is created or changed. */
 export async function checkSetup(
-  sessions: Sessions | undefined,
+  agents: AgentSettings | undefined,
   deps: CheckDependencies,
 ): Promise<CheckResult[]> {
+  const sessions = agents?.statefulCodeSessions;
   const plane = findPlane(sessions);
   const signing = checkSigning(deps);
   if (plane?.pairing == null) {
@@ -204,6 +307,7 @@ export async function checkSetup(
   }
   const results: CheckResult[] = [
     { ok: true, message: 'librechat.yaml lets people connect computers.' },
+    checkCapabilities(agents?.capabilities),
     signing,
   ];
   const { enabled, maxPerUser } = sessions?.principalWorkers ?? {};
@@ -257,7 +361,11 @@ export async function checkSetup(
   const health = await checkHealth(baseURL, fetchImpl, deps.container);
   results.push(health);
   if (health.ok) {
-    results.push(...(await checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl)));
+    const [bridge, trust] = await Promise.all([
+      checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl),
+      signing.ok ? checkTrust(baseURL, deps, fetchImpl) : [],
+    ]);
+    results.push(...bridge, ...trust);
   }
   return results;
 }

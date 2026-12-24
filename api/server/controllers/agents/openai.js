@@ -39,7 +39,10 @@ function sendErrorResponse(
  */
 const handleOpenAIChatCompletion = async (req, res) => {
   const receivedAt = Date.now();
-  const validation = validateRequest(req.body, { admitsWorkspaceDecisions: true });
+  const validation = validateRequest(req.body, {
+    admitsWorkspaceDecisions: true,
+    agent: req.agent,
+  });
   if (isChatCompletionValidationFailure(validation)) {
     return sendErrorResponse(res, 400, validation.error);
   }

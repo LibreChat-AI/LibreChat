@@ -1,29 +1,36 @@
 import yaml from 'js-yaml';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { defaultAgentCapabilities } from 'librechat-data-provider';
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { CodeSetupDependencies } from './command';
 import type { Sessions } from './plan';
 import { runCodeSetupCommand } from './command';
 
 const SECRET = 'administrator-secret-0123456789abcdef';
+const SIGNED = 'signed-token-0123456789';
 const FLAGS = ['--code-api', 'https://code.example.com/v1', '--limit', 'run'];
 const BROWSER = [...FLAGS, '--browser', 'on', '--instance', 'https://chat.example.com/'];
 
 interface CodeApi {
   token?: string;
+  /** How Code API answers a token LibreChat signed, and any other one. */
+  trust?: [signed: number, unknown: number];
   recovery?: boolean;
   dynamic?: boolean;
   requests: string[];
 }
 
 function codeApi(api: CodeApi): NonNullable<CodeSetupDependencies['fetchImpl']> {
-  const { token = SECRET, recovery = true, dynamic = true, requests } = api;
+  const { token = SECRET, recovery = true, dynamic = true, trust = [200, 401], requests } = api;
   return async (input, init) => {
     const url = String(input);
     requests.push(`${init?.method ?? 'GET'} ${url}`);
     if (url.endsWith('/v1/health')) return new Response('OK');
     const sent = new Headers(init?.headers).get('Authorization');
+    if (url.endsWith('/workspace-tools/capabilities')) {
+      return new Response(null, { status: trust[sent === `Bearer ${SIGNED}` ? 0 : 1] });
+    }
     if (sent !== `Bearer ${token}`) return Response.json({ error: 'no' }, { status: 401 });
     if (url.endsWith('/enrollments/capabilities')) {
       return recovery && dynamic
@@ -55,6 +62,7 @@ async function run(argv: string[], options: Partial<CodeSetupDependencies & Code
     readSecret: (name) => (name === 'CODE_BRIDGE_ADMIN_TOKEN' ? SECRET : undefined),
     signingEnabled: () => true,
     assertSigningReady: () => undefined,
+    signToken: async () => SIGNED,
     fetchImpl: codeApi({ ...options, requests }),
     ask: () => Promise.reject(new Error('asked')),
     write: (line) => lines.push(line),
@@ -62,6 +70,7 @@ async function run(argv: string[], options: Partial<CodeSetupDependencies & Code
   });
   const output = lines.join('\n');
   expect(output).not.toContain(SECRET);
+  expect(output).not.toContain(SIGNED);
   return { code, output, requests };
 }
 
@@ -193,6 +202,11 @@ it.each([
   ['dynamic workers off', { dynamic: false }, 'CODEAPI_BRIDGE_DYNAMIC_WORKERS=true'],
   ['no secret', { readSecret: () => undefined }, 'CODE_BRIDGE_ADMIN_TOKEN is not set.'],
   ['a short secret', { token: 'short', readSecret: () => 'short' }, 'is too short.'],
+  ['an unknown signing key', { trust: [401, 401] }, 'refuses the requests LibreChat signs'],
+  ['nobody checked', { trust: [200, 200] }, 'remove LOCAL_MODE=true'],
+  ['an older Code API', { trust: [404, 401] }, 'answered 404 when asked'],
+  ['a failing Code API', { trust: [503, 503] }, 'answered 503 when asked'],
+  ['half an answer', { trust: [200, 429] }, 'answered 429 when asked'],
   ['unsigned requests', { signingEnabled: () => false }, 'CODEAPI_JWT_ENABLED=true'],
   [
     'a bad signing key',
@@ -222,6 +236,84 @@ it('says that localhost is the container itself in Docker', async () => {
     fetchImpl: () => Promise.reject(new Error('down')),
   });
   expect(output).toContain('In Docker, localhost is this container.');
+});
+
+it.each([
+  ['ENOTFOUND', '(ENOTFOUND)'],
+  ['SELF_SIGNED_CERT_IN_CHAIN', 'Its certificate is not trusted here.'],
+])('says why Code API cannot be reached: %s', async (code, message) => {
+  await writeFile(configPath, 'version: 1.3.0\n');
+  const { output } = await run([...FLAGS, '--yes'], {
+    fetchImpl: () =>
+      Promise.reject(new TypeError('fetch failed: secret-detail', { cause: { code } })),
+  });
+  expect(output).toContain(message);
+  expect(output).not.toContain('secret-detail');
+});
+
+it('gives a Docker command that also works in the image that starts in /app/api', async () => {
+  const { output } = await run(['--help']);
+  expect(output).toContain('npm --prefix /app run setup-code');
+});
+
+describe('the capability agents need to use a connected computer', () => {
+  async function capabilities(): Promise<string[] | undefined> {
+    const root = yaml.load(await readFile(configPath, 'utf8')) as {
+      endpoints: { agents: { capabilities?: string[] } };
+    };
+    return root.endpoints.agents.capabilities;
+  }
+
+  it('starts from the list LibreChat uses when the file has none', async () => {
+    await writeFile(configPath, 'version: 1.3.0\n');
+    const { code, output } = await run([...FLAGS, '--yes']);
+    expect(code).toBe(0);
+    expect(output).toContain('still marks it as experimental');
+    expect(await capabilities()).toEqual([...defaultAgentCapabilities, 'stateful_code_sessions']);
+  });
+
+  it.each([
+    [
+      'one line',
+      '["execute_code", "tools"] # ours',
+      '["execute_code", "tools", stateful_code_sessions] # ours',
+    ],
+    [
+      'one per line',
+      '\n      - execute_code\n      - tools # ours\n    recursionLimit: 50',
+      '\n      - execute_code\n      - tools # ours\n      - stateful_code_sessions\n    recursionLimit: 50',
+    ],
+  ])('adds to the list an admin wrote: %s', async (_name, before, after) => {
+    const file = (list: string) =>
+      `version: 1.3.0\nendpoints:\n  agents:\n    # keep\n    capabilities: ${list}\n`.replace(
+        ': \n',
+        ':\n',
+      );
+    await writeFile(configPath, file(before));
+    expect((await run([...FLAGS, '--yes'])).code).toBe(0);
+    expect(await readFile(configPath, 'utf8')).toContain(file(after).split('agents:\n')[1]);
+    const again = await run([...FLAGS, '--yes']);
+    expect(again.output).toContain('already has these settings');
+    expect(again.output).not.toContain('experimental');
+  });
+
+  it('shows what to paste when the list has no entries to add to', async () => {
+    const source = 'version: 1.3.0\nendpoints:\n  agents:\n    capabilities: []\n';
+    await writeFile(configPath, source);
+    const { code, output } = await run([...FLAGS, '--yes']);
+    expect(code).toBe(1);
+    expect(output).toContain('      - stateful_code_sessions');
+    expect(await readFile(configPath, 'utf8')).toBe(source);
+  });
+
+  it('is reported by --check', async () => {
+    await run([...FLAGS, '--yes']);
+    const source = await readFile(configPath, 'utf8');
+    await writeFile(configPath, source.replace('      - stateful_code_sessions\n', ''));
+    const { code, output } = await run(['--check']);
+    expect(code).toBe(1);
+    expect(output).toContain('add to endpoints.agents.capabilities: stateful_code_sessions');
+  });
 });
 
 it('does not write over a file that changed while it asked', async () => {

@@ -33,11 +33,14 @@ import { retryTransientQuery } from './retry';
 
 export type CodeEnvironmentPairingResponse = TCodeEnvironmentPairingResponse;
 
-export function useCodeEnvironmentsQuery(enabled = true) {
+export function useCodeEnvironmentsQuery(
+  enabled = true,
+  options?: Pick<UseQueryOptions<TCodeEnvironmentsResponse>, 'refetchInterval'>,
+) {
   return useQuery<TCodeEnvironmentsResponse>(
     [QueryKeys.codeEnvironments],
     () => dataService.getCodeEnvironments(),
-    { enabled },
+    { enabled, ...options },
   );
 }
 
