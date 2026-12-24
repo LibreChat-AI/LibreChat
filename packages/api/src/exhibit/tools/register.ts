@@ -20,15 +20,13 @@ import type { LiveService } from '../live/service';
 import type { ArtifactCaller } from '../service';
 import type { ArtifactChannel } from './display';
 import type { ServerRequest } from '~/types';
+import type { PageExtras } from './schema';
 import {
   createArtifactSchema,
   updateArtifactSchema,
   artifactGuideSchema,
   builtArtifactGuideSchema,
   createBuiltArtifactSchema,
-  createLiveArtifactSchema,
-  updateLiveArtifactSchema,
-  createBuiltLiveArtifactSchema,
   listArtifactsSchema,
   inspectArtifactSchema,
   readArtifactSchema,
@@ -40,6 +38,11 @@ import {
   BUILT_LIVE_DESCRIPTION,
   UPDATE_LIVE_DESCRIPTION,
   LIVE_GUIDE_DESCRIPTION,
+  EMBEDS_DESCRIPTION,
+  BUILT_EMBEDS_DESCRIPTION,
+  UPDATE_EMBEDS_DESCRIPTION,
+  EMBEDS_GUIDE_DESCRIPTION,
+  withExtras,
   INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
   READ_ARTIFACT_DESCRIPTION,
@@ -61,6 +64,7 @@ import { getMCPAgentTools } from '~/mcp/agent';
 import { buildSettingsOf } from '../builder';
 import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
+import { areEmbedsOn } from './embeds';
 import { isLiveOn } from './live';
 
 /** Stands for all artifact tools in an agent's `tools`. */
@@ -135,107 +139,81 @@ const setOf = (...specs: ArtifactToolSpec[]): ArtifactToolSpecs =>
 
 const join = (...parts: string[]): string => parts.join('\n\n');
 
-const UPDATE = define({
-  name: UPDATE_ARTIFACT,
-  description: UPDATE_ARTIFACT_DESCRIPTION,
-  schema: updateArtifactSchema,
-  run: updateArtifact,
-});
-const UPDATE_LIVE = define({
-  name: UPDATE_ARTIFACT,
-  description: join(UPDATE_ARTIFACT_DESCRIPTION, UPDATE_LIVE_DESCRIPTION),
-  schema: updateLiveArtifactSchema,
-  run: updateArtifact,
-});
+/** What decides about the tools that a model is offered. */
+interface Offer extends PageExtras {
+  /** React artifacts can be built. */
+  build: boolean;
+}
 
-const PLAIN_SPECS = setOf(
-  define({
-    name: CREATE_ARTIFACT,
-    description: CREATE_ARTIFACT_DESCRIPTION,
-    schema: createArtifactSchema,
-    permissions: [Permissions.CREATE],
-    run: createArtifact,
-  }),
-  UPDATE,
-  ...OTHERS,
-  define({
-    name: ARTIFACT_GUIDE,
-    description: ARTIFACT_GUIDE_DESCRIPTION,
-    schema: artifactGuideSchema,
-    run: (_deps, _run, args) => artifactGuide(args),
-  }),
-);
-const PLAIN_LIVE_SPECS = setOf(
-  define({
-    name: CREATE_ARTIFACT,
-    description: join(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION),
-    schema: createLiveArtifactSchema,
-    permissions: [Permissions.CREATE],
-    run: createArtifact,
-  }),
-  UPDATE_LIVE,
-  ...OTHERS,
-  define({
-    name: ARTIFACT_GUIDE,
-    description: join(ARTIFACT_GUIDE_DESCRIPTION, LIVE_GUIDE_DESCRIPTION),
-    schema: artifactGuideSchema,
-    run: (_deps, _run, args) => artifactGuide(args, true),
-  }),
-);
+function specsOf(offer: Offer): ArtifactToolSpecs {
+  const { build, live, embeds } = offer;
+  const describe = (first: string, forLive: string, forEmbeds: string): string =>
+    join(first, ...(live ? [forLive] : []), ...(embeds ? [forEmbeds] : []));
+  return setOf(
+    define({
+      name: CREATE_ARTIFACT,
+      description: build
+        ? describe(
+            CREATE_BUILT_ARTIFACT_DESCRIPTION,
+            BUILT_LIVE_DESCRIPTION,
+            BUILT_EMBEDS_DESCRIPTION,
+          )
+        : describe(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION, EMBEDS_DESCRIPTION),
+      schema: build
+        ? withExtras(createBuiltArtifactSchema, offer)
+        : withExtras(createArtifactSchema, offer),
+      permissions: [Permissions.CREATE],
+      run: createArtifact,
+    }),
+    define({
+      name: UPDATE_ARTIFACT,
+      description: describe(
+        UPDATE_ARTIFACT_DESCRIPTION,
+        UPDATE_LIVE_DESCRIPTION,
+        UPDATE_EMBEDS_DESCRIPTION,
+      ),
+      schema: withExtras(updateArtifactSchema, offer),
+      run: updateArtifact,
+    }),
+    ...OTHERS,
+    define({
+      name: ARTIFACT_GUIDE,
+      description: describe(
+        ARTIFACT_GUIDE_DESCRIPTION,
+        LIVE_GUIDE_DESCRIPTION,
+        EMBEDS_GUIDE_DESCRIPTION,
+      ),
+      schema: build ? builtArtifactGuideSchema : artifactGuideSchema,
+      run: (_deps, _run, args) => artifactGuide(args, offer),
+    }),
+  );
+}
 
-/** Where React artifacts can be built, a model is told of them. */
-const BUILT_SPECS = setOf(
-  define({
-    name: CREATE_ARTIFACT,
-    description: CREATE_BUILT_ARTIFACT_DESCRIPTION,
-    schema: createBuiltArtifactSchema,
-    permissions: [Permissions.CREATE],
-    run: createArtifact,
-  }),
-  UPDATE,
-  ...OTHERS,
-  define({
-    name: ARTIFACT_GUIDE,
-    description: ARTIFACT_GUIDE_DESCRIPTION,
-    schema: builtArtifactGuideSchema,
-    run: (_deps, _run, args) => artifactGuide(args),
-  }),
+const EITHER = [true, false];
+const keyOf = ({ build, live, embeds }: Offer): string => [build, live, embeds].join();
+/** Made once, because a run finds the tool that its model was offered by comparing them. */
+const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
+  EITHER.flatMap((build) =>
+    EITHER.flatMap((live) => EITHER.map((embeds): Offer => ({ build, live, embeds }))),
+  ).map((offer) => [keyOf(offer), specsOf(offer)]),
 );
-const BUILT_LIVE_SPECS = setOf(
-  define({
-    name: CREATE_ARTIFACT,
-    description: join(CREATE_BUILT_ARTIFACT_DESCRIPTION, BUILT_LIVE_DESCRIPTION),
-    schema: createBuiltLiveArtifactSchema,
-    permissions: [Permissions.CREATE],
-    run: createArtifact,
-  }),
-  UPDATE_LIVE,
-  ...OTHERS,
-  define({
-    name: ARTIFACT_GUIDE,
-    description: join(ARTIFACT_GUIDE_DESCRIPTION, LIVE_GUIDE_DESCRIPTION),
-    schema: builtArtifactGuideSchema,
-    run: (_deps, _run, args) => artifactGuide(args, true),
-  }),
-);
-
-const ALL_SPECS = [BUILT_LIVE_SPECS, PLAIN_LIVE_SPECS, BUILT_SPECS, PLAIN_SPECS];
 
 /** Tools of a server have a name that says so, also those that a run loads on demand. */
 const isServerTool = (name: string): boolean => name.includes(Constants.mcp_delimiter);
 
 /** An agent without a tool that a page could call is not told of live data, which saves tokens. */
-function specsFor(config: AppConfig | undefined, names: readonly string[]): ArtifactToolSpecs {
-  const isLive = isLiveOn(config) && names.some(isServerTool);
-  if (buildSettingsOf(config).enabled) {
-    return isLive ? BUILT_LIVE_SPECS : BUILT_SPECS;
-  }
-  return isLive ? PLAIN_LIVE_SPECS : PLAIN_SPECS;
-}
+const specsFor = (config: AppConfig | undefined, names: readonly string[]): ArtifactToolSpecs =>
+  SPECS.get(
+    keyOf({
+      build: buildSettingsOf(config).enabled,
+      live: isLiveOn(config) && names.some(isServerTool),
+      embeds: areEmbedsOn(config),
+    }),
+  ) ?? new Map();
 
 /** The tool that the model was offered, also if the setting has changed since. */
 const findOffered = (name: string, offered: LCTool | undefined): ArtifactToolSpec | undefined =>
-  ALL_SPECS.map((specs) => specs.get(name)).find(
+  Array.from(SPECS.values(), (specs) => specs.get(name)).find(
     (spec) => spec !== undefined && spec.definition.description === offered?.description,
   );
 
