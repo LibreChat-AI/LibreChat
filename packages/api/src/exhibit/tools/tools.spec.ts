@@ -380,6 +380,9 @@ describe('artifacts inside a page', () => {
     }
     const own = { name: 'sales', artifact_id: mine.artifact_id };
     expect((await refused([own, own])).errors[0].message).toBe('embeds: "sales" is there twice.');
+    expect((await refused([{ ...own, name: 'sales-list' }])).errors[0].message).toBe(
+      'embeds.sales-list: a name begins with a letter and has only letters, digits and _',
+    );
     expect((await refused([{ ...own, name: 'two words' }])).code).toBe('invalid_embeds');
     expect(
       (await refused([own], { kind: 'document', files: [{ path: 'a.md', content: '# A' }] })).code,
@@ -530,6 +533,12 @@ describe('live data', () => {
       ],
     });
     const [region] = SALES.params;
+    expect((await faultsOf([{ ...SALES, name: 'by-region' }])).errors).toEqual([
+      expect.objectContaining({
+        message:
+          'live.calls.by-region: a name begins with a letter and has only letters, digits and _',
+      }),
+    ]);
     expect((await faultsOf([{ ...SALES, params: [region, region] }])).errors).toEqual([
       expect.objectContaining({
         message: 'live.calls.sales.params: "region" is there twice.',

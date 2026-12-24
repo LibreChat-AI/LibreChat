@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { TArtifactBuildError, TArtifactEmbed, TArtifactEmbeds } from 'librechat-data-provider';
 import type { ArtifactEmbed } from '@librechat/data-schemas';
+import { nameSchema, reasonOf } from '../names';
 
 /** More than any setting allows, so that what is read at all has an end. */
 const MOST = 50;
@@ -15,9 +16,8 @@ const embedSchema = z
   })
   .strict();
 
-/** The name is a part of an address and of an attribute of the page. */
 const embedsSchema = z
-  .record(z.string().regex(/^[a-z]\w{0,63}$/i), embedSchema)
+  .record(nameSchema, embedSchema)
   .refine((embeds) => Object.keys(embeds).length <= MOST, `names more than ${MOST} artifacts`);
 
 export type EmbedsRefused = {
@@ -44,7 +44,7 @@ export function parseEmbeds(input: unknown): EmbedsParsed {
     ? { ok: true, value: parsed.data }
     : refuseEmbeds(
         parsed.error.issues.map(
-          ({ path, message }) => `${['embeds', ...path].join('.')}: ${message}`,
+          (issue) => `${['embeds', ...issue.path].join('.')}: ${reasonOf(issue)}`,
         ),
       );
 }
