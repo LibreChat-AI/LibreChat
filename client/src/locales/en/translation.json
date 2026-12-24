@@ -1797,6 +1797,7 @@
   "com_nav_lang_uyghur": "Uyƣur tili",
   "com_nav_lang_vietnamese": "Tiếng Việt",
   "com_nav_language": "Language",
+  "com_nav_language_auto": "Automatic",
   "com_nav_latex_parsing": "Parsing LaTeX in messages (may affect performance)",
   "com_nav_log_out": "Log out",
   "com_nav_long_audio_warning": "Longer texts will take longer to process.",
