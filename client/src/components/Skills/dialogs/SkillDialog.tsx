@@ -120,7 +120,6 @@ function SkillDialogForm({
   useEditorFocus('skill-name', !readOnly);
 
   const title = localize(isNew ? 'com_ui_skill_new' : 'com_ui_skill_edit_title');
-  const footerActions = skill != null && (permissions.canDelete || f.canShare);
 
   return (
     <EditorDialog
@@ -187,43 +186,40 @@ function SkillDialogForm({
           </form>
         </FormProvider>
       }
+      headerAction={
+        skill != null && f.canShare ? (
+          <GenericGrantAccessDialog
+            resourceDbId={skill._id}
+            resourceName={skill.name}
+            resourceType={ResourceType.SKILL}
+            notice={<Learned skill={skill} />}
+          />
+        ) : null
+      }
       leftButtons={
-        footerActions ? (
-          <div className="flex items-center gap-2">
-            {permissions.canDelete && (
-              <Button
-                ref={deleteRef}
-                type="button"
-                variant="destructive-soft"
-                size="icon"
-                aria-label={localize('com_ui_delete')}
-                onClick={() => setDeleting(true)}
-                disabled={saving}
-              >
-                <TrashIcon aria-hidden="true" />
-              </Button>
-            )}
+        skill != null && permissions.canDelete ? (
+          <>
+            <Button
+              ref={deleteRef}
+              type="button"
+              variant="destructive-soft"
+              size="icon"
+              aria-label={localize('com_ui_delete')}
+              onClick={() => setDeleting(true)}
+              disabled={saving}
+            >
+              <TrashIcon aria-hidden="true" />
+            </Button>
             {/* Inside the editor, so the confirm stacks above it and dims it. */}
-            {skill != null && permissions.canDelete && (
-              <DeleteSkill
-                open={deleting}
-                onOpenChange={setDeleting}
-                triggerRef={deleteRef}
-                skillId={skill._id}
-                skillName={skill.name}
-                onDelete={onClose}
-              />
-            )}
-            {f.canShare && (
-              <GenericGrantAccessDialog
-                resourceDbId={skill._id}
-                resourceName={skill.name}
-                resourceType={ResourceType.SKILL}
-                notice={<Learned skill={skill} />}
-                buttonClassName="h-theme-button"
-              />
-            )}
-          </div>
+            <DeleteSkill
+              open={deleting}
+              onOpenChange={setDeleting}
+              triggerRef={deleteRef}
+              skillId={skill._id}
+              skillName={skill.name}
+              onDelete={onClose}
+            />
+          </>
         ) : null
       }
       buttons={
