@@ -1,10 +1,10 @@
 import { isSecureCodeEnvironmentControlURL } from 'librechat-data-provider';
 import { normalizeBrowserEnrollmentInstance } from '@librechat/code/browser-enrollment';
 import type { CodeBridgeFetch } from '../bridge';
-import type { Sessions } from './plan';
+import type { AgentSettings } from './plan';
 import { createSetupBridge, SetupBridgeError } from '../setup/bridge';
 import { resolveCodeWorkerEnrollmentLimit } from '../enrollment';
-import { findPlane } from './plan';
+import { findPlane, missingCapabilities } from './plan';
 
 const PROBE_TIMEOUT_MS = 10_000;
 const PAIRING_REFUSED = 'Invalid bridge worker principal binding';
@@ -208,11 +208,22 @@ async function checkBridge(
   ];
 }
 
+function checkCapabilities(written?: readonly string[]): CheckResult {
+  const missing = missingCapabilities(written);
+  if (missing.length === 0) return { ok: true, message: 'Agents may use connected computers.' };
+  return {
+    ok: false,
+    message: 'Agents may not use connected computers yet.',
+    fix: [`In librechat.yaml, add to endpoints.agents.capabilities: ${missing.join(', ')}`],
+  };
+}
+
 /** Checks everything people need to connect a computer. Reads only: nothing is created or changed. */
 export async function checkSetup(
-  sessions: Sessions | undefined,
+  agents: AgentSettings | undefined,
   deps: CheckDependencies,
 ): Promise<CheckResult[]> {
+  const sessions = agents?.statefulCodeSessions;
   const plane = findPlane(sessions);
   const signing = checkSigning(deps);
   if (plane?.pairing == null) {
@@ -223,6 +234,7 @@ export async function checkSetup(
   }
   const results: CheckResult[] = [
     { ok: true, message: 'librechat.yaml lets people connect computers.' },
+    checkCapabilities(agents?.capabilities),
     signing,
   ];
   const { enabled, maxPerUser } = sessions?.principalWorkers ?? {};

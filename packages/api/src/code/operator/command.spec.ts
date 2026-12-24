@@ -1,6 +1,7 @@
 import yaml from 'js-yaml';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { defaultAgentCapabilities } from 'librechat-data-provider';
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { CodeSetupDependencies } from './command';
 import type { Sessions } from './plan';
@@ -240,6 +241,66 @@ it.each([
 it('gives a Docker command that also works in the image that starts in /app/api', async () => {
   const { output } = await run(['--help']);
   expect(output).toContain('npm --prefix /app run setup-code');
+});
+
+describe('the capability agents need to use a connected computer', () => {
+  async function capabilities(): Promise<string[] | undefined> {
+    const root = yaml.load(await readFile(configPath, 'utf8')) as {
+      endpoints: { agents: { capabilities?: string[] } };
+    };
+    return root.endpoints.agents.capabilities;
+  }
+
+  it('starts from the list LibreChat uses when the file has none', async () => {
+    await writeFile(configPath, 'version: 1.3.0\n');
+    const { code, output } = await run([...FLAGS, '--yes']);
+    expect(code).toBe(0);
+    expect(output).toContain('still marks it as experimental');
+    expect(await capabilities()).toEqual([...defaultAgentCapabilities, 'stateful_code_sessions']);
+  });
+
+  it.each([
+    [
+      'one line',
+      '["execute_code", "tools"] # ours',
+      '["execute_code", "tools", stateful_code_sessions] # ours',
+    ],
+    [
+      'one per line',
+      '\n      - execute_code\n      - tools # ours\n    recursionLimit: 50',
+      '\n      - execute_code\n      - tools # ours\n      - stateful_code_sessions\n    recursionLimit: 50',
+    ],
+  ])('adds to the list an admin wrote: %s', async (_name, before, after) => {
+    const file = (list: string) =>
+      `version: 1.3.0\nendpoints:\n  agents:\n    # keep\n    capabilities: ${list}\n`.replace(
+        ': \n',
+        ':\n',
+      );
+    await writeFile(configPath, file(before));
+    expect((await run([...FLAGS, '--yes'])).code).toBe(0);
+    expect(await readFile(configPath, 'utf8')).toContain(file(after).split('agents:\n')[1]);
+    const again = await run([...FLAGS, '--yes']);
+    expect(again.output).toContain('already has these settings');
+    expect(again.output).not.toContain('experimental');
+  });
+
+  it('shows what to paste when the list has no entries to add to', async () => {
+    const source = 'version: 1.3.0\nendpoints:\n  agents:\n    capabilities: []\n';
+    await writeFile(configPath, source);
+    const { code, output } = await run([...FLAGS, '--yes']);
+    expect(code).toBe(1);
+    expect(output).toContain('      - stateful_code_sessions');
+    expect(await readFile(configPath, 'utf8')).toBe(source);
+  });
+
+  it('is reported by --check', async () => {
+    await run([...FLAGS, '--yes']);
+    const source = await readFile(configPath, 'utf8');
+    await writeFile(configPath, source.replace('      - stateful_code_sessions\n', ''));
+    const { code, output } = await run(['--check']);
+    expect(code).toBe(1);
+    expect(output).toContain('add to endpoints.agents.capabilities: stateful_code_sessions');
+  });
 });
 
 it('does not write over a file that changed while it asked', async () => {
