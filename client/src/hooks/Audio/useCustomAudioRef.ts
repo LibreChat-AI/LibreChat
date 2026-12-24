@@ -2,12 +2,30 @@ import { useEffect, useRef } from 'react';
 
 type TCustomAudioResult = { audioRef: React.MutableRefObject<HTMLAudioElement | null> };
 
+/** How far from the end of what it holds an element may stop and still have played it all. */
+const END_SLACK_SECONDS = 0.25;
+
+/**
+ * Whether the element played everything it was given. A stream whose length is unknown can stop at
+ * the end of its data without an `ended` event, while a stall stops anywhere.
+ */
+const playedOut = (audio: HTMLAudioElement) =>
+  audio.ended ||
+  (audio.buffered.length > 0 &&
+    audio.currentTime >= audio.buffered.end(audio.buffered.length - 1) - END_SLACK_SECONDS);
+
 export default function useCustomAudioRef({
   setIsPlaying,
+  onPlayedOut,
 }: {
   setIsPlaying: (isPlaying: boolean) => void;
+  /** Playback reached the end of the audio the element holds, instead of being paused before it. */
+  onPlayedOut?: () => void;
 }): TCustomAudioResult {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /* Not a dependency below: that effect's cleanup revokes the audio being played. */
+  const onPlayedOutRef = useRef(onPlayedOut);
+  onPlayedOutRef.current = onPlayedOut;
   useEffect(() => {
     let lastTimeUpdate: number | null = null;
     let sameTimeUpdateCount = 0;
@@ -17,6 +35,9 @@ export default function useCustomAudioRef({
       console.log('global audio ended');
       if (audioRef.current) {
         URL.revokeObjectURL(audioRef.current.src);
+        if (playedOut(audioRef.current)) {
+          onPlayedOutRef.current?.();
+        }
       }
     };
 

@@ -4,6 +4,18 @@ import type { VoiceOption } from '~/common';
 import { subscribeSpeechVoices, getSpeechVoicesSnapshot } from '~/utils';
 import store from '~/store';
 
+/**
+ * The utterance the page is speaking. Firefox ends a cancelled utterance with the same `end` event
+ * as a finished one, and any message's button cancels what another hook started, so whether it was
+ * heard to its end is decided by it still being this one.
+ */
+let current: SpeechSynthesisUtterance | null = null;
+
+const cancelSynthesis = () => {
+  current = null;
+  window.speechSynthesis.cancel();
+};
+
 function useTextToSpeechBrowser({
   setIsSpeaking,
 }: {
@@ -25,9 +37,10 @@ function useTextToSpeechBrowser({
   }, [availableVoices, cloudBrowserVoices]);
 
   /** Reports whether an utterance was actually queued: autoplay must not mark a run as
-   *  played when the voice list has not loaded yet, or the message is never spoken. */
+   *  played when the voice list has not loaded yet, or the message is never spoken.
+   *  `onFinished` runs only if it was spoken to its end. */
   const generateSpeechLocal = useCallback(
-    (text: string): boolean => {
+    (text: string, onFinished?: () => void): boolean => {
       if (!isSpeechSynthesisSupported) {
         console.warn('Speech synthesis is not supported');
         return false;
@@ -42,11 +55,15 @@ function useTextToSpeechBrowser({
       }
 
       try {
-        synth.cancel();
+        cancelSynthesis();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.voice = synth.getVoices().find((v) => v.name === voice.value) || null;
         utterance.onend = () => {
           setIsSpeaking(false);
+          if (current === utterance) {
+            current = null;
+            onFinished?.();
+          }
         };
         utterance.onerror = (event) => {
           if (event.error === 'interrupted' || event.error === 'canceled') {
@@ -58,6 +75,7 @@ function useTextToSpeechBrowser({
           setIsSpeaking(false);
         };
         setIsSpeaking(true);
+        current = utterance;
         synth.speak(utterance);
         return true;
       } catch (error) {
@@ -75,7 +93,7 @@ function useTextToSpeechBrowser({
     }
 
     try {
-      window.speechSynthesis.cancel();
+      cancelSynthesis();
     } catch (error) {
       console.error('Error cancelling speech:', error);
     } finally {
