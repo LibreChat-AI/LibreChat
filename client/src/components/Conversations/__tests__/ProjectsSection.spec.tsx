@@ -150,6 +150,23 @@ describe('ProjectsSection closed projects', () => {
   });
 });
 
+describe('ProjectsSection long names', () => {
+  afterEach(() => {
+    mockListed.current = mockProjects;
+  });
+
+  it('gives a row its full project name as a title, since the row truncates it', () => {
+    const name = 'A project name long enough that the sidebar row truncates it';
+    mockListed.current = [{ _id: 'long', name }];
+    renderSection();
+
+    expect(within(screen.getByRole('button', { name })).getByText(name)).toHaveAttribute(
+      'title',
+      name,
+    );
+  });
+});
+
 describe('ProjectsSection row menus', () => {
   const triggers = () => screen.getAllByRole('button', { name: 'com_ui_more_options' });
   /** Ariakit gives its trigger an id to label the menu with; the placeholder has none. */
