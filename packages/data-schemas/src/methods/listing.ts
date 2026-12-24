@@ -94,6 +94,11 @@ export type CreateListingVersionInput = Omit<
   requires: Array<{ listingId: Id; minVersion: number }>;
 };
 
+/** The revision of who a listing is shared with, without the ones an unapplied choice left. */
+export const sharingRev = (
+  listing?: Pick<IListing, 'visibilityRev' | 'audienceMoves'> | null,
+): number => (listing?.visibilityRev ?? 0) - (listing?.audienceMoves ?? 0);
+
 type AudienceChoice = Required<Pick<IListingVersion, 'audience' | 'audienceSeq' | 'audienceRev'>>;
 
 export type ApproveListingVersionResult =
@@ -176,6 +181,7 @@ export interface ListingMethods {
     id: Id,
     attempts?: number,
     fence?: string,
+    choice?: boolean,
   ) => Promise<ListingVisibility | null>;
   repairListingVisibility: (limit: number, attempts?: number) => Promise<void>;
   lowerListingVisibility: (id: Id, options?: VisibilityFence) => Promise<string | undefined>;
@@ -273,11 +279,16 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
    * revision. A recompute that read rows from before a concurrent grant change therefore loses
    * to the recompute that change runs, and retries on fresh rows, whatever ordering the caller's
    * lease or transaction gives.
+   *
+   * `choice` marks the recompute of a grant that applies an audience choice. When that grant did
+   * not open the listing, the same write counts the revision as no decision about its sharing, so
+   * the choice stands, whatever else moves the revision meanwhile.
    */
   async function syncListingVisibility(
     id: string | Types.ObjectId,
     attempts: number = VISIBILITY_SYNC_ATTEMPTS,
     fence?: string,
+    choice?: boolean,
   ): Promise<ListingVisibility | null> {
     if (!Types.ObjectId.isValid(id)) {
       return null;
@@ -340,6 +351,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         { _id: listingId, visibilityRev: revFilter },
         {
           $set: { visibility, visibilityRev: rev + 1 },
+          ...(choice && derived !== 'tenant' && { $inc: { audienceMoves: 1 } }),
           ...((!fenced || derived !== 'tenant') && {
             $unset: { visibilityFencedAt: 1, visibilityFenceId: 1, visibilityFenceUntil: 1 },
           }),
@@ -581,13 +593,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       {
         returnDocument: 'after',
         timestamps: false,
-        projection: { audienceCount: 1, visibilityRev: 1 },
+        projection: { audienceCount: 1, audienceMoves: 1, visibilityRev: 1 },
       },
-    ).lean<Pick<IListing, 'audienceCount' | 'visibilityRev'>>();
+    ).lean<Pick<IListing, 'audienceCount' | 'audienceMoves' | 'visibilityRev'>>();
     return {
       audience,
       audienceSeq: listing?.audienceCount ?? 0,
-      audienceRev: listing?.visibilityRev ?? 0,
+      audienceRev: sharingRev(listing),
     };
   }
 

@@ -39,6 +39,8 @@ export interface IListing {
   visibilityFenceUntil?: Date;
   /** How many audiences were chosen when submitting its versions; numbers the next one. */
   audienceCount?: number;
+  /** How often applying a choice moved `visibilityRev` without opening the listing: no decision. */
+  audienceMoves?: number;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
   /** Versions whose interrupted approvals were rejected: no approval write may land them. */
@@ -126,7 +128,7 @@ export interface IListingVersion {
   audience?: ListingAudience;
   /** Orders the choices made on a listing; submitting a pending version again chooses again. */
   audienceSeq?: number;
-  /** The listing's `visibilityRev` at that time: a later one means its sharing was changed since. */
+  /** The listing's `sharingRev` at that time: a later one means its sharing was changed since. */
   audienceRev?: number;
   review: ListingVersionReview;
   scan: ListingVersionScan;

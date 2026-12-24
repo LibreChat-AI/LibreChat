@@ -13,7 +13,7 @@ import type {
   IListingReportDocument,
   IListingVersionDocument,
 } from '~/types/marketplace';
-import { LANDING_GRACE_MS, SETTLE_ATTEMPTS, syncReportCount } from './listing';
+import { LANDING_GRACE_MS, SETTLE_ATTEMPTS, sharingRev, syncReportCount } from './listing';
 import { createResourceLockMethods } from './resourceLock';
 import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
@@ -33,11 +33,11 @@ type Choice = Pick<IListingVersionDocument, 'audience' | 'audienceRev'>;
 const stillAsks = (
   version: Choice,
   latest: Choice | null,
-  listing: Pick<IListingDocument, 'visibilityRev'>,
+  listing: Pick<IListingDocument, 'visibilityRev' | 'audienceMoves'>,
 ): boolean =>
   version.audience === 'tenant' &&
   latest?.audience === 'tenant' &&
-  latest.audienceRev === (listing.visibilityRev ?? 0);
+  latest.audienceRev === sharingRev(listing);
 
 /**
  * The widest audience approving a version can open its listing to, which is what a moderator has to
@@ -115,8 +115,6 @@ export interface AudienceRequest {
   asks: boolean;
   /** The listing is published and the resource it was published from still exists. */
   live: boolean;
-  /** The revision of the listing's sharing this was read at. */
-  rev: number;
   listing: { id: string; kind: ListingKind; tenantId?: string };
 }
 
@@ -226,11 +224,6 @@ export interface ListingModerationMethods {
   getVersionForReview(versionId: Id): Promise<VersionForReview | null>;
   /** Reads from the primary: a grant follows from it. */
   getAudienceRequest(versionId: Id): Promise<AudienceRequest | null>;
-  /**
-   * Keeps a choice made at `rev` standing after a failed grant recomputed the visibility `moves`
-   * times. A revision that moved further was changed by someone else, and that decision wins.
-   */
-  keepListingAudience(listingId: Id, rev: number, moves: number): Promise<void>;
   listReportedListings(params: {
     limit: number;
     after?: { reports: number; id: string } | null;
@@ -581,6 +574,7 @@ export function createListingModerationMethods(
           source: 1,
           tenantId: 1,
           visibilityRev: 1,
+          audienceMoves: 1,
         })
         .read('primary')
         .lean<IListingDocument>(),
@@ -594,22 +588,8 @@ export function createListingModerationMethods(
       chosenBy: latest?.submittedBy?.toString(),
       asks: version.review?.state === 'approved' && stillAsks(version, latest, listing),
       live: listing.state === 'published' && listing.source != null,
-      rev: listing.visibilityRev ?? 0,
       listing: { id: listing._id.toString(), kind: listing.kind, tenantId: listing.tenantId },
     };
-  }
-
-  async function keepListingAudience(listingId: Id, rev: number, moves: number): Promise<void> {
-    const listing = await Listing()
-      .findById(listingId, { visibilityRev: 1 })
-      .read('primary')
-      .lean<IListingDocument>();
-    if (listing?.visibilityRev === rev + moves) {
-      await Version().updateMany(
-        { listingId, audienceRev: rev },
-        { $set: { audienceRev: rev + moves } },
-      );
-    }
   }
 
   /**
@@ -709,7 +689,9 @@ export function createListingModerationMethods(
       return [];
     }
     const [listing, latest, rows] = await Promise.all([
-      Listing().findById(id, { visibility: 1, visibilityRev: 1 }).lean<IListingDocument>(),
+      Listing()
+        .findById(id, { visibility: 1, visibilityRev: 1, audienceMoves: 1 })
+        .lean<IListingDocument>(),
       latestChoice(id),
       Version()
         .find({ listingId: id }, { version: 1, review: 1, audience: 1, createdAt: 1 })
@@ -1577,7 +1559,6 @@ export function createListingModerationMethods(
     getPendingVersion,
     getVersionForReview,
     getAudienceRequest,
-    keepListingAudience,
     listReportedListings,
     listListingReports,
     listListingReviews,

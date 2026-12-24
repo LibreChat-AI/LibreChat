@@ -386,6 +386,30 @@ describe('the audience of a version a moderator approves', () => {
     expect((await reviews(version))[0].unshared).toBe(true);
   });
 
+  it('tells the author when the grants of two versions failed at the same time', async () => {
+    const version = await submit('tenant');
+    const next = await submit('tenant', version, 'Shorter');
+    let waiting = 0;
+    let release: () => void;
+    const together = new Promise<void>((resolve) => (release = resolve));
+    beforeGrant = async () => {
+      if (++waiting === 2) {
+        release();
+      }
+      await together;
+      throw new Error('database unavailable');
+    };
+    const approved = await Promise.all([approve(version), approve(next)]);
+    expect(approved.map(({ body }) => body)).toEqual([
+      { ok: true, shared: false },
+      { ok: true, shared: false },
+    ]);
+    expect((await reviews(version)).map((row: { unshared?: boolean }) => row.unshared)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
   it('keeps a sharing decision the author made while the grant was failing', async () => {
     const version = await submit('tenant');
     const next = await submit('tenant', version, 'Shorter');

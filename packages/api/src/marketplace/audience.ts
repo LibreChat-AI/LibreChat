@@ -22,9 +22,17 @@ type PermissionUpdate = Parameters<typeof runPermissionUpdate>[0];
 export interface AudienceDeps {
   db: PermissionUpdate['listing'] & {
     getAudienceRequest: (versionId: string) => Promise<AudienceRequest | null>;
-    keepListingAudience: (listingId: string, rev: number, moves: number) => Promise<void>;
+    syncListingVisibility: (
+      id: string,
+      attempts?: number,
+      fence?: string,
+      choice?: boolean,
+    ) => Promise<unknown>;
   };
-  getUserById: (id: string, fields: string) => Promise<{ role?: string; tenantId?: string } | null>;
+  getUserById: (
+    id: string,
+    fields: string,
+  ) => Promise<{ role?: string; tenantId?: string; idOnTheSource?: string | null } | null>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   checkPermission: (params: {
     userId: string;
@@ -63,11 +71,16 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
    * permission routes hold a listing's public grant to, read for the author instead of the caller.
    */
   async function mayShare(author: string, { listing }: AudienceRequest, tenantId?: string) {
-    const user = await deps.getUserById(author, 'role tenantId');
+    const user = await deps.getUserById(author, 'role tenantId idOnTheSource');
     if (!user?.role || user.tenantId !== listing.tenantId || tenantId !== listing.tenantId) {
       return false;
     }
-    const account = { id: author, role: user.role, tenantId: user.tenantId };
+    const account = {
+      id: author,
+      role: user.role,
+      tenantId: user.tenantId,
+      idOnTheSource: user.idOnTheSource ?? null,
+    };
     const [config, role] = await Promise.all([
       resolveStrictAppConfig(deps.getAppConfig, account),
       deps.getRoleByName(user.role),
@@ -96,18 +109,22 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     });
   }
 
-  async function write(
+  async function grant(
     req: ServerRequest,
     versionId: string,
     author: string,
     { chosenBy, listing: { id } }: AudienceRequest,
-    listing: AudienceDeps['db'],
   ) {
     const result = await runPermissionUpdate({
       req,
       resourceType: ResourceType.LISTING,
       resourceId: id,
-      listing,
+      listing: {
+        ...db,
+        /** Marked, so a grant that fails does not read as a later decision about the sharing. */
+        syncListingVisibility: (listingId, attempts, fence) =>
+          db.syncListingVisibility(listingId, attempts, fence, true),
+      },
       audit: {
         recordAuditEntry: deps.recordAuditEntry ?? (async () => undefined),
         recordAuditEntries: deps.recordAuditEntries,
@@ -133,36 +150,6 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
         }),
     });
     return result.errors.length === 0;
-  }
-
-  /**
-   * A failed grant still recomputes the visibility, which must not read as a later decision. Only
-   * the recomputes made here are discounted, so a change of sharing by anyone else stands.
-   */
-  async function grant(
-    req: ServerRequest,
-    versionId: string,
-    author: string,
-    from: AudienceRequest,
-  ) {
-    const { id } = from.listing;
-    let moves = 0;
-    let shared = false;
-    try {
-      shared = await write(req, versionId, author, from, {
-        ...db,
-        syncListingVisibility: async (...args) => {
-          const visibility = await db.syncListingVisibility(...args);
-          moves++;
-          return visibility;
-        },
-      });
-      return shared;
-    } finally {
-      if (!shared && moves > 0) {
-        await db.keepListingAudience(id, from.rev, moves);
-      }
-    }
   }
 
   /** One attempt at the grant; a refusal and a failure both leave the listing as it was. */
