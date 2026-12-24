@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { ErrorTypes, EModelEndpoint, mapModelToAzureConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
+  OpenAIPromptCacheRetention,
+  ProviderInitializeParams,
   InitializeResultBase,
   OpenAIConfigOptions,
-  ProviderInitializeParams,
   UserKeyValues,
 } from '~/types';
 import {
@@ -93,6 +95,15 @@ export function hasFixedAzureOrigin(baseURL: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/** An endpoint's prompt-cache retention: its own block first, then `endpoints.all`. */
+export function getPromptCacheRetention(
+  appConfig: AppConfig | undefined,
+  endpoint: EModelEndpoint.openAI | EModelEndpoint.azureOpenAI,
+): OpenAIPromptCacheRetention | undefined {
+  const endpoints = appConfig?.endpoints;
+  return endpoints?.[endpoint]?.promptCacheRetention ?? endpoints?.all?.promptCacheRetention;
 }
 
 /**
@@ -295,7 +306,10 @@ export async function initializeOpenAI(
     modelOptions,
     promptCacheKeyEnabled: cacheConfig.promptCacheKey ?? allConfig?.promptCacheKey,
     promptCacheScope: cacheConfig.promptCacheScope ?? allConfig?.promptCacheScope,
-    promptCacheRetention: cacheConfig.promptCacheRetention ?? allConfig?.promptCacheRetention,
+    promptCacheRetention: getPromptCacheRetention(
+      appConfig,
+      isAzureOpenAI ? EModelEndpoint.azureOpenAI : EModelEndpoint.openAI,
+    ),
   };
 
   const options: InitializeResultBase = getOpenAIConfig(apiKey, finalClientOptions, endpoint);

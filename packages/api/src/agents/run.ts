@@ -192,6 +192,11 @@ import {
   exemptAskUserQuestionFromApproval,
 } from '~/agents/hitl/policy';
 import {
+  getBuiltInBaseURL,
+  hasFixedAzureOrigin,
+  getPromptCacheRetention,
+} from '~/endpoints/openai/initialize';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -209,7 +214,6 @@ import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hi
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
-import { getBuiltInBaseURL, hasFixedAzureOrigin } from '~/endpoints/openai/initialize';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
 import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
@@ -954,6 +958,10 @@ function resolveBuiltInClientOverrides(
       requestIdentity: { userId: user?.id, tenantId: user?.tenantId },
       modelOptions: { model, reasoning_effort: summarizationReasoningEffort(parameters) },
       reverseProxyUrl: baseURL,
+      promptCacheRetention:
+        provider === Providers.OPENAI
+          ? getPromptCacheRetention(appConfig, EModelEndpoint.openAI)
+          : undefined,
     },
     provider,
   );
@@ -1134,6 +1142,7 @@ function resolveOpenAISummarization(
         agent: headerContext.agent,
       }),
       transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
+      promptCacheRetention: getPromptCacheRetention(appConfig, EModelEndpoint.openAI),
     },
     EModelEndpoint.openAI,
   );
@@ -1146,6 +1155,7 @@ function resolveOpenAISummarization(
       firstPartyEndpoint: llmConfig.firstPartyEndpoint ?? false,
       reasoning: llmConfig.reasoning,
       modelKwargs: llmConfig.modelKwargs ?? {},
+      promptCacheRetention: llmConfig.promptCacheRetention,
       configuration: configOptions,
     },
   };
@@ -1435,6 +1445,10 @@ function resolveAzureSummarization(
         source?.model ?? model,
       ).reasoningEfforts,
       transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
+      /** A self-summary keeps the value already resolved on the agent's options. */
+      promptCacheRetention: source
+        ? undefined
+        : getPromptCacheRetention(appConfig, EModelEndpoint.azureOpenAI),
     },
     EModelEndpoint.azureOpenAI,
   );
@@ -1462,6 +1476,7 @@ function resolveAzureSummarization(
       useResponsesApi: llmConfig.useResponsesApi ?? false,
       firstPartyEndpoint: llmConfig.firstPartyEndpoint ?? false,
       reasoning: llmConfig.reasoning ?? (preservesApiMode ? sourceOptions?.reasoning : undefined),
+      promptCacheRetention: llmConfig.promptCacheRetention ?? sourceOptions?.promptCacheRetention,
       modelKwargs: {
         ...(preservesApiMode ? sourceKwargs : undefined),
         ...inheritedTokenLimit,
@@ -1689,6 +1704,7 @@ function resolveSummarizationProvider(
       clientOverrides.modelKwargs ??= {};
       clientOverrides.reasoning ??= undefined;
       clientOverrides.promptCacheKey ??= undefined;
+      clientOverrides.promptCacheRetention ??= undefined;
       clientOverrides.promptCacheExplicit ??= false;
     }
     return { provider, clientOverrides, isCustom: true };

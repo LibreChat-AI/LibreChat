@@ -7745,3 +7745,163 @@ describe('summarization destinations an override profile sets', () => {
     ]);
   });
 });
+
+describe("summary target's prompt cache retention", () => {
+  type Retention = '24h' | 'in-memory';
+  const azureSummary = 'gpt-4.1-mini';
+
+  function makeCacheConfig(levers: { all?: Retention; openAI?: Retention; azure?: Retention }) {
+    const appConfig = makeAppConfig([
+      { name: 'Gateway', apiKey: 'gateway-key', baseURL: 'https://gateway.example/v1' },
+    ]);
+    appConfig.endpoints!.all = { promptCacheRetention: levers.all };
+    appConfig.endpoints!.openAI = { promptCacheRetention: levers.openAI };
+    appConfig.endpoints!.azureOpenAI = {
+      isValid: true,
+      errors: [],
+      promptCacheRetention: levers.azure,
+      modelNames: [azureSummary],
+      modelGroupMap: { [azureSummary]: { group: 'summary' } },
+      groupMap: {
+        summary: {
+          apiKey: 'test-azure-key',
+          instanceName: 'summary-instance',
+          version: '2025-04-01-preview',
+          models: { [azureSummary]: { deploymentName: 'summary-production' } },
+        },
+      },
+    };
+    return appConfig;
+  }
+
+  const anthropicAgent = () =>
+    makeAgent({
+      provider: Providers.ANTHROPIC,
+      endpoint: EModelEndpoint.anthropic,
+      model: 'claude-sonnet-4-5',
+      model_parameters: { model: 'claude-sonnet-4-5' },
+    });
+
+  /** An agent as `initializeOpenAI` leaves it, its own endpoint's retention already resolved. */
+  function openAIAgent(endpoint: EModelEndpoint.openAI | EModelEndpoint.azureOpenAI) {
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'test-agent-key',
+      {
+        modelOptions: { model: 'gpt-6-astra' },
+        promptCacheRetention: '24h',
+        azure:
+          endpoint === EModelEndpoint.azureOpenAI
+            ? {
+                azureOpenAIApiInstanceName: 'agent-instance',
+                azureOpenAIApiDeploymentName: 'agent-production',
+                azureOpenAIApiVersion: '2025-04-01-preview',
+                azureOpenAIApiKey: 'test-agent-key',
+              }
+            : undefined,
+      },
+      endpoint,
+    );
+    expect(llmConfig.promptCacheRetention).toBe('24h');
+    return makeReasoningAgent({
+      provider: EModelEndpoint.openAI,
+      endpoint,
+      model: 'gpt-6-astra',
+      model_parameters: { ...llmConfig, configuration: configOptions },
+    });
+  }
+
+  async function summaryRetention(
+    agent: ReturnType<typeof makeAgent>,
+    provider: string,
+    model: string,
+    appConfig: AppConfig,
+  ) {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_API_KEY: 'openai-summary-key',
+      OPENAI_REVERSE_PROXY: undefined,
+    });
+    const agents = await callAndCapture({
+      agents: [agent],
+      appConfig,
+      summarizeOnly: true,
+      summarizationConfig: { provider, model, parameters: { streaming: false } },
+    });
+    const { requests } = await compactSummary(agents);
+    expect(requests).toHaveLength(1);
+    return requests[0].body.prompt_cache_retention;
+  }
+
+  it.each([
+    {
+      name: 'an Anthropic agent on OpenAI',
+      agent: anthropicAgent,
+      provider: 'openAI',
+      model: 'gpt-5.6',
+      levers: { all: 'in-memory', openAI: '24h' } as const,
+      expected: '24h',
+    },
+    {
+      name: 'an Anthropic agent on OpenAI, from endpoints.all',
+      agent: anthropicAgent,
+      provider: 'openAI',
+      model: 'gpt-5.6',
+      levers: { all: '24h' } as const,
+      expected: '24h',
+    },
+    {
+      name: 'an Azure agent on OpenAI',
+      agent: () => openAIAgent(EModelEndpoint.azureOpenAI),
+      provider: 'openAI',
+      model: 'gpt-5.6',
+      levers: { openAI: 'in-memory', azure: '24h' } as const,
+      expected: 'in-memory',
+    },
+    {
+      name: 'an OpenAI agent on Azure OpenAI',
+      agent: () => openAIAgent(EModelEndpoint.openAI),
+      provider: 'azureOpenAI',
+      model: azureSummary,
+      levers: { openAI: '24h', azure: 'in-memory' } as const,
+      expected: 'in-memory',
+    },
+  ])(
+    "sends the target endpoint's retention for $name",
+    async ({ agent, provider, model, levers, expected }) => {
+      expect(await summaryRetention(agent(), provider, model, makeCacheConfig(levers))).toBe(
+        expected,
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: 'an Azure agent on OpenAI',
+      agent: EModelEndpoint.azureOpenAI,
+      provider: 'openAI',
+      model: 'gpt-5.6',
+      levers: { azure: '24h' } as const,
+    },
+    {
+      name: 'an OpenAI agent on Azure OpenAI',
+      agent: EModelEndpoint.openAI,
+      provider: 'azureOpenAI',
+      model: azureSummary,
+      levers: { openAI: '24h' } as const,
+    },
+    {
+      name: 'an OpenAI agent on a custom endpoint',
+      agent: EModelEndpoint.openAI,
+      provider: 'Gateway',
+      model: 'gateway-model',
+      levers: { all: '24h', openAI: '24h' } as const,
+    },
+  ] as const)(
+    "leaves the agent's retention behind for $name",
+    async ({ agent, provider, model, levers }) => {
+      expect(
+        await summaryRetention(openAIAgent(agent), provider, model, makeCacheConfig(levers)),
+      ).toBeUndefined();
+    },
+  );
+});
