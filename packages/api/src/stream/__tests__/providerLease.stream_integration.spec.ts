@@ -54,7 +54,10 @@ afterAll(async () => {
   await redis?.close();
 });
 
-async function replica(url = redis.url) {
+async function replica(
+  url = redis.url,
+  providerLease?: Parameters<GenerationJobManagerClass['configure']>[0]['providerLease'],
+) {
   const client = new Redis(url, {
     enableOfflineQueue: false,
     maxRetriesPerRequest: 0,
@@ -70,6 +73,7 @@ async function replica(url = redis.url) {
     isRedis: true,
     cleanupOnComplete: false,
     generationFence: fence,
+    providerLease,
   });
   replicas.push({ manager, client, subscriber });
   await waitUntil(() => client.status === 'ready' && subscriber.status === 'ready');
@@ -313,6 +317,86 @@ test('default-on provider starts write a lease, while an explicit opt-out does n
       );
     }
   });
+});
+
+describe('a run that shares its conversation', () => {
+  const lease = (stream: string) =>
+    redis.admin.hmget(`stream:{${stream}}:job`, 'providerLeaseExpiresAt', 'providerLeaseToken');
+
+  async function start(kind: 'api' | 'compaction', providerLease?: false) {
+    const { manager, store } = await replica(redis.url, providerLease ?? policy);
+    const conversation = randomUUID();
+    const stream = kind === 'api' ? randomUUID() : conversation;
+    const job = await manager.createJob(stream, owner, conversation, options);
+    const provider = job.metadata.providerExecutionId!;
+    if (kind === 'compaction') {
+      await redis.admin.hset(`stream:{${stream}}:job`, 'compact', '1');
+      const setting = providerLease ?? policy;
+      expect(
+        await manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, setting),
+      ).toBe(true);
+    } else {
+      expect(await manager.beginProviderExecution(stream, job.createdAt, provider)).toBe(true);
+    }
+    return { manager, store, stream, job, provider };
+  }
+
+  test.each(['api', 'compaction'] as const)(
+    'shows that its %s run is alive, and stops showing it once it drained',
+    async (kind) => {
+      const { manager, stream, job, provider } = await start(kind);
+      const [first, token] = await lease(stream);
+      expect(Number(first)).toBeGreaterThan(0);
+      expect(token).toBeNull();
+      await sleep(policy.ttlMs + policy.graceMs);
+      const [renewed] = await lease(stream);
+      expect(Number(renewed)).toBeGreaterThan(Number(first));
+      expect(job.abortController.signal.aborted).toBe(false);
+
+      expect(await manager.markProviderExecutionDrained(stream, job.createdAt, provider)).toBe(
+        true,
+      );
+      const [drained] = await lease(stream);
+      await sleep(policy.ttlMs);
+      expect((await lease(stream))[0]).toBe(drained);
+      expect(job.abortController.signal.aborted).toBe(false);
+    },
+  );
+
+  test('is not replaced by another run because its deadline passed', async () => {
+    const { stream } = await start('compaction');
+    const rival = await replica();
+    replicas[0].client.disconnect();
+    await sleep(policy.ttlMs * 2);
+    await expect(rival.manager.createJob(stream, owner, stream, options)).rejects.toThrow(
+      'Generation predecessor handoff could not be confirmed',
+    );
+  });
+
+  test('leaves the writes of another API run in the conversation alone', async () => {
+    const { manager } = await replica();
+    const conversation = randomUUID();
+    const runs = [randomUUID(), randomUUID()];
+    for (const run of runs) {
+      const job = await manager.createJob(run, owner, conversation, options);
+      expect(
+        await manager.beginProviderExecution(run, job.createdAt, job.metadata.providerExecutionId!),
+      ).toBe(true);
+    }
+    expect(
+      await db.connection
+        .collection('generationWriteFences')
+        .countDocuments({ conversationId: conversation }),
+    ).toBe(0);
+  });
+
+  test.each(['api', 'compaction'] as const)(
+    'starts its %s run without a deadline when leases are switched off',
+    async (kind) => {
+      const { stream } = await start(kind, false);
+      expect(await lease(stream)).toEqual([null, null]);
+    },
+  );
 });
 
 test('a newer replica cannot take over an undrained legacy owner without a lease', async () => {

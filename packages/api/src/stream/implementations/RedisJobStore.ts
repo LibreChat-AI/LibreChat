@@ -933,7 +933,8 @@ const PROVIDER_BEGIN_LUA =
   'and (ARGV[4] ~= "" or redis.call("HEXISTS", KEYS[1], "providerLeaseToken") == 1) then return 0 end ' +
   'if ARGV[4] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseToken", ARGV[4], ' +
   '"providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5])), "providerLeaseGraceMs", ARGV[6], "providerLeaseTtlMs", ARGV[5]) ' +
-  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs", "providerLeaseTtlMs") end ' +
+  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs", "providerLeaseTtlMs") ' +
+  'if ARGV[5] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5]))) end end ' +
   'redis.call("HSET", KEYS[1], "providerDrained", "0", "providerExecutionStartedId", ARGV[2]) ' +
   'if ARGV[3] ~= "" then redis.call("HSET", KEYS[1], "providerExecutionOwnerId", ARGV[3]) ' +
   'else redis.call("HDEL", KEYS[1], "providerExecutionOwnerId") end return 1';
@@ -3069,8 +3070,7 @@ export class RedisJobStore implements IJobStoreV2 {
   ): Promise<boolean> {
     if (
       lease &&
-      (!lease.token ||
-        !Number.isSafeInteger(lease.ttlMs) ||
+      (!Number.isSafeInteger(lease.ttlMs) ||
         lease.ttlMs < 1 ||
         !Number.isSafeInteger(lease.graceMs) ||
         lease.graceMs < 0 ||
