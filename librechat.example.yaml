@@ -2105,6 +2105,19 @@ endpoints:
       # NOTE: For Mistral, it is necessary to drop the following parameters or you will encounter a 422 Error:
       dropParams: ['stop', 'user', 'frequency_penalty', 'presence_penalty']
 
+    # Wireseal Example (Open-Source Verified Zero-Card Free AI Gateway)
+    # https://wireseal.dev/developers
+    - name: 'Wireseal'
+      apiKey: '${WIRESEAL_API_KEY}'
+      baseURL: 'https://api.wireseal.dev/v1'
+      models:
+        default: ['wireseal/never-stop', 'wireseal/auto', 'wireseal/fast:zdr']
+        fetch: true
+      titleConvo: true
+      titleModel: 'wireseal/fast'
+      dropParams: ['stop']
+      modelDisplayLabel: 'Wireseal'
+
     # OpenRouter Example
     - name: 'OpenRouter'
       # For `apiKey` and `baseURL`, you can use environment variables that you define.
