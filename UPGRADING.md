@@ -109,6 +109,36 @@ confirms that no older server is left; it cannot check that itself. It records
 which tenant owns each Slack app, then removes only `slack_active_app`. Running it
 again is harmless. Do not start an older server on this database afterwards.
 
+## Shared agents with MCP servers created in the UI (agents from v0.8.9 and earlier)
+
+You need this if a shared agent uses an MCP server created in the UI. Servers from
+`librechat.yaml` keep working without it. The server logs a warning at startup
+until the migration has run, also when agents only use servers from that file.
+
+After the upgrade, people who reach such a server only through a shared agent,
+admins included, cannot use it until you run this migration. An agent with no
+other MCP tools stops with "configured to use MCP tools, but none are available".
+Saving the agent again does not fix it.
+
+Upgrade every server first, then back up the database. The servers can keep
+running. From the project root (`/app` in the Docker image), with the
+deployment's `MONGO_URI`:
+
+```sh
+npm run migrate:agent-mcp-grants:dry-run
+npm run migrate:agent-mcp-grants
+```
+
+The dry run changes nothing. It shows how many agents get a grant and how many
+are left with a server their owner cannot use, with up to 20 agent ids for each
+(add `-- --max-ids=200` for more). An agent now only passes on a server that its
+owner can use. For the agents that are left, give the owner access to the server
+and run the migration again. Running it again is harmless.
+
+The script does not read `librechat.yaml`. It lists agents that name a server it
+cannot find separately: a server defined in that file needs nothing, and a deleted
+one stays unavailable.
+
 ## Tenant index migration (v0.8.7 and earlier databases)
 
 Upgrading an existing database can log `Index build failed` for User, Role,
