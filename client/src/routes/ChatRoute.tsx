@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useLayoutEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState, useLayoutEffect } from 'react';
 import { useAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,12 +13,13 @@ import {
 } from 'react-router-dom';
 import {
   Constants,
+  QueryKeys,
   EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
-import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
+import type { TPreset, TMessage, TAgentsMap, TSubmission } from 'librechat-data-provider';
 import {
   defaultSpecAwaitsAgents,
   mergeQuerySettingsWithSpec,
@@ -95,7 +96,8 @@ export default function ChatRoute() {
     !projectsOff && isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
   usePrefetchConversationMessages(conversationId, isAuthenticated);
-  const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
+  const { hasSetConversation, conversation, setConversation } =
+    store.useCreateConversationAtom(index);
   const [submission, setSubmission] = useAtom(submissionByIndex(index));
   const started = submission != null && Object.keys(submission).length > 0;
   /** History navigation changes the route without running the sidebar's conversation setter.
@@ -184,9 +186,21 @@ export default function ChatRoute() {
       (Boolean(chatProjectId) &&
         (projectNotFound || (projectQuery.isSuccess && projectQuery.data?._id !== chatProjectId))));
 
+  /** A new chat with a turn on screen is not a blank draft: starting it over would discard what
+   * the person typed and attached, so a change in what is known about its project never does. */
+  const holdsTurn = useCallback(
+    () => !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO])?.length,
+    [queryClient],
+  );
+
   useEffect(() => {
     if (!projectScopeMissing) {
       return;
+    }
+    if (holdsTurn()) {
+      setConversation((current) =>
+        current?.chatProjectId === projectIdParam ? { ...current, chatProjectId: null } : current,
+      );
     }
     setSearchParams(
       (params) => {
@@ -196,7 +210,7 @@ export default function ChatRoute() {
       },
       { replace: true },
     );
-  }, [projectScopeMissing, setSearchParams]);
+  }, [projectScopeMissing, projectIdParam, holdsTurn, setConversation, setSearchParams]);
 
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
     enabled:
@@ -265,8 +279,11 @@ export default function ChatRoute() {
     const draftProjectMismatch = verifiedChatProjectId
       ? conversation?.chatProjectId !== verifiedChatProjectId
       : conversation?.chatProjectId != null;
+    /* Deleting the project here unscopes the chat before the project query hears of it. */
+    const keepsTurn =
+      (conversation?.chatProjectId ?? projectIdParam) === projectIdParam && holdsTurn();
     const newConvoNeedsInit =
-      isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch));
+      isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch && !keepsTurn));
     const shouldSetConvo =
       (startupConfig &&
         // So hasAgentAccess has a definitive value in useNewConvo

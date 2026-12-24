@@ -48,6 +48,27 @@ const refetchRefusedAgents = (
   }
 };
 
+/** The server's refusal of a send whose project is gone or no longer open to the sender. */
+const projectRefusal = 'Conversation context unavailable';
+
+/**
+ * A send refused for its project proves the project the pane holds stale. Refetching it lets the
+ * route drop the scope, so the next send is not refused the same way. Returns whether it was.
+ */
+const refetchRefusedProject = (
+  queryClient: QueryClient,
+  { conversation }: Pick<TSubmission, 'conversation'>,
+  errorData: unknown,
+): boolean => {
+  const projectId = conversation?.chatProjectId;
+  if (!projectId || (errorData as { error?: unknown } | undefined)?.error !== projectRefusal) {
+    return false;
+  }
+  void queryClient.invalidateQueries([QueryKeys.project, projectId]);
+  void queryClient.invalidateQueries([QueryKeys.projects]);
+  return true;
+};
+
 const getStreamStartFailureData = (errorData?: unknown, termsRefusalText?: string): TResData =>
   ({
     text: termsRefusalText ?? getStreamStartFailureText(errorData),
@@ -140,6 +161,8 @@ export default function useResumableEvents({
           text = localize('com_ui_steer_recovery_held');
         } else if (reopenTermsOnRefusal(queryClient, errorData)) {
           text = localize('com_error_terms_not_accepted');
+        } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
+          text = localize('com_ui_project_not_found');
         }
         refetchRefusedAgents(queryClient, failedSubmission, getStreamStartFailureText(errorData));
         errorHandler({

@@ -3,6 +3,7 @@ import {
   MOCK_ENDPOINTS,
   escapeRegExp,
   getAccessToken,
+  messagesView,
   mockReply,
   requestJson,
   selectMockEndpoint,
@@ -602,4 +603,98 @@ test.describe('chat projects', () => {
       new RegExp(nameB),
     );
   });
+
+  /** Ways a first send from a project can be refused. `deleted` is the server's own refusal of a
+   *  project that is gone; the others refuse the send while the project is fine. */
+  const refusals = [
+    { name: 'the project is gone', deleted: true, lookupFails: false },
+    { name: 'the project is gone and cannot be looked up', deleted: true, lookupFails: true },
+    { name: 'the send is refused for another reason', deleted: false, lookupFails: false },
+    {
+      name: 'it is refused while the project cannot be looked up',
+      deleted: false,
+      lookupFails: true,
+    },
+  ];
+
+  for (const { name, deleted, lookupFails } of refusals) {
+    test(`keeps a refused first message and its attachment when ${name}`, async ({ page }) => {
+      test.setTimeout(90_000);
+      const projectId = await createProject(page, uniqueName('E2E Refused'));
+      await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+
+      const input = page.getByRole('textbox', { name: 'Message input' });
+      const typed = `typed before the refusal ${projectId}`;
+      await input.fill(typed);
+      await input.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, 'A pasted line long enough to become a file.\n'.repeat(120));
+      const attachment = page.getByText('pasted-text.txt').first();
+      await expect(attachment).toBeVisible();
+      await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 30000 });
+
+      if (lookupFails) {
+        await page.route(
+          (url) => url.pathname === `/api/projects/${projectId}`,
+          (route) => route.fulfill({ status: 500, json: { error: 'lookup failed' } }),
+        );
+      }
+      if (deleted) {
+        await deleteProjects([projectId]);
+      } else {
+        await page.route(
+          (url) => url.pathname.startsWith('/api/agents/chat/'),
+          (route) => route.fulfill({ status: 403, json: { error: 'refused' } }),
+          { times: 1 },
+        );
+      }
+      await input.press('Enter');
+
+      const messages = messagesView(page);
+      /* A sent message shows a paste by its file name, or by its text once that has loaded. */
+      const pasted = messages
+        .getByText('pasted-text.txt')
+        .or(messages.getByText(/A pasted line long enough/))
+        .first();
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+      await expect(
+        messages.getByText(deleted ? 'Project not found' : 'refused', { exact: true }),
+      ).toBeVisible();
+      /* Only a project the server says is gone leaves the address, and nothing is sent again. */
+      const dropsScope = deleted && !lookupFails;
+      await expect(page).toHaveURL(
+        (url) => url.searchParams.get('projectId') === (dropsScope ? null : projectId),
+      );
+      await expect(messages.getByText(typed)).toBeVisible();
+
+      const retried = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && response.url().includes('/api/agents/chat/'),
+      );
+      await page.getByRole('button', { name: 'Regenerate' }).click();
+      const response = await retried;
+      const body = response.request().postDataJSON() as {
+        files?: unknown[];
+        chatProjectId?: string;
+      };
+      expect(body.files).toHaveLength(1);
+      expect(body.chatProjectId).toBe(dropsScope ? undefined : projectId);
+      /* Accepted, the message is saved with its chat; refused again, it stays where it is. */
+      if (response.ok()) {
+        await expect(page).toHaveURL(/\/c\/(?!new)[0-9a-f-]+/);
+        await page.reload();
+      } else {
+        await expect(messages.getByText('Project not found', { exact: true })).toBeVisible();
+      }
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+    });
+  }
 });
