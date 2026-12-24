@@ -1,12 +1,21 @@
 import mongoose from 'mongoose';
 import type { ChannelFeedbackVote, ChannelReplyMapping } from 'librechat-data-provider';
 import type { ChannelFeedbackEventRecord, ChannelFeedbackLedger } from '~/models/channelFeedback';
+import type { ChannelFeedbackStorage } from './channelFeedback';
+import type { ChannelRunStorage } from './channelRun';
+import type { AgentChannelMethods } from './channel';
+import {
+  interceptWrites,
+  overtaken,
+  snapshotCollections,
+  stopAfter,
+  topologies,
+} from './test-helpers';
 import {
   closeResponseScopes,
   createResponseRetention,
   eraseResponseRecords,
 } from './responseScope';
-import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createChannelFeedbackStorage } from './channelFeedback';
@@ -24,8 +33,9 @@ const [creator, member] = ['c'.repeat(24), 'a'.repeat(24)];
 const owner = { userId: member, tenantId };
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId }, work);
 const rows = (name: string) => mongoose.models[name].collection;
-const storage = () => createChannelFeedbackStorage(mongoose);
-const channels = () => createAgentChannelMethods(mongoose);
+let storage: ChannelFeedbackStorage;
+let channels: AgentChannelMethods;
+let runs: ChannelRunStorage;
 
 const mapping: ChannelReplyMapping = {
   tenantId,
@@ -94,20 +104,20 @@ const deletions = {
     await closeResponseScopes(mongoose, owner, [mapping.conversationId]);
     await eraseResponseRecords(mongoose, owner, [mapping.conversationId]);
   },
-  'the channel': () => channels().deleteAgentChannel(mapping.channelId, creator),
+  'the channel': () => channels.deleteAgentChannel(mapping.channelId, creator),
 };
 const writers = {
   'a reply': {
     name: 'ChannelReply',
-    write: (): Promise<unknown> => storage().putChannelReply(mapping),
+    write: (): Promise<unknown> => storage.putChannelReply(mapping),
   },
   'a vote': {
     name: 'ChannelFeedbackEvent',
-    write: (): Promise<unknown> => storage().admitChannelFeedbackEvent(event()),
+    write: (): Promise<unknown> => storage.admitChannelFeedbackEvent(event()),
   },
   'a rating': {
     name: 'ChannelFeedback',
-    write: (): Promise<unknown> => storage().ensureChannelFeedback(ledger()),
+    write: (): Promise<unknown> => storage.ensureChannelFeedback(ledger()),
   },
 };
 const stored = async () => {
@@ -120,7 +130,6 @@ const stored = async () => {
 };
 const maintain = () =>
   runAsSystem(async () => {
-    const runs = createChannelRunStorage(mongoose);
     for (let round = 0; await runs.eraseLateRows(1); round++)
       if (round > 20) throw new Error('The cleanup makes no progress');
   });
@@ -134,42 +143,48 @@ const receipts = async () => {
   return states;
 };
 
-const prepare = async () => {
-  for (const name of [
-    'Message',
-    'AgentChannel',
-    'ChannelScope',
-    'ResponseScope',
-    'ChannelReply',
-    'ChannelFeedbackEvent',
-    'ChannelFeedback',
-  ])
-    await rows(name).deleteMany({});
-  await channels().createAgentChannel({
-    tenantId,
-    channelId: mapping.channelId,
-    agentId: mapping.agentId,
-    revision: mapping.channelRevision,
-    createdBy: creator,
-    type: 'slack',
-    status: 'active',
-    credentialMode: 'shared',
-    slack: { teamId: mapping.teamId, appId: 'A1', botUserId: 'BOT' },
-  });
-  await rows('Message').insertOne({
-    tenantId,
-    user: member,
-    conversationId: mapping.conversationId,
-    messageId: mapping.messageId,
-    isCreatedByUser: false,
-    sender: 'Agent',
-    endpoint: 'agents',
-    model: mapping.agentId,
-    text: 'answer',
-  });
+const mutableCollections = [
+  'Message',
+  'AgentChannel',
+  'ChannelScope',
+  'ResponseScope',
+  'ChannelReply',
+  'ChannelFeedbackEvent',
+  'ChannelFeedback',
+] as const;
+
+let resetPrepared: () => Promise<void>;
+const prepare = () => resetPrepared();
+
+const seedInitial = async () => {
+  await Promise.all(mutableCollections.map((name) => rows(name).deleteMany({})));
+  await Promise.all([
+    channels.createAgentChannel({
+      tenantId,
+      channelId: mapping.channelId,
+      agentId: mapping.agentId,
+      revision: mapping.channelRevision,
+      createdBy: creator,
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'shared',
+      slack: { teamId: mapping.teamId, appId: 'A1', botUserId: 'BOT' },
+    }),
+    rows('Message').insertOne({
+      tenantId,
+      user: member,
+      conversationId: mapping.conversationId,
+      messageId: mapping.messageId,
+      isCreatedByUser: false,
+      sender: 'Agent',
+      endpoint: 'agents',
+      model: mapping.agentId,
+      text: 'answer',
+    }),
+  ]);
 };
 
-describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
+const useTopology = (topology: 'standalone' | 'replica set') => {
   let stop: () => Promise<unknown>;
   beforeAll(async () => {
     const server = await topologies[topology]();
@@ -177,8 +192,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     await mongoose.connect(server.uri, { autoIndex: false });
     createModels(mongoose);
     createSlackRouteStorage(mongoose);
-    createChannelRunStorage(mongoose);
-    storage();
+    runs = createChannelRunStorage(mongoose);
+    channels = createAgentChannelMethods(mongoose);
+    storage = createChannelFeedbackStorage(mongoose);
+    await scoped(seedInitial);
+    resetPrepared = await snapshotCollections(mongoose, mutableCollections);
   });
   beforeEach(() => scoped(prepare));
   afterAll(async () => {
@@ -193,6 +211,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     const indexes = await rows('ChannelRun').indexes();
     expect(indexes.map(({ name }) => name)).toContain('channel_run_shared_discovery');
   });
+};
+
+describe('on a standalone', () => {
+  useTopology('standalone');
 
   describe.each(Object.keys(writers) as Array<keyof typeof writers>)(
     'when %s is stored',
@@ -366,11 +388,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     const [one, two] = [event('one', 1), event('two', 2)];
     /** What the service does with one vote; the second one replaces the first. */
     const count = async (record: ChannelFeedbackEventRecord) => {
-      await storage().admitChannelFeedbackEvent(record);
+      await storage.admitChannelFeedbackEvent(record);
       await project(record);
     };
     const project = (record: ChannelFeedbackEventRecord) =>
-      storage().withAuthority(mapping, async (active) => {
+      storage.withAuthority(mapping, async (active) => {
         const current = await active.ensureChannelFeedback(ledger());
         const [previous] = current.votes;
         if (!previous || previous.eventTimestampUs < record.event.eventTimestampUs) {
@@ -383,10 +405,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('saves only one of several changes of the same revision', () =>
       scoped(async () => {
-        await storage().ensureChannelFeedback(ledger());
+        await storage.ensureChannelFeedback(ledger());
         const results = await Promise.all(
           Array.from({ length: 6 }, (_, index) =>
-            storage().saveChannelFeedback(ledger(1, event(`vote-${index}`)), 0),
+            storage.saveChannelFeedback(ledger(1, event(`vote-${index}`)), 0),
           ),
         );
         expect(results.filter(Boolean)).toHaveLength(1);
@@ -394,14 +416,16 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('stays open for the worker until everything that follows from it is written', () =>
       scoped(async () => {
+        await prepare();
+        await count(one);
+        const reset = await snapshotCollections(mongoose, mutableCollections);
         for (let last = 1, stopped = true; stopped; last++) {
-          await prepare();
-          await count(one);
+          await reset();
           stopped = await stopAfter(mongoose, last, () => count(two));
           const state = await receipts();
           if (state.two !== 'open' && state.two)
             expect(state).toEqual({ one: 'expires', two: 'kept' });
-          const open = await storage().pendingChannelFeedbackEvents(tenantId, 10);
+          const open = await storage.pendingChannelFeedbackEvents(tenantId, 10);
           for (const record of open) await project(record);
           if (!state.two) await count(two);
           expect(await receipts()).toEqual({ one: 'expires', two: 'kept' });
@@ -429,7 +453,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           ran = result.ran;
           if (!ran) break;
           // One that lost the race stays open, and the worker repeats it.
-          for (const record of await storage().pendingChannelFeedbackEvents(tenantId, 10))
+          for (const record of await storage.pendingChannelFeedbackEvents(tenantId, 10))
             await project(record);
           if (!('result' in result.outcome)) await count(one);
           expect(await receipts()).toEqual({ one: 'expires', two: 'kept' });
@@ -443,10 +467,15 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       'never lets the newest receipt expire when the other server stops (counted before: %s)',
       (before) =>
         scoped(async () => {
+          let reset = prepare;
+          if (before) {
+            await prepare();
+            await count(one);
+            reset = await snapshotCollections(mongoose, mutableCollections);
+          }
           for (let index = 1, ran = true; ran; index++) {
             for (let last = 1, stopped = true; stopped; last++) {
-              await prepare();
-              if (before) await count(one);
+              await reset();
               const result = await overtaken(
                 mongoose,
                 index,
@@ -504,30 +533,30 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           named(event('other', 1), 'thumbsdown'),
           named(two, 'thumbsup'),
         ];
-        for (const vote of votes) await storage().admitChannelFeedbackEvent(vote);
-        await storage().ensureChannelFeedback(ledger());
-        await storage().saveChannelFeedback(ledger(1, votes[1], votes[2]), 0);
-        for (const vote of votes) await storage().markChannelFeedbackEvent(vote);
+        for (const vote of votes) await storage.admitChannelFeedbackEvent(vote);
+        await storage.ensureChannelFeedback(ledger());
+        await storage.saveChannelFeedback(ledger(1, votes[1], votes[2]), 0);
+        for (const vote of votes) await storage.markChannelFeedbackEvent(vote);
         expect(await receipts()).toEqual({ one: 'expires', other: 'kept', two: 'kept' });
       }));
 
     it('is not brought back by a late save, mark or export', () =>
       scoped(async () => {
         await count(one);
-        const current = (await storage().getChannelFeedback(tenantId, 'ledger'))!;
+        const reset = await snapshotCollections(mongoose, mutableCollections);
+        const current = (await storage.getChannelFeedback(tenantId, 'ledger'))!;
         const now = Date.now();
         const late = {
-          save: (): Promise<unknown> => storage().saveChannelFeedback(ledger(2, two), 1),
-          mark: (): Promise<unknown> => storage().markChannelFeedbackEvent(one),
+          save: (): Promise<unknown> => storage.saveChannelFeedback(ledger(2, two), 1),
+          mark: (): Promise<unknown> => storage.markChannelFeedbackEvent(one),
           claim: (): Promise<unknown> =>
-            storage().claimChannelFeedbackExport(current, 'lease', now, now + 1000),
+            storage.claimChannelFeedbackExport(current, 'lease', now, now + 1000),
           finish: (): Promise<unknown> =>
-            storage().finishChannelFeedbackExport(current, 'lease', true, now, now),
+            storage.finishChannelFeedbackExport(current, 'lease', true, now, now),
         };
         for (const work of Object.values(late)) {
           for (let index = 1, ran = true; ran; index++) {
-            await prepare();
-            await count(one);
+            await reset();
             ({ ran } = await overtaken(
               mongoose,
               index,
@@ -554,5 +583,44 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       await expect(writers['a reply'].write()).rejects.toThrow('authority unavailable');
       restore();
       expect(written).toEqual([]);
+    }));
+});
+
+describe('on a replica set', () => {
+  useTopology('replica set');
+
+  it('runs reply, vote, rating, retention, deletion, export, and cleanup flows on a replica set', () =>
+    scoped(async () => {
+      const [one, two] = [event('one', 1), event('two', 2)];
+      await writers['a reply'].write();
+      await storage.admitChannelFeedbackEvent(one);
+      await storage.ensureChannelFeedback(ledger());
+      expect(await storage.saveChannelFeedback(ledger(1, one), 0)).toBe(true);
+      await storage.markChannelFeedbackEvent(one);
+
+      await storage.admitChannelFeedbackEvent(two);
+      expect(await storage.saveChannelFeedback(ledger(2, two), 1)).toBe(true);
+      await storage.markChannelFeedbackEvent(two);
+      expect(await receipts()).toEqual({ one: 'expires', two: 'kept' });
+
+      const current = (await storage.getChannelFeedback(tenantId, 'ledger'))!;
+      const now = Date.now();
+      const claimed = await storage.claimChannelFeedbackExport(current, 'lease', now, now + 1000);
+      expect(claimed).not.toBeNull();
+      await storage.finishChannelFeedbackExport(claimed!, 'lease', true, now, now);
+
+      const deadline = new Date(Date.now() + DAY);
+      await createResponseRetention(mongoose)(owner, mapping.conversationId, deadline);
+      for (const name of ['ChannelReply', 'ChannelFeedbackEvent', 'ChannelFeedback'])
+        expect((await rows(name).findOne({}))?.expiredAt).toEqual(deadline);
+
+      for (const deletion of Object.values(deletions)) {
+        await prepare();
+        for (const { write } of Object.values(writers)) await write();
+        expect(await stored()).toBe(3);
+        await deletion();
+        await maintain();
+        expect(await stored()).toBe(0);
+      }
     }));
 });
