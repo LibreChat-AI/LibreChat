@@ -116,6 +116,7 @@ export function createTurnRecord(req: TurnRequest): ChatTurnRecord {
   const privateText = readSealedPrivateText(req);
   const handoff = readConfirmedHandoff(req);
   return {
+    /** Without the query: no chat turn reads one, and there it would not have been sanitized. */
     path: req.path,
     origin,
     ...(authStrategy ? { authStrategy } : {}),

@@ -7,8 +7,12 @@ import type { Server } from 'node:http';
 import type { RunHandoverRequest } from './handover';
 import type { RunHostTarget } from './client';
 import type { TurnRequest } from './turn';
+import {
+  restorePrivateText,
+  readSealedPrivateText,
+  requirePrivateTextAdmission,
+} from '~/protection/private/submission';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
-import { readSealedPrivateText, restorePrivateText } from '~/protection/private/submission';
 import { createRunHandover, parseRunHandover, RUN_HANDOVER_VERSION } from './handover';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
 import { createRunIntake, getRunTicket, requireServiceToken } from './intake';
@@ -142,6 +146,7 @@ describe('a chat turn on a host', () => {
       const ticket = getRunTicket() ?? '';
       seen = {
         path: req.path,
+        query: req.query,
         originalUrl: req.originalUrl,
         origin: readChatTurnOrigin(req),
         dispatch: readFixedDispatch(req),
@@ -157,7 +162,9 @@ describe('a chat turn on a host', () => {
       };
       res.cookie('host', '1').json({ streamId: 'chat-1' });
     });
+    let kept: object | undefined;
     const origin = await chatWeb({ url, token }, (req, res, next) => {
+      kept = req;
       restoreChatTurnOrigin(req, fire);
       restoreFixedDispatch(req, dispatch);
       restorePrivateText(req, sealed, textKey);
@@ -179,7 +186,7 @@ describe('a chat turn on a host', () => {
           cookie: 'refreshToken=secret',
         },
       },
-      turnPath,
+      `${turnPath}?from=link`,
     );
 
     expect(await response.json()).toEqual({ streamId: 'chat-1' });
@@ -189,6 +196,7 @@ describe('a chat turn on a host', () => {
     ]);
     expect(seen).toEqual({
       path: '/agents',
+      query: {},
       originalUrl: turnPath,
       origin: fire,
       dispatch,
@@ -208,6 +216,8 @@ describe('a chat turn on a host', () => {
       stop: 'private',
       cookie: undefined,
     });
+    /* The run decides about the private text; nobody is kept waiting for it here. */
+    await expect(requirePrivateTextAdmission(kept)).rejects.toThrow();
   });
 
   it('is not handed over while nobody has said who sent it', async () => {

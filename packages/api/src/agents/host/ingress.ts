@@ -3,6 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunHostTarget } from './client';
+import { rejectPrivateTextAdmission } from '~/protection/private/submission';
 import { createRunHandover } from './handover';
 import { isTurn, readSignIn } from './turn';
 import { mintRunTicket } from './ticket';
@@ -53,6 +54,8 @@ export function createRunIngress({ signingSecret }: RunIngressDependencies): Run
           signingSecret(),
         );
         const handover = createRunHandover(request, { protocol, requestId, ticket });
+        /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
+        rejectPrivateTextAdmission(request);
         sendRun(target, handover, res).catch(next);
       } catch (error) {
         next(error);

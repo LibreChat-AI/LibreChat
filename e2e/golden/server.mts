@@ -9,6 +9,7 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
 import { createFolder, stopMongo } from '../setup/mongo.js';
+import { Link } from './link.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
@@ -124,6 +125,10 @@ export interface Setup {
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;
+  /** With `host`: the connections to that process can be cut (`link.mts`). */
+  linked?: boolean;
+  /** Messages a person may send in a minute. */
+  messages?: number;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
   /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
@@ -143,6 +148,8 @@ export class Server {
   origin = '';
   /** Where the process that executes API runs listens, with `host`. */
   host = '';
+  /** With `linked`: stands before `host`. */
+  link: Link | undefined;
   mongo = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
@@ -174,6 +181,10 @@ export class Server {
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
     if (this.setup.host) fs.writeFileSync(this.tokenFile, secret(32));
+    if (this.setup.linked) {
+      this.link = new Link(() => this.host);
+      await this.link.start();
+    }
     this.mongo = first ? first.mongo : await this.createDatabase();
 
     const pick = this.setup.port ?? freePort;
@@ -199,7 +210,7 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: host, webUrl: origin, tokenFile } : undefined,
+      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile } : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -233,6 +244,10 @@ export class Server {
         OPENAI_MODERATION: 'true',
         OPENAI_MODERATION_API_KEY: 'golden-provider-key',
         OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
+      }),
+      ...(this.setup.messages && {
+        LIMIT_MESSAGE_USER: 'true',
+        MESSAGE_USER_MAX: String(this.setup.messages),
       }),
       ...(this.setup.counted && COUNTED.env),
     };
@@ -343,6 +358,7 @@ export class Server {
 
   async stop(): Promise<void> {
     await Promise.all([this.runner, this.child].map(end));
+    await this.link?.stop();
     if (this.database) await stopMongo(this.database);
     if (this.host) this.checkRequest();
     if (process.env.GOLDEN_KEEP === 'true') {
