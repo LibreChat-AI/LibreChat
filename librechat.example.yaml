@@ -2554,6 +2554,10 @@ endpoints:
 #     consentDays: 90        # Days until a person is asked again
 #     cacheSeconds: 60       # Time for which a browser uses a result again. 0 turns it off
 #     minRefreshSeconds: 60  # Shortest time after which an open page may repeat a call by itself
+#   embeds:                  # Pages that show other artifacts inside themselves, each to whoever may open it
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     maxPerPage: 8          # Artifacts that one page may show, 1 to 20
+#     opensPerMinute: 60     # Artifacts inside pages that one person may open in a minute
 #   reports:                 # What the panel found out when it displayed an artifact (errors, missing
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed

@@ -1,4 +1,4 @@
-import type { ArtifactGuideArgs } from './schema';
+import type { ArtifactGuideArgs, PageExtras } from './schema';
 
 /** The variables are those `buildHostStyleVariables` in the client sends to every page. */
 const HTML = `Files: the entry is index.html. Split large pages into files (app.js, style.css, data.json) and refer to them with relative paths. fetch('data.json') works for files of the artifact.
@@ -82,7 +82,19 @@ Rules for the scripts of such a page of kind html: only classic script files, lo
 
 LibreChat asks each viewer before the first call and shows them every call with its arguments. Tell the person what you declared. You do not see the data that the page shows, so do not claim that it is right.`;
 
-export const artifactGuide = ({ topic }: ArtifactGuideArgs, hasLive = false): string =>
-  hasLive && (topic === 'html' || topic === 'react')
-    ? `${TOPICS[topic]}\n\n${LIVE}`
-    : TOPICS[topic];
+/** The element is the one that `shim.js` defines. */
+const EMBEDS = `Other artifacts in a page: declare each in embeds, and put it where it belongs by its name:
+<librechat-artifact name="sales"></librechat-artifact>
+It fills the width and is 320 pixels high. Give it another height with CSS: librechat-artifact { height: 480px }. In React write the same element. Give each a heading of your own that says what it is, because a viewer who may not open it sees only a short line there.
+
+Every kind of artifact can be shown. It runs apart from the page: neither can read the other, and an artifact inside a page shows none of its own.
+
+Who may open the page may not be able to open what is in it. Tell the person to share those artifacts as well. On a public link an artifact is shown only if it has a public link of its own.
+
+On a page with live data, an artifact of kind html inside it runs only script files, no script text in its HTML. If an artifact reads live data itself, it does so inside the page only with live: true in its entry, and each viewer is asked for it separately. The whole page then follows the rules of a live page.`;
+
+export function artifactGuide({ topic }: ArtifactGuideArgs, has?: PageExtras): string {
+  const isPage = topic === 'html' || topic === 'react';
+  const extras = isPage ? [has?.live && LIVE, has?.embeds && EMBEDS] : [];
+  return [TOPICS[topic], ...extras].filter(Boolean).join('\n\n');
+}

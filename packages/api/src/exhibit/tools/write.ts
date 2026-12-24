@@ -1,5 +1,10 @@
 import { isUtf8 } from 'node:buffer';
-import type { TArtifactDetail, TArtifactLive, TArtifactVersion } from 'librechat-data-provider';
+import type {
+  TArtifactDetail,
+  TArtifactEmbeds,
+  TArtifactLive,
+  TArtifactVersion,
+} from 'librechat-data-provider';
 import type { ArtifactAudience } from '@librechat/data-schemas';
 import type {
   ArtifactCaller,
@@ -25,6 +30,7 @@ import {
 import { isLiveOn, listCalls, findUnused, reviewCalls, declareCalls, describeUnused } from './live';
 import { displayWaitOf, limitsOf, settingsOf } from '../service';
 import { refuseCalls } from '../live/explain';
+import { declareEmbeds } from './embeds';
 import { awaitDisplay } from './display';
 import { artifactUrl } from './link';
 import { answer } from './run';
@@ -84,6 +90,7 @@ async function formatWritten(
   const { artifact, version, replayed } = change;
   /** An artifact keeps its calls while live data is off. Nobody is told of them then. */
   const live = isLiveOn(run.caller.config) ? version.live : undefined;
+  const calls = live ? listCalls(live) : [];
   const [found, unused] = await Promise.all([
     awaitChange(deps, run, change),
     live && content ? findUnused(version, content.written, content.read, deps.logger) : [],
@@ -98,7 +105,7 @@ async function formatWritten(
     /** Near the start, which is what the chat gets of a long result. It marks the card. */
     ...(problems !== undefined && { problems }),
     /** On the card as well, so that the person sees what they publish. */
-    ...(live && { live: listCalls(live) }),
+    ...(calls.length > 0 && { live: calls }),
     ...(url && { url }),
     entry: version.entry,
     ...listFiles(describeFiles(version)),
@@ -203,6 +210,12 @@ async function readLive(
     : { ok: false, error: { code: 'live_disabled' } };
 }
 
+const hasSome = (entries: object | undefined): boolean => Object.keys(entries ?? {}).length > 0;
+
+/** A page is as strict as a live one if something inside it may read live data. */
+const showsLive = (embeds: TArtifactEmbeds | undefined): boolean =>
+  Object.values(embeds ?? {}).some(({ live }) => live === true);
+
 /** Answers for a new artifact, which nobody but its owner can see yet. */
 async function formatCreated(
   deps: ArtifactToolDeps,
@@ -236,15 +249,25 @@ const FORBIDDEN: ToolError = {
 export const createArtifact = (
   deps: ArtifactToolDeps,
   run: ArtifactToolRun,
-  { title, kind, description, entry, files, copy_of: source, live: given }: CreateArtifactArgs,
+  {
+    title,
+    kind,
+    description,
+    entry,
+    files,
+    copy_of: source,
+    live: given,
+    embeds: shown,
+  }: CreateArtifactArgs,
 ): Promise<string> => {
   const { service, checker, logger } = deps;
   const { caller, signal } = run;
   const call = { ...run.call, signal };
   return answer({ logger, signal }, true, async () => {
-    if (source && given) {
-      const message =
-        'A copy has the calls of its source. Copy it first, then change live with update_artifact.';
+    if (source && (given || shown)) {
+      const message = given
+        ? 'A copy has the calls of its source. Copy it first, then change live with update_artifact.'
+        : 'A copy shows what its source shows. Copy it first, then change embeds with update_artifact.';
       return formatFailure({ code: 'invalid_request', message });
     }
     if (source && !files) {
@@ -280,10 +303,17 @@ export const createArtifact = (
     }
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
-    const declared = await readLive(run, given);
+    const [declared, places] = await Promise.all([
+      readLive(run, given),
+      declareEmbeds(service, run, shown),
+    ]);
     if (!declared.ok) {
       return formatFailure(describe(declared.error));
     }
+    if (!places.ok) {
+      return formatFailure(describe(places.error));
+    }
+    const embeds = places.value;
     const live = declared.value ?? undefined;
     const job = {
       files,
@@ -291,13 +321,13 @@ export const createArtifact = (
       edits: [],
       sources: new Map(),
       isBuilt: kind === 'react',
-      isLive: live !== undefined,
+      isLive: live !== undefined || showsLive(embeds),
     };
     const draft = await check(checker, job, { startMs, signal });
     if (!draft.ok) {
       return formatFailure(draft.error);
     }
-    const input = { title, kind, description, entry, files, live };
+    const input = { title, kind, description, entry, files, live, embeds };
     const created = await service.create(caller, input, call);
     if (!created.ok) {
       return formatFailure(describe(created.error));
@@ -323,7 +353,7 @@ export const updateArtifact = (
     const { edits = [], files = [], remove = [] } = args;
     const edited = [...new Set(edits.map(({ path }) => path))];
     const hasFiles = edits.length + files.length + remove.length > 0;
-    if (!hasFiles && !title && !entry && !args.live) {
+    if (!hasFiles && !title && !entry && !args.live && !args.embeds) {
       return formatFailure({ code: 'no_changes' });
     }
     const refusal =
@@ -390,12 +420,20 @@ export const updateArtifact = (
         current,
       );
     }
-    const declared = await readLive(run, args.live, { kept: base.live, artifactId: id });
+    const [declared, places] = await Promise.all([
+      readLive(run, args.live, { kept: base.live, artifactId: id }),
+      declareEmbeds(service, run, args.embeds),
+    ]);
     if (!declared.ok) {
       return formatFailure(describe(declared.error), current);
     }
+    if (!places.ok) {
+      return formatFailure(describe(places.error), current);
+    }
     const live = declared.value;
-    const isLive = live === undefined ? base.live !== undefined : live !== null;
+    const embeds = places.value;
+    const hasCalls = live === undefined ? hasSome(base.live?.calls) : live !== null;
+    const isLive = hasCalls || showsLive(embeds ?? base.embeds);
     const replaced = new Set([...edited, ...files.map(({ path }) => path), ...remove]);
     /** Pages that were saved before the artifact had calls, under looser rules. */
     const pages =
@@ -443,7 +481,7 @@ export const updateArtifact = (
     const published = await service.publish(
       caller,
       id,
-      { baseVersion, files: draft.files, remove, entry, title, live },
+      { baseVersion, files: draft.files, remove, entry, title, live, embeds },
       call,
     );
     if (!published.ok) {
