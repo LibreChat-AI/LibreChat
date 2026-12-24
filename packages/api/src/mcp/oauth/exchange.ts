@@ -1,9 +1,21 @@
+import { createHash } from 'node:crypto';
 import type { IUser } from '@librechat/data-schemas';
 import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './obo';
 import type { AuthIdentityContext } from '~/utils/identity';
+import type { GraphTokenResolver } from '~/utils/graph';
+import type { ParsedServerConfig } from '../types';
 import type { MCPOAuthTokens } from './types';
+import {
+  fillGraphToken,
+  getGraphScopes,
+  mcpOptionsContainGraphTokenPlaceholder,
+} from '~/utils/graph';
+import { createOpenIDOboIdentityTuple, serializeAuthIdentityTuple } from '~/utils/identity';
 import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
-import { awaitOboOperation } from './obo';
+import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
+import { awaitOboOperation, getOboFailureReason } from './obo';
+import { applyRequestHeaders, isUserSourced } from '../utils';
+import { isPluginSourced } from '~/utils/env';
 
 /** Whoever configured the exchange may no longer do that. */
 export class OboNotTrustedError extends Error {
@@ -63,4 +75,168 @@ export async function getServerToken({
     ),
     signal,
   );
+}
+
+/** What a server is given in place of the sign-in itself, by the scopes it is made with. */
+export interface ExchangedScopes {
+  /** For the `Authorization` header. */
+  obo?: string;
+  /** For the headers that ask for a token of Microsoft Graph. */
+  graph?: string;
+}
+
+/**
+ * Undefined for a server that gets no exchanged token. `refused`: one that a page may not use. Only
+ * the deployment decides where its servers point, and in an address, a process or a sign-in the
+ * token would become a part of what the server is known by.
+ */
+export function getExchangedScopes(
+  config: ParsedServerConfig,
+): ExchangedScopes | 'refused' | undefined {
+  const isOfUser = isUserSourced(config);
+  const { headers, ...rest } = { headers: undefined, ...applyRequestHeaders(config) };
+  const isOutside = !isOfUser && mcpOptionsContainGraphTokenPlaceholder(rest);
+  const hasGraph = !isOfUser && mcpOptionsContainGraphTokenPlaceholder({ headers });
+  if (!config.obo && !hasGraph && !isOutside) {
+    return undefined;
+  }
+  if (isOfUser || isOutside || isPluginSourced(config)) {
+    return 'refused';
+  }
+  return {
+    ...(config.obo && { obo: config.obo.scopes }),
+    ...(hasGraph && { graph: getGraphScopes() }),
+  };
+}
+
+/** The tokens of one person for one server, for the request that is made next. */
+export interface ExchangedTokens {
+  obo?: MCPOAuthTokens;
+  graph?: GraphTokenResolver & { held: string };
+}
+
+export async function exchangeAll(
+  { obo, graph }: ExchangedScopes,
+  request: Omit<ServerTokenRequest, 'scopes'>,
+): Promise<ExchangedTokens> {
+  const [forServer, forGraph] = await Promise.all([
+    obo ? getServerToken({ ...request, scopes: obo }) : undefined,
+    graph ? getServerToken({ ...request, scopes: graph }) : undefined,
+  ]);
+  const held = forGraph?.access_token;
+  return {
+    ...(forServer && { obo: forServer }),
+    ...(held && {
+      graph: Object.assign(
+        async () => ({ access_token: held, token_type: 'Bearer', expires_in: 0, scope: '' }),
+        { held },
+      ),
+    }),
+  };
+}
+
+/** Whether these are other tokens, so that trying again with them can help. */
+export const isReplaced = (before: ExchangedTokens, after: ExchangedTokens): boolean =>
+  before.obo?.access_token !== after.obo?.access_token || before.graph?.held !== after.graph?.held;
+
+/** The headers of one request, complete. */
+export function authorizeHeaders(
+  headers: Record<string, string>,
+  { obo, graph }: ExchangedTokens,
+): Record<string, string> {
+  const filled = graph ? fillGraphToken(headers, graph.held) : headers;
+  if (!obo) {
+    return filled;
+  }
+  const others = Object.entries(filled).filter(([key]) => key.toLowerCase() !== 'authorization');
+  return { ...Object.fromEntries(others), Authorization: `Bearer ${obo.access_token}` };
+}
+
+const PAUSE_MS = 5 * 60_000;
+const MAX_REMEMBERED = 10_000;
+
+interface Exchange {
+  until: number;
+  /** The identity provider has refused it. */
+  isRefused?: true;
+  /** The new token, while it is on its way. */
+  work?: ReturnType<OboTokenResolver>;
+}
+
+/**
+ * Whether the identity provider has said no. An outage can look like anything: a client without a
+ * connection or with an answer that it cannot read gives no status.
+ */
+function isRefusal(error: unknown): boolean {
+  if (getOboFailureReason(error) !== undefined) {
+    return true;
+  }
+  const { status } = getSafeErrorMetadata(error);
+  return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+const failed = (message: string, retryable: boolean): Error =>
+  Object.assign(new Error(message), { retryable });
+
+/**
+ * For callers that ask again by themselves. For some time after the identity provider has refused
+ * an exchange it is not asked for the same one, and a token that a server does not accept is
+ * replaced once. A new sign-in is another exchange, and a provider that could not be reached has
+ * not refused.
+ */
+export function limitExchanges(resolve: OboTokenResolver): OboTokenResolver {
+  const recent = new Map<string, Exchange>();
+  const remember = (key: string, exchange: Omit<Exchange, 'until'>): Exchange => {
+    recent.delete(key);
+    /** Oldest first, so what has ended is at the front. */
+    for (const [old, { until }] of recent) {
+      if (until > Date.now() && recent.size < MAX_REMEMBERED) {
+        break;
+      }
+      recent.delete(old);
+    }
+    const entry = { ...exchange, until: Date.now() + PAUSE_MS };
+    recent.set(key, entry);
+    return entry;
+  };
+
+  return async (user, accessToken, scopes, fromCache = true, identityContext) => {
+    const identity = createOpenIDOboIdentityTuple({ user, identityContext });
+    if (!identity) {
+      return resolve(user, accessToken, scopes, fromCache, identityContext);
+    }
+    const signIn = createHash('sha256').update(accessToken).digest('hex');
+    const key = JSON.stringify([serializeAuthIdentityTuple(identity), scopes, signIn]);
+    const last = recent.get(key);
+    const known = last && last.until > Date.now() ? last : undefined;
+    if (known?.isRefused) {
+      throw failed('The identity provider has refused this a moment ago.', false);
+    }
+    if (known?.work) {
+      return known.work;
+    }
+    const isNew = !fromCache && !known;
+    const work = resolve(user, accessToken, scopes, !isNew, identityContext).catch((error) => {
+      throw isAbortError(error) || isRefusal(error)
+        ? error
+        : failed('The identity provider could not be asked.', true);
+    });
+    const entry = isNew ? remember(key, { work }) : last;
+    /** What another call has found out meanwhile is newer. */
+    const isLatest = () => recent.get(key) === entry;
+    try {
+      const token = await work;
+      if (isNew && isLatest()) {
+        remember(key, {});
+      }
+      return token;
+    } catch (error) {
+      if (isLatest() && isRefusal(error)) {
+        remember(key, { isRefused: true });
+      } else if (isNew && isLatest()) {
+        recent.delete(key);
+      }
+      throw error;
+    }
+  };
 }

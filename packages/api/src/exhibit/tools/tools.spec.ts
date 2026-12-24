@@ -1893,13 +1893,14 @@ describe('an agent that has the marker', () => {
       const user = member();
       const { toolRegistry } = await offer(user, [REPORT]);
       const review = newReview();
+      const tokens = async () => null;
       const resolve = createArtifactToolResolver({
         ...deps,
         getRoleByName: db.getRoleByName,
         checkCapability: async () => true,
         live: {
           review,
-          createUpstreamTokenProvider: () => undefined,
+          createUpstreamTokenProvider: () => tokens,
           createOAuthCredentialsChanging: () => async () => async () => undefined,
         },
       });
@@ -1907,20 +1908,22 @@ describe('an agent that has the marker', () => {
         user,
         config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
       } as ServerRequest;
-      const tool = await resolve({
+      const request = {
         req,
         toolRegistry,
         tool: 'create_artifact',
         agent: { id: 'agent_1', tools: ['drop_mcp_warehouse'] },
         serverNames: ['warehouse'],
-      })?.();
+      };
+      const tool = await resolve(request)?.();
       const live = [{ name: 'sales', tool: REPORT.name }];
       const args = { ...page('<h1>Sales</h1>'), live };
-      const answer = await tool?.invoke(args, {
+      const call = {
         configurable: { thread_id: 'chat' },
         metadata: { run_id: 'message' },
         toolCall: { id: 'c', name: 'create_artifact', args },
-      });
+      };
+      const answer = await tool?.invoke(args, call);
       expect(JSON.parse(String(answer.content))).toMatchObject({
         live: [['warehouse', 'run_report']],
       });
@@ -1930,6 +1933,10 @@ describe('an agent that has the marker', () => {
       expect(declared.agent?.keys).toContain(REPORT.name);
       /** Saved on the agent, and not allowed in this run. */
       expect(declared.agent?.keys).not.toContain('drop_mcp_warehouse');
+      /** With the sign-in of whoever chats, although a run has no response. Else without one. */
+      expect(session.connect.upstreamTokenProvider).toBe(tokens);
+      await (await resolve({ ...request, isUnattended: true })?.())?.invoke(args, call);
+      expect(review.mock.calls[1][0].connect.upstreamTokenProvider).toBeUndefined();
     });
   });
 

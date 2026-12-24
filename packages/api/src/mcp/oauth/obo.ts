@@ -175,7 +175,7 @@ function getErrorRetryableFlag(error: unknown): boolean | undefined {
   return typeof retryable === 'boolean' ? retryable : undefined;
 }
 
-function getOboFailureReason(error: unknown): OboTokenResolutionReason | undefined {
+export function getOboFailureReason(error: unknown): OboTokenResolutionReason | undefined {
   if (!error || typeof error !== 'object' || !('oboFailureReason' in error)) {
     return undefined;
   }
@@ -192,6 +192,7 @@ export class OboTokenResolutionError extends Error {
   public readonly reason: OboTokenResolutionReason;
   public readonly retryable: boolean;
   public readonly userMessage: string;
+  /** Of an error from elsewhere only its kind: a provider may repeat the request in its text. */
   public override readonly cause?: unknown;
 
   constructor(
@@ -205,7 +206,10 @@ export class OboTokenResolutionError extends Error {
     this.reason = reason;
     this.retryable = retryable;
     this.userMessage = userMessage;
-    this.cause = cause;
+    this.cause =
+      cause === undefined || cause instanceof OboTokenResolutionError
+        ? cause
+        : getSafeErrorMetadata(cause);
   }
 }
 

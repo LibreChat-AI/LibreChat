@@ -9,8 +9,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { MenuButton } from '@ariakit/react';
-import { visible } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { apiBaseUrl, visible } from 'librechat-data-provider';
 import { RefreshCw, TriangleAlert, Zap, ZapOff } from 'lucide-react';
 import { Button, DropdownPopup, Spinner, TooltipAnchor } from '@librechat/client';
 import type { TArtifactLive, TLiveCode } from 'librechat-data-provider';
@@ -18,10 +18,12 @@ import type { MutableRefObject, RefObject } from 'react';
 import type { LiveSession, LiveState } from './session';
 import type { Member } from '../embed/useMembers';
 import { useGetStartupConfig, useGetUserQuery } from '~/data-provider';
+import { persistRedirectToSession } from '~/utils/redirect';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 import { createSession } from './session';
 import { createMemory } from './memory';
+import { artifactPath } from '../links';
 
 const Consent = lazyWithRecovery(() => import('./Consent'));
 const Connection = lazyWithRecovery(() => import('./Connection'));
@@ -43,22 +45,29 @@ interface Line {
   action?: { label: string; run: () => void };
 }
 
-/** Servers that the person has to sign in to before the page can read from them. */
-function unconnected({ problems, question }: LiveState, calls: TArtifactLive['calls']): string[] {
-  const failed = [...problems].flatMap(([name, code]) =>
-    code === 'needs_connection' ? [calls[name].server] : [],
-  );
-  const missing = (question?.missing ?? []).flatMap(({ server, code }) =>
-    code === 'needs_connection' ? [server] : [],
-  );
-  return [...new Set([...failed, ...missing])];
+/** The first server that cannot be read from before the person has done something about it. */
+function waitsFor(
+  { problems, question }: LiveState,
+  calls: TArtifactLive['calls'],
+  code: TLiveCode,
+): string | undefined {
+  const failed = [...problems].find(([, problem]) => problem === code);
+  return failed
+    ? calls[failed[0]].server
+    : question?.missing.find((missing) => missing.code === code)?.server;
+}
+
+interface Remedies {
+  connect: (server: string) => void;
+  /** Left out where nobody can sign in with a company account. */
+  signIn?: () => void;
 }
 
 /** What there is to say about the data of one artifact, the most useful first. */
 function lineOf(
   { session, state, live: { calls }, title, isInside }: Reader,
   localize: Localize,
-  connect: (server: string) => void,
+  { connect, signIn }: Remedies,
 ): Line {
   const { browser, end, problems, readAt, dialog } = state;
   const has = (code: TLiveCode) => [...problems.values()].includes(code);
@@ -87,7 +96,14 @@ function lineOf(
   if (dialog === 'page') {
     return { tone: 'busy', text: localize('com_ui_exhibit_live_waiting') };
   }
-  const [server] = unconnected(state, calls);
+  if (waitsFor(state, calls, 'sign_in') !== undefined) {
+    return {
+      tone: 'warning',
+      text: localize('com_ui_exhibit_live_company'),
+      ...(signIn && { action: { label: localize('com_ui_exhibit_live_company_go'), run: signIn } }),
+    };
+  }
+  const server = waitsFor(state, calls, 'needs_connection');
   if (server !== undefined) {
     return {
       tone: 'warning',
@@ -132,10 +148,11 @@ function mostUrgent(
   readers: Reader[],
   localize: Localize,
   connect: (reader: Reader, server: string) => void,
+  signIn?: () => void,
 ): Line {
   const newest = [...readers].sort((a, b) => (b.state.readAt ?? 0) - (a.state.readAt ?? 0));
   const lines = newest.map((reader) =>
-    lineOf(reader, localize, (server) => connect(reader, server)),
+    lineOf(reader, localize, { signIn, connect: (server) => connect(reader, server) }),
   );
   return lines.reduce((first, line) =>
     URGENCY.indexOf(line.tone) < URGENCY.indexOf(first.tone) ? line : first,
@@ -218,16 +235,24 @@ function Access({
   );
 }
 
-function Bar({ readers, title }: { readers: Reader[]; title: string }) {
+function Bar({ readers, title, path }: { readers: Reader[]; title: string; path: string }) {
   const localize = useLocalize();
+  const { data: startup } = useGetStartupConfig();
+  const signIn = () => {
+    persistRedirectToSession(path);
+    window.location.assign(`${startup?.serverDomain ?? apiBaseUrl()}/oauth/openid`);
+  };
   const [connecting, setConnecting] = useState<{ session: LiveSession; server: string } | null>(
     null,
   );
   const [isRecent, setRecent] = useState(false);
   const review = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const { text, tone, action } = mostUrgent(readers, localize, ({ session }, server) =>
-    setConnecting({ session, server }),
+  const { text, tone, action } = mostUrgent(
+    readers,
+    localize,
+    ({ session }, server) => setConnecting({ session, server }),
+    startup?.openidLoginEnabled ? signIn : undefined,
   );
   useEffect(() => {
     if (isRecent) {
@@ -358,6 +383,7 @@ function createBoard(sessions: LiveSession[]) {
  */
 export default function Live({
   members,
+  page,
   title,
   origin,
   isHidden,
@@ -365,6 +391,8 @@ export default function Live({
 }: {
   /** At least one. More can come while the page is open. */
   members: Member[];
+  /** The one that is open, where the person comes back to after signing in. */
+  page: { artifactId: string; version: number };
   /** Of the page. */
   title: string;
   /** The origin that artifacts are served from. */
@@ -411,5 +439,6 @@ export default function Live({
   }, [open, isHidden]);
   useEffect(() => sessions?.dismiss, [sessions]);
   const readers = open.map((member, index) => ({ ...member, state: states[index] }));
-  return readers.length > 0 ? <Bar readers={readers} title={title} /> : null;
+  const path = artifactPath(page.artifactId, page.version);
+  return readers.length > 0 ? <Bar readers={readers} title={title} path={path} /> : null;
 }

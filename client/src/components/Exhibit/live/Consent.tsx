@@ -301,7 +301,7 @@ export default function Consent({
                     {missing.map(({ name, server, code }) => (
                       <li key={name} className="wrap-anywhere">
                         <code dir="ltr">{reveal(server)}</code>
-                        {code === 'needs_connection' &&
+                        {(code === 'needs_connection' || code === 'sign_in') &&
                           ` (${localize('com_ui_exhibit_live_sign_in_first')})`}
                       </li>
                     ))}

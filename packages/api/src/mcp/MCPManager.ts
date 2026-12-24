@@ -39,6 +39,7 @@ import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
 import type { MCPAppAgent, MCPAppScopeCheck } from './apps/scope';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
+import type { ExchangedTokens } from './oauth/exchange';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
@@ -79,6 +80,7 @@ import {
 import {
   MCPAuthenticationRejectedError,
   isMCPTransportAuthenticationError,
+  isAuthorizationRequired,
   isMCPInitializationError,
   createScheduledMCPTransportError,
 } from './errors';
@@ -88,6 +90,14 @@ import {
   type MCPAppBindingSubject,
   type MCPAppRuntimeTarget,
 } from './apps/binding';
+import {
+  isReplaced,
+  exchangeAll,
+  getServerToken,
+  authorizeHeaders,
+  getExchangedScopes,
+  OboNotTrustedError,
+} from './oauth/exchange';
 import { assertToolApprovalTransportEpoch, getToolApprovalTransportCallId } from '~/tools/approval';
 import { getMCPAppToolsPublicationGeneration, getMCPToolsChangedGeneration } from './toolsChanged';
 import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~/utils/graph';
@@ -97,7 +107,6 @@ import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
-import { getServerToken, OboNotTrustedError } from './oauth/exchange';
 import { createLazyOboUpstreamTokenProvider } from '~/mcp/oauth/obo';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
 import { createMCPAppScope, isToolInAppScope } from './apps/scope';
@@ -108,6 +117,7 @@ import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
+import { createAuthIdentityContext } from '~/utils/identity';
 import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth';
@@ -155,6 +165,15 @@ interface AppOperationOptions {
   config?: t.ParsedServerConfig;
   capabilityProfile?: MCPClientCapabilityProfile;
   oauthStart?: t.OAuthStartHandler;
+  /** Asked before anything is sent, and once more, past the cache, after the server has refused. */
+  exchange?: {
+    getTokens: (forceRefresh: boolean) => Promise<ExchangedTokens>;
+    /** For the connection itself, if this operation is the one that has to make it. */
+    connect: Pick<
+      Parameters<MCPManager['getConnection']>[0],
+      'oboTokenResolver' | 'oboTrustChecker' | 'oboIdentityContext'
+    >;
+  };
 }
 
 type OAuthReconnectResult =
@@ -2726,11 +2745,17 @@ export class MCPManager extends UserConnectionManager {
   /** Runs every View callback through the existing connection lease and direct-bearer recovery owner. */
   private async runAppOperation<TResult>(
     context: MCPAppOperationContext,
-    operation: (connection: MCPConnection, options: RequestOptions) => Promise<TResult>,
+    operation: (
+      connection: MCPConnection,
+      options: RequestOptions,
+      /** Sets the headers of this operation again, right before it sends something. */
+      prepare: () => void,
+    ) => Promise<TResult>,
     {
       config = this.getAppServerConfig(context),
       capabilityProfile = MCP_APPS_CAPABILITY_PROFILE,
       oauthStart,
+      exchange,
     }: AppOperationOptions = {},
   ): Promise<TResult> {
     const {
@@ -2750,6 +2775,8 @@ export class MCPManager extends UserConnectionManager {
     const directBearerRecoveryState: t.DirectBearerRecoveryState = { attempted: false };
     let oauthRecoveryAttempted = false;
     let recoveryTakeoverConsumed = false;
+    let tokens = await exchange?.getTokens(false);
+    let hasExchangedAgain = false;
 
     while (true) {
       signal?.throwIfAborted();
@@ -2802,6 +2829,8 @@ export class MCPManager extends UserConnectionManager {
           signal,
           oauthStart,
           capabilityProfile,
+          ...exchange?.connect,
+          graphTokenResolver: tokens?.graph,
         }));
         retain();
 
@@ -2832,7 +2861,12 @@ export class MCPManager extends UserConnectionManager {
         });
         const headers: Record<string, string> =
           'headers' in currentOptions ? { ...(currentOptions.headers || {}) } : {};
-        connection.setRequestHeaders(headers);
+        /** At once: a chat of the same person may send its own request between two steps. */
+        const complete = tokens ? authorizeHeaders(headers, tokens) : headers;
+        connection.setRequestHeaders(complete);
+        if (tokens?.obo) {
+          connection.setOAuthTokens(tokens.obo);
+        }
         this.assertAppServerBinding(
           context,
           connection,
@@ -2932,17 +2966,24 @@ export class MCPManager extends UserConnectionManager {
             await recoverOAuth(connectionError);
             continue;
           }
+          if (exchange && isAuthorizationRequired(connectionError)) {
+            throw connectionError;
+          }
           throw new McpError(ErrorCode.InternalError, `${logPrefix} Connection is not active.`);
         }
 
         let result: TResult;
         try {
           const operationTimeout = getMCPAppOperationLimits(context.operationLimits).timeoutMs;
-          result = await operation(connection, {
-            timeout: Math.min(connection.timeout ?? operationTimeout, operationTimeout),
-            maxTotalTimeout: operationTimeout,
-            ...(signal ? { signal } : {}),
-          });
+          result = await operation(
+            connection,
+            {
+              timeout: Math.min(connection.timeout ?? operationTimeout, operationTimeout),
+              maxTotalTimeout: operationTimeout,
+              ...(signal ? { signal } : {}),
+            },
+            () => connection?.setRequestHeaders(complete),
+          );
         } catch (error) {
           if (directBearerRecovery && isMCPTransportAuthenticationError(error)) {
             await recover(error);
@@ -2964,6 +3005,16 @@ export class MCPManager extends UserConnectionManager {
         if (error instanceof OAuthRecoveryTakeoverRequired) {
           recoveryTakeoverConsumed = true;
           continue;
+        }
+        /** Making a connection has already tried this for the token of `obo`. */
+        const isUntried = !hasExchangedAgain && Boolean(connection || tokens?.graph);
+        if (tokens && exchange && isUntried && !signal?.aborted && isAuthorizationRequired(error)) {
+          hasExchangedAgain = true;
+          const next = await exchange.getTokens(true);
+          if (isReplaced(tokens, next)) {
+            tokens = next;
+            continue;
+          }
         }
         throw error;
       } finally {
@@ -3157,22 +3208,61 @@ export class MCPManager extends UserConnectionManager {
 
   /**
    * Whether a page may use this server for the person at all: they have it themselves, and it needs
-   * nothing that only a chat request or, for now, the company sign-in can give.
+   * nothing that only a chat request can give. One that is given a token made from the company
+   * sign-in has to be the deployment's.
    */
   isDirectServer({ serverConfig }: t.MCPConnectionTarget): boolean {
     return (
       !serverConfig.consumeOnly &&
       !requiresEphemeralUserConnection(serverConfig) &&
-      !serverConfig.obo &&
-      (isUserSourced(serverConfig) ||
-        !mcpOptionsContainGraphTokenPlaceholder(applyRequestHeaders(serverConfig)))
+      getExchangedScopes(serverConfig) !== 'refused'
     );
   }
 
   /** What a person's consent remembers the server by. Undefined without a key to make it with. */
   identifyServer(target: MCPDirectTarget): string | undefined {
     const { serverConfig } = target.connectionTarget;
-    return this.appBindingCodec?.identify(this.getDirectSubject(target, serverConfig));
+    const id = this.appBindingCodec?.identify(this.getDirectSubject(target, serverConfig));
+    const scopes = getExchangedScopes(serverConfig);
+    /** These are not in the configuration of the server. */
+    const graph = scopes === 'refused' ? undefined : scopes?.graph;
+    return id && graph ? JSON.stringify([id, graph]) : id;
+  }
+
+  private getExchange({
+    serverName,
+    user,
+    signal,
+    connectionTarget,
+    ...context
+  }: MCPDirectContext): AppOperationOptions['exchange'] {
+    const { serverConfig } = connectionTarget;
+    const scopes = getExchangedScopes(serverConfig);
+    if (!scopes) {
+      return undefined;
+    }
+    const { oboTokenResolver, oboTrustChecker, upstreamTokenProvider } = context;
+    if (scopes === 'refused' || !oboTokenResolver) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `[MCP][User: ${user.id}][${serverName}] Server is not available to pages.`,
+      );
+    }
+    const identityContext = createAuthIdentityContext({ user, requestUser: user });
+    return {
+      connect: { oboTokenResolver, oboTrustChecker, oboIdentityContext: identityContext },
+      getTokens: (forceRefresh) =>
+        exchangeAll(scopes, {
+          user,
+          signal,
+          forceRefresh,
+          identityContext,
+          upstreamTokenProvider,
+          server: serverConfig,
+          resolver: oboTokenResolver,
+          trustChecker: oboTrustChecker,
+        }),
+    };
   }
 
   /**
@@ -3196,9 +3286,10 @@ export class MCPManager extends UserConnectionManager {
     const serverBinding = this.appBindingCodec.create(this.getDirectSubject(context, serverConfig));
     return this.runAppOperation(
       { ...context, serverBinding, signal },
-      async (connection, options) => {
+      async (connection, options, prepare) => {
         const cacheKey = this.cacheScope(serverName, connection, user.id);
         if (!this.isToolCacheFresh(cacheKey, connection)) {
+          prepare();
           await this.populateToolCaches(connection, cacheKey, options.signal);
         }
         const entry = this.toolHintsCache.get(cacheKey);
@@ -3224,19 +3315,21 @@ export class MCPManager extends UserConnectionManager {
               `[MCP][User: ${user.id}][${serverName}] The tool is not available to pages.`,
             );
           }
-          return observeToolCall(context.turnUsage, serverName, serverConfig, signal, () =>
-            connection.client.request(
+          return observeToolCall(context.turnUsage, serverName, serverConfig, signal, () => {
+            prepare();
+            return connection.client.request(
               { method: 'tools/call', params: { name, arguments: args } },
               CallToolResultSchema,
               { ...options, resetTimeoutOnProgress: true },
-            ),
-          );
+            );
+          });
         };
         return operation({ listTools, findTool, callTool });
       },
       {
         config: applyRequestHeaders(serverConfig),
         capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        exchange: this.getExchange({ ...context, signal }),
         oauthStart,
       },
     );

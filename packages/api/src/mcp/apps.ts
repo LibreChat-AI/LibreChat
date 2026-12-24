@@ -9,7 +9,7 @@ import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
-import type { UpstreamTokenProvider } from './oauth/obo';
+import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
@@ -66,7 +66,11 @@ export interface MCPAppOperationContext extends MCPAppValidationContext {
 }
 
 /** What an operation takes whose server LibreChat has resolved itself, with no binding from outside. */
-export type MCPDirectContext = Omit<MCPAppOperationContext, 'serverBinding'>;
+export interface MCPDirectContext extends Omit<MCPAppOperationContext, 'serverBinding'> {
+  /** Exchanges the sign-in for a token of the server. Without it such servers are not available. */
+  oboTokenResolver?: OboTokenResolver;
+  oboTrustChecker?: OboTrustChecker;
+}
 
 /** Whose server it is and which one, without what a connection takes. */
 export type MCPDirectTarget = Pick<

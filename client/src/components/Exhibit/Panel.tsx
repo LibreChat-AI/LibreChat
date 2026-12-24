@@ -212,6 +212,7 @@ export default function Panel({
                   <Live
                     key={`${artifactId}:${data.version.number}`}
                     members={members}
+                    page={{ artifactId, version: data.version.number }}
                     isHidden={isCode}
                     title={known?.title ?? title}
                     origin={new URL(data.url).origin}
