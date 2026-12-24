@@ -35,6 +35,7 @@ export const opened: Record<
   'live-busy': { label: 'Live, too many', id: 'shelved-live-busy', version: 1 },
   'live-failed': { label: 'Live, one fails', id: 'shelved-live-failed', version: 1 },
   'live-connect': { label: 'Live, not connected', id: 'shelved-live-connect', version: 1 },
+  'live-company': { label: 'Live, company sign-in', id: 'shelved-live-company', version: 1 },
   'live-missing': { label: 'Live, no server', id: 'shelved-live-missing', version: 1 },
   contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
 };

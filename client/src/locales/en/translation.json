@@ -2787,6 +2787,8 @@
   "com_ui_exhibit_live_busy": "Too many requests at the moment. Refresh in a minute.",
   "com_ui_exhibit_live_changed": "Something has changed in the meantime. Look at it again.",
   "com_ui_exhibit_live_checking": "Checking whether this browser can show live data",
+  "com_ui_exhibit_live_company": "Sign in with your company account to see this data.",
+  "com_ui_exhibit_live_company_go": "Sign in",
   "com_ui_exhibit_live_connect": "Connect",
   "com_ui_exhibit_live_connect_about": "The page reads from this server as you, so it needs your sign-in.",
   "com_ui_exhibit_live_connect_info": "Connect to {{0}} to see its data.",

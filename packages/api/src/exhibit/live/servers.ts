@@ -1,6 +1,8 @@
-import { resolveMCPAppOperationLimits } from 'librechat-data-provider';
+import { exhibitsConfigSchema, resolveMCPAppOperationLimits } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { TExhibitsConfig } from 'librechat-data-provider';
 import type { MCPAppsControllerDependencies } from '~/mcp/apps/controller';
+import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { MCPDirectContext, MCPDirectServer } from '~/mcp/apps';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPManager } from '~/mcp/MCPManager';
@@ -11,9 +13,17 @@ import {
   getMissingCustomUserVars,
   requiresUserScopedConnection,
 } from '~/mcp/utils';
+import { getExchangedScopes, limitExchanges } from '~/mcp/oauth/exchange';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
 import { resolveEffectiveAppServerConfig } from '~/mcp/apps';
+import { settingsOf } from '../service';
 import { ownerOf } from './rules';
+
+export type LiveSettings = TExhibitsConfig['live'];
+
+/** A server of an earlier release may have left a configuration without this in the cache. */
+export const liveSettingsOf = (caller: ArtifactCaller): LiveSettings =>
+  exhibitsConfigSchema.shape.live.parse(settingsOf(caller).live);
 
 /** What belongs to one request of a signed-in person and cannot be made again without it. */
 export interface LiveSession extends ArtifactCaller {
@@ -31,8 +41,10 @@ export interface LiveServer {
   /** Who made it, if a user did. */
   authorId?: string;
   isShared: boolean;
-  /** Its configuration passes on the token of the person's sign-in. */
+  /** It is given the token of the person's sign-in, or one that is made from it. */
   getsSignIn: boolean;
+  /** One that is made from it, so using the server can ask the identity provider. */
+  isExchanged: boolean;
   /** Changes when another server takes its place, or its configuration changes. */
   identity: string;
   /** Tells servers of one name apart where calls are counted. */
@@ -60,6 +72,9 @@ export interface LiveServerDeps
   ) => Promise<Record<string, ParsedServerConfig>>;
   db: Pick<AllMethods, 'findPluginAuthsByKeys' | 'isOnlyMCPServerKeeper'>;
   getManager: () => Pick<MCPManager, 'withServer' | 'identifyServer' | 'isDirectServer'>;
+  /** Without it, servers that need a token made from the sign-in are not available to pages. */
+  oboTokenResolver?: OboTokenResolver;
+  oboTrustChecker?: OboTrustChecker;
 }
 
 const REFUSED: LiveServerState = { ok: false, code: 'not_allowed' };
@@ -69,7 +84,12 @@ const REFUSED: LiveServerState = { ok: false, code: 'not_allowed' };
  * all calls to it, and nothing is read from the request but who is asking.
  */
 export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
-  return async ({ person, config, connect }, names) => {
+  const { oboTrustChecker } = deps;
+  /** A page asks again by itself, unlike a person in a chat. */
+  const limitedTo = deps.oboTokenResolver && limitExchanges(deps.oboTokenResolver);
+  return async (session, names) => {
+    const { person, config, connect } = session;
+    const oboTokenResolver = limitedTo?.(liveSettingsOf(session).mcp.exchangeRetrySeconds);
     const mcpConfig = config.mcpConfig ?? {};
     const { allowedDomains, allowedAddresses } = config.mcpSettings ?? {};
     const broken = new Map<string, ParsedServerConfig>();
@@ -109,6 +129,10 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
       }
       const { serverConfig } = connectionTarget;
       const owner = await ownerOf(serverConfig, person.id, deps.db.isOnlyMCPServerKeeper);
+      const isExchanged = getExchangedScopes(serverConfig) !== undefined;
+      if (isExchanged && (owner !== 'deployment' || !oboTokenResolver)) {
+        return REFUSED;
+      }
       const customUserVars = getServerCustomUserVars(values, name);
       if (getMissingCustomUserVars(serverConfig, customUserVars).length > 0) {
         return { ok: false, code: 'needs_connection', owner };
@@ -121,6 +145,8 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
       const context: Omit<MCPDirectContext, 'signal'> = {
         ...target,
         ...connect,
+        oboTokenResolver,
+        oboTrustChecker,
         flowManager: deps.getFlowManager(),
         tokenMethods: deps.tokenMethods,
         allowlists: { allowedDomains, allowedAddresses, useSSRFProtection: true },
@@ -135,7 +161,8 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
           id: serverConfig.dbId ?? `config:${name}`,
           ...(owner !== 'deployment' && serverConfig.author && { authorId: serverConfig.author }),
           isShared: owner !== 'viewer' && !requiresUserScopedConnection(serverConfig),
-          getsSignIn: getOpenIDCredential(serverConfig) !== undefined,
+          isExchanged,
+          getsSignIn: isExchanged || getOpenIDCredential(serverConfig) !== undefined,
           use: (work, signal) => manager.withServer({ ...context, signal }, work),
         },
       };
