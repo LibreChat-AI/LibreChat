@@ -35,13 +35,13 @@ import {
 } from './methods';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
+import { getSafeOAuthError, getSafeOAuthErrorCode } from './errors';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
 import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeUrlForLogging } from '~/mcp/utils';
 import { getOAuthCallbackUrl } from '~/oauth/url';
-import { getSafeOAuthError } from './errors';
 import { getOAuthUrlPort } from './url';
 
 /** Type for the OAuth metadata from the SDK */
@@ -1579,10 +1579,16 @@ export class MCPOAuthHandler {
 
       return mcpTokens;
     } catch (error) {
-      logger.error('[MCPOAuth] Failed to complete OAuth flow', {
-        error: getSafeErrorMetadata(error),
-        flowId,
-      });
+      const errorCode = getSafeOAuthErrorCode(error);
+      logger.error(
+        errorCode
+          ? `[MCPOAuth] Failed to complete OAuth flow (${errorCode})`
+          : '[MCPOAuth] Failed to complete OAuth flow',
+        {
+          error: { ...getSafeErrorMetadata(error), ...(errorCode && { code: errorCode }) },
+          flowId,
+        },
+      );
       if (observedFlowState) {
         const observedMetadata = observedFlowState.metadata as MCPOAuthFlowMetadata | undefined;
         await flowManager.failFlowIfCurrent(
