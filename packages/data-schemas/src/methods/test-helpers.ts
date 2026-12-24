@@ -169,6 +169,30 @@ export async function pauseAt<T>(
   };
 }
 
+/**
+ * Captures the current rows of `collections` and returns a fast reset that restores that exact
+ * database state in parallel without re-running multi-step setup writes on every loop iteration.
+ */
+export async function snapshotCollections(
+  mongoose: typeof import('mongoose'),
+  collections: readonly string[],
+): Promise<() => Promise<void>> {
+  const saved = await Promise.all(
+    collections.map(async (name) => {
+      const collection = mongoose.models[name].collection;
+      return { collection, docs: await collection.find({}).toArray() };
+    }),
+  );
+  return async () => {
+    await Promise.all(
+      saved.map(async ({ collection, docs }) => {
+        await collection.deleteMany({});
+        if (docs.length) await collection.insertMany(docs);
+      }),
+    );
+  };
+}
+
 /** Starts a MongoDB of each kind. */
 export const topologies: Record<
   'standalone' | 'replica set',
