@@ -2679,6 +2679,31 @@ describe('resolveAlwaysApplySkills', () => {
       return { skills, has_more, after: has_more ? String(idx + 1) : null };
     });
 
+  it.each([
+    ['on only because the agent selected it', {}, undefined],
+    ['turned on by the user', { state: true }, ['web_search']],
+    ['written by the user', { own: true }, ['web_search']],
+    ['on for everyone it is shared with', { defaultActiveOnShare: true }, ['web_search']],
+  ])('gives a skill %s the tools it may bring', async (_name, options, tools) => {
+    const { state, own, defaultActiveOnShare } = options as {
+      state?: boolean;
+      own?: boolean;
+      defaultActiveOnShare?: boolean;
+    };
+    const skill = mkRow('tone', own ? userOid : otherAuthor);
+    skill.allowedTools = ['web_search'];
+    const [prime] = await resolveAlwaysApplySkills({
+      listAlwaysApplySkills: buildLister([skill]),
+      accessibleSkillIds: [skill._id],
+      userId,
+      selectedByAgent: true,
+      defaultActiveOnShare,
+      ...(state !== undefined && { skillStates: { [skill._id.toString()]: state } }),
+    });
+    expect(prime.body).toBe(skill.body);
+    expect(prime.allowedTools).toEqual(tools);
+  });
+
   it('returns empty when accessibleSkillIds is empty', async () => {
     const result = await resolveAlwaysApplySkills({
       listAlwaysApplySkills: buildLister([mkRow('foo', userOid)]),

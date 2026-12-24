@@ -87,6 +87,7 @@ import type { TurnUsage } from '~/insights/record';
 import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
+  hasSelectedSkills,
   injectSkillCatalog,
   resolveSkillCatalog,
   resolveManualSkills,
@@ -1344,6 +1345,8 @@ export async function initializeAgent(
   const skillsGranted =
     narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
   const accessibleSkillIds = skillsGranted ? params.accessibleSkillIds : [];
+  /** Decided here from the agent being set up, so one agent's picks never reach another. */
+  const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;
   const requestFileOwnerId = user?.id;
   const requestFileOwnerScope: FileOwnerScope | undefined = requestFileOwnerId
@@ -1575,6 +1578,7 @@ export async function initializeAgent(
             userId: user?.id,
             skillStates: params.skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
+            selectedByAgent,
           })
         : Promise.resolve<ResolvedManualSkill[] | undefined>(undefined),
       db.listAlwaysApplySkills
@@ -1584,6 +1588,7 @@ export async function initializeAgent(
             userId: user?.id,
             skillStates: params.skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
+            selectedByAgent,
           })
         : Promise.resolve<ResolvedAlwaysApplySkill[] | undefined>(undefined),
       hasActivePiiFields(appConfig?.filters?.skills?.pii, ['name', 'description'])
@@ -1593,6 +1598,7 @@ export async function initializeAgent(
             userId: user?.id,
             skillStates: params.skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
+            selectedByAgent,
             maxCatalogSkills: skillConfig?.maxCatalogSkills,
           })
         : Promise.resolve<ResolvedSkillCatalog | undefined>(undefined),
@@ -3073,6 +3079,7 @@ export async function initializeAgent(
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
+      selectedByAgent,
       maxCatalogSkills: skillConfig?.maxCatalogSkills,
       maxCatalogDescriptionChars: skillConfig?.maxCatalogDescriptionChars,
       resolvedCatalog: resolvedSkillCatalog,
