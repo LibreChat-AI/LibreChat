@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
+import type { AgentTriggerWait } from '@librechat/data-schemas';
 import type { AgentTriggerEnvelope } from './envelope';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
@@ -65,6 +66,8 @@ export interface PreparedAgentTriggerDelivery {
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
+  /** How long its run may wait to start, for a delivery that waits for a free place. */
+  wait?: AgentTriggerWait;
 }
 
 export class AgentTriggerDeliveryError extends TypeError {
@@ -187,27 +190,33 @@ function windowIdentity(
   ])}`;
 }
 
+/** The stored key of a lane its caller named, for one principal's deliveries. */
+export function laneKey(
+  principal: Pick<AgentTriggerEnvelope['principal'], 'userId' | 'tenantId'>,
+  name: string,
+): string {
+  return `trigger_lane_${digest([principal.tenantId ?? '', principal.userId, ['explicit', name]])}`;
+}
+
 function orderingIdentity(
   envelope: AgentTriggerEnvelope,
   configuredKey: string | undefined,
 ): string {
-  let lane: unknown;
   if (configuredKey != null) {
     const trimmed = configuredKey.trim();
     if (trimmed.length === 0 || trimmed.length > 256) {
       throw new AgentTriggerDeliveryError('orderingKey must contain between 1 and 256 characters');
     }
-    lane = ['explicit', trimmed];
-  } else {
-    lane = [
-      'default',
-      envelope.event.source.type,
-      envelope.event.source.id,
-      envelope.mode,
-      envelope.target.agentId,
-      envelope.mode === 'fire' ? '' : envelope.target.conversationId,
-    ];
+    return laneKey(envelope.principal, trimmed);
   }
+  const lane = [
+    'default',
+    envelope.event.source.type,
+    envelope.event.source.id,
+    envelope.mode,
+    envelope.target.agentId,
+    envelope.mode === 'fire' ? '' : envelope.target.conversationId,
+  ];
   return `trigger_lane_${digest([
     envelope.principal.tenantId ?? '',
     envelope.principal.userId,

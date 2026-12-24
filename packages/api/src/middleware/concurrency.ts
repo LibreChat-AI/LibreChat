@@ -36,6 +36,13 @@ interface Hold {
 
 let slots: RunSlots | undefined;
 const holds = new WeakMap<PendingRequest, Hold>();
+const freedListeners = new Set<(userId: string) => void>();
+
+/** Tells `listener` whose run gave its slot back, once the slot is free, until unsubscribed. */
+export function onPlaceFreed(listener: (userId: string) => void): () => void {
+  freedListeners.add(listener);
+  return () => void freedListeners.delete(listener);
+}
 
 /** Shared across replicas with Redis, otherwise kept in this process. */
 function getSlots(): RunSlots {
@@ -125,6 +132,8 @@ export async function decrementPendingRequest(req?: PendingRequest): Promise<voi
     return;
   }
   await getSlots().release(held.owner, held.id, held.holder).catch(onError);
+  const userId = req.user?.id;
+  if (userId) freedListeners.forEach((listener) => listener(userId));
 }
 
 /**

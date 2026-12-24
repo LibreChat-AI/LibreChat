@@ -433,11 +433,12 @@ describe('signed Linear Stop before run admission', () => {
   });
 
   it.each([
-    ['edited', { prompt: 'Do more.' }],
-    ['switched off', { enabled: false }],
+    ['edited', { prompt: 'Do more.' }, 'changed', 'started'],
+    ['edited', { prompt: 'Do more.' }, 'changed', 'followed'],
+    ['switched off', { enabled: false }, 'binding_mismatch', 'started'],
   ] as const)(
     'puts a session event on record and answers it when its trigger was %s while it was queued',
-    async (_what, patch) => {
+    async (_what, patch, reason, turn) => {
       const { receive, enqueue, runs, receipts, methods } = await setup();
       await receive(settings, 'linear', signed(created()));
       const envelope = enqueue.mock.calls[0][0];
@@ -465,17 +466,22 @@ describe('signed Linear Stop before run admission', () => {
         detail: envelope.event.payload,
         metadata: envelope.run?.metadata,
       };
+      if (turn === 'followed') {
+        const detail = envelope.event.payload;
+        req.body!.agentEvent = { ...envelope.event, detail } as never;
+        req.body!.agentTrigger = undefined;
+      }
       const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(at));
       try {
         await expect(
           host.fenceGeneration(req, createTriggerExecutionContext(req), 'chat'),
-        ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
+        ).rejects.toMatchObject({ refusal: reason });
       } finally {
         now.mockRestore();
       }
       expect(await mongoose.models.ScheduleRun.findOne({ deliveryKey: key }).lean()).toMatchObject({
         status: 'refused',
-        error: 'binding_mismatch',
+        error: reason,
       });
       for (let i = 0; i < 100 && post.mock.calls.length === 0; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1268,7 +1274,7 @@ describe('project admission for event chats', () => {
     expect(cleared.ok).toBe(true);
     await expect(
       place(inputFor(versioned(subscription, subscription.revision))),
-    ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
+    ).rejects.toMatchObject({ refusal: 'changed' });
     const legacy = versioned(subscription);
     await expect(place(inputFor(legacy))).resolves.toBeUndefined();
     expect(readChatTurnState(legacy).project?.id).toBeNull();
@@ -1753,6 +1759,23 @@ describe('a subscription with a grant', () => {
     expect(await execution.needsGrant()).toBe(true);
   });
 
+  it('refuses an event queued before an edit, also once the grant was renewed for the edited one', async () => {
+    const subscription = await made();
+    const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Do more.' });
+    if (!edited.ok) throw new Error('The subscription was not edited');
+    await grant(edited.value, { everything: true });
+    const queuedAt = (revision: number) => {
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, { metadata: { revision } });
+      return req;
+    };
+
+    await expect(place(inputFor(queuedAt(subscription.revision)))).rejects.toMatchObject({
+      refusal: 'changed',
+    });
+    expect(await outcome(inputFor(queuedAt(edited.value.revision)))).toBe('placed');
+  });
+
   it('still stands after the subscription was turned off and on again', async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });
@@ -1817,7 +1840,7 @@ describe('an event that was queued and never gets a run', () => {
 
   it.each([
     ['its conversation was never started', follow('WATCH_GONE'), 'binding_mismatch'],
-    ['its trigger was edited', follow('WATCH_STALE'), 'binding_mismatch'],
+    ['its trigger was edited', follow('WATCH_STALE'), 'changed'],
     ['its trigger follows nothing any more', follow('WATCH_NOT_ALLOWED'), 'binding_mismatch'],
     ['its agent was deleted', answers(404, { error: 'Not Found' }), 'rbac_denied'],
     ['its owner lost the agent', answers(403, { error: 'Forbidden' }), 'rbac_denied'],
@@ -1914,6 +1937,18 @@ describe('an event that was queued and never gets a run', () => {
     }
   });
 
+  it.each([
+    ['START_NO_CAPACITY', 'no_capacity'],
+    ['START_EXPIRED', 'not_started'],
+  ])('is on record once as missed, with why (%s)', async (code, error) => {
+    const subscription = await made();
+    const envelope = queued(subscription, `missed-${error}`);
+    await host.giveUp(envelope, { code });
+    await host.giveUp(envelope, { code });
+
+    expect(await runOf(subscription, envelope)).toMatchObject({ status: 'missed', error });
+  });
+
   it('still owes a waiting item its answer when the post could not be claimed', async () => {
     const subscription = await made();
     const post = jest.fn(async () => ({ ok: true }) as const);
@@ -1943,6 +1978,45 @@ describe('an event that was queued and never gets a run', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up the conversation it was to start for a group, and no other', async () => {
+    const subscription = await made(OWNER, { group: { by: 'item' } });
+    const watches = createWatches(mongoose);
+    host = build({ watches });
+    const claim = (id: string) =>
+      watches.claim(
+        {
+          user: OWNER,
+          conversationId: `chat-${id}`,
+          agentId: AGENT,
+          subscription: subscription.id,
+          connection: connectionId,
+          item: `github:pr:1#${id}`,
+          label: id,
+          origin: id,
+        },
+        60_000,
+      );
+    const [mine, other] = [await claim('missed-group'), await claim('other-group')];
+    await host.giveUp(queued(subscription, 'missed-group'), { code: 'START_NO_CAPACITY' });
+
+    expect(await watches.get(mine.value.id, OWNER)).toBeNull();
+    expect(await watches.get(other.value.id, OWNER)).not.toBeNull();
+
+    // An event that did start its conversation keeps it, however its delivery ended.
+    const started = queued(subscription, 'other-group');
+    await mongoose.models.ScheduleRun.create({
+      kind: 'subscription',
+      subject: subscription.id,
+      deliveryKey: getAgentTriggerIdempotencyKey(started),
+      user: OWNER,
+      status: 'started',
+      scheduledFor: new Date(NOW),
+      firedAt: new Date(),
+    });
+    await host.giveUp(started, { code: 'FIRE_REJECTED' });
+    expect(await watches.get(other.value.id, OWNER)).not.toBeNull();
   });
 });
 
@@ -3849,14 +3923,43 @@ describe("a subscription's runs on record", () => {
           : { agentTrigger: { ...fire, metadata: { revision, watchRecovery: true } } },
       );
       await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
-      expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+      expect(await refusal(inputFor(req))).toBe('changed');
       expect(await row(subscription, req)).toMatchObject({
         status: 'refused',
-        error: 'binding_mismatch',
+        error: 'changed',
       });
       expect(await stored(subscription.id)).not.toHaveProperty('usage');
     },
   );
+
+  it('leaves an event queued before an edit to its refusal, also when the balance is out', async () => {
+    const subscription = await made();
+    host = build({ isOutOfBalance: async () => true });
+    const queued = (id: string, revision: number) => {
+      const envelope = createAgentTriggerEnvelope({
+        mode: 'fire',
+        requestId: id,
+        deliveryId: id,
+        receivedAt: NOW,
+        principal: { id: OWNER },
+        target: { agentId: AGENT },
+        event: {
+          id,
+          type: draft.events[0],
+          occurredAt: NOW,
+          source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+        },
+        input: subscription.prompt,
+        run: { metadata: { revision } },
+      });
+      if (envelope.mode !== 'fire') throw new Error('expected fire');
+      return host.skipForBalance(envelope, { idempotencyKey: `trigger_${id}` });
+    };
+    expect(await queued('current', subscription.revision)).toBe(true);
+    await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+    expect(await queued('stale', subscription.revision)).toBe(false);
+    expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(1);
+  });
 
   it('does not add a subscription read or run write to a funded ordinary webhook balance check', async () => {
     const subscription = await made();

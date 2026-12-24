@@ -11,7 +11,7 @@ export const resultWords = {
 } as const satisfies Record<string, TranslationKeys>;
 
 /** Why a run was missed. */
-const missedReasonLabels: Record<RunMissedReason, TranslationKeys> = {
+export const missedReasonLabels: Record<RunMissedReason, TranslationKeys> = {
   no_capacity: 'com_ui_automations_missed_no_capacity',
   not_started: 'com_ui_automations_missed_not_started',
 };

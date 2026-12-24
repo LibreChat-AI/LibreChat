@@ -31,6 +31,7 @@ import {
 } from './fixtures.helper';
 import { getAgentTriggerIdempotencyKey } from '~/agents/triggers/envelope';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
+import { AgentTriggerQueueFullError } from '~/agents/triggers/wait';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createRoute, match } from './route';
 import { normalize } from './catalog';
@@ -149,6 +150,29 @@ beforeEach(async () => {
   ]);
   access = jest.fn<ReturnType<AccessCheck>, Parameters<AccessCheck>>(async () => 'write');
   enqueue = jest.fn(store);
+});
+
+describe('an event that finds the line full', () => {
+  it('is skipped with why, asks for no redelivery, and leaves its group to the next event', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    const log = { decide: jest.fn(async () => new Set<string>()), settle: jest.fn(async () => {}) };
+    const send = (digest: string) =>
+      route({ watches: { ...watches, subscription: async () => null }, log } as never)({
+        verified: { digest },
+        occurrences: review(),
+        connection,
+        watch: { ttlMs: 60_000 },
+      });
+    enqueue.mockRejectedValueOnce(new AgentTriggerQueueFullError());
+
+    expect(await send(DIGEST)).toEqual({ enqueued: 0, duplicates: 0, skipped: { queue_full: 1 } });
+    expect(log.settle).toHaveBeenCalledWith([
+      expect.objectContaining({ outcome: 'skipped', reason: 'queue_full' }),
+    ]);
+    expect(await mongoose.models.AgentEventWatch.countDocuments({})).toBe(0);
+    expect(await send('b'.repeat(64))).toMatchObject({ enqueued: 1 });
+  });
 });
 
 describe('createRoute', () => {

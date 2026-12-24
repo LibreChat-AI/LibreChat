@@ -138,6 +138,17 @@ const actorDetachedActionSchema = new Schema(
   { _id: false },
 );
 
+const waitSchema = new Schema(
+  {
+    by: { type: Date, required: true },
+    requeues: { type: Number, required: true, min: 0 },
+    refusedAt: { type: Date },
+    clear: { type: Number, min: 0 },
+    parkedUntil: { type: Date },
+  },
+  { _id: false },
+);
+
 const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
   {
     deliveryKey: { type: String, required: true, maxlength: 128 },
@@ -266,6 +277,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     /** Deadline of a dead batch root, armed into expiresAt once its members are settled. */
     deadLetterExpiresAt: { type: Date },
     requeueCount: { type: Number, default: 0, min: 0 },
+    wait: { type: waitSchema },
     stagingRecoveryAt: { type: Date },
     laneCleanupPendingAt: { type: Date },
     wakeRequestedAt: { type: Date },
@@ -315,6 +327,15 @@ triggerDeliverySchema.index(
 triggerDeliverySchema.index(
   { orderingKey: 1, coalesceKey: 1, status: 1, coalesceUntil: 1 },
   { sparse: true },
+);
+/** Deliveries put aside until a place frees, by owner and turn. Partial on those alone: the
+ *  field goes when a delivery is woken, claimed or settled. */
+triggerDeliverySchema.index(
+  { user: 1, claimAvailableAt: 1, _id: 1 },
+  {
+    name: 'trigger_delivery_parked',
+    partialFilterExpression: { 'wait.parkedUntil': { $exists: true } },
+  },
 );
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
 /** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads

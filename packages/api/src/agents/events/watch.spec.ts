@@ -679,6 +679,61 @@ describe('createWatchContinueResolver', () => {
       expect(await watches.get(watch.id, OWNER)).not.toBeNull();
     });
 
+    it('waits as long as the start itself waits for a free place', async () => {
+      const watch = await claimed();
+      const later = () => Date.parse(watch.createdAt) + 5 * CLAIM_PENDING_MS;
+      const getLast = async () => ({ status: 'pending' as const });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], now: later, getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_CONVERSATION_PENDING', deferWithoutAttempt: true });
+      expect(await watches.get(watch.id, OWNER)).not.toBeNull();
+    });
+
+    it('goes by the latest start of the run it comes after, and looks less often while that waits', async () => {
+      const watch = await claimed();
+      const startBy = new Date();
+      const getLast = async () => ({ status: 'pending' as const, startBy, parked: true as const });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_CONVERSATION_PENDING', startBy, retryAfter: '30' });
+    });
+
+    it('is given up as soon as its start is, though the source of that is still to be told', async () => {
+      const watch = await claimed();
+      const lastError = { code: 'START_NO_CAPACITY', retryable: false } as never;
+      const getLast = async () => ({ status: 'pending' as const, lastError });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'START_EXPIRED' });
+    });
+
+    it('is given up with its start, every turn queued behind it alike', async () => {
+      const watch = await claimed();
+      const settledAt = new Date();
+      const getLast = async () => ({
+        status: 'dead' as const,
+        settledAt,
+        lastError: { code: 'START_NO_CAPACITY' },
+      });
+      const next = resolver({ subscriptions: grouped, getMessages: async () => [], getLast });
+      for (let turn = 0; turn < 2; turn += 1) {
+        await expect(next(envelope(watch), context)).rejects.toMatchObject({
+          code: 'START_EXPIRED',
+          retryable: false,
+        });
+      }
+      expect(await watches.get(watch.id, OWNER)).toBeNull();
+    });
+
     it('gives the claim up once that turn ended without starting it, so the next event starts one', async () => {
       const watch = await claimed();
       const later = () => Date.parse(watch.createdAt) + CLAIM_PENDING_MS;

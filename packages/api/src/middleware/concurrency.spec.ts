@@ -43,4 +43,24 @@ describe('concurrent message limit', () => {
     expect((await limiter.checkAndIncrementPendingRequest(request())).allowed).toBe(true);
     expect((await limiter.checkAndIncrementPendingRequest(request())).allowed).toBe(false);
   });
+
+  it('tells whose slot is free once another run can take it', async () => {
+    const [first, second] = [request(), request()];
+    await limiter.checkAndIncrementPendingRequest(first);
+    await limiter.checkAndIncrementPendingRequest(second);
+    const taken: Array<Promise<[string, boolean]>> = [];
+    const unsubscribe = limiter.onPlaceFreed((userId) =>
+      taken.push(
+        limiter
+          .checkAndIncrementPendingRequest(request())
+          .then(({ allowed }): [string, boolean] => [userId, allowed]),
+      ),
+    );
+    await limiter.decrementPendingRequest(first);
+    await limiter.decrementPendingRequest(first);
+    unsubscribe();
+    await limiter.decrementPendingRequest(second);
+
+    expect(await Promise.all(taken)).toEqual([['user-1', true]]);
+  });
 });
