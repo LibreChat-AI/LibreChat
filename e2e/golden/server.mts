@@ -87,6 +87,8 @@ export interface Setup {
   search?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
+  /** Picks the port to serve on, in place of `freePort`. */
+  port?: () => Promise<number>;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
@@ -126,7 +128,7 @@ export class Server {
 
     this.mongo = first ? first.mongo : await this.createDatabase();
 
-    const port = await freePort();
+    const port = await (this.setup.port ?? freePort)();
     this.origin = `http://127.0.0.1:${port}`;
     const runtime = path.join(this.home, 'runtime.json');
     const log = fs.openSync(this.log, 'w');
