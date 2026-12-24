@@ -389,6 +389,8 @@ const messageSchema: Schema<IMessage> = new Schema(
      * count), so they are not duplicated into the stored `text`.
      */
     quotes: { type: [String], default: undefined },
+    /** The area of an image this user turn asks to change: the source file and the shapes. */
+    imageEdit: { type: mongoose.Schema.Types.Mixed },
     /** Request-scoped reasoning selection used for this user turn. */
     reasoningOverride: {
       type: {

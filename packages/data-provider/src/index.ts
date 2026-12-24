@@ -10,6 +10,7 @@ export * from './themes';
 export * from './langchain';
 export * from './filters';
 export * from './file-config';
+export * from './imageEdit';
 export * from './resolve-llm-delivery-path';
 /* messages  */
 export * from './messages';

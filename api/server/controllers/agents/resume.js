@@ -89,6 +89,7 @@ const {
   readChatTurnState,
   updateChatTurnState,
   bindViolationReporter,
+  restoreImageArea,
 } = require('@librechat/api');
 const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
@@ -1148,6 +1149,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       req.body.files = [];
     }
   }
+  await restoreImageArea(req, job.metadata.userMessage?.imageEdit, getFiles);
 
   let resumeState;
   let preparedContent;

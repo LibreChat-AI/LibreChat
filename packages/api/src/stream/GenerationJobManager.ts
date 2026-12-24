@@ -5790,6 +5790,7 @@ class GenerationJobManagerClass {
               conversationId: jobData.conversationId,
               text: jobData.userMessage.text ?? '',
               quotes: jobData.userMessage.quotes,
+              imageEdit: jobData.userMessage.imageEdit,
               privacyRevision: jobData.userMessage.privacyRevision,
               isCreatedByUser: true,
               ...(jobData.userMessage.trigger != null && { trigger: jobData.userMessage.trigger }),
@@ -9322,6 +9323,8 @@ class GenerationJobManagerClass {
         text: message.text,
         quotes: message.quotes,
         privacyRevision: message.privacyRevision,
+        /** A turn paused for approval applies the same image area when it resumes. */
+        ...(message.imageEdit != null && { imageEdit: message.imageEdit }),
         // Persist the turn's uploaded files so a HITL resume sources them from the job
         // (this authoritative writer), not a user DB row whose save can still be racing
         // the approval prompt.

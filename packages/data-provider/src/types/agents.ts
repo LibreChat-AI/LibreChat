@@ -16,6 +16,7 @@ import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
+import type { TImageEdit } from '../imageEdit';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from '../artifacts';
@@ -361,6 +362,8 @@ export namespace Agents {
 
   /** User message metadata for rebuilding submission on reconnect */
   export interface UserMessageMeta {
+    /** The image area of the turn, so a paused run applies it again. */
+    imageEdit?: TImageEdit;
     /** Canonical, nonsecret revision used to verify owner-only private text. */
     privacyRevision?: string;
     messageId: string;

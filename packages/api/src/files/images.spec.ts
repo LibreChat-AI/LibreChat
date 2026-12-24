@@ -88,6 +88,31 @@ describe('files/images', () => {
     expect(avatar.llmDeliveryPath).toBeUndefined();
   });
 
+  it('records the image an area edit was made from', async () => {
+    const png = await makePng();
+    const { deps } = baseDeps();
+    const resizeImageBuffer = jest.fn(async (buffer: Buffer) => ({
+      buffer,
+      bytes: buffer.length,
+      width: 16,
+      height: 16,
+      type: 'image/png',
+    }));
+
+    const saved = (await saveBase64Image(
+      `data:image/png;base64,${png.toString('base64')}`,
+      {
+        req: { user: { id: 'user-1' }, config: {} as never },
+        filename: 'render',
+        context: FileContext.image_generation,
+        editedFrom: 'source-id',
+      },
+      { ...deps, resizeImageBuffer, getExtension: () => 'png' },
+    )) as Record<string, unknown>;
+
+    expect(saved).toMatchObject({ user: 'user-1', metadata: { editedFrom: 'source-id' } });
+  });
+
   it('resolves llmDeliveryPath in saveBase64Image and cleans up storage on record failure', async () => {
     const png = await makePng();
     const url = `data:image/png;base64,${png.toString('base64')}`;

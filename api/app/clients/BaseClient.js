@@ -8,6 +8,7 @@ const {
   sanitizeFileForTransmit,
   extractFileContext,
   getReferencedQuotes,
+  imageAreaMessageFields,
   applyTurnDelivery,
   encodeAndFormatAudios,
   encodeAndFormatVideos,
@@ -638,6 +639,7 @@ class BaseClient {
         isCompaction: opts.isCompaction,
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
+      !opts.isEdited && !opts.isCompaction ? imageAreaMessageFields(this.options.req) : undefined,
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,

@@ -19,6 +19,7 @@ import {
 } from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
+import { imageEditSchema } from './imageEdit';
 import { CODE_APPROVAL_MODES } from './code/approval';
 import { Tools } from './types/tools';
 
@@ -1250,6 +1251,8 @@ export const tMessageSchema = z.object({
    * request time and counted in the user message token count.
    */
   quotes: z.array(z.string()).optional(),
+  /** The area of an image this turn asks to change; kept so a retry edits the same area. */
+  imageEdit: imageEditSchema.optional(),
   /** Request-scoped reasoning selection that produced this user turn. */
   reasoningOverride: reasoningOverrideSchema.optional(),
 });
