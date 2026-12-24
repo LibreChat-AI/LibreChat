@@ -169,13 +169,14 @@ function buildFallbackCreatedEvent(
   userMessage: NonNullable<SerializableJobData['userMessage']>,
   turn: SerializableJobData['createdTurn'],
 ): t.CreatedEvent {
+  /** A compaction names the message it summarizes up to, which is mostly an agent's reply. */
+  const author =
+    turn?.compact === true
+      ? { isCreatedByUser: userMessage.isCreatedByUser === true }
+      : { sender: 'User', isCreatedByUser: true };
   return {
     created: true,
-    message: {
-      ...userMessage,
-      sender: 'User',
-      isCreatedByUser: true,
-    },
+    message: { ...userMessage, ...author },
     streamId,
     ...(turn && { turn }),
   };
@@ -9326,6 +9327,7 @@ class GenerationJobManagerClass {
           }),
         // The server put it on the message it emitted; a resumed stream's row needs it too.
         ...(extra.trigger != null && { trigger: extra.trigger }),
+        ...(event.turn?.compact === true && { isCreatedByUser: message.isCreatedByUser === true }),
       },
       createdTurn: event.turn,
     };
