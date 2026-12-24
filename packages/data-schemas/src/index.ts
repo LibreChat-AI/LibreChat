@@ -361,6 +361,8 @@ export {
   warnOnMissingSearchTokens,
   backfillAgentFavoriteCounts,
   migrateAgentMCPGrants,
+  formatAgentMCPGrantReport,
+  warnOnUnmigratedAgentMCPGrants,
   migrateAzureBlobURLs,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
