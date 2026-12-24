@@ -25,7 +25,7 @@ function fullScheduleDoc(overrides: Partial<ISchedule> = {}): ISchedule {
     file_ids: ['file-1'],
     enabled: true,
     disabledReason: undefined,
-    nextRunAt: new Date('2026-07-21T12:00:00Z'),
+    nextRunAt: new Date('2099-07-21T12:00:00Z'),
     lastRun: { conversationId: 'c1', status: 'success', firedAt: new Date() },
     runCount: 3,
     failureCount: 0,
@@ -107,6 +107,19 @@ describe('toWireSchedule', () => {
     expect(available).toBe(true);
     expect(wire).not.toHaveProperty('mcpConsent');
     expect(toWireSchedule(fullScheduleDoc()).hasMCPConsent).toBeUndefined();
+  });
+
+  it('says a due run is waiting until it is on record', () => {
+    const due = new Date(Date.now() - 60_000);
+    const schedule = fullScheduleDoc({ nextRunAt: due, enabled: true });
+    const run = (scheduledFor: Date) => [{ scheduledFor, conversationId: 'c1' } as IScheduleRun];
+    expect(toWireSchedule(schedule).waiting).toBe(true);
+    expect(toWireSchedule(schedule, {}, run(new Date(0))).waiting).toBe(true);
+    expect(toWireSchedule(schedule, {}, run(due)).waiting).toBeUndefined();
+    expect(toWireSchedule({ ...schedule, enabled: false }).waiting).toBeUndefined();
+    expect(toWireSchedule(schedule, { enabled: false }).waiting).toBeUndefined();
+    const later = new Date(Date.now() + 60_000);
+    expect(toWireSchedule({ ...schedule, nextRunAt: later }).waiting).toBeUndefined();
   });
 
   it('preserves the public field values', () => {

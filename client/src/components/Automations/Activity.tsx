@@ -57,6 +57,7 @@ const resultIcons: Record<ActivityResultFilter, React.ReactNode> = {
   progress: <Info />,
   success: <CircleCheck />,
   failed: <OctagonAlert />,
+  stopped: <Info />,
   skipped: <TriangleAlert />,
   missed: <TriangleAlert />,
 };
@@ -139,7 +140,7 @@ export default function Activity() {
       : [];
     return buildActivityRows({
       scheduleRuns,
-      schedulesById,
+      schedulesById: includeScheduleRuns ? schedulesById : new Map(),
       eventEntries,
       nameOf,
       localize,
@@ -262,6 +263,7 @@ export default function Activity() {
     { value: 'progress', label: localize(resultWords.progress) },
     { value: 'success', label: localize(resultWords.ran) },
     { value: 'failed', label: localize(resultWords.failed) },
+    { value: 'stopped', label: localize(resultWords.stopped) },
     { value: 'skipped', label: localize(resultWords.skipped) },
     { value: 'missed', label: localize(resultWords.missed) },
   ];
