@@ -13,3 +13,16 @@ export function getBanIp(req: Pick<Request, 'ip'>): string | undefined {
     ? undefined
     : removePorts(req);
 }
+
+interface ViolationRequest {
+  user?: { id?: string; _id?: { toString(): string } };
+}
+
+/**
+ * The user a violation counts against, or undefined when it counts against nobody. The trigger
+ * host retries a refused run on its own, so its refusals say nothing about how the owner behaves.
+ * Only its verified token makes a request one of these: no header or body field does.
+ */
+export function getViolationUser(req: ViolationRequest): string | undefined {
+  return isTriggered(req) ? undefined : (req.user?.id ?? req.user?._id?.toString());
+}
