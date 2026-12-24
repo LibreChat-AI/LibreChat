@@ -115,7 +115,13 @@ You need this if a shared agent uses an MCP server created in the UI. Servers fr
 `librechat.yaml` keep working without it. The server logs a warning at startup
 until the migration has run, also when agents only use servers from that file.
 
-After the upgrade, people who reach such a server only through a shared agent,
+An agent now passes a server on only while its owner can use that server. To check
+this, the agent has to record exactly which server it means and not only its name.
+Agents saved by earlier versions hold only the name. The migration looks up the
+server, checks the owner's access and adds the record, called a grant.
+
+Without a grant, LibreChat cannot tell that the owner may share the server, so it
+does not pass it on. People who reach such a server only through a shared agent,
 admins included, cannot use it until you run this migration. An agent with no
 other MCP tools stops with "configured to use MCP tools, but none are available".
 Saving the agent again does not fix it.
@@ -131,9 +137,8 @@ npm run migrate:agent-mcp-grants
 
 The dry run changes nothing. It shows how many agents get a grant and how many
 are left with a server their owner cannot use, with up to 20 agent ids for each
-(add `-- --max-ids=200` for more). An agent now only passes on a server that its
-owner can use. For the agents that are left, give the owner access to the server
-and run the migration again. Running it again is harmless.
+(add `-- --max-ids=200` for more). For the agents that are left, give the owner
+access to the server and run the migration again. Running it again is harmless.
 
 The script does not read `librechat.yaml`. It lists agents that name a server it
 cannot find separately: a server defined in that file needs nothing, and a deleted
