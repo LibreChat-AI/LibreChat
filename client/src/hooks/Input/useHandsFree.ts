@@ -39,7 +39,7 @@ export default function useHandsFree({
   /** Ends the conversation: the microphone stays off until it is turned on by hand. */
   end: () => void;
 } {
-  const { active, unattended, spokenTurns, stopToComposer, abandon } = dictation;
+  const { active, unattended, spokenTurns, stopToComposer } = dictation;
   const awaitedRef = useRef<TSubmission | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout>>();
   /** A take was started here and the browser has not opened the microphone for it yet. */
@@ -58,6 +58,13 @@ export default function useHandsFree({
       latestRef.current.dictation.abandon();
     }
   }, []);
+
+  /** The person turned to something else: whatever they said and did not send is dropped with it,
+   *  recorded or still being transcribed. The take itself knows whether it is one of those. */
+  const interrupt = useCallback(() => {
+    end();
+    latestRef.current.dictation.abandon();
+  }, [end]);
 
   const resume = useCallback((message: TMessage) => {
     const spokenId = awaitedRef.current?.userMessage?.messageId;
@@ -89,9 +96,9 @@ export default function useHandsFree({
      the one that will be heard. Before the effect below, which starts waiting for a new one. */
   useEffect(() => {
     if (submission != null && submission !== awaitedRef.current) {
-      end();
+      interrupt();
     }
-  }, [submission, end]);
+  }, [submission, interrupt]);
   useEffect(() => {
     if (active) {
       openingRef.current = false;
@@ -118,9 +125,8 @@ export default function useHandsFree({
     if (previous === conversationId || (previous === Constants.NEW_CONVO && sent != null)) {
       return;
     }
-    end();
-    abandon();
-  }, [conversationId, end, abandon]);
+    interrupt();
+  }, [conversationId, interrupt]);
 
   useEffect(() => {
     if (!enabled && unattended) {
@@ -165,5 +171,5 @@ export default function useHandsFree({
 
   useEffect(() => end, [end]);
 
-  return { resume, end };
+  return { resume, end: interrupt };
 }

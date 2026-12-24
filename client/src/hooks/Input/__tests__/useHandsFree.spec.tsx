@@ -16,7 +16,12 @@ const replyTo = (parentMessageId: string, fields: Partial<TMessage> = {}) =>
 
 function setup(conversationId = 'chat') {
   const jotai = createStore();
-  const microphone = { on: 0, dropped: 0 };
+  const microphone = { on: 0 };
+  /** As the dictation keeps it: only a take that was not sent yet can be dropped. */
+  let take: 'none' | 'unsent' | 'sent' | 'dropped' = 'none';
+  const abandon = () => {
+    take = take === 'unsent' ? 'dropped' : take;
+  };
   const initial = {
     enabled: true,
     answering: false,
@@ -29,13 +34,12 @@ function setup(conversationId = 'chat') {
       spokenTurns: 0,
       listen: () => {
         microphone.on += 1;
+        take = 'unsent';
         return true;
       },
       hold: () => undefined,
       cancel: () => undefined,
-      abandon: () => {
-        microphone.dropped += 1;
-      },
+      abandon,
       stopToComposer: () => undefined,
     } as unknown as Dictation,
   };
@@ -61,13 +65,19 @@ function setup(conversationId = 'chat') {
     type: (messageId: string) => act(() => submit(messageId)),
     speak: (messageId: string) =>
       act(() => {
+        take = 'sent';
         submit(messageId);
         update({
           dictation: { ...props.dictation, spokenTurns: props.dictation.spokenTurns + 1 },
         });
       }),
     heard: (message: TMessage) => act(() => view.result.current.resume(message)),
-    dropped: () => microphone.dropped,
+    take: () => take,
+    /** A take that was not sent yet, recording or still being transcribed. */
+    record: () => {
+      take = 'unsent';
+      update({ dictation: { ...props.dictation, abandon: () => abandon() } });
+    },
     microphone: () => {
       act(() => jest.advanceTimersByTime(5000));
       return microphone.on;
@@ -177,7 +187,7 @@ describe('useHandsFree', () => {
 
     act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
 
-    expect(chat.dropped()).toBe(1);
+    expect(chat.take()).toBe('dropped');
   });
 
   it.each([
@@ -185,17 +195,30 @@ describe('useHandsFree', () => {
     ['a new chat', Constants.NEW_CONVO as string],
   ])('drops a take that was not sent yet when %s is left for another', (_name, from) => {
     const chat = setup(from);
+    chat.record();
     chat.update({ conversationId: 'other' });
 
-    expect(chat.dropped()).toBe(1);
+    expect(chat.take()).toBe('dropped');
   });
 
-  it('keeps a take that was not sent yet when a new chat gets its id', () => {
+  it.each<[string, (chat: Chat) => void]>([
+    ['typing', (chat) => act(() => chat.end())],
+    ['another turn', (chat) => chat.type('regenerated')],
+  ])('drops a take that was not sent yet after %s', (_name, interrupt) => {
+    const chat = setup();
+    chat.record();
+    interrupt(chat);
+
+    expect(chat.take()).toBe('dropped');
+  });
+
+  it('keeps a take spoken while the reply to a typed message in a new chat is written', () => {
     const chat = setup(Constants.NEW_CONVO);
     chat.type('first');
+    chat.record();
     chat.update({ conversationId: 'chat' });
 
-    expect(chat.dropped()).toBe(0);
+    expect(chat.take()).toBe('unsent');
   });
 
   it.each([
