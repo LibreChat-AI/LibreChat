@@ -95,6 +95,7 @@ const {
   parseTrustedProxyHops,
   publicPageHeaders,
   createAzureReplacer,
+  installSocksProxySupport,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -432,6 +433,7 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  installSocksProxySupport(axios);
   app.locals.automationsUnavailable = 'clustered';
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle

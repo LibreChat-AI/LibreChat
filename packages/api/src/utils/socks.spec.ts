@@ -1,14 +1,28 @@
+import axios from 'axios';
 import { request } from 'undici';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
-import { createServer as createSecureServer } from 'node:https';
+import { logger } from '@librechat/data-schemas';
+import { createServer, get as httpGet } from 'node:http';
 import { connect, createServer as createTCPServer } from 'node:net';
+import {
+  Agent as SecureAgent,
+  createServer as createSecureServer,
+  get as httpsGet,
+} from 'node:https';
 import type { AddressInfo, Server, Socket } from 'node:net';
 import type { Dispatcher } from 'undici';
+import type { Agent } from 'node:http';
+import {
+  getProxyDispatcher,
+  warnUnsupportedSocks,
+  getHttpsProxyAgent,
+  applyAxiosProxyConfig,
+} from './proxy';
 import { createTestIdentity, SERVER_AUTH } from '~/files/credentials/certificate.helper';
+import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
+import { createAxiosInstance, installSocksProxySupport } from './axios';
 import { splitChain } from '~/files/credentials/cose';
 import { createProxyAgent } from '~/mcp/proxy';
-import { getProxyDispatcher } from './proxy';
 
 const proxyKeys = [
   'PROXY',
@@ -17,6 +31,8 @@ const proxyKeys = [
   'HTTPS_PROXY',
   'http_proxy',
   'https_proxy',
+  'ALL_PROXY',
+  'all_proxy',
   'NO_PROXY',
   'no_proxy',
 ];
@@ -80,6 +96,11 @@ async function socksProxy(host = '127.0.0.1'): Promise<{ port: number; requests:
     });
   const server = createTCPServer((client) =>
     client.once('data', (greeting) => {
+      /* As a SOCKS server does, hang up on anything that is not SOCKS5, such as HTTP. */
+      if (greeting[0] !== 5) {
+        client.end();
+        return;
+      }
       const wantsLogin = greeting.subarray(2).includes(2);
       client.write(Buffer.from([5, wantsLogin ? 2 : 0]));
       if (!wantsLogin) {
@@ -244,5 +265,260 @@ describe('targets of an MCP SOCKS proxy', () => {
     expect(await outcome(`https://[::1]:${port}/`, dispatcher)).toBe(
       'ERR_TLS_CERT_ALTNAME_INVALID',
     );
+  });
+});
+
+/** The status and body a Node client got through `agent`, or the message it failed with. */
+function fetched(url: string, agent: Agent | undefined, ca?: string): Promise<string> {
+  const get = url.startsWith('https:') ? httpsGet : httpGet;
+  return new Promise((resolve) => {
+    const call = get(url, { agent, ca }, (response) => {
+      let body = '';
+      response.on('data', (chunk) => (body += chunk));
+      response.on('end', () => resolve(`${response.statusCode} ${body}`));
+    });
+    call.on('error', (error: Error & { code?: string }) => resolve(error.code ?? error.message));
+    call.setTimeout(5_000, () => call.destroy(new Error('pending')));
+  });
+}
+
+/** Both standard variables, as an operator behind a SOCKS proxy sets them. */
+function useStandardProxy(proxy: string): void {
+  process.env.HTTP_PROXY = proxy;
+  process.env.HTTPS_PROXY = proxy;
+}
+
+describe('SOCKS schemes', () => {
+  it('takes socks5h, under which the proxy looks the name up', async () => {
+    const socks = await socksProxy();
+    const port = await origin();
+    process.env.PROXY = `socks5h://agent:p%40ss@127.0.0.1:${socks.port}`;
+    const dispatcher = own(getProxyDispatcher(undefined, timeouts));
+
+    expect(await outcome(`http://model.test:${port}/`, dispatcher)).toBe('200 ok');
+    expect(socks.requests).toEqual([{ type: 3, port, login: 'agent:p@ss' }]);
+  });
+
+  it.each(['socks4', 'socks4a'])('refuses %s by name', async (scheme) => {
+    const socks = await socksProxy();
+    const port = await origin();
+    process.env.PROXY = `${scheme}://agent:p%40ss@127.0.0.1:${socks.port}`;
+    const url = `http://127.0.0.1:${port}/`;
+    const secure = `https://127.0.0.1:${port}/`;
+
+    const dispatched = await outcome(url, own(getProxyDispatcher(undefined, timeouts)));
+    const agented = await fetched(secure, getHttpsProxyAgent(secure));
+
+    expect(dispatched).toContain('SOCKS4 proxies are not supported');
+    expect(agented).toContain('SOCKS4 proxies are not supported');
+    expect(socks.requests).toEqual([]);
+  });
+});
+
+describe('a SOCKS proxy for Node clients', () => {
+  async function setup() {
+    const socks = await socksProxy();
+    const port = await origin();
+    const proxy = `socks5://agent:p%40ss@127.0.0.1:${socks.port}`;
+    const tunneled = [{ type: 3, port, login: 'agent:p@ss' }];
+    return { socks, proxy, tunneled, url: `http://model.test:${port}/` };
+  }
+
+  it('verifies the certificate of an https target, against the CA the request names', async () => {
+    const socks = await socksProxy();
+    const { key, chain } = createTestIdentity(-1, 90, {
+      usage: SERVER_AUTH,
+      address: IPV6_LOOPBACK,
+    });
+    const server = createSecureServer({ key, cert: chain }, (_req, res) => res.end('ok'));
+    const url = `https://[::1]:${await listen(server, '::1')}/`;
+    process.env.PROXY = `socks5://127.0.0.1:${socks.port}`;
+
+    expect(await fetched(url, getHttpsProxyAgent(url))).toContain('CERT');
+    expect(await fetched(url, getHttpsProxyAgent(url), splitChain(chain)[1])).toBe('200 ok');
+    expect(socks.requests).toHaveLength(2);
+  });
+
+  it('verifies an https target given as an IPv6 literal against that address', async () => {
+    const socks = await socksProxy();
+    const { key, chain } = createTestIdentity(-1, 90, {
+      usage: SERVER_AUTH,
+      address: Buffer.from('20010db8000000000000000000000001', 'hex'),
+    });
+    const server = createSecureServer({ key, cert: chain }, (_req, res) => res.end('ok'));
+    const url = `https://[2001:db8::1]:${await listen(server, '::1')}/`;
+    process.env.PROXY = `socks5://127.0.0.1:${socks.port}`;
+
+    expect(await fetched(url, getHttpsProxyAgent(url), splitChain(chain)[1])).toBe('200 ok');
+  });
+
+  it('carries an axios request configured for the proxy', async () => {
+    const { socks, proxy, tunneled, url } = await setup();
+    process.env.PROXY = proxy;
+
+    const response = await axios.get(url, applyAxiosProxyConfig({ timeout: 5_000 }, url));
+
+    expect(response.data).toBe('ok');
+    expect(socks.requests).toEqual(tunneled);
+  });
+
+  it('carries an axios request that chose no proxy, under the standard variables', async () => {
+    const { socks, proxy, tunneled, url } = await setup();
+    useStandardProxy(proxy);
+    const client = axios.create();
+    installSocksProxySupport(client);
+
+    expect((await client.get(url, { timeout: 5_000 })).data).toBe('ok');
+    expect((await createAxiosInstance().get(url, { timeout: 5_000 })).data).toBe('ok');
+    expect(socks.requests).toEqual([...tunneled, ...tunneled]);
+  });
+
+  it.each(['localhost', '127.0.0.0/8', '10.0.0.0/8, 127.0.0.1/32'])(
+    'leaves a host that NO_PROXY=%s covers for axios to axios',
+    async (noProxy) => {
+      const { socks, proxy } = await setup();
+      const port = await origin();
+      useStandardProxy(proxy);
+      process.env.NO_PROXY = noProxy;
+      const client = axios.create();
+      installSocksProxySupport(client);
+
+      expect((await client.get(`http://127.0.0.1:${port}/`, { timeout: 5_000 })).data).toBe('ok');
+      expect(socks.requests).toEqual([]);
+    },
+  );
+
+  it('sends everything through the lowercase proxy of createAxiosInstance, NO_PROXY or not', async () => {
+    const { socks, proxy, tunneled, url } = await setup();
+    const port = await origin();
+    process.env.proxy = proxy;
+    process.env.PROXY = 'http://127.0.0.1:9';
+    process.env.NO_PROXY = 'internal.test';
+    const client = createAxiosInstance();
+
+    expect((await client.get(url, { timeout: 5_000 })).data).toBe('ok');
+    expect((await client.get(`http://internal.test:${port}/`, { timeout: 5_000 })).data).toBe('ok');
+    expect(socks.requests).toEqual([...tunneled, { ...tunneled[0], port }]);
+  });
+
+  it('keeps the TLS settings of the agent it takes the place of', async () => {
+    const socks = await socksProxy();
+    const { key, chain } = createTestIdentity(-1, 90, {
+      usage: SERVER_AUTH,
+      address: IPV6_LOOPBACK,
+    });
+    const server = createSecureServer({ key, cert: chain }, (_req, res) => res.end('ok'));
+    const url = `https://[::1]:${await listen(server, '::1')}/`;
+    const httpsAgent = new SecureAgent({ ca: splitChain(chain)[1] });
+    useStandardProxy(`socks5://127.0.0.1:${socks.port}`);
+    const client = axios.create();
+    installSocksProxySupport(client);
+
+    const bare = await client.get(url, { httpsAgent, timeout: 5_000 });
+    const once = applyAxiosProxyConfig({ httpsAgent, timeout: 5_000 }, url);
+    const configured = applyAxiosProxyConfig(once, url);
+
+    expect(bare.data).toBe('ok');
+    expect((await axios.get(url, configured)).data).toBe('ok');
+    expect(socks.requests).toHaveLength(2);
+  });
+
+  it('applies the revocation list of the agent it takes the place of', async () => {
+    const socks = await socksProxy();
+    useStandardProxy(`socks5://127.0.0.1:${socks.port}`);
+    const port = await origin();
+    const client = axios.create();
+    installSocksProxySupport(client);
+    const httpsAgent = new SecureAgent({ crl: 'not a revocation list' });
+
+    await expect(
+      client.get(`https://model.test:${port}/`, { httpsAgent, timeout: 5_000 }),
+    ).rejects.toThrow('CRL');
+  });
+
+  it('names the server as the agent it takes the place of does', async () => {
+    const socks = await socksProxy();
+    const names: string[] = [];
+    const { key, chain } = createTestIdentity(-1, 90, {
+      usage: SERVER_AUTH,
+      address: IPV6_LOOPBACK,
+    });
+    const server = createSecureServer({
+      key,
+      cert: chain,
+      SNICallback: (name, done) => {
+        names.push(name);
+        done(null);
+      },
+    });
+    const url = `https://model.test:${await listen(server)}/`;
+    useStandardProxy(`socks5://127.0.0.1:${socks.port}`);
+    const client = axios.create();
+    installSocksProxySupport(client);
+    const httpsAgent = new SecureAgent({ servername: 'named.test' });
+
+    await client.get(url, { httpsAgent, timeout: 5_000 }).catch(() => undefined);
+
+    expect(names).toEqual(['named.test']);
+  });
+
+  it('refuses an axios request whose agents check the address', async () => {
+    const { socks, proxy, url } = await setup();
+    useStandardProxy(proxy);
+    const client = axios.create();
+    installSocksProxySupport(client);
+    const refusal = 'SOCKS proxies are not supported for requests whose address is checked';
+
+    await expect(client.get(url, { ...createSSRFSafeAgents() })).rejects.toThrow(refusal);
+    expect(() => applyAxiosProxyConfig({ ...createSSRFSafeAgents() }, url)).toThrow(refusal);
+    expect(socks.requests).toEqual([]);
+  });
+
+  it('says why an address-checked tunnel to a SOCKS proxy failed', async () => {
+    const { proxy } = await setup();
+    const agent = createSSRFSafeNodeProxyAgent(proxy);
+    cleanups.push(() => agent.destroy());
+
+    expect(await fetched('https://1.1.1.1/', agent)).toContain(
+      'SOCKS proxies are not supported for requests whose address is checked',
+    );
+  });
+
+  it('reports a proxy that is down by its connection error', async () => {
+    const server = createTCPServer();
+    const port = await listen(server);
+    await new Promise((resolve) => server.close(resolve));
+    process.env.PROXY = `socks5://agent:p%40ss@127.0.0.1:${port}`;
+    const url = 'http://model.test/';
+
+    const failure = await axios
+      .get(url, applyAxiosProxyConfig({ timeout: 5_000 }, url))
+      .catch((error: Error) => error);
+
+    expect(failure).toHaveProperty('message', expect.stringContaining('ECONNREFUSED'));
+  });
+});
+
+describe('a client that speaks only HTTP to its proxy', () => {
+  it('is named in a warning, once, unless NO_PROXY covers it', () => {
+    const warn = jest.spyOn(logger, 'warn');
+    useStandardProxy('socks5://agent:p%40ss@127.0.0.1:1080');
+    process.env.NO_PROXY = 'skipped.test';
+
+    warnUnsupportedSocks('Skipped client', 'https://skipped.test/');
+    warnUnsupportedSocks('Some client', 'https://store.test/path');
+    warnUnsupportedSocks('Some client', 'https://store.test/path');
+
+    process.env = { ...process.env, HTTP_PROXY: '', HTTPS_PROXY: '' };
+    process.env.ALL_PROXY = 'socks5://127.0.0.1:1080';
+    warnUnsupportedSocks('Client of ALL_PROXY', 'https://store.test/', { allProxy: true });
+
+    const said = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(said).toEqual([
+      expect.stringContaining('Some client does not support SOCKS'),
+      expect.stringContaining('Client of ALL_PROXY does not support SOCKS'),
+    ]);
+    expect(said[0]).toContain('store.test');
   });
 });
