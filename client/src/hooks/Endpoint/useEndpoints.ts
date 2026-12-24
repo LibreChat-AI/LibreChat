@@ -16,7 +16,8 @@ import type { Endpoint } from '~/common';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useModelCatalog, useGetEndpointsQuery } from '~/data-provider';
-import { useHasAccess, useLocalize, useShowMarketplace } from '~/hooks';
+import { useHasAccess, useShowMarketplace } from '~/hooks';
+import useLocalize from '~/hooks/useLocalize';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;

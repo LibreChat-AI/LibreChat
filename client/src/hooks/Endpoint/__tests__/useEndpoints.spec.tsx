@@ -12,7 +12,6 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: jest.requireActual('~/hooks/useLocalize').default,
   useHasAccess: () => true,
   useShowMarketplace: () => false,
 }));
