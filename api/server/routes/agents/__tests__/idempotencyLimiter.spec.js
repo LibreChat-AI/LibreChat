@@ -35,6 +35,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
+  createTurnSteps: jest.requireActual('@librechat/api').createTurnSteps,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createActiveJobsHandler: jest.requireActual('@librechat/api').createActiveJobsHandler,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
@@ -56,7 +57,6 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
-  applyTurnMemoryPolicy: jest.fn(),
   captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
@@ -67,7 +67,6 @@ jest.mock('@librechat/api', () => ({
       (...args) =>
         mockIngress(...args),
   ),
-  isPreDenialTextSubmission: (req) => req.method === 'POST' && typeof req.body?.text === 'string',
   isPrivateTextChatSubmission: (req) =>
     req.method === 'POST' &&
     req.originalUrl === '/agents/chat' &&
