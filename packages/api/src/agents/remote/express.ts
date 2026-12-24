@@ -430,6 +430,7 @@ function bindResponsesOutput(
         toolApprovalStorage: wiring.db,
         addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,
         skillLearningDeps: wiring.skillLearningDeps,
+        getAgentApiKeyById: wiring.db.getAgentApiKeyById,
       }),
     transport: (stream) =>
       stream ? { type: 'stream', response: res, ...stream } : { type: 'json', response: res },

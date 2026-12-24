@@ -440,6 +440,7 @@ it.each([
           imageOutputType: 'png',
           endpoints: { agents: { checkpointer } },
         };
+        (req as ServerRequest).resolvedConversation = { conversationId, codeApprovalMode: 'ask' };
         const runtime = createResponseExecutionRuntime(req, res, {
           describeFailure: () => 'It failed.',
           getMessage: async () => null,
@@ -587,6 +588,7 @@ it.each([
       conversationId,
       payload: { type: 'ask_user_question' },
       requestFingerprintV2: expect.any(String),
+      resumeContext: { startedCodeApprovalMode: 'ask' },
     });
     const saved = await mongoose.connection
       .db!.collection('runtime_unfinished_turns')
