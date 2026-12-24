@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { createCodeWorkerSetupCommand, isCodeWorkerShell } from 'librechat-data-provider';
+import {
+  isCodeWorkerShell,
+  createComputerSetupCommand,
+  createCodeWorkerSetupCommand,
+} from 'librechat-data-provider';
 import {
   cn,
   Button,
@@ -148,7 +152,7 @@ function ConnectComputer({ instance }: { instance: string }) {
       <p className="text-text-secondary text-xs">
         {localize('com_ui_code_environment_connect_description')}
       </p>
-      <CommandBlock command={`npm install -g @librechat/code\nlc-code setup ${instance}`} />
+      <CommandBlock command={createComputerSetupCommand(instance)} />
       <p className="text-text-secondary text-xs">
         {localize('com_ui_code_environment_connect_bun', { 0: 'bun add -g @librechat/code' })}
       </p>
