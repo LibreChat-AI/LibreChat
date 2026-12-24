@@ -42,6 +42,7 @@ export default function Field({
   text,
   marked,
   cursor,
+  readOnly,
   onChange,
 }: {
   path: string;
@@ -52,6 +53,8 @@ export default function Field({
    */
   marked?: number[];
   cursor?: Cursor;
+  /** The text can be read and copied, and no longer changed. */
+  readOnly?: boolean;
   onChange: (text: string) => void;
 }) {
   const localize = useLocalize();
@@ -112,6 +115,7 @@ export default function Field({
     }
     if (
       event.key !== 'Tab' ||
+      readOnly ||
       isLeaving ||
       event.shiftKey ||
       event.ctrlKey ||
@@ -142,13 +146,15 @@ export default function Field({
       <textarea
         ref={field}
         value={text}
+        readOnly={readOnly}
         wrap="off"
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
         rows={count}
         aria-label={localize('com_ui_exhibit_editor_file', { 0: path })}
-        aria-describedby={hintId}
+        /** What Tab does there holds only for a text that can be changed. */
+        aria-describedby={readOnly ? undefined : hintId}
         onBlur={() => setLeaving(false)}
         onKeyDown={onKeyDown}
         onChange={(event) => onChange(event.target.value)}

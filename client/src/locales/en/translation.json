@@ -2748,6 +2748,7 @@
   "com_ui_exhibit_editor_stop": "Stop editing",
   "com_ui_exhibit_editor_tab_hint": "Tab types a tab. Press Escape, then Tab, to move on.",
   "com_ui_exhibit_editor_version_large": "With your changes, the version would be larger than this deployment allows.",
+  "com_ui_exhibit_editor_view_only": "You can no longer change this artifact. Copy your text if you want to keep it.",
   "com_ui_exhibit_editor_waiting": "An agent is changing this artifact. Saving waits until it is done.",
   "com_ui_exhibit_elsewhere": "Open this in the original chat.",
   "com_ui_exhibit_embed_absent": "This artifact is not available to you",

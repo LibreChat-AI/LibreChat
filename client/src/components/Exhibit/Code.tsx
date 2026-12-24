@@ -6,7 +6,7 @@ import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/comp
 import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
 import type { TArtifactBuildError, TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
-import type { Edit } from './edit/useEdit';
+import type { Edit, Ended } from './edit/useEdit';
 import type { Cursor } from './edit/Field';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
@@ -108,12 +108,14 @@ const linesOf = (errors: TArtifactBuildError[], path: string): number[] =>
 
 interface CodeProps {
   artifactId: string;
-  version: TArtifactVersion;
+  version: Pick<TArtifactVersion, 'number' | 'entry' | 'files'>;
   /** The file that was chosen. Another version may not have it, and then shows its entry. */
   path: string | null;
   onChoose: (path: string) => void;
-  /** For a person who may change the artifact. */
+  /** For a person who may change the artifact, and for one with edits that are not saved. */
   edit?: Edit;
+  /** Why those can no longer be saved. */
+  ended?: Ended;
   /** The newest version, which saving publishes on top of. */
   newest?: number;
   /** An agent is changing the artifact: saving waits. */
@@ -127,6 +129,7 @@ export default function Code({
   path,
   onChoose,
   edit,
+  ended,
   newest,
   isChanging = false,
 }: CodeProps) {
@@ -134,7 +137,10 @@ export default function Code({
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
   const [jump, setJump] = useState<(Cursor & { path: string }) | null>(null);
-  const { files, entry, number } = version;
+  const { entry, number } = version;
+  /** Once saving is over, what is left to read and copy is what the person changed. */
+  const files =
+    ended && edit ? version.files.filter((one) => edit.changed.includes(one.path)) : version.files;
   const file =
     files.find((one) => one.path === path) ?? files.find((one) => one.path === entry) ?? files[0];
   const isLarge = (file?.size ?? 0) > SHOWN_SIZE;
@@ -150,7 +156,11 @@ export default function Code({
   /** The draft of this version, while the person edits it. */
   const draft = edit?.draft?.from === number ? edit.draft : undefined;
   /** Mixed line endings could not be given back as they were, so such a file is only shown. */
-  const editable = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
+  const read = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
+  /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
+  const own = draft?.files[file.path];
+  const editable = own ? { text: own.original, crlf: own.crlf, bom: own.bom } : read;
+  const copied = own?.text ?? data?.text;
 
   const items: MenuItemProps[] = files.map((one) => ({
     id: `${menuId}-${one.path}`,
@@ -178,7 +188,8 @@ export default function Code({
   };
 
   const draw = () => {
-    if (isLarge || data?.text === null) {
+    /** The person's own text is shown, whatever has become of the file. */
+    if (!own && (isLarge || data?.text === null)) {
       return (
         <Hidden
           key={file.path}
@@ -196,13 +207,14 @@ export default function Code({
           key={file.path}
           path={file.path}
           text={draft.files[file.path]?.text ?? original}
+          readOnly={ended !== undefined}
           marked={marked}
           cursor={jump?.path === file.path ? jump : undefined}
           onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
     }
-    if (data) {
+    if (data && data.text !== null) {
       return <Text key={file.path} path={file.path} text={data.text} />;
     }
     if (isError) {
@@ -265,13 +277,14 @@ export default function Code({
               {localize('com_ui_edit')}
             </Button>
           )}
-          {data?.text && <Copy key={file.path} text={draft?.files[file.path]?.text ?? data.text} />}
+          {copied && <Copy key={file.path} text={copied} />}
         </span>
       </div>
       {draft && edit && (
         <Bar
           edit={edit}
           files={files}
+          ended={ended}
           onOpen={openAt}
           artifactId={artifactId}
           isChanging={isChanging}

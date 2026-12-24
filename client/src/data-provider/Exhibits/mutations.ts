@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
@@ -21,10 +22,10 @@ import { triggerDownload } from '~/utils/downloadFile';
  */
 export const useRefreshSharedArtifact = (id: string): (() => void) => {
   const client = useQueryClient();
-  return () => {
+  return useCallback(() => {
     void client.invalidateQueries([QueryKeys.artifact, id]);
     void client.invalidateQueries([QueryKeys.artifacts]);
-  };
+  }, [client, id]);
 };
 
 /** Makes, changes or replaces the public link. A conflict brings the link as it is now. */

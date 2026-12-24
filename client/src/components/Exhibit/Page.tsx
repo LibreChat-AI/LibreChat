@@ -8,6 +8,7 @@ import {
 } from '~/data-provider/Exhibits';
 import useDocumentTitle from '~/hooks/useDocumentTitle';
 import useLocalize from '~/hooks/useLocalize';
+import { useDraft } from './edit/drafts';
 import Managed from './library/Managed';
 import Notice from './Notice';
 import Panel from './Panel';
@@ -47,8 +48,10 @@ export default function Page({
   const isGone = known === null || isArtifactGone(error);
   /** Only asked for then. Everyone but a manager hears the same again: there is no such artifact. */
   const { data: managed } = useManagedArtifactQuery(artifactId, isGone);
+  /** Edits that are not saved are kept on screen by the panel, which the other view would replace. */
+  const isUnsaved = useDraft(artifactId).changed.length > 0;
   useDocumentTitle(known?.title ?? managed?.artifact.title ?? title);
-  if (isGone && managed) {
+  if (isGone && managed && !isUnsaved) {
     return <Managed artifact={managed.artifact} owner={managed.owner} lead={lead} />;
   }
   return (

@@ -1,8 +1,9 @@
+import { createStore, Provider } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
 import { PermissionBits, dataService } from 'librechat-data-provider';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactAddress, TArtifactVersionRef } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
@@ -15,6 +16,7 @@ jest.mock('librechat-data-provider', () => {
   const replaced = {
     getArtifact: jest.fn(),
     deleteArtifact: jest.fn(),
+    getArtifactFile: jest.fn(),
     getArtifactAddress: jest.fn(),
   };
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
@@ -79,13 +81,16 @@ function refusal(status: number, data: object): AxiosError {
 
 const open = (version: TArtifactVersionRef = 'live') =>
   render(
-    <QueryClientProvider
-      client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
-    >
-      <MemoryRouter>
-        <Page artifactId="one" version={version} userName="Ana" onShow={onShow} onAsk={onAsk} />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    /** Drafts are kept above the page: every test begins without one. */
+    <Provider store={createStore()}>
+      <QueryClientProvider
+        client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
+      >
+        <MemoryRouter>
+          <Page artifactId="one" version={version} userName="Ana" onShow={onShow} onAsk={onAsk} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
   );
 const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));
 
@@ -164,6 +169,19 @@ it.each([
 
 describe('for someone who manages artifacts and was not given this one', () => {
   const known = jest.mocked(dataService.getArtifact);
+  beforeAll(() => {
+    /** jsdom has files, but no way to read them as a promise. */
+    Object.defineProperty(Blob.prototype, 'arrayBuffer', {
+      configurable: true,
+      value(this: Blob) {
+        return new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.readAsArrayBuffer(this);
+        });
+      },
+    });
+  });
   beforeEach(() => {
     permissions = 0;
     view.mockRejectedValue(refusal(404, { error: { code: 'not_found' } }));
@@ -179,6 +197,31 @@ describe('for someone who manages artifacts and was not given this one', () => {
     await press('Options for Garden report');
     const items = await screen.findAllByRole('menuitem');
     expect(items.map(({ textContent }) => textContent)).toEqual(['Archive', 'Delete']);
+  });
+
+  it('keeps unsaved edits on screen instead, when it is taken back while editing', async () => {
+    permissions = PermissionBits.VIEW | PermissionBits.EDIT;
+    const shown = answer(3);
+    view.mockResolvedValue({
+      ...shown,
+      version: { ...shown.version, files: [{ path: 'index.html', size: 10, sha256: '' }] },
+    });
+    jest.mocked(dataService.getArtifactFile).mockResolvedValue(new Blob(['<h1>Garden</h1>\n']));
+    known.mockResolvedValue({ artifact: { ...shown.artifact, permissions: 0 }, version: null });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
+    fireEvent.change(await screen.findByLabelText('Text of index.html'), {
+      target: { value: '<h1>Mine</h1>' },
+    });
+    clock.mockReturnValue(Date.now() + 60_000);
+    await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
+
+    expect(await screen.findByText(/deleted or is no longer shared/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    expect(screen.queryByText('Made by Ben')).not.toBeInTheDocument();
+    clock.mockRestore();
   });
 
   it('says after deleting it that it does not exist', async () => {

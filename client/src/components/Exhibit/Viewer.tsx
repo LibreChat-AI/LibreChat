@@ -48,7 +48,7 @@ export interface ViewerProps {
   notice?: ReactNode;
   /** Shown until the artifact is there for the first time, in place of a spinner. */
   cover?: ReactNode;
-  /** Shown over the artifact, which stays loaded below it with what was done in it. */
+  /** Shown over the artifact, which stays loaded below it, or where there is none to show. */
   code?: ReactNode;
   /** Below the artifact. */
   footer?: ReactNode;
@@ -81,8 +81,8 @@ export default function Viewer({
   return (
     <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} lead={lead} actions={actions}>
       {notice}
-      {address.status === 'ready' ? (
-        <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {address.status === 'ready' ? (
           <div className={cn('flex min-h-0 flex-1 flex-col', code && 'invisible')}>
             <Frame
               key={`${artifactId}:${version}`}
@@ -97,17 +97,22 @@ export default function Viewer({
               cover={cover}
             />
           </div>
-          {code && <div className="bg-surface-primary absolute inset-0 flex flex-col">{code}</div>}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {address.status === 'loading' && <Loading cover={cover} />}
-          {address.status === 'gone' && (absent ?? <Notice reason="gone" />)}
-          {(address.status === 'error' || address.status === 'pruned') && (
-            <Notice reason={address.status} onRetry={() => void onRenew().catch(() => undefined)} />
-          )}
-        </div>
-      )}
+        ) : (
+          !code && (
+            <>
+              {address.status === 'loading' && <Loading cover={cover} />}
+              {address.status === 'gone' && (absent ?? <Notice reason="gone" />)}
+              {(address.status === 'error' || address.status === 'pruned') && (
+                <Notice
+                  reason={address.status}
+                  onRetry={() => void onRenew().catch(() => undefined)}
+                />
+              )}
+            </>
+          )
+        )}
+        {code && <div className="bg-surface-primary absolute inset-0 flex flex-col">{code}</div>}
+      </div>
       {footer}
     </Shell>
   );

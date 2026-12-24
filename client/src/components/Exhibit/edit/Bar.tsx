@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-
 import {
   Input,
   Button,
@@ -12,20 +11,14 @@ import {
   OGDialogContent,
   OGDialogDescription,
 } from '@librechat/client';
-
 import type { TArtifactBuildError } from 'librechat-data-provider';
-
+import type { Edit, Ended } from './useEdit';
 import type { SaveFailure } from './save';
-
-import type { Edit } from './useEdit';
-
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
-
 import useLocalize from '~/hooks/useLocalize';
-
 import { artifactUrl } from '../links';
-
 import { MAX_NOTE } from './save';
+import { ENDED } from './useEdit';
 
 const MB = 1024 * 1024;
 
@@ -33,6 +26,8 @@ interface BarProps {
   edit: Edit;
   artifactId: string;
   isChanging: boolean;
+  /** Set once saving is over: says why, in place of what the last save met. */
+  ended?: Ended;
   /** The files of the version that is edited. */
   files: { path: string }[];
   /** Goes to where an error is. */
@@ -238,6 +233,8 @@ export default function Bar({
 
   files,
 
+  ended,
+
   onOpen,
 }: BarProps) {
   const localize = useLocalize();
@@ -248,7 +245,7 @@ export default function Bar({
 
   const { draft, changed, failure, isSaving } = edit;
 
-  const canSave = changed.length > 0 && !isSaving && !isChanging;
+  const canSave = !ended && changed.length > 0 && !isSaving && !isChanging;
 
   useSaveShortcut(form, draft !== undefined, !canSave);
 
@@ -257,7 +254,7 @@ export default function Bar({
   }
 
   const status = () => {
-    if (isChanging) {
+    if (isChanging && !ended) {
       return localize('com_ui_exhibit_editor_waiting');
     }
     return changed.length > 0
@@ -307,7 +304,13 @@ export default function Bar({
         </Button>
       </form>
 
-      {failure && (
+      {ended && (
+        <p role="alert" className="text-text-primary">
+          {localize(ENDED[ended])}
+        </p>
+      )}
+
+      {!ended && failure && (
         <Failure
           edit={edit}
           failure={failure}

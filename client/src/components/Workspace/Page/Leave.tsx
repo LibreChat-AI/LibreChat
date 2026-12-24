@@ -16,6 +16,7 @@ export default function Leave({
   onOpenChange,
   onDiscard,
   onSave,
+  canSave = true,
   triggerRef,
   description,
 }: {
@@ -23,6 +24,7 @@ export default function Leave({
   onOpenChange: (open: boolean) => void;
   onDiscard: () => void;
   onSave: () => void;
+  canSave?: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
@@ -46,7 +48,7 @@ export default function Leave({
               {localize('com_agents_editor_leave_keep')}
             </Button>
           </OGDialogClose>
-          <Button type="button" variant="submit" onClick={onSave}>
+          <Button type="button" variant="submit" onClick={onSave} disabled={!canSave}>
             {localize('com_agents_editor_leave_save')}
           </Button>
         </div>
