@@ -323,10 +323,23 @@ describe('createSubagentExecutionFailureReporter', () => {
     expect(report(detail, error)).toBe(message);
   });
 
-  it.each([400, 413, 422])('leaves a %i refusal to the words of the library', (status) => {
+  const refused = 'The model provider refused the request.';
+
+  it.each([400, 413, 422])('says that a %i request was refused', (status) => {
     const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
 
-    expect(report(detail, failed(status))).toBeUndefined();
+    expect(report(detail, failed(status))).toBe(refused);
+  });
+
+  it('says that a limit of the library was reached', () => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+    const limit = Object.assign(new Error('Agent handoff limit (3) reached'), {
+      name: 'HandoffLimitError',
+    });
+
+    expect(report({ ...detail, cause: 'step_limit' }, limit)).toBe(
+      'The agent reached its step limit before it finished.',
+    );
   });
 
   it('goes by the status that the library found on a wrapped error', () => {
@@ -336,7 +349,7 @@ describe('createSubagentExecutionFailureReporter', () => {
     expect(report({ ...detail, status: 429 }, wrapped)).toBe(
       'The model provider is limiting requests. Try again later.',
     );
-    expect(report({ ...detail, status: 400 }, wrapped)).toBeUndefined();
+    expect(report({ ...detail, status: 400 }, wrapped)).toBe(refused);
   });
 
   it('does not report a child that was stopped on purpose as a failure', () => {
@@ -353,6 +366,20 @@ describe('createSubagentExecutionFailureReporter', () => {
     const remote = new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
 
     expect(report(detail, remote)).toBe(remote.message);
+  });
+
+  it('logs a failure whose stack cannot be read', () => {
+    const warn = jest.spyOn(logger, 'warn');
+    warn.mockClear();
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: true });
+    const broken = Object.defineProperty(failed(500), 'stack', {
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+
+    expect(report(detail, broken)).toBe(generic);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('writes the error text to the log only, and not under a content policy', () => {

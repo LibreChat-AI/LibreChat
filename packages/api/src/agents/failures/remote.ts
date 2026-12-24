@@ -24,7 +24,7 @@ import { getHostErrorMessage } from './host';
 import { A2ARunError } from '../a2a/errors';
 
 export const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
-const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
+export const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
 
 const VIDEO_MESSAGE =
   'Google could not use a YouTube video that this request links to. It may be too long, private or not available.';

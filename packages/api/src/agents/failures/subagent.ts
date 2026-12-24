@@ -16,6 +16,7 @@ import {
   getProviderStatus,
   getKnownRunMessage,
   RATE_LIMITED_MESSAGE,
+  STEP_LIMIT_MESSAGE,
   REQUEST_REFUSALS,
 } from './remote';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
@@ -33,6 +34,7 @@ const MAX_CAUSE_MESSAGE_LENGTH = 300;
 const MAX_STACK_FRAMES = 8;
 const MAX_LOGGED_ERROR_CHARS = 2000;
 const STACK_FRAME = /^\s+at\s/;
+const REFUSED_REQUEST_MESSAGE = 'The model provider refused the request.';
 const SAFE_LABEL = /^[A-Za-z0-9_.:-]{1,64}$/;
 const SAFE_SERVER_NAME = /^[\w .:@-]{1,128}$/;
 const REAUTHENTICATION_SERVER = /^Re-authentication required for "([^"]{1,128})"/;
@@ -134,14 +136,20 @@ export function describeErrorCauses(error: unknown): SafeErrorCause[] {
  * looks like a frame could then pass for one.
  */
 export function describeStackFrames(error: unknown): string[] {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') {
+  if (!(error instanceof Error)) {
     return [];
   }
-  const header = error.message === '' ? error.name : `${error.name}: ${error.message}`;
-  if (!error.stack.startsWith(`${header}\n`)) {
+  const stack = readProperty(error, 'stack');
+  const name = readProperty(error, 'name');
+  const message = readProperty(error, 'message');
+  if (typeof stack !== 'string') {
     return [];
   }
-  return error.stack
+  const header = message === '' ? String(name) : `${name}: ${message}`;
+  if (!stack.startsWith(`${header}\n`)) {
+    return [];
+  }
+  return stack
     .slice(header.length + 1)
     .split('\n')
     .filter((line) => STACK_FRAME.test(line))
@@ -271,14 +279,15 @@ export interface SubagentExecutionFailure {
 
 /**
  * The words of a failed main agent, without the provider's: this text is also what the parent
- * model reads. Undefined keeps the SDK's own words for a request the provider refused.
+ * model reads. `cause` is what the SDK made of the error; it knows limits of its own graphs.
  */
-function getSubagentFailureMessage(error: unknown, status?: number): string | undefined {
+function getSubagentFailureMessage(error: unknown, cause: string, status?: number): string {
   const known = getKnownRunMessage(error);
   if (known != null) return known;
+  if (cause === 'step_limit') return STEP_LIMIT_MESSAGE;
   if (isOutputTruncationError(error)) return TOOL_CALL_TRUNCATED_MESSAGE;
   if (status === 429) return RATE_LIMITED_MESSAGE;
-  if (status != null && REQUEST_REFUSALS.has(status)) return undefined;
+  if (status != null && REQUEST_REFUSALS.has(status)) return REFUSED_REQUEST_MESSAGE;
   const failure = status == null || status < 400 ? getModelStreamFailure(error) : undefined;
   return failure ? MODEL_STREAM_FALLBACK[failure] : `${GENERIC_PROVIDER_ERROR}.`;
 }
@@ -314,6 +323,6 @@ export function createSubagentExecutionFailureReporter({
       /** The text leads: a child's run id is long enough to push it out of a shortened line. */
       logger.debug(`[subagents] Subagent run failed: ${text}`, { childRunId: detail.childRunId });
     }
-    return getSubagentFailureMessage(error, status);
+    return getSubagentFailureMessage(error, detail.cause, status);
   };
 }
