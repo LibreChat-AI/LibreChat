@@ -107,6 +107,22 @@ describe('signing identity', () => {
     ]);
   });
 
+  it('stops using a pair without an answer once it turns out that it cannot sign', async () => {
+    const answers = [undefined, false];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async () => answers.shift(),
+    );
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([
+      expect.stringMatching(/Images are not signed.*\(unsuitable_certificate\)/),
+    ]);
+  });
+
   it('asks again after a trial without an answer and reports nothing until there is one', async () => {
     const answers = [undefined, true, undefined, false];
     await write(good.key, good.chain);

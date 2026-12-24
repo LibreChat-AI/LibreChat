@@ -172,6 +172,10 @@ export function createIdentityStore(
       return;
     }
     if (!tried.signs) {
+      /* It may be in use already, when its first trial had no answer. */
+      if (identity?.key === key && identity.chain === chain) {
+        identity = null;
+      }
       throw new IdentityError('unsuitable_certificate');
     }
     identity = next;

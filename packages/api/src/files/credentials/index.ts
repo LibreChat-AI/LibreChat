@@ -16,7 +16,6 @@ import { createImageSigner } from './signer';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_SIZE_MB = 50;
-const TRIAL_TIMEOUT_MS = 5_000;
 /** One pixel, enough to learn whether the C2PA module accepts a certificate. */
 const TRIAL_IMAGE = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -55,7 +54,7 @@ const trySigning: TrySigning = async (identity) => {
       actions: [],
       version: String(Constants.VERSION),
     },
-    TRIAL_TIMEOUT_MS,
+    trialTimeoutMs,
   );
   await trial.close();
   if (result.ok) {
@@ -73,6 +72,7 @@ const identities = createIdentityStore(
 );
 let signer: ImageSigner | undefined;
 let timestampUrl: string | undefined;
+let trialTimeoutMs = DEFAULT_TIMEOUT_MS;
 
 /**
  * Applies `librechat.yaml` at startup. The time stamp address is taken here and nowhere else, so
@@ -81,6 +81,7 @@ let timestampUrl: string | undefined;
  */
 export async function configureImageCredentials(config?: TImageCredentialsConfig): Promise<void> {
   timestampUrl = config?.timestampUrl;
+  trialTimeoutMs = config?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (config?.enabled === true) {
     await identities.load();
   }
