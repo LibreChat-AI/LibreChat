@@ -70,32 +70,24 @@ const decodeLogin = (value: string): string =>
  * undici's SOCKS agent. `ProxyAgent` would build it with the login still URL-encoded and without
  * the request timeouts, and the agent would look up an IPv6 address with its brackets. Without
  * them no lookup runs, so a checked proxy at a literal address relies on {@link assertProxyAllowed}.
+ * The agent builds its pools without the timeouts, so each request carries them.
  */
-class SocksProxyAgent extends Socks5ProxyAgent {
-  private readonly timeouts: Pick<ProxyAgent.Options, 'headersTimeout' | 'bodyTimeout'>;
-
-  constructor(
-    { uri, headersTimeout, bodyTimeout }: ProxyAgent.Options & { uri: string },
-    connect?: ReturnType<typeof getProxyConnect>,
-  ) {
-    const { username, password } = new URL(uri);
-    const dial = buildConnector({ ...connect });
-    super(uri, {
-      username: decodeLogin(username),
-      password: decodeLogin(password),
-      connect: (options, callback) =>
-        dial({ ...options, hostname: unbracket(options.hostname) }, callback),
-    });
-    this.timeouts = { headersTimeout, bodyTimeout };
-  }
-
-  /** The agent builds its pools without the timeouts, so each request carries them. */
-  override dispatch(
-    options: Dispatcher.DispatchOptions,
-    handler: Dispatcher.DispatchHandler,
-  ): boolean {
-    return super.dispatch({ ...this.timeouts, ...options }, handler);
-  }
+function createSocksAgent(
+  { uri, headersTimeout, bodyTimeout }: ProxyAgent.Options & { uri: string },
+  connect?: ReturnType<typeof getProxyConnect>,
+): Dispatcher {
+  const { username, password } = new URL(uri);
+  const dial = buildConnector({ ...connect });
+  const agent = new Socks5ProxyAgent(uri, {
+    username: decodeLogin(username),
+    password: decodeLogin(password),
+    connect: (options, callback) =>
+      dial({ ...options, hostname: unbracket(options.hostname) }, callback),
+  });
+  return agent.compose(
+    (dispatch) => (options, handler) =>
+      dispatch({ headersTimeout, bodyTimeout, ...options }, handler),
+  );
 }
 
 /**
@@ -105,9 +97,9 @@ class SocksProxyAgent extends Socks5ProxyAgent {
 export function createProxyAgent(
   options: ProxyAgent.Options & { uri: string },
   connect?: ReturnType<typeof getProxyConnect>,
-): ProxyAgent | Socks5ProxyAgent {
+): Dispatcher {
   if (/^socks5?:/i.test(options.uri)) {
-    return new SocksProxyAgent(options, connect);
+    return createSocksAgent(options, connect);
   }
   return new ProxyAgent(connect ? { ...options, proxyTls: connect } : options);
 }
