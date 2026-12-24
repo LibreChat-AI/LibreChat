@@ -332,7 +332,7 @@ function getMainScrollContainer(): Element | null {
   return document.querySelector('main[role="main"]');
 }
 
-function anyModalOpen(): boolean {
+export function anyModalOpen(): boolean {
   const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
   for (let i = 0; i < dialogs.length; i++) {
     const dialog = dialogs[i];

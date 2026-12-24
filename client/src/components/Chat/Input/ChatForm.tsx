@@ -73,6 +73,7 @@ import { activePlayground } from '../Playground/state';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
+import useHandsFree from '~/hooks/Input/useHandsFree';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
@@ -134,6 +135,8 @@ interface ChatFormProps {
   textToSpeech: boolean;
   /** Owned by the host: the Automatic Playback preference. */
   automaticPlayback: boolean;
+  /** Owned by the host: hands-free conversation is on, with every setting it needs. */
+  handsFree: boolean;
   /** Owned by the host: the Maximize Chat Space preference; widens the composer. */
   maximizeChatSpace: boolean;
   /** Owned by the host: the `/` prompts command preference. */
@@ -178,6 +181,7 @@ const ChatForm = memo(function ChatForm({
   speechToText,
   textToSpeech,
   automaticPlayback,
+  handsFree,
   maximizeChatSpace,
   slashCommand,
   atCommand,
@@ -569,6 +573,8 @@ const ChatForm = memo(function ChatForm({
     },
     [dictationAnswerModeActive, submitAnswerText, submitMessage, playground],
   );
+  /** Main chat's replies are the only ones read aloud, so only its composer has one to wait for. */
+  const converses = handsFree && routed;
   const dictation = useDictation({
     ask: dictationAsk,
     duringRunSubmit: steering.duringRunActive ? steering.submitDuringRun : undefined,
@@ -583,8 +589,17 @@ const ChatForm = memo(function ChatForm({
     deferComposerReset: dictationAnswerModeActive,
     disabled: speechDisabled,
     autoSendText,
+    handsFree: converses,
     speechToText,
     index,
+  });
+  const conversing = useHandsFree({
+    index,
+    enabled: converses,
+    dictation,
+    conversationId,
+    answering: dictationAnswerModeActive,
+    getDraft: () => methods.getValues('text') ?? '',
   });
   const uploadingCount = useMemo(() => {
     let count = 0;
@@ -889,6 +904,7 @@ const ChatForm = memo(function ChatForm({
               }
               handleKeyDown(e);
             },
+            onInput: conversing.end,
             onKeyUp: handleKeyUp,
             onCompositionStart: handleCompositionStart,
             onCompositionEnd: handleCompositionEnd,
@@ -983,7 +999,9 @@ const ChatForm = memo(function ChatForm({
         </Suspense>
       </BadgeRowProvider>
       {/* Reads main chat's run and owns the page's one audio element. */}
-      {routed && textToSpeech && automaticPlayback && <AutoPlayAudio index={index} />}
+      {routed && textToSpeech && automaticPlayback && (
+        <AutoPlayAudio index={index} onFinished={conversing.resume} />
+      )}
     </ComposerFrame>
   );
 });
@@ -1028,6 +1046,7 @@ function ChatFormWrapper({
     speechToText,
     textToSpeech,
     automaticPlayback,
+    handsFree,
     maximizeChatSpace,
     slashCommand,
     atCommand,
@@ -1119,6 +1138,7 @@ function ChatFormWrapper({
       speechToText={speechToText}
       textToSpeech={textToSpeech}
       automaticPlayback={automaticPlayback}
+      handsFree={handsFree}
       maximizeChatSpace={maximizeChatSpace}
       slashCommand={slashCommand}
       atCommand={atCommand}

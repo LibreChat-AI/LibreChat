@@ -164,6 +164,24 @@ describe('useSpeechToTextBrowser across takes', () => {
 
   /* With Auto-transcribe off the library clears its transcript on start, but the
      hook still needs to clear its last-seen text so an identical repeat lands. */
+  it('ends a take the app started when no words come in 15 seconds', async () => {
+    const { result, setText } = setup(3);
+    const listen = () =>
+      act(async () => {
+        result.current.startRecording(1, true);
+      });
+
+    await listen();
+    await act(async () => void jest.advanceTimersByTime(15000));
+    expect(result.current.isListening).toBe(false);
+
+    await listen();
+    hear('still', false);
+    await act(async () => void jest.advanceTimersByTime(20000));
+    expect(result.current.isListening).toBe(true);
+    expect(setText).toHaveBeenLastCalledWith('still', 1);
+  });
+
   it('delivers an identical repeat when Auto-transcribe is off', async () => {
     const { setText, start, stop } = setup(-1, false);
 

@@ -36,6 +36,7 @@ import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
+import HandsFreeSwitch from '../SettingsTabs/Speech/HandsFreeSwitch';
 import Integrations from '../SettingsTabs/Integrations/Integrations';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
@@ -637,6 +638,14 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_nav_speech_input_preset',
     keywords: ['conversation', 'voice', 'speech', 'input', 'preset'],
     Component: SpeechInputPresetSetting,
+  },
+  {
+    id: 'handsFreeConversation',
+    tab: SPEECH,
+    section: 'stt',
+    labelKey: 'com_nav_hands_free',
+    keywords: ['conversation mode', 'voice', 'microphone'],
+    Component: HandsFreeSwitch,
   },
 
   // Speech · Text-to-speech
