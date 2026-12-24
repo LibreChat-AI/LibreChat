@@ -160,6 +160,32 @@ describe('ClearChats', () => {
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.conversationTags]);
   });
 
+  it('asks to move the files too only when that is ticked, and forgets the tick on reopening', async () => {
+    const deleteSpy = jest.spyOn(axios, 'delete').mockRejectedValue(new Error('clear failed'));
+    renderClearChats();
+    const name = 'Also move their files to Trash';
+    const openDialog = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Delete all chats' }));
+
+    openDialog();
+    const box = await screen.findByRole('checkbox', { name });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(deleteSpy).toHaveBeenCalledWith('/api/convos/all', {
+        data: { arg: { trashFiles: true } },
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    openDialog();
+    expect(await screen.findByRole('checkbox', { name })).not.toBeChecked();
+  });
+
   it('closes the confirmation dialog when playground defers the action for unsaved draft confirmation', async () => {
     const deleteSpy = jest.spyOn(axios, 'delete');
     const jotaiStore = createStore();
