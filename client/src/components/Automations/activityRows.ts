@@ -113,10 +113,7 @@ function eventReason(entry: EventActivity, localize: LocalizeFunction): string |
       ? localize(known)
       : localize('com_ui_events_activity_reason_unknown', { 0: entry.reason });
   }
-  const why =
-    entry.run != null
-      ? (runReason(entry.run) ?? passedReason({ status: entry.run.status }))
-      : undefined;
+  const why = entry.run != null ? runReason(entry.run) : undefined;
   return why != null ? localize(why) : undefined;
 }
 

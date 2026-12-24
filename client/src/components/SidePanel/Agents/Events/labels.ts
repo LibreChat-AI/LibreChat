@@ -13,8 +13,8 @@ import type {
   SubscriptionRunReply,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { passedReason, resultWords } from '~/components/Automations/results';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
-import { resultWords } from '~/components/Automations/results';
 
 /**
  * The words for one grouping on one provider: what an option reads as, the sentence that says
@@ -207,9 +207,9 @@ export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   success: 'com_ui_events_run_success',
   error: 'com_ui_events_run_error',
   interrupted: 'com_ui_events_run_interrupted',
-  skipped_overlap: 'com_ui_events_run_skipped',
-  skipped_balance: 'com_ui_events_run_skipped_balance',
-  skipped_cap: 'com_ui_events_run_skipped_cap',
+  skipped_overlap: resultWords.skipped,
+  skipped_balance: resultWords.skipped,
+  skipped_cap: resultWords.skipped,
   refused: 'com_ui_events_run_refused',
   missed: resultWords.missed,
 };
@@ -309,9 +309,10 @@ export const runLabel = (
 ): TranslationKeys => (ranWithoutTools(run) ? resultWords.withoutTools : words[run.status]);
 
 /** Why a run ended as it did, or went without tools, where the server's code has words. */
-export const runReason = ({ reason, withheld }: RanRun): TranslationKeys | undefined =>
+export const runReason = ({ status, reason, withheld }: RanRun): TranslationKeys | undefined =>
   (reason != null ? reasonLabels[reason] : undefined) ??
-  (withheld != null ? withheldLabels[withheld] : undefined);
+  (withheld != null ? withheldLabels[withheld] : undefined) ??
+  passedReason({ status });
 
 const errorLabels: Record<string, TranslationKeys> = {
   subscription_invalid: 'com_ui_events_error_invalid',

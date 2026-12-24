@@ -29,6 +29,7 @@ import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ProviderIcon } from '~/components/Events/Provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
+import { OverflowTooltip } from '~/components/ui';
 import { cn, getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './fixed/route';
 import { subscriptionTitle } from './items';
@@ -361,36 +362,49 @@ export default function Activity() {
                 <span dir="auto" className="text-text-primary truncate text-sm font-medium">
                   {item.name}
                 </span>
-                <span dir="auto" className="text-text-secondary text-xs md:truncate">
-                  <span className="max-md:block max-md:truncate">
-                    {item.url != null && item.linkLabel != null ? (
-                      <>
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-text-primary underline underline-offset-2"
-                        >
-                          {item.linkLabel}
-                        </a>
-                        {item.detail ? ` · ${item.detail}` : ''}
-                      </>
-                    ) : (
-                      item.detail
-                    )}
-                    {ts != null && (
-                      <span className="md:hidden">
-                        {detailed ? ` · ${ts.relative}` : ts.relative}
+                <OverflowTooltip
+                  description={[item.linkLabel, item.detail, item.extraNote]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  side="top"
+                  focusOutline="hidden"
+                  focusableWhenOverflowing
+                  render={
+                    <span
+                      dir="auto"
+                      className="text-text-secondary focus-visible:ring-text-primary rounded-xs text-xs focus-visible:ring-2 md:truncate"
+                    >
+                      <span className="max-md:block max-md:truncate">
+                        {item.url != null && item.linkLabel != null ? (
+                          <>
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-text-primary underline underline-offset-2"
+                            >
+                              {item.linkLabel}
+                            </a>
+                            {item.detail ? ` · ${item.detail}` : ''}
+                          </>
+                        ) : (
+                          item.detail
+                        )}
+                        {ts != null && (
+                          <span className="md:hidden">
+                            {detailed ? ` · ${ts.relative}` : ts.relative}
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                  {item.extraNote != null && (
-                    <span className="max-md:block max-md:break-words max-md:whitespace-normal">
-                      {detailed && <span className="max-md:hidden"> · </span>}
-                      {item.extraNote}
+                      {item.extraNote != null && (
+                        <span className="max-md:block max-md:break-words max-md:whitespace-normal">
+                          {detailed && <span className="max-md:hidden"> · </span>}
+                          {item.extraNote}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
+                  }
+                />
               </div>
             </div>
           );
