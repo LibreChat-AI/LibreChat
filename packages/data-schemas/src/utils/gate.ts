@@ -18,6 +18,8 @@ export class IndexesNotReadyError extends Error {
   }
 }
 
+type Indexed = Parameters<typeof createIndexesWithRetry>[0];
+
 export interface IndexWait {
   /** Longest this caller waits. */
   waitMs?: number;
@@ -26,25 +28,30 @@ export interface IndexWait {
 }
 
 /**
- * Gates writes on a model's indexes. Callers share one build until it succeeds, fails or outlives
- * its deadline, after which the next caller replaces it. A caller rejects with
- * `IndexesNotReadyError` rather than waiting past its own deadline, so nothing is written
- * without the indexes.
+ * Gates writes on the indexes of a model, or of several built in turn. Callers share one build
+ * until it succeeds, fails or outlives its deadline, after which the next caller replaces it. A
+ * caller rejects with `IndexesNotReadyError` rather than waiting past its own deadline, so nothing
+ * is written without the indexes.
  */
 export function createIndexGate(
-  model: () => Parameters<typeof createIndexesWithRetry>[0],
+  models: () => Indexed | Indexed[],
   options: IndexBuildOptions = {},
 ): (wait?: IndexWait) => Promise<void> {
   let pending: Promise<void> | null = null;
   /** When a build that is still pending counts as stuck; infinite once it succeeds. */
   let stuckAt = 0;
   let replacements = 0;
+  const targets = () => [models()].flat();
+  const names = (set: Indexed[]) => set.map((target) => target.modelName).join(', ');
 
   function share(waitMs: number, buildWaitMs?: number): Promise<void> {
     if (pending && Date.now() < stuckAt) {
       return pending;
     }
-    const target = model();
+    const set = targets();
+    const inTurn = async (build: (target: Indexed) => Promise<unknown>) => {
+      for (const target of set) await build(target);
+    };
     const replaced = pending;
     if (replaced) {
       replacements += 1;
@@ -56,11 +63,11 @@ export function createIndexGate(
     let running: Promise<void>;
     /** Mongoose memoizes `init()`, so once a build has stalled, waiting for it would hang again. */
     if (replacements === 0) {
-      running = createIndexesWithRetry(target, settings);
+      running = inTurn((target) => createIndexesWithRetry(target, settings));
     } else {
       const rebuild = buildIndexWithRetry(
-        async () => void (await target.createIndexes()),
-        `createIndexes(${target.modelName})`,
+        () => inTurn(async (target) => await target.createIndexes()),
+        `createIndexes(${names(set)})`,
         settings,
       );
       /** The replaced build may only be slow; its success still serves everyone waiting. */
@@ -86,7 +93,7 @@ export function createIndexGate(
   return async function ready({ waitMs = INDEX_WAIT_MS, buildWaitMs }: IndexWait = {}) {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new IndexesNotReadyError(model().modelName, waitMs)), waitMs);
+      timer = setTimeout(() => reject(new IndexesNotReadyError(names(targets()), waitMs)), waitMs);
     });
     try {
       await Promise.race([share(waitMs, buildWaitMs), timeout]);

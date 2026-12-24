@@ -23,8 +23,8 @@ import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { fixedScheduleClaim } from './fixedSchedule';
+import { createIndexGate } from '~/utils/gate';
 
 export type {
   ResponseOwner,
@@ -356,16 +356,7 @@ export function createResponseStorage(
   options?: FixedScheduleWrites & { getMCPAppMessageBudget?: () => Promise<number | undefined> },
 ): ResponseStorage {
   const model = createStoredResponseModel(mongoose);
-  let indexPromise: Promise<void> | undefined;
-  function ensureIndexes() {
-    indexPromise ??= createIndexesWithRetry(model)
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        indexPromise = undefined;
-        throw error;
-      });
-    return indexPromise;
-  }
+  const ensureIndexes = createIndexGate(() => model);
   const scope = (owner: ResponseOwner) => ({
     ...responseOwnerScope(owner),
     $and: [activeExpirationFilter<StoredResponseRecord>()],
