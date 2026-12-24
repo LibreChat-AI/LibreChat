@@ -75,11 +75,13 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { copySubagentBuffers } from '../aggregation';
 import { readChatTurnState } from '../chat/state';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
 import { withTimeout } from '~/utils/promise';
 import { mergeResponseFiles } from './files';
+import { responseSubagents } from './types';
 import { responseTenantId } from './scope';
 
 /** The default of `remoteApi.background.stoppedOutputTimeoutMs`, for a config without the block. */
@@ -617,12 +619,20 @@ export function createResponseExecutionRuntime(
     const pending = buildPendingBackgroundResponse(admission.record);
     const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
     // What was saved at a pause still has the call that the run paused for.
-    const output = withoutOpenCalls(composeResponse({ ...pending, output: written }).output);
+    const { output: composed, [responseSubagents]: subagents } = composeResponse({
+      ...pending,
+      output: written,
+      [responseSubagents]: copySubagentBuffers(live.subagents),
+    });
+    const output = withoutOpenCalls(composed);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
-    const response = stoppedResponse(previous() ?? pending, output);
+    const response = {
+      ...stoppedResponse(previous() ?? pending, output),
+      [responseSubagents]: subagents,
+    };
     await prepare(response, await prepareTurn?.(response));
   }
   return {

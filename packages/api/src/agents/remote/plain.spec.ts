@@ -1181,6 +1181,36 @@ describe('the bundled files of the skills a run loads itself', () => {
 
     expect(commandFiles).toEqual([['skills/house-style/scripts/run.py']]);
   });
+
+  it.each([false, true])(
+    'and a stored response keeps what its subagent did (stream: %s)',
+    async (stream) => {
+      visible = skillIds;
+      command = true;
+      const caller = user;
+      user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+      try {
+        await request(createApp(config))
+          .post('/responses')
+          .send({ model: 'agent_lead', input: 'Run it', store: true, stream })
+          .expect(200);
+        await settled;
+      } finally {
+        user = caller;
+      }
+      const [reply] = await runAsSystem(() =>
+        mongoose.models.Message.find({ isCreatedByUser: false }).sort({ _id: -1 }).limit(1).lean(),
+      );
+      expect(reply.content[1].tool_call).toMatchObject({
+        name: 'subagent',
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_coder' },
+        subagent_content: expect.arrayContaining([
+          expect.objectContaining({ type: 'tool_call' }),
+          expect.objectContaining({ type: 'text' }),
+        ]),
+      });
+    },
+  );
 });
 
 describe('a run that ends early', () => {

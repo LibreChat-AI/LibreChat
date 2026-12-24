@@ -2,7 +2,11 @@ import { Constants } from 'librechat-data-provider';
 import type { IncompleteDetails, OutputItem, Response, Usage, UsageTotals } from './types';
 import type { EarlyEnding } from '../remote/ending';
 import type { ResponseAggregator } from './service';
-import { composeResponseReasoning, composeResponseSummary } from './projectionState';
+import {
+  composeResponseSummary,
+  composeResponseReasoning,
+  composeResponseSubagents,
+} from './projectionState';
 import { responsePrivateReasoning, responseToolRound } from './types';
 import { combineResponseAccounting } from './accounting';
 import { joinAnswer } from '~/agents/remote/preview';
@@ -231,5 +235,6 @@ export function combineResponseSegments(
   };
   composeResponseReasoning(previous, current, result);
   composeResponseSummary(previous, current, result);
+  composeResponseSubagents(previous, current, result);
   return result;
 }

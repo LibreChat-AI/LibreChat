@@ -12,6 +12,7 @@ import type {
   ToolEndEvent,
   MessageDeltaEvent,
   RunStepDeltaEvent,
+  SubagentUpdateEvent,
   SummarizeCompleteEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
@@ -28,6 +29,7 @@ import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
+import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RunSummary } from '../responses/types';
 import type { RunLoop, RunOutcome } from '../loop';
@@ -40,9 +42,13 @@ import {
   recordFallbackTokenUsage,
 } from '../usage';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
+import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { createMcpServerNameResolver } from '../mcpIdentity';
+import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { isUnseenCall } from '../truncation';
 import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
 import { isA2AAgent } from '../a2a/context';
@@ -235,6 +241,8 @@ export interface RemoteRunParams
   settleUsage: SettleUsage;
   /** Publishes the answer so far, for a run whose caller shows it while it is written. */
   preview?: AnswerPreview;
+  /** Takes what the run's subagents do, for an answer that is stored. */
+  subagents?: SubagentBuffers;
 }
 
 export interface RemoteRun {
@@ -290,6 +298,10 @@ function collectAnswer(
   handlers: RunParams['customHandlers'],
   ending: RunEnding,
   preview?: AnswerPreview,
+  children?: {
+    subagents: SubagentBuffers;
+    resolveServer: ReturnType<typeof createMcpServerNameResolver>;
+  },
 ) {
   const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
@@ -375,6 +387,19 @@ function collectAnswer(
       return closedHandler?.handle(name, data, ...rest);
     },
   };
+  if (children) {
+    const { child } = createToolTimingAdapter({ emit: () => undefined });
+    const updated = handlers?.[GraphEvents.ON_SUBAGENT_UPDATE];
+    collecting[GraphEvents.ON_SUBAGENT_UPDATE] = {
+      handle: (name, data: SubagentUpdateEvent | undefined, metadata, ...rest) => {
+        if (!isUnseenCall(metadata)) {
+          nameSubagentServers(data, children.resolveServer);
+          bufferSubagentUpdate(children.subagents, data, child);
+        }
+        return updated?.handle(name, data, metadata, ...rest);
+      },
+    };
+  }
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
   if (preview) {
     const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
@@ -398,7 +423,7 @@ export async function createRemoteRun(
     conversationId,
     requestBody,
     runtime,
-    setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage },
+    setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage, agentToolContexts },
     messages,
     indexTokenCountMap,
     initialSummary,
@@ -413,6 +438,7 @@ export async function createRemoteRun(
     settleUsage,
     logPrefix,
     preview,
+    subagents,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -437,7 +463,12 @@ export async function createRemoteRun(
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
   const ending = createRunEnding();
-  const answer = collectAnswer(handlers, ending, preview);
+  const answer = collectAnswer(
+    handlers,
+    ending,
+    preview,
+    subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
+  );
   const graph: RunParams = {
     messages,
     ...options,

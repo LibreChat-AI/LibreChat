@@ -11,6 +11,7 @@
 import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { SummaryContentBlock } from '@librechat/agents';
+import type { SubagentBuffer } from '../aggregation';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -528,9 +529,14 @@ export interface RunSummary {
 /** Kept with the reply for the next turn, and omitted by JSON serialization: no caller sees it. */
 export const responseSummary: unique symbol = Symbol('responseSummary');
 
+/** What the run's subagents did, by the call that started each, for the message that stores the
+ *  reply. Omitted by JSON serialization: no caller sees it. */
+export const responseSubagents: unique symbol = Symbol('responseSubagents');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
   [responseSummary]?: RunSummary;
+  [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */
   [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */

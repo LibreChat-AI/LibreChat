@@ -1,4 +1,6 @@
 import { ContentTypes } from '@librechat/agents';
+import { ContentTypes as PartTypes } from 'librechat-data-provider';
+import type { SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
   pausedOutput,
@@ -12,9 +14,14 @@ import {
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
+import {
+  responseSummary,
+  responseSubagents,
+  responseToolRound,
+  responsePrivateReasoning,
+} from './types';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { responsePrivateReasoning, responseSummary, responseToolRound } from './types';
 import { projectResponseMessage } from './persistence';
 
 const usage = (count: number): Usage => ({
@@ -404,6 +411,99 @@ describe('the summary of a conversation too long for its model', () => {
   it('is refused when what was stored is no summary', () => {
     const state = JSON.parse('{"summary":{"part":{"type":"summary"}}}');
     expect(() => readResponseProjectionState(paused(), state)).toThrow(
+      'Invalid private response turn projection',
+    );
+  });
+});
+
+describe('what the subagents of a run did', () => {
+  type Buffer = { subagentIdentity?: SubagentIdentity; contentParts: TMessageContentParts[] };
+  const text = (value: string): TMessageContentParts => ({ type: PartTypes.TEXT, text: value });
+  const nested = (id: string, output = ''): TMessageContentParts => ({
+    type: PartTypes.TOOL_CALL,
+    tool_call: { id, name: 'subagent', args: '{}', output },
+  });
+  const ran = (contentParts: TMessageContentParts[], agentId?: string): Buffer => ({
+    contentParts,
+    ...(agentId && {
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: agentId },
+    }),
+  });
+  const delegated = (output: OutputItem[]) =>
+    response([Object.assign(call('open-call', 'open'), { name: 'subagent' }), ...output], 1, '0.1');
+  const restore = (reply: Response) => {
+    const restored: Response = JSON.parse(JSON.stringify(reply));
+    readResponseProjectionState(
+      restored,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(reply))),
+    );
+    return restored;
+  };
+  const stored = (reply: Response) => projectResponseMessage(reply).content[0];
+
+  it('is stored with the call that started them, and shown to no caller', () => {
+    const reply = delegated([result('open-result', 'open', 'ok')]);
+    reply[responseSubagents] = new Map([['open', ran([text('Looked.')], 'agent_child')]]);
+
+    const expected = {
+      tool_call: {
+        id: 'open',
+        output: 'ok',
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
+        subagent_content: [text('Looked.')],
+      },
+    };
+    expect(stored(restore(reply))).toMatchObject(expected);
+    expect(stored(reply)).toMatchObject(expected);
+    expect(JSON.stringify(reply)).not.toContain('Looked.');
+  });
+
+  it('is joined when they paused and went on, also in a subagent of a subagent', () => {
+    const first = delegated([]);
+    first[responseSubagents] = new Map([
+      ['open', ran([text('Asked another.'), nested('inner')], 'agent_child')],
+      ['inner', ran([text('Looked.')], 'agent_grandchild')],
+    ]);
+    const second = response([result('open-result', 'open', 'ok')], 1, '0.1');
+    second[responseSubagents] = new Map([
+      ['inner', ran([text('Booked.')])],
+      ['open', ran([nested('inner', 'Booked.'), text('Done.')])],
+    ]);
+
+    expect(stored(combineResponseSegments(restore(first), second, 'resume'))).toMatchObject({
+      tool_call: {
+        subagentIdentity: { subagentAgentId: 'agent_child' },
+        subagent_content: [
+          text('Asked another.'),
+          {
+            tool_call: {
+              id: 'inner',
+              output: 'Booked.',
+              subagentIdentity: { subagentAgentId: 'agent_grandchild' },
+              subagent_content: [text('Looked.'), text('Booked.')],
+            },
+          },
+          text('Done.'),
+        ],
+      },
+    });
+  });
+
+  it('leaves out the content that no longer fits, and still says who ran', () => {
+    const reply = delegated([result('open-result', 'open', 'ok')]);
+    reply[responseSubagents] = new Map([
+      ['open', ran([text('a'.repeat(2_000_001))], 'agent_child')],
+    ]);
+    const part = stored(restore(reply));
+    expect(part).toMatchObject({
+      tool_call: { output: 'ok', subagentIdentity: { subagentAgentId: 'agent_child' } },
+    });
+    expect(part).not.toHaveProperty('tool_call.subagent_content');
+  });
+
+  it('is refused when what was stored is something else', () => {
+    const state = JSON.parse('{"subagents":[["open",{}]]}');
+    expect(() => readResponseProjectionState(delegated([]), state)).toThrow(
       'Invalid private response turn projection',
     );
   });

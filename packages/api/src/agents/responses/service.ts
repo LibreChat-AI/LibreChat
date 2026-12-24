@@ -31,6 +31,7 @@ import type {
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import type { SubagentBuffers } from '../aggregation';
 import type { TextContentFragment } from '~/protection/types';
 import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import {
@@ -1408,6 +1409,8 @@ export interface ResponseAggregator {
   toolOutputs: Map<string, string>;
   /** Server-resolved MCP server names by call_id for canonical persistence */
   mcpServerNames: Map<string, string>;
+  /** What the run's subagents did, by the call_id that started each, for canonical persistence */
+  subagents: SubagentBuffers;
   usage: {
     inputTokens: number;
     outputTokens: number;
@@ -1430,6 +1433,7 @@ export function createResponseAggregator(): ResponseAggregator {
     toolCalls: new Map(),
     toolOutputs: new Map(),
     mcpServerNames: new Map(),
+    subagents: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
