@@ -885,29 +885,46 @@ describe('createAgentTriggerDeliveryEngine', () => {
     expect(deliveryFailure).toEqual(sourceFailure);
   });
 
-  it('tells the source again, with the reason kept, when it could not take note of a failure', async () => {
-    const store = storeWith();
-    const settleSourceBeforeDeadLetter = jest.fn(async () => {
-      throw new Error('source write unavailable');
+  it('only settles a delivery again that failed for good, later each time, with its first reason', async () => {
+    let at = START;
+    let row = delivery({ attempts: 0 });
+    const waits: number[] = [];
+    const store = storeWith({
+      claimNext: jest.fn(async () => row),
+      beginAttempt: jest.fn(async () => 1),
+      retry: jest.fn(async ({ error, availableAt, attempt }) => {
+        row = delivery({ attempts: attempt, lastError: error });
+        waits.push((availableAt.getTime() - at.getTime()) / 1000);
+        at = availableAt;
+        return true;
+      }),
     });
+    const dispatch = jest.fn(async () =>
+      Promise.reject(new AgentTriggerDispatchError('invalid envelope')),
+    );
+    let writable = false;
     const engine = createAgentTriggerDeliveryEngine(
       {
         store,
-        dispatch: async () => Promise.reject(new AgentTriggerDispatchError('invalid envelope')),
-        settleSourceBeforeDeadLetter,
-        now: () => START,
-        workerId: 'worker-1',
+        dispatch,
+        settleSourceBeforeDeadLetter: async () => {
+          if (!writable) throw new Error('source write unavailable');
+        },
+        now: () => at,
       },
-      { concurrency: 1 },
+      { concurrency: 1, maxAttempts: 8 },
     );
 
-    await engine.runTick();
-
+    for (let i = 0; i < 8; i += 1) await engine.runTick();
+    expect(waits).toEqual([30, 30, 60, 120, 240, 480, 900, 900]);
     expect(store.dead).not.toHaveBeenCalled();
-    expect(store.retry).toHaveBeenCalledWith(
+
+    writable = true;
+    await engine.runTick();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(store.dead).toHaveBeenCalledWith(
       expect.objectContaining({
-        error: expect.objectContaining({ retryable: false }),
-        availableAt: new Date(START.getTime() + 30_000),
+        error: expect.objectContaining({ code: 'INVALID_ENVELOPE', attemptedAt: START }),
       }),
     );
   });
@@ -1018,12 +1035,13 @@ describe('createAgentTriggerDeliveryEngine', () => {
       expect.objectContaining({ retryable: true }),
     );
     expect(store.dead).not.toHaveBeenCalled();
-    expect(store.release).toHaveBeenCalledWith({
-      id: 'delivery-row-1',
-      workerId: 'worker-1',
-      claimToken: 'claim-1',
-      availableAt: new Date(START.getTime() + 30_000),
-    });
+    expect(store.retry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attempt: 8,
+        error: expect.objectContaining({ code: 'DELIVERY_FAILED' }),
+        availableAt: new Date(START.getTime() + 30_000),
+      }),
+    );
   });
 
   it('rechecks a leased predecessor promptly instead of waiting for its full lease', async () => {

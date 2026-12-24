@@ -18,8 +18,12 @@ const ORDERING_RECHECK_MS = 250;
 const ACTIVE_HANDLING_RECHECK_MS = 5_000;
 const DEFAULT_DEFER_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
-/** How long before a source that could not take note of a failed delivery is told again. */
+/**
+ * How long before a source that could not take note of a failed delivery is told again: this
+ * long at first, then as long again as it failed already, up to the cap.
+ */
 const SETTLE_RETRY_MS = 30_000;
+const SETTLE_RETRY_CAP_MS = 15 * 60_000;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
@@ -445,6 +449,54 @@ export function createAgentTriggerDeliveryEngine(
   let timer: NodeJS.Timeout | undefined;
   let activeClaim: Promise<ClaimPassResult> | undefined;
 
+  /**
+   * Ends a delivery that failed for good: its source takes note first, then it is dead. While the
+   * source cannot, the delivery is kept with its reason and only this step is tried again.
+   */
+  const settleFailure = async (
+    delivery: AgentTriggerDeliveryRecord,
+    attempt: number,
+    reason: AgentTriggerDeliveryFailure,
+  ): Promise<void> => {
+    const recorded = normalizeFailure(reason);
+    const claim = { id: delivery.id, workerId, claimToken: delivery.claimToken, attempt };
+    try {
+      await deps.settleSourceBeforeDeadLetter?.(delivery.envelope, recorded);
+    } catch (error) {
+      logger.error('[agent-triggers] source terminalization failed before dead-lettering', {
+        deliveryKey: delivery.deliveryKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      const failedAt = now().getTime();
+      const elapsed = failedAt - recorded.attemptedAt.getTime();
+      const delay = Math.min(Math.max(elapsed, SETTLE_RETRY_MS), SETTLE_RETRY_CAP_MS);
+      const availableAt = new Date(failedAt + delay);
+      noteEligibleAt(availableAt);
+      await deps.store.retry({ ...claim, error: recorded, availableAt });
+      return;
+    }
+    const settledAt = now();
+    const deadLettered = await deps.store.dead({
+      ...claim,
+      error: recorded,
+      settledAt,
+      ...(deadLetterRetentionMs != null && {
+        expiresAt: new Date(settledAt.getTime() + deadLetterRetentionMs),
+      }),
+      ...(recorded.retryable && {
+        receiptRetryAt: new Date(settledAt.getTime() + retryCapMs),
+      }),
+    });
+    if (deadLettered) {
+      logger.error('[agent-triggers] delivery dead-lettered', {
+        deliveryKey: delivery.deliveryKey,
+        attempt,
+        code: recorded.code,
+        certainty: recorded.certainty,
+      });
+    }
+  };
+
   const processDelivery = async (delivery: AgentTriggerDeliveryRecord): Promise<void> => {
     const userId = String(delivery.user);
     if (cancelledUsers.has(userId)) {
@@ -474,47 +526,15 @@ export function createAgentTriggerDeliveryEngine(
       return;
     }
 
-    if (delivery.attempts >= maxAttempts) {
-      const recorded = normalizeFailure(
-        delivery.lastError ??
-          failure(new Error('Delivery attempt limit was already exhausted'), now()),
+    // A delivery that failed for good is only settled again, with the reason it failed for. A
+    // requeue clears that reason, so the run then starts afresh.
+    const { lastError } = delivery;
+    if (delivery.attempts >= maxAttempts || lastError?.retryable === false) {
+      await settleFailure(
+        delivery,
+        delivery.attempts,
+        lastError ?? failure(new Error('Delivery attempt limit was already exhausted'), now()),
       );
-      try {
-        await deps.settleSourceBeforeDeadLetter?.(delivery.envelope, recorded);
-      } catch (error) {
-        logger.error('[agent-triggers] source terminalization failed before dead-lettering', {
-          deliveryKey: delivery.deliveryKey,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        await deps.store.release({
-          id: delivery.id,
-          workerId,
-          claimToken: delivery.claimToken,
-          availableAt: new Date(now().getTime() + SETTLE_RETRY_MS),
-        });
-        return;
-      }
-      const deadLettered = await deps.store.dead({
-        id: delivery.id,
-        workerId,
-        claimToken: delivery.claimToken,
-        attempt: delivery.attempts,
-        error: recorded,
-        settledAt: now(),
-        ...(deadLetterRetentionMs != null && {
-          expiresAt: new Date(now().getTime() + deadLetterRetentionMs),
-        }),
-        ...(recorded.retryable && {
-          receiptRetryAt: new Date(now().getTime() + retryCapMs),
-        }),
-      });
-      if (deadLettered) {
-        logger.error('[agent-triggers] delivery dead-lettered after exhausting retries', {
-          deliveryKey: delivery.deliveryKey,
-          attempts: delivery.attempts,
-          code: recorded.code,
-        });
-      }
       return;
     }
 
@@ -625,49 +645,7 @@ export function createAgentTriggerDeliveryEngine(
         }
         const recorded = normalizeFailure(failure(error, attemptedAt));
         if (!recorded.retryable || attempt >= maxAttempts) {
-          try {
-            await deps.settleSourceBeforeDeadLetter?.(delivery.envelope, recorded);
-          } catch (settlementError) {
-            logger.error('[agent-triggers] source terminalization failed before dead-lettering', {
-              deliveryKey: delivery.deliveryKey,
-              error:
-                settlementError instanceof Error
-                  ? settlementError.message
-                  : String(settlementError),
-            });
-            // Kept with why it failed, which is what the source is told once no attempt is left.
-            await deps.store.retry({
-              id: delivery.id,
-              workerId,
-              claimToken: delivery.claimToken,
-              attempt,
-              error: recorded,
-              availableAt: new Date(attemptedAt.getTime() + SETTLE_RETRY_MS),
-            });
-            return;
-          }
-          const deadLettered = await deps.store.dead({
-            id: delivery.id,
-            workerId,
-            claimToken: delivery.claimToken,
-            attempt,
-            error: recorded,
-            settledAt: attemptedAt,
-            ...(deadLetterRetentionMs != null && {
-              expiresAt: new Date(attemptedAt.getTime() + deadLetterRetentionMs),
-            }),
-            ...(recorded.retryable && {
-              receiptRetryAt: new Date(attemptedAt.getTime() + retryCapMs),
-            }),
-          });
-          if (deadLettered) {
-            logger.error('[agent-triggers] delivery dead-lettered', {
-              deliveryKey: delivery.deliveryKey,
-              attempt,
-              code: recorded.code,
-              certainty: recorded.certainty,
-            });
-          }
+          await settleFailure(delivery, attempt, recorded);
           return;
         }
         const availableAt = retryAt(error, attempt, attemptedAt, retryBaseMs, retryCapMs, random);

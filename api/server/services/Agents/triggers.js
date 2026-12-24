@@ -132,7 +132,7 @@ service = createAgentTriggerService({
   }),
   skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),
   settleGivenUp: (...args) => require('../Events/subject').giveUp(...args),
-  getApiKey: methods.getAgentApiKeyById,
+  authorizeKey: (...args) => require('../Responses').authorizeKey(...args),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),
@@ -181,7 +181,11 @@ module.exports = {
   getAgentTriggerDelivery: service.getDelivery,
   getAgentTriggerDeliveryStatus: service.getDeliveryStatus,
   getAgentTriggerDeadLetters: service.getDeadLetters,
-  agentTriggerDeadLetters: createDeadLetters({ methods, requeue: service.requeue }),
+  agentTriggerDeadLetters: createDeadLetters({
+    methods,
+    requeue: service.requeue,
+    onRecord: createTriggerRuns(mongoose).onRecord,
+  }),
   requeueAgentTrigger: service.requeue,
   retireAgentTrigger: service.retire,
   renewAgentTriggerProducerLease: service.renewProducerLease,

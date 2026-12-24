@@ -8,6 +8,7 @@ const mockSavePrivateTextMessage = jest.fn();
 const mockResolveDeniedChatConversation = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  denyEvent: jest.requireActual('@librechat/api').denyEvent,
   sendEvent: (...args) => mockSendEvent(...args),
   rejectUnprotectedDeniedMessage: (...args) => mockRejectUnprotectedDeniedMessage(...args),
   stampPrivateTextMessage: (...args) => mockStampPrivateTextMessage(...args),
@@ -15,8 +16,8 @@ jest.mock('@librechat/api', () => ({
   resolveDeniedChatConversation: (...args) => mockResolveDeniedChatConversation(...args),
 }));
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   getResponseSender: () => 'AI',
-  ViolationTypes: { MESSAGE_LIMIT: 'message_limit' },
 }));
 jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
@@ -26,6 +27,7 @@ jest.mock('~/server/middleware/error', () => ({
   sendError: (...args) => mockSendError(...args),
 }));
 
+const { captureChatTurnOrigin } = jest.requireActual('@librechat/api');
 const denyRequest = require('./denyRequest');
 
 const createRes = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
@@ -88,6 +90,29 @@ describe('denyRequest on POST /api/agents/chat/resume', () => {
     expect(mockSendError).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ['refused text', { type: 'moderation' }, 403, 'moderation'],
+  ['a check that failed', 'error in moderation check', 503, 'CHECK_FAILED'],
+])(
+  'answers an event with a status for %s, not with a stream',
+  async (_label, denial, status, code) => {
+    const req = {
+      method: 'POST',
+      originalUrl: '/api/agents/chat',
+      user: { id: 'owner' },
+      body: { text: 'hello' },
+    };
+    captureChatTurnOrigin(req, { triggered: true });
+    const res = createRes();
+
+    await denyRequest(req, res, denial);
+
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith({ code });
+    expect(mockSendEvent).not.toHaveBeenCalled();
+  },
+);
 
 it('keeps the event-stream denial for a regular chat message', async () => {
   const req = {
