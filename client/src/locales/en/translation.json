@@ -1018,7 +1018,7 @@
   "com_agents_memory_access_read_info": "Knows the memories but can't change them.",
   "com_agents_memory_access_title": "What this agent does with memories",
   "com_agents_memory_access_unset": "Not chosen yet",
-  "com_agents_memory_access_unset_info": "Nothing chosen yet. For now, the agent reads memories only when someone chats with it directly. API callers get none until you choose.",
+  "com_agents_memory_access_unset_info": "Nothing chosen yet. In chats and scheduled runs, the agent reads memories unless another agent called it. API calls and events sent with an API key get none until you choose.",
   "com_agents_memory_access_update": "Read and update",
   "com_agents_memory_access_update_info": "Knows the memories and can save, change or delete them.",
   "com_agents_memory_info": "Lets this agent remember useful details about you as you chat, and update or forget them when they change.",
