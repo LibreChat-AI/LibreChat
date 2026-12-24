@@ -28,11 +28,11 @@ cache: true
 #       redis: true
 #       oidc: true
 
-# Role entries expire and use generation fencing by default. For a rolling
-# upgrade from a version with unfenced roles, first enable roleCache on every
-# old replica and restart them with changeStreamsEnabled: false. Otherwise
-# drain the old fleet before admitting requests on the new version. Do not
-# mix unfenced readers and writers with the upgraded fleet.
+# Role entries expire and use generation fencing by default. Coming from
+# v0.8.9, stop every old server before the new version takes traffic, and add
+# roleCache only then: v0.8.9 rejects a file that contains it. An older build
+# that accepts roleCache can use a rolling upgrade: first enable it on every
+# old replica and restart them with changeStreamsEnabled: false.
 # Before rolling back to an unfenced deployment, stop its API replicas and
 # clear only the ROLES cache namespace in each backing cache.
 # Enable change streams on the roles collection before starting the watcher.
