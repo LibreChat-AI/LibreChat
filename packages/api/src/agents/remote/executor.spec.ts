@@ -508,7 +508,8 @@ describe('createRemoteAgentExecutor', () => {
       expect.objectContaining({ createdAt: 7, emitAttachment }),
     );
     expect(runFileTurn.close).toHaveBeenCalledTimes(1);
-    expect(params.options).toMatchObject({ ...resumed.graphOptions, messages: [] });
+    expect(params.options).toMatchObject(resumed.graphOptions);
+    expect(params.messages).toEqual([]);
     const inspect = (sourceMessageId: string) => {
       const message = new AIMessage({ content: edited, additional_kwargs: { sourceMessageId } });
       for (const callback of params.modelCallbacks ?? []) {

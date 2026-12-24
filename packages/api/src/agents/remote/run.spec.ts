@@ -2,6 +2,7 @@ import { createServer } from 'http';
 import { GraphEvents, StepTypes } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
@@ -280,10 +281,9 @@ describe('createRemoteRun', () => {
       const run = await createRemoteRun(
         {
           ...step,
-          messages: [new HumanMessage('Hi')],
+          messages: resumed ? [] : [new HumanMessage('Hi')],
           handlers: {},
           collectedUsage: reported,
-          options: { messages: resumed ? [] : [new HumanMessage('Hi')] },
           settleUsage: createRemoteUsageSettlement(step, services, deps, {
             getBalanceConfig,
             getSafeErrorMetadata,
@@ -488,6 +488,93 @@ describe('createRemoteRun', () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+
+  describe('answers to questions of earlier turns', () => {
+    const asked = (output: string, runStepStatus: string) => ({
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'call',
+            name: 'ask_user_question',
+            args: '{"question":"Which colour?"}',
+            output,
+            runStepStatus,
+          },
+        },
+      ],
+    });
+    const answered = asked('{"answer":"Blue"}', 'completed');
+    const start = async (params: Partial<RemoteRunParams>, services = createServices()) => {
+      const graph: { messages: BaseMessage[]; indexTokenCountMap?: object } = { messages: [] };
+      const processRun = jest.fn(async () => undefined);
+      const run = await createRemoteRun(
+        {
+          ...createStep({}),
+          messages: [new HumanMessage('Paint it')],
+          handlers: {},
+          collectedUsage: [],
+          settleUsage: async () => undefined,
+          processRun,
+          ...params,
+        },
+        services,
+        {
+          createRun: async ({ messages = [], indexTokenCountMap }) => {
+            Object.assign(graph, { messages, indexTokenCountMap });
+            return {} as RemoteRun['run'];
+          },
+          createSafeUser,
+          getSafeErrorMetadata,
+          resolveRecursionLimit,
+          createSubagentUsageSink,
+          createCachedTokenCounter: async () => () => 7,
+        },
+      );
+      await run.execute();
+      expect(processRun).toHaveBeenCalledWith(
+        expect.anything(),
+        { messages: graph.messages },
+        expect.anything(),
+        expect.anything(),
+      );
+      return graph;
+    };
+    const texts = (messages: BaseMessage[]) => messages.map(({ content }) => content);
+
+    it('go to the model before the new message, with a count of their own', async () => {
+      const summary = new AIMessage('Until now');
+      const messages = [summary, new HumanMessage('Paint it')];
+      const graph = await start({ history: [answered], messages, indexTokenCountMap: { 0: 3 } });
+
+      expect(texts(graph.messages)).toEqual([
+        'Until now',
+        expect.stringContaining('Q: Which colour?\nA: {"answer":"Blue"}'),
+        'Paint it',
+      ]);
+      expect(graph).toMatchObject({ indexTokenCountMap: { 0: 3, 2: 7 } });
+      expect(texts(messages)).toEqual(['Until now', 'Paint it']);
+    });
+
+    it('do not go again to a run that goes on after an approval', async () => {
+      const graph = await start({ history: [answered], messages: [] });
+      expect(graph.messages).toEqual([]);
+    });
+
+    it('leave out the error of a question that was never asked', async () => {
+      const failed = asked('Error: Expected string\n Please fix your mistakes.', 'failed');
+      const graph = await start({ history: [failed] });
+      expect(texts(graph.messages)).toEqual(['Paint it']);
+    });
+
+    it('stay out where an admin switched them off', async () => {
+      const services = createServices();
+      const agents = { askUserQuestion: { retainedAnswers: { enabled: false } } };
+      Object.assign(services, { appConfig: { endpoints: { agents } } });
+      const graph = await start({ history: [answered] }, services);
+      expect(texts(graph.messages)).toEqual(['Paint it']);
+    });
   });
 
   it('hands out the newest summary it made, and after which call', async () => {

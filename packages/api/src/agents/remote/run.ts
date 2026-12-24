@@ -29,6 +29,7 @@ import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
+import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
@@ -42,10 +43,16 @@ import {
   createSubagentUsageSink,
   recordFallbackTokenUsage,
 } from '../usage';
+import {
+  applyRetainedAnswers,
+  prepareRetainedAnswers,
+  withRetainedAnswerTokenCounter,
+} from '../hitl/answers';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
+import { hydrateMissingIndexTokenCounts } from '~/utils/tokenMap';
 import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -234,6 +241,8 @@ export interface RemoteRunParams
       'initialSessions' | 'indexTokenCountMap' | 'initialSummary' | 'modelCallbacks'
     > {
   messages: BaseMessage[];
+  /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
+  history?: readonly RetainedAnswerSource[];
   handlers: RunParams['customHandlers'];
   collectedUsage: UsageMetadata[];
   /** What only this protocol sets on the graph. */
@@ -430,8 +439,9 @@ export async function createRemoteRun(
     requestBody,
     runtime,
     setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage, agentToolContexts },
-    messages,
-    indexTokenCountMap,
+    messages: prompt,
+    indexTokenCountMap: counts,
+    history,
     initialSummary,
     initialSessions,
     handlers,
@@ -461,12 +471,35 @@ export async function createRemoteRun(
   const { signal } = execution;
   const model = primaryConfig.model_parameters?.model || primaryConfig.model || '';
   const encoding = encodingForModel(model);
+  const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+  /** A resumed run takes its messages from its checkpoint: its prompt, and what it wrote before the
+   *  pause, were charged when it paused. */
+  const resumed = prompt.length === 0;
   /** Passed on every run: the SDK makes its own only when counts come with the messages, and
    *  without a counter it neither shortens nor summarizes a history that is too long. */
-  const tokenCounter = await helpers.createCachedTokenCounter(
-    encoding,
-    appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
-  );
+  const [counter, { block }] = await Promise.all([
+    helpers.createCachedTokenCounter(encoding, agentsConfig?.tokenCountCache),
+    resumed || !history?.length
+      ? { block: undefined }
+      : prepareRetainedAnswers({
+          branch: history,
+          config: agentsConfig?.askUserQuestion,
+          encoding,
+        }),
+  ]);
+  const tokenCounter = block ? withRetainedAnswerTokenCounter(counter, encoding) : counter;
+  const { messages, indexTokenCountMap } = block
+    ? applyRetainedAnswers({
+        block,
+        messages: prompt,
+        tokenCounter,
+        indexTokenCountMap: hydrateMissingIndexTokenCounts({
+          messages: prompt,
+          indexTokenCountMap: counts,
+          tokenCounter,
+        }),
+      })
+    : { messages: prompt, indexTokenCountMap: counts };
   const ending = createRunEnding();
   const answer = collectAnswer(
     handlers,
@@ -520,17 +553,11 @@ export async function createRemoteRun(
       requestBody,
       ...(userMCPAuthMap != null && { userMCPAuthMap }),
     },
-    recursionLimit: helpers.resolveRecursionLimit(
-      appConfig?.endpoints?.[EModelEndpoint.agents],
-      agent,
-    ),
+    recursionLimit: helpers.resolveRecursionLimit(agentsConfig, agent),
     signal,
     streamMode: 'values' as const,
     version: 'v2' as const,
   };
-  /** A resumed run takes its messages from its checkpoint: its prompt, and what it wrote before the
-   *  pause, were charged when it paused. */
-  const resumed = (options?.messages ?? messages).length === 0;
   const estimate: EstimateUsage = () => ({
     promptTokens: resumed
       ? undefined
