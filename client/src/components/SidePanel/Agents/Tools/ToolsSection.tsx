@@ -18,7 +18,7 @@ import {
 } from 'librechat-data-provider';
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
-import type { AgentItem } from './items/types';
+import type { AgentItem, BuiltinItem } from './items/types';
 import type { AgentForm } from '~/common';
 import {
   useAgentFileEntries,
@@ -32,6 +32,7 @@ import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
+import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
@@ -47,6 +48,9 @@ import ToolRow from './ToolRow';
 interface Props {
   agentId: string;
 }
+
+const isMemoryItem = (item: AgentItem): item is BuiltinItem =>
+  item.kind === 'builtin' && item.id === AgentCapabilities.memory;
 
 export default function ToolsSection({ agentId }: Props) {
   const localize = useLocalize();
@@ -108,7 +112,7 @@ export default function ToolsSection({ agentId }: Props) {
 
   const uninstallToolCredentials = useUninstallToolCredentials();
 
-  const { selected, tools } = useAgentItems({
+  const { catalog, selected, tools } = useAgentItems({
     agentId,
     skills: resolvedSkills,
     skillsPermission: showSkills,
@@ -260,23 +264,34 @@ export default function ToolsSection({ agentId }: Props) {
       });
   }, [attachedMcpServers, mcpServersMap, selected]);
 
+  const memoryTool = useWatch({ control, name: 'memory' });
+  const memoryAccess = useWatch({ control, name: 'memory_access' });
+  /** Listed whatever the choice is: an agent without the memory tool can still read memories. */
+  const listed = useMemo(() => {
+    const memory = catalog.find(isMemoryItem);
+    if (!memory) {
+      return selected;
+    }
+    const choice = getMemoryChoice({ memory: memoryTool, memory_access: memoryAccess });
+    const item: BuiltinItem = { ...memory, detail: getMemoryLabel(choice) };
+    return [...selected.filter((entry) => !isMemoryItem(entry)), item];
+  }, [catalog, selected, memoryTool, memoryAccess]);
+
   /** MCP rows show how many of the server's tools are enabled for this agent, not
    * the total the server exposes, so the count reflects what the agent can use. */
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
-    const combined =
-      unlistedMcpItems.length === 0
-        ? selected
-        : [...selected, ...unlistedMcpItems].sort((a, b) => {
-            const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
-            if (kindDiff !== 0) {
-              return kindDiff;
-            }
-            if (a.kind === 'mcp' && b.kind === 'mcp') {
-              return compareMCPServerNames(a.name, a.id, b.name, b.id);
-            }
-            return 0;
-          });
+    const sortsServers = unlistedMcpItems.length > 0;
+    const combined = [...listed, ...unlistedMcpItems].sort((a, b) => {
+      const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+      if (kindDiff !== 0) {
+        return kindDiff;
+      }
+      if (sortsServers && a.kind === 'mcp' && b.kind === 'mcp') {
+        return compareMCPServerNames(a.name, a.id, b.name, b.id);
+      }
+      return 0;
+    });
     return combined
       .filter((item) => item.kind !== 'skill')
       .map((item) =>
@@ -289,7 +304,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-  }, [selected, unlistedMcpItems, tools]);
+  }, [listed, unlistedMcpItems, tools]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
   return (
@@ -406,7 +421,11 @@ function SelectedSection({
           <ul className="-mx-2 flex flex-col">
             {items.map((item) => (
               <li key={`${item.kind}:${item.id}`}>
-                <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+                <ToolRow
+                  item={item}
+                  onInfo={onInfo}
+                  onRemove={isMemoryItem(item) ? undefined : onRemove}
+                />
               </li>
             ))}
           </ul>
@@ -442,7 +461,11 @@ function SelectedSection({
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (
             <li key={`${item.kind}:${item.id}`}>
-              <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+              <ToolRow
+                item={item}
+                onInfo={onInfo}
+                onRemove={isMemoryItem(item) ? undefined : onRemove}
+              />
             </li>
           ))}
         </ul>

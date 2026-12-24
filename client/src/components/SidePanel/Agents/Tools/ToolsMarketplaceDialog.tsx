@@ -1,7 +1,11 @@
 import { useState, useMemo, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import { useFormContext } from 'react-hook-form';
-import { AgentCapabilities, removeCodeExecutionCaller } from 'librechat-data-provider';
+import {
+  MemoryAccess,
+  AgentCapabilities,
+  removeCodeExecutionCaller,
+} from 'librechat-data-provider';
 import {
   Input,
   OGDialog,
@@ -172,6 +176,14 @@ export default function ToolsMarketplaceDialog({
             setValue('tool_options', removeCodeExecutionCaller(getValues('tool_options')), {
               shouldDirty: true,
             });
+          }
+          /** "Never" wins over the tool, so adding the tool takes it back. */
+          if (
+            patch.field === AgentCapabilities.memory &&
+            patch.value === true &&
+            getValues('memory_access') === MemoryAccess.none
+          ) {
+            setValue('memory_access', null, { shouldDirty: true });
           }
           break;
         case 'tool-add': {

@@ -36,6 +36,26 @@ describe('ToolRow', () => {
     );
   });
 
+  test('shows the choice of an item that cannot be removed', () => {
+    render(
+      <ToolRow
+        item={{
+          kind: 'builtin',
+          id: 'memory',
+          name: 'com_ui_memory',
+          description: 'com_agents_memory_info',
+          detail: 'com_agents_memory_access_read',
+          iconKey: 'memory',
+        }}
+        onInfo={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByText('com_agents_memory_access_read')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_tools_configure' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_tools_remove' })).toBeNull();
+  });
+
   describe('MCP server description', () => {
     const LONG_DESCRIPTION =
       'Search issues, pull requests, repositories, and workflow runs across your organization';

@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryAccess } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useForm, useWatch, Controller, FormProvider } from 'react-hook-form';
 import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-query';
@@ -177,6 +178,24 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('allow_parameter_overrides')).toBe(allowed);
     expect(methods?.getValues('allow_caller_instructions')).toBe(allowed);
   });
+
+  it.each([undefined, null, MemoryAccess.read])(
+    'does not carry "never" over to an agent with the memory choice %s',
+    async (access) => {
+      let methods: UseFormReturn<AgentForm> | undefined;
+
+      render(
+        <Harness
+          agent={createAgent({ memory_access: access })}
+          defaultValues={{ memory_access: MemoryAccess.none }}
+          onMethods={(m) => (methods = m)}
+        />,
+      );
+
+      await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+      expect(methods?.getValues('memory_access') ?? undefined).toBe(access ?? undefined);
+    },
+  );
 
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
