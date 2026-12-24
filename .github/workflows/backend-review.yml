@@ -376,13 +376,14 @@ jobs:
   # the recordings in e2e/golden/recordings. See "Golden agent runs" in e2e/README.md.
   # Type checking e2e/golden runs once in the consolidated checks job above.
   golden:
-    name: 'Golden agent runs (shard ${{ matrix.shard }}/3)'
+    name: "Golden agent runs${{ matrix.host && ' in a process of their own' || '' }} (shard ${{ matrix.shard }}/3)"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
+        host: [false, true]
     steps:
       - uses: actions/checkout@v5
 
@@ -424,6 +425,8 @@ jobs:
           timeout 30 bash -c 'until redis-cli -p 6379 ping; do sleep 0.5; done'
 
       - name: Compare agent runs with their recordings (shard ${{ matrix.shard }}/3)
+        env:
+          GOLDEN_HOST: ${{ matrix.host }}
         run: node e2e/golden/run.mts --shard=${{ matrix.shard }}/3
 
   # dev's merge queue requires this job by name (see merge-gate.yml). It depends on every

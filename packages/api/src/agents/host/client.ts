@@ -1,0 +1,148 @@
+import { logger } from '@librechat/data-schemas';
+import { request as requestHttp } from 'node:http';
+import { request as requestHttps } from 'node:https';
+import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import type { Response } from 'express';
+import type { RunHandover, RunHandoverProtocol } from './handover';
+import { sendResponsesErrorResponse } from '../responses/service';
+import { createErrorResponse } from '../openai/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { RUN_HANDOVER_PATHS } from './handover';
+
+/** Where runs execute, and the secret both sides know. */
+export interface RunHostTarget {
+  url: string;
+  token: string;
+}
+
+/** No run process was ready to take the run, so nothing started and the caller may ask again. */
+export const RUN_HOST_UNAVAILABLE = 'agent_host_unavailable';
+/** The connection broke after the run was sent. Asking again could run it twice. */
+export const RUN_OUTCOME_UNKNOWN = 'agent_run_outcome_unknown';
+
+const RETRY_AFTER_SECONDS = '1';
+
+/** Headers of one connection, which the caller's own connection sets for itself. */
+const CONNECTION_HEADERS = new Set([
+  'connection',
+  'date',
+  'keep-alive',
+  'proxy-authenticate',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+function refuse(
+  res: Response,
+  protocol: RunHandoverProtocol,
+  status: number,
+  code: string,
+  message: string,
+): void {
+  if (protocol === 'responses') {
+    sendResponsesErrorResponse(res, status, message, 'server_error', code);
+    return;
+  }
+  res.status(status).json(createErrorResponse(message, 'server_error', code));
+}
+
+/** Answers a run that was not started, on either side of the hand-over. */
+export function refuseUnavailable(res: Response, protocol: RunHandoverProtocol): void {
+  res.setHeader('Retry-After', RETRY_AFTER_SECONDS);
+  refuse(res, protocol, 503, RUN_HOST_UNAVAILABLE, 'Agent runs are unavailable right now.');
+}
+
+function copyHeaders(headers: IncomingHttpHeaders, res: Response): void {
+  for (const [name, value] of Object.entries(headers)) {
+    if (value != null && !CONNECTION_HEADERS.has(name)) res.setHeader(name, value);
+  }
+}
+
+/** Writes the host's bytes as they arrive, no faster than the caller reads them. */
+function relay(answer: IncomingMessage, res: Response, done: () => void): void {
+  res.status(answer.statusCode ?? 502);
+  copyHeaders(answer.headers, res);
+  res.flushHeaders();
+  answer.pipe(res);
+  answer.once('end', done);
+  /** Cut off, not ended: an ended answer would look complete to the caller. */
+  answer.once('error', () => {
+    res.destroy();
+    done();
+  });
+}
+
+/**
+ * Sends one run to the process that executes runs and passes its answer on. It is sent once:
+ * after a connection was made nobody can tell whether the run started, so a failure is reported
+ * and never repeated here. Settles when the answer has ended, for whatever reason, and rejects
+ * when the run could not even be asked for.
+ *
+ * `node:http` rather than `fetch`, which gives up on an answer that takes over five minutes to
+ * begin; a run that is not streamed may. Each run gets its own connection, because one that was
+ * kept open can turn out closed only after the run was written to it.
+ */
+export function sendRun(
+  target: RunHostTarget,
+  handover: RunHandover,
+  res: Response,
+): Promise<void> {
+  return new Promise((resolve) => {
+    /** Its 'close' has been, so nobody would stop the run. A queued response is delivered again. */
+    if (res.destroyed) return resolve();
+    const { protocol } = handover;
+    const url = new URL(RUN_HANDOVER_PATHS[protocol], target.url);
+    const body = Buffer.from(JSON.stringify(handover));
+    let connected = false;
+    let left = false;
+    const open = url.protocol === 'https:' ? requestHttps : requestHttp;
+    const upstream: ClientRequest = open(url, {
+      method: 'POST',
+      agent: false,
+      headers: {
+        authorization: `Bearer ${target.token}`,
+        'content-type': 'application/json',
+        'content-length': body.length,
+      },
+    });
+    upstream.once('socket', (socket) => {
+      socket.setNoDelay(true);
+      socket.once('connect', () => {
+        connected = true;
+      });
+    });
+    upstream.once('response', (answer) => relay(answer, res, resolve));
+    upstream.once('error', (error) => {
+      if (left || res.headersSent) {
+        if (!res.writableEnded) res.destroy();
+        return resolve();
+      }
+      logger.error('[agent host] A run could not be handed over', {
+        ...getSafeErrorMetadata(error),
+        connected,
+      });
+      if (connected) {
+        refuse(
+          res,
+          protocol,
+          502,
+          RUN_OUTCOME_UNKNOWN,
+          'The connection to the agent run was lost. It may have started.',
+        );
+      } else {
+        refuseUnavailable(res, protocol);
+      }
+      resolve();
+    });
+    /** A caller that leaves closes the host's connection too, which is how the run learns of it. */
+    res.once('close', () => {
+      if (res.writableFinished) return;
+      left = true;
+      upstream.destroy();
+      resolve();
+    });
+    upstream.end(body);
+  });
+}

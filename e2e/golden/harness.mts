@@ -12,7 +12,8 @@ import { Provider } from './provider.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
 import { Search } from './search.mts';
-import { Server } from './server.mts';
+import { HOSTED, Server } from './server.mts';
+import { countFenced, eitherFirst, settle as timeless } from './redis.mts';
 import { text } from './json.mts';
 import { Code } from './code.mts';
 import { Mcp } from './mcp.mts';
@@ -82,13 +83,17 @@ export class Harness {
 
   async stop(): Promise<void> {
     await this.stored?.stop();
-    await this.server.stop();
-    await Promise.all([
-      this.provider.stop(),
-      this.mcp.stop(),
-      this.code.stop(),
-      this.search.stop(),
-    ]);
+    try {
+      await this.server.stop();
+    } finally {
+      /* One that still listens keeps the file from ending, whatever has failed. */
+      await Promise.all([
+        this.provider.stop(),
+        this.mcp.stop(),
+        this.code.stop(),
+        this.search.stop(),
+      ]);
+    }
   }
 
   /** Creates an account with an API key of its own. */
@@ -215,20 +220,23 @@ export function golden(
     const attempts = options.parallel
       ? [...provider.attempts].sort((a, b) => (a.model < b.model ? -1 : 1))
       : provider.attempts;
+    const conversations = await store.fresh('conversations');
+    const messages = await store.fresh('messages');
     const recorded = current.names.apply({
       caller: seen,
       provider: attempts,
       mcp: mcp.toolCalls(),
       stored: {
-        conversations: await store.fresh('conversations'),
-        messages: await store.fresh('messages'),
+        conversations,
+        messages,
         usage: byAttempt(transactions),
         keyRuns: await store.fresh('agentkeyruns'),
       },
     });
-    const write = UPDATE && !options.compareOnly;
-    const settle = options.settle ?? ((value) => value);
+    const write = UPDATE && !options.compareOnly && !HOSTED;
+    const settle = options.settle ?? (HOSTED ? withRedis : (value: unknown) => value);
     compare(name, options.parallel ? settleOrder(recorded) : recorded, { write, settle });
+    if (HOSTED) compareFenced(name, [...conversations, ...messages]);
   });
 }
 
@@ -246,6 +254,23 @@ function compare(
   assert.ok(fs.existsSync(file), `No recording for ${name}; run npm run e2e:golden:update`);
   const recorded = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual(settle(actual), settle(recorded), `${name} changed`);
+}
+
+/** With a process of its own a run also has Redis, which the recordings were made without. */
+const withRedis = (value: unknown): unknown => eitherFirst(timeless(value));
+
+/** Compares with `recordings/redis.json` how many rows of a case note the run that owns them. */
+function compareFenced(name: string, rows: unknown[]): void {
+  const file = path.join(RECORDINGS, 'redis.json');
+  const recorded = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const fenced = countFenced(rows);
+  if (UPDATE) {
+    const all = Object.entries({ ...recorded, [name]: fenced }).filter(([, count]) => count !== 0);
+    all.sort(([a], [b]) => (a < b ? -1 : 1));
+    fs.writeFileSync(file, `${JSON.stringify(Object.fromEntries(all), null, 2)}\n`);
+    return;
+  }
+  assert.equal(fenced, recorded[name] ?? 0, `${name}: rows that note the run that owns them`);
 }
 
 /** Starts a harness for the file that calls it, and stops it after the last test. */
@@ -269,8 +294,11 @@ export function pair(options: Setup): { harness: Harness; second: Client } {
   );
   after(
     async () => {
-      await other?.stop();
-      await harness.stop();
+      try {
+        await other?.stop();
+      } finally {
+        await harness.stop();
+      }
     },
     { timeout: 60_000 },
   );

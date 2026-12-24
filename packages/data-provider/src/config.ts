@@ -2787,6 +2787,31 @@ export const agentsEndpointSchema = baseEndpointSchema
   .merge(
     z.object({
       /* agents specific */
+      /**
+       * Executes agent runs in a process of their own (`npm run agent-host`) instead of the one
+       * that serves the app. Unset, they execute in the web process. Needs Redis streams. Read
+       * from librechat.yaml at startup only, by both processes.
+       */
+      host: z
+        .object({
+          /** Where the web process reaches the run process. Never publish this address. */
+          url: z.string().url(),
+          /** Where the run process reaches the web process, to queue a run's follow-up work. */
+          webUrl: z.string().url(),
+          /**
+           * File with the secret both processes share, 32 characters or more. Its holder can
+           * start a run as any user. Every line is accepted and the first is sent, so a new
+           * secret is added below, then moved to the top, and the old one removed last.
+           */
+          tokenFile: z.string().min(1),
+          /**
+           * How long the run process waits for the web process to queue a run's follow-up work.
+           * Work that was not confirmed in time counts as not queued.
+           */
+          queueTimeoutMs: z.number().int().min(1000).max(300000).default(30000),
+        })
+        .strict()
+        .optional(),
       /** Process-wide admission, shared across users, runtimes and resumed turns. */
       sdkHostModels: z
         .object({

@@ -81,6 +81,8 @@ const {
   publicPageHeaders,
   createAzureReplacer,
   installSocksProxySupport,
+  handleUncaughtErrors,
+  createRunQueueRouter,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -112,6 +114,7 @@ const {
   stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
+  expediteCompletionWakeups,
 } = require('./services/Agents/triggers');
 const {
   initializeBackgroundResponses,
@@ -128,6 +131,7 @@ const eventRuns = require('./services/Events/runs').reconciler;
 const redeliveries = require('./services/Events/redeliver');
 const renewals = require('./services/Events/renew');
 const tokenHooks = require('./services/Events/tokens').reconciler;
+const { signingSecret, readHostSettings, configureRunHost } = require('./services/Agents/host');
 const { configureGenerationStreams, startRuntime } = require('./services/runtime');
 const { initializeScheduleEngine } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
@@ -426,6 +430,14 @@ const startServer = async () => {
   app.use('/share/artifact', publicPageHeaders);
   /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
   app.use('/api/agents/events/in', routes.ingress);
+  app.use(
+    '/api/agents/host',
+    createRunQueueRouter({
+      signingSecret,
+      settings: () => readHostSettings(appConfig),
+      service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
+    }),
+  );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
   app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
   app.use(handleJsonParseError);
@@ -573,6 +585,7 @@ const startServer = async () => {
   app.use(ErrorController);
 
   configureGenerationStreams(appConfig);
+  configureRunHost(appConfig);
   checkDiscordWorkerStreams(
     appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
     GenerationJobManager.isRedis,
@@ -715,88 +728,7 @@ startServer().catch(async (err) => {
   process.exit(1);
 });
 
-let messageCount = 0;
-process.on('uncaughtException', (err) => {
-  if (!err.message.includes('fetch failed')) {
-    logger.error('There was an uncaught error:', err);
-  }
-
-  if (err.message && err.message?.toLowerCase()?.includes('abort')) {
-    logger.warn('There was an uncatchable abort error.');
-    return;
-  }
-
-  if (err.message.includes('GoogleGenerativeAI')) {
-    logger.warn(
-      '\n\n`GoogleGenerativeAI` errors cannot be caught due to an upstream issue, see: https://github.com/google-gemini/generative-ai-js/issues/303',
-    );
-    return;
-  }
-
-  if (err.message.includes('fetch failed')) {
-    if (messageCount === 0) {
-      logger.warn('Meilisearch error, search will be disabled');
-      messageCount++;
-    }
-
-    return;
-  }
-
-  if (err.message.includes('OpenAIError') || err.message.includes('ChatCompletionMessage')) {
-    logger.error(
-      '\n\nAn Uncaught `OpenAIError` error may be due to your reverse-proxy setup or stream configuration, or a bug in the `openai` node package.',
-    );
-    return;
-  }
-
-  if (err.stack && err.stack.includes('@librechat/agents')) {
-    logger.error(
-      '\n\nAn error occurred in the agents system. The error has been logged and the app will continue running.',
-      {
-        message: err.message,
-        stack: err.stack,
-      },
-    );
-    return;
-  }
-
-  if (isEnabled(process.env.CONTINUE_ON_UNCAUGHT_EXCEPTION)) {
-    logger.error('Unhandled error encountered. The app will continue running.', {
-      name: err?.name,
-      message: err?.message,
-      stack: err?.stack,
-    });
-    return;
-  }
-
-  process.exit(1);
-});
-
-/**
- * Unhandled promise rejection handler.
- *
- * Node 15+ terminates the process by default when a promise rejection is
- * unhandled. MCP OAuth reconnect storms and streamable-HTTP transport resets
- * can produce transient fire-and-forget rejections (ECONNRESET, token refresh
- * races) that are recoverable — the server should log and keep serving other
- * requests rather than silently crash under load.
- *
- * Non-Error reasons are forwarded as-is so structured payloads (e.g.
- * `{ code: "ECONNRESET", errno: -104 }`) survive instead of being collapsed to
- * "[object Object]" by `String()`.
- */
-process.on('unhandledRejection', (reason) => {
-  if (reason instanceof Error) {
-    logger.error('Unhandled promise rejection. The app will continue running.', {
-      name: reason.name,
-      message: reason.message,
-      stack: reason.stack,
-      cause: reason.cause,
-    });
-    return;
-  }
-  logger.error('Unhandled promise rejection. The app will continue running.', { reason });
-});
+handleUncaughtErrors({ keepRunning: isEnabled(process.env.CONTINUE_ON_UNCAUGHT_EXCEPTION) });
 
 /** Export app for easier testing purposes */
 module.exports = app;

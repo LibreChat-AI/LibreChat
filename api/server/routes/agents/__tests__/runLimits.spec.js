@@ -33,6 +33,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: () => mockStep('pii'),
   rejectImageArea: (_req, _res, next) => next(),
   createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
+  createRunIngress: (...args) => jest.requireActual('@librechat/api').createRunIngress(...args),
   createRemoteModeration: () => mockStep('moderation'),
   createStoredToolContinuation: () => mockStep('continue'),
   createStoredChatReader: () => mockStep('stored'),
