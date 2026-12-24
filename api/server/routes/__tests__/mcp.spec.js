@@ -505,8 +505,16 @@ describe('MCP Routes', () => {
         .query({ state: secret, error: secret });
 
       expect(response.status).toBe(302);
+      expect(response.headers.location).toContain('error=unknown_error');
+      expect(response.headers.location).not.toContain(secret);
       expectPrivate(secret);
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth error received');
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth error received for test-server: unknown_error',
+        {
+          serverName: 'test-server',
+          error: 'unknown_error',
+        },
+      );
     });
 
     it('projects callback failures to safe type/status without changing the failure redirect', async () => {
@@ -528,10 +536,15 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(302);
       expect(response.headers.location).toContain('error=callback_failed');
       expectPrivate(secret);
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
-        type: 'Error',
-        status: 503,
-      });
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth callback error for test-server: callback_failed',
+        {
+          type: 'Error',
+          status: 503,
+          serverName: 'test-server',
+          error: 'callback_failed',
+        },
+      );
     });
   });
 
@@ -2445,10 +2458,15 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(302);
       expect(response.headers.location).toBe(`${basePath}/oauth/error?error=callback_failed`);
       const { logger } = require('@librechat/data-schemas');
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
-        type: 'Error',
-        status: 401,
-      });
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth callback error for test-server: callback_failed',
+        {
+          type: 'Error',
+          status: 401,
+          serverName: 'test-server',
+          error: 'callback_failed',
+        },
+      );
       expect(inspect(logger.error.mock.calls, { depth: null })).not.toContain(secret);
     });
 
