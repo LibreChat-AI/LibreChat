@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { randomBytes, randomInt } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
@@ -13,8 +14,13 @@ import { Link } from './link.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
-/** Ports tried for one server before its start fails. */
+/** Ports tried for one server or database before its start fails. */
 const PORT_TRIES = 3;
+/**
+ * Below the ports that Linux, macOS and Windows give to connections and to listeners that ask for
+ * any port. The system gives none of these away while the process that had it is started again.
+ */
+const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
@@ -83,13 +89,35 @@ const SECRETS = {
 };
 
 export async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  if (address == null || typeof address === 'string') throw new Error('No free port');
-  return address.port;
+  for (let tries = 1; ; tries++) {
+    const port = randomInt(PORTS.from, PORTS.to);
+    const server = net.createServer().listen(port, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+    } catch (error) {
+      if (tries === 20) throw error;
+      continue;
+    }
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }
+
+/** Starts a database, which picks a port that another process can take before it is bound. */
+export async function startDatabase<T>(create: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await create();
+    } catch (error) {
+      if (tries === PORT_TRIES || !portTaken(error)) throw error;
+    }
+  }
+}
+
+/** MongoDB prints that the port is in use and exits with 48. Whichever is seen first is reported. */
+const portTaken = (error: unknown): boolean =>
+  error instanceof Error &&
+  /^Port "\d+" already in use$|^Instance closed unexpectedly with code "48"/.test(error.message);
 
 /** How a file's server differs from the plain one. */
 export interface Setup {
@@ -314,16 +342,19 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
-    const dbPath = await createFolder();
-    this.database = this.setup.replicated
-      ? await MongoMemoryReplSet.create({
-          replSet: { count: 1, ip: '127.0.0.1' },
-          instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
-        })
-      : await MongoMemoryServer.create({
-          instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
-        });
-    return this.database.getUri('golden');
+    const database = await startDatabase<MongoMemoryServer | MongoMemoryReplSet>(async () => {
+      const dbPath = await createFolder();
+      return this.setup.replicated
+        ? MongoMemoryReplSet.create({
+            replSet: { count: 1, ip: '127.0.0.1' },
+            instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
+          })
+        : MongoMemoryServer.create({
+            instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
+          });
+    });
+    this.database = database;
+    return database.getUri('golden');
   }
 
   /** Everything the server printed. */
