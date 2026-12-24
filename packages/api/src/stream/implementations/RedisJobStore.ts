@@ -47,6 +47,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { LostProvider } from '../internal/lostProvider';
 import type { WrittenArgs } from '~/stream/internal/args';
 import type { StreamEvent } from '~/types/events';
 import {
@@ -83,6 +84,7 @@ import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
+import { CLAIM_LOST_PROVIDER_LUA, RELEASE_LOST_PROVIDER_LUA } from '../internal/lostProvider';
 import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
@@ -2040,6 +2042,8 @@ const KEYS = {
     `stream:{${streamId}}:subscriber-leases:${createdAt}`,
   /** Running jobs set for cleanup (global set - single slot) */
   runningJobs: 'stream:running',
+  /** Held by the server that looks for runs whose process died. */
+  lostProviderSweep: 'stream:lost_provider_sweep',
   /** Jobs paused for human review (global set - single slot) */
   requiresActionJobs: 'stream:requires_action',
   /** Terminal jobs that still owe a durable host lifecycle hook (global set). Retains
@@ -3108,6 +3112,66 @@ export class RedisJobStore implements IJobStoreV2 {
         provider,
       )) === 1
     );
+  }
+
+  async findLostProviders(afterMs: number, everyMs: number): Promise<LostProvider[]> {
+    if ((await this.redis.set(KEYS.lostProviderSweep, '1', 'PX', everyMs, 'NX')) == null) return [];
+    const [streamIds, [seconds]] = await Promise.all([
+      this.redis.smembers(KEYS.runningJobs),
+      this.redis.time(),
+    ]);
+    const now = Number(seconds) * 1000;
+    const read = async (streamId: string): Promise<LostProvider | null> => {
+      const [createdAt, provider, expires, revoked] = await this.redis.hmget(
+        KEYS.job(streamId),
+        'createdAt',
+        'providerExecutionStartedId',
+        'providerLeaseExpiresAt',
+        'providerLeaseRevoked',
+      );
+      if (!createdAt || !provider || !expires) return null;
+      if (revoked !== provider && now < Number(expires) + afterMs) return null;
+      return { streamId, createdAt: Number(createdAt), provider };
+    };
+    const lost: LostProvider[] = [];
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < streamIds.length; i += BATCH_SIZE) {
+      const batch = await Promise.all(streamIds.slice(i, i + BATCH_SIZE).map(read));
+      for (const found of batch) if (found) lost.push(found);
+    }
+    return lost;
+  }
+
+  async claimLostProvider(
+    { streamId, createdAt, provider }: LostProvider,
+    afterMs: number,
+    claimMs: number,
+  ): Promise<boolean> {
+    const claimed = await this.redis.eval(
+      CLAIM_LOST_PROVIDER_LUA,
+      1,
+      KEYS.job(streamId),
+      String(createdAt),
+      provider,
+      String(afterMs),
+      String(claimMs),
+    );
+    return claimed === 1;
+  }
+
+  async releaseLostProvider(
+    { streamId, createdAt, provider }: LostProvider,
+    epoch?: number,
+  ): Promise<boolean> {
+    const released = await this.redis.eval(
+      RELEASE_LOST_PROVIDER_LUA,
+      1,
+      KEYS.job(streamId),
+      String(createdAt),
+      provider,
+      epoch == null ? '' : String(epoch),
+    );
+    return released === 1;
   }
 
   async renewProviderLease(

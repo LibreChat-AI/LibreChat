@@ -27,6 +27,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { LostProviderStore } from '../internal/lostProvider';
 import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
@@ -108,6 +109,7 @@ export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
 export { APPROVAL_EXPIRED_ERROR };
 export const REAPED_JOB_ERROR = 'Generation timed out';
+export const LOST_JOB_ERROR = 'Generation stopped because its server is gone';
 export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
  * process is treated as lost. Terminal host settlement retains the last
@@ -1151,7 +1153,10 @@ export interface ScheduleCleanupScope {
 /** The last appended delta a content snapshot holds, as an emission count per emitter. */
 export type ChunkFrontier = ReadonlyMap<string, number>;
 
-export interface IJobStore {
+export interface IJobStore
+  extends Partial<
+    Pick<LostProviderStore, 'findLostProviders' | 'claimLostProvider' | 'releaseLostProvider'>
+  > {
   revokeExpiredPausedLease?(
     streamId: string,
     createdAt: number,

@@ -2406,9 +2406,14 @@ export const DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS = 300_000;
  * stream that is silent while a tool runs is not closed underneath the client. */
 export const DEFAULT_STREAM_KEEPALIVE_INTERVAL_MS = 25_000;
 export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
-export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{ ttlMs: number; graceMs: number }> = {
+export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{
+  ttlMs: number;
+  graceMs: number;
+  recoverAfterMs: number;
+}> = {
   ttlMs: 10_000,
   graceMs: 2_000,
+  recoverAfterMs: 30_000,
 };
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
@@ -2967,6 +2972,13 @@ export const agentsEndpointSchema = baseEndpointSchema
               .min(0)
               .max(30_000)
               .default(DEFAULT_REDIS_GENERATION_LEASE.graceMs),
+            /** How long a lease must have been expired before another server ends the run as failed. Longer than a Redis failover, or runs that are alive end with it. */
+            recoverAfterMs: z
+              .number()
+              .int()
+              .min(5_000)
+              .max(600_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs),
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),

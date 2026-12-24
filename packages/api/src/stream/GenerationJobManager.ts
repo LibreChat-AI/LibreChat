@@ -75,6 +75,7 @@ import {
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
   isPendingActionExpired,
+  LOST_JOB_ERROR,
   REAPED_JOB_ERROR,
   SHUTDOWN_JOB_ERROR,
   APPROVAL_EXPIRED_ERROR,
@@ -99,6 +100,7 @@ import {
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
+import { endLostProviders, LOST_PROVIDER_SWEEP_MS } from './internal/lostProvider';
 import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
@@ -752,6 +754,9 @@ export type ApprovalExpiredHandler = (
   job: SerializableJobData,
 ) => void | Promise<void>;
 
+/** Ends a run whose process died, the way its kind ends. */
+export type LostRunHandler = (job: t.GenerationJob) => Promise<void>;
+
 export type TerminalHostActionHandler = (
   streamId: string,
   job: SerializableJobData,
@@ -1154,6 +1159,7 @@ class GenerationJobManagerClass {
   private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
   private providerLease: false | ProviderLeasePolicy = DEFAULT_REDIS_GENERATION_LEASE;
+  private recoverAfterMs: number = DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
@@ -1165,6 +1171,9 @@ class GenerationJobManagerClass {
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
+  private lostRunHandler: LostRunHandler | undefined;
+  private lostRunInterval: NodeJS.Timeout | null = null;
+  private endingLostRuns = false;
 
   constructor(options?: GenerationJobManagerOptions) {
     const jobStore =
@@ -1250,7 +1259,24 @@ class GenerationJobManagerClass {
       this.cleanupInterval.unref();
     }
 
+    if (this._isRedis) {
+      this.lostRunInterval = setInterval(() => {
+        this.endLostRuns().catch((error) =>
+          logger.error(
+            '[GenerationJobManager] Could not look for runs whose process is gone',
+            getSafeErrorMetadata(error),
+          ),
+        );
+      }, LOST_PROVIDER_SWEEP_MS);
+      this.lostRunInterval.unref?.();
+    }
+
     logger.debug('[GenerationJobManager] Initialized');
+  }
+
+  private stopLostRunSweep(): void {
+    if (this.lostRunInterval) clearInterval(this.lostRunInterval);
+    this.lostRunInterval = null;
   }
 
   /**
@@ -1275,7 +1301,7 @@ class GenerationJobManagerClass {
     maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     /** The sign of life of every run on Redis; `false` starts runs without one. */
-    providerLease?: false | ProviderLeasePolicy;
+    providerLease?: false | (ProviderLeasePolicy & { recoverAfterMs?: number });
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
@@ -1293,6 +1319,7 @@ class GenerationJobManagerClass {
       );
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
+      this.stopLostRunSweep();
 
       const replacedJobStore = this.jobStore;
       const replacedEventTransport = this.eventTransport;
@@ -1345,6 +1372,9 @@ class GenerationJobManagerClass {
     this._isRedis = services.isRedis ?? false;
     this.generationFence = services.generationFence;
     this.providerLease = services.providerLease ?? DEFAULT_REDIS_GENERATION_LEASE;
+    this.recoverAfterMs =
+      (services.providerLease && services.providerLease.recoverAfterMs) ||
+      DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
     this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
@@ -1431,6 +1461,43 @@ class GenerationJobManagerClass {
   }
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
+  setLostRunHandler(handler?: LostRunHandler): void {
+    this.lostRunHandler = handler;
+  }
+
+  /** Finds the runs whose process died and ends each of them once, on one server. */
+  async endLostRuns(): Promise<void> {
+    const store = this.jobStore;
+    const { findLostProviders, claimLostProvider, releaseLostProvider } = store;
+    if (!this._isRedis || !findLostProviders || !claimLostProvider || !releaseLostProvider) return;
+    if (this.endingLostRuns || this.shuttingDown) return;
+    this.endingLostRuns = true;
+    try {
+      await endLostProviders({
+        store: {
+          findLostProviders: findLostProviders.bind(store),
+          claimLostProvider: claimLostProvider.bind(store),
+          releaseLostProvider: releaseLostProvider.bind(store),
+          getJob: (streamId) => store.getJob(streamId),
+        },
+        fence: this.generationFence,
+        afterMs: this.recoverAfterMs,
+        end: ({ streamId, createdAt, provider }) => this.endLostRun(streamId, createdAt, provider),
+      });
+    } finally {
+      this.endingLostRuns = false;
+    }
+  }
+
+  private async endLostRun(streamId: string, createdAt: number, provider: string): Promise<void> {
+    const job = await this.getJob(streamId);
+    if (job?.createdAt !== createdAt) return;
+    if (this.lostRunHandler) return this.lostRunHandler(job);
+    await this.completeJob(streamId, LOST_JOB_ERROR, createdAt, {
+      expectedProviderExecutionId: provider,
+    });
+  }
+
   setTerminalHostActionHandler(handler?: TerminalHostActionHandler): void {
     this.terminalHostActionHandler = handler;
   }
@@ -11647,6 +11714,7 @@ class GenerationJobManagerClass {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
     }
+    this.stopLostRunSweep();
 
     for (const runtime of this.runtimeState.values()) {
       runtime.startupTelemetry?.end('aborted');
