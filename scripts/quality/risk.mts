@@ -289,7 +289,19 @@ export function riskReport(
       },
     ]),
   );
-  const states = new Map(coverageResults.map((result) => [resolve(result.file), result.state]));
+  // A file the reporter cannot attribute has neither a score nor a gap list, whatever its runs say.
+  const unplaced = new Map(
+    report.functions.flatMap((row) =>
+      row.unavailable ? [[resolve(row.file), row.unavailable] as const] : [],
+    ),
+  );
+  const results = coverageResults.map((result): FileCoverageResult => {
+    const reason = unplaced.get(resolve(result.file));
+    return reason
+      ? { ...result, state: 'unavailable', reasons: [...result.reasons, reason] }
+      : result;
+  });
+  const states = new Map(results.map((result) => [resolve(result.file), result.state]));
   const functions = report.functions.flatMap((row) => {
     const selection = selected.get(resolve(row.file));
     const fn = selection?.functions.find(
@@ -319,7 +331,7 @@ export function riskReport(
     ...report,
     cognitiveMetric: 'sonarjs/cognitive-complexity',
     functions,
-    testGaps: testGapReport(files, coverageResults),
+    testGaps: testGapReport(files, results),
     coverageScope,
   };
 }

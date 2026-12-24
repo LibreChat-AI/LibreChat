@@ -151,7 +151,6 @@ test('rejects malformed coverage, counter mismatches and stale out-of-source ran
       { line: 1, column: source.length + 1 },
       { line: 1, column: -1 },
       { line: 1, column: 1.5 },
-      { line: 1, column: source.length },
     ].map((start) => ({ ...valid, statementMap: { 0: { ...valid.statementMap[0], start } } })),
   ];
   for (const coverage of bad) {
@@ -186,8 +185,6 @@ test('attributes unmapped statement ends by their start and still rejects invali
   const { start, end } = statement(2);
   for (const location of [
     { start: { line: 2, column: null }, end },
-    { start: { line: 2, column: 42 }, end },
-    { start, end: { line: 1, column: null } },
     { start, end: { line: 4, column: null } },
     { start, end: { line: null, column: null } },
     { start, end: { line: 2 } },
@@ -196,6 +193,60 @@ test('attributes unmapped statement ends by their start and still rejects invali
     const invalid = { ...coverage, statementMap: { 0: location, 1: statement(31) } };
     assert.throws(() => measureFunctions(FILE, source, invalid), /invalid|outside/i);
   }
+  // Inside the source but empty or inverted: the file is unavailable, not the whole report.
+  for (const location of [
+    { start: { line: 2, column: 42 }, end },
+    { start, end: { line: 1, column: null } },
+  ]) {
+    const unplaced = { ...coverage, statementMap: { 0: location, 1: statement(31) } };
+    for (const row of measureFunctions(FILE, source, unplaced)) {
+      assert.equal(row.unavailable, 'invalid statement range 0');
+      assert.equal(row.statementCoverage, null);
+    }
+  }
+});
+
+test('marks only the file with an inverted statement range as unavailable', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crap-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const source = 'class Box extends Base {\n  constructor() {\n    super();\n  }\n}';
+  const inverted = join(directory, 'inverted.ts');
+  const sound = join(directory, 'sound.ts');
+  writeFileSync(inverted, source);
+  writeFileSync(sound, 'function read() { return 1; }');
+  const coverageFile = join(directory, 'coverage-final.json');
+  // SWC remapping places the end of a statement around `super()` before its start.
+  const entry = {
+    path: inverted,
+    statementMap: {
+      0: { start: { line: 3, column: 4 }, end: { line: 3, column: 12 } },
+      1: { start: { line: 4, column: 2 }, end: { line: 2, column: 2 } },
+    },
+    s: { 0: 1, 1: 1 },
+  };
+  writeFileSync(
+    coverageFile,
+    JSON.stringify({
+      [inverted]: entry,
+      [sound]: coverageFor('function read() { return 1; }', [['return 1;', 1]], sound),
+    }),
+  );
+  const [broken, read] = createReport(coverageFile, [inverted, sound], directory).functions;
+  assert.equal(broken.unavailable, 'invalid statement range 1');
+  assert.equal(broken.statementCoverage, null);
+  assert.equal(broken.crap, null);
+  assert.equal(read.unavailable, undefined);
+  assert.equal(read.statementCoverage, 1);
+  const result = spawnSync(process.execPath, [SCRIPT, coverageFile, inverted, sound], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /unavailable: invalid statement range 1\s+N\/A/);
+  assert.match(result.stdout, /100\.0% \(1\/1\)/);
+  // A later position outside the source is still refused.
+  const outside = { start: { line: 9, column: 0 }, end: { line: 9, column: 1 } };
+  const stale = { ...entry, statementMap: { 0: entry.statementMap[1], 1: outside } };
+  assert.throws(() => measureFunctions(inverted, source, stale), /outside the source/);
 });
 
 test('validates CRLF source locations', () => {
