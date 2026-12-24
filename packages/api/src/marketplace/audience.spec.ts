@@ -35,6 +35,8 @@ let autoApprove: ListingKind[];
 let marketplaceOn: boolean;
 /** Whether reading that config fails; only a strict read hears of it. */
 let configDown: boolean;
+/** Answers whether an account is banned. */
+let isBanned: MarketplaceDeps['isBanned'];
 /** Runs once the author's access was checked, right before the grant is written. */
 let beforeGrant: (() => Promise<unknown>) | undefined;
 
@@ -89,6 +91,7 @@ function app() {
         }
         return { config: { marketplace: { enabled: marketplaceOn } } } as AppConfig;
       },
+      isBanned: (id) => isBanned(id),
       updatePermissions: async (params) => {
         await beforeGrant?.();
         return acl.bulkUpdateResourcePermissions(params);
@@ -253,6 +256,7 @@ beforeEach(async () => {
   autoApprove = [];
   marketplaceOn = true;
   configDown = false;
+  isBanned = async () => false;
   beforeGrant = undefined;
   author = new Types.ObjectId();
   await setRole(CAN_PUBLISH, CAN_SHARE);
@@ -324,6 +328,19 @@ describe('the audience of a version a moderator approves', () => {
     ],
     ['lost the marketplace in their config', async () => (marketplaceOn = false)],
     ['has a config that cannot be read', async () => (configDown = true)],
+    ['was banned', async () => (isBanned = async (id) => id === author.toString())],
+    [
+      'may be banned, but nobody can tell',
+      async () => (isBanned = () => Promise.reject(new Error('store unavailable'))),
+    ],
+    [
+      'is being deleted',
+      () =>
+        mongoose.models.User.updateOne(
+          { _id: author },
+          { $set: { agentTriggerDeletionStartedAt: new Date() } },
+        ),
+    ],
     ['was deleted', () => mongoose.models.User.deleteOne({ _id: author })],
     [
       'lost access to the listing',

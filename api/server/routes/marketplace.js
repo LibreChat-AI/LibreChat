@@ -10,6 +10,7 @@ const {
   createSkillFileReader,
   createMarketplaceRouter,
 } = require('@librechat/api');
+const isBanned = require('~/cache/accountBan');
 const { distributedLock } = require('~/cache/distributedLock');
 const { installers, listingMCP } = require('~/server/services/MarketplaceInstallers');
 const { requireJwtAuth, checkBan } = require('~/server/middleware');
@@ -45,6 +46,7 @@ router.use(
     grantPermission,
     updatePermissions: bulkUpdateResourcePermissions,
     getUserById: db.getUserById,
+    isBanned,
     getAppConfig,
     installers,
     lock: distributedLock,

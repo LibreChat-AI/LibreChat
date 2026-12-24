@@ -263,6 +263,7 @@ function app(registry = installers()) {
     createMarketplaceRouter({
       updatePermissions: async () => ({ errors: [] }),
       getAppConfig: async () => undefined,
+      isBanned: async () => false,
       ...methods,
       getUserPrincipals: async () => [],
       hasCapability: async () => false,
@@ -761,6 +762,7 @@ describe('marketplace install', () => {
       createMarketplaceRouter({
         updatePermissions: async () => ({ errors: [] }),
         getAppConfig: async () => undefined,
+        isBanned: async () => false,
         ...methods,
         getUserPrincipals: async () => [],
         hasCapability: async () => false,

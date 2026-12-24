@@ -48,6 +48,7 @@ function app(installers = createInstallerRegistry([])) {
     createMarketplaceRouter({
       updatePermissions: async () => ({ errors: [] }),
       getAppConfig: async () => undefined,
+      isBanned: async () => false,
       ...methods,
       getRoleByName: methods.getRoleByName,
       getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: VIEWER }],

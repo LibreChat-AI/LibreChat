@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  SystemRoles,
   Permissions,
   ResourceType,
   PrincipalType,
@@ -42,7 +43,14 @@ export interface AudienceDeps {
   getUserById: (
     id: string,
     fields: string,
-  ) => Promise<{ role?: string; tenantId?: string | null; idOnTheSource?: string | null } | null>;
+  ) => Promise<{
+    role?: string;
+    tenantId?: string | null;
+    idOnTheSource?: string | null;
+    agentTriggerDeletionStartedAt?: Date | null;
+  } | null>;
+  /** The account check that sign-in uses. */
+  isBanned: (userId: string) => Promise<boolean>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   checkPermission: (params: PermissionParams) => Promise<boolean>;
   /** Read for the author: Marketplace can be off for some roles or users. */
@@ -67,6 +75,9 @@ export interface AudienceDeps {
  */
 export type ApplyAudience = (req: ServerRequest, versionId: string) => Promise<boolean | undefined>;
 
+/** The fence of an account being deleted is only read when it is asked for. */
+const ACCOUNT_FIELDS = 'role tenantId idOnTheSource +agentTriggerDeletionStartedAt';
+
 /** Legacy rows without a tenant store nothing, `null` or an empty string: one and the same. */
 const partition = (tenantId?: string | null): string | undefined => tenantId || undefined;
 
@@ -78,20 +89,29 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
    * permission routes hold a listing's public grant to, read for the author instead of the caller.
    */
   async function mayShare(author: string, { listing }: AudienceRequest, tenantId?: string) {
-    const user = await deps.getUserById(author, 'role tenantId idOnTheSource');
+    const [user, banned] = await Promise.all([
+      deps.getUserById(author, ACCOUNT_FIELDS),
+      deps.isBanned(author),
+    ]);
     const home = partition(listing.tenantId);
-    if (!user?.role || partition(user.tenantId) !== home || partition(tenantId) !== home) {
+    if (
+      banned ||
+      !user ||
+      user.agentTriggerDeletionStartedAt != null ||
+      partition(user.tenantId) !== home ||
+      partition(tenantId) !== home
+    ) {
       return false;
     }
     const account = {
       id: author,
-      role: user.role,
+      role: user.role || SystemRoles.USER,
       tenantId: home,
       idOnTheSource: user.idOnTheSource ?? null,
     };
     const [config, role] = await Promise.all([
       resolveStrictAppConfig(deps.getAppConfig, account),
-      deps.getRoleByName(user.role),
+      deps.getRoleByName(account.role),
     ]);
     if (!isMarketplaceEnabled(config?.config)) {
       return false;
@@ -110,7 +130,7 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
     }
     return deps.checkPermission({
       userId: author,
-      role: user.role,
+      role: account.role,
       idOnTheSource: account.idOnTheSource,
       resourceType: ResourceType.LISTING,
       resourceId: listing.id,
