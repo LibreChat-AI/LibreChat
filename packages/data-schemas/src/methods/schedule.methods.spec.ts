@@ -4027,6 +4027,82 @@ describe('one-time schedules', () => {
     expect(await methods.finishSchedule(endless.id)).toBe(false);
   });
 
+  it.each(['skipped_overlap', 'skipped_balance'] as const)(
+    'stays on while its run is going, though a manual attempt is %s',
+    async (status) => {
+      const schedule = await insert();
+      const { id, user, configRevision } = schedule;
+      const run = { conversationId: 'chat-1', scheduledFor: past, configRevision };
+      await ScheduleRun.create(runData(schedule, run));
+      await methods.recordSkippedRun({
+        scheduleId: id,
+        user,
+        scheduledFor: new Date(),
+        firedAt: new Date(),
+        status,
+        configRevision,
+      });
+      expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+      // The run itself is what ends it.
+      await methods.recordRunOutcome({
+        ...run,
+        scheduleId: id,
+        status: 'success',
+        autoDisableAfterFailures: 5,
+      });
+      expect(await methods.getScheduleById(id, user)).toMatchObject({
+        enabled: false,
+        finishedAt: expect.any(Date),
+      });
+    },
+  );
+
+  it('stays on while its run waits for an approval, though a manual one succeeds', async () => {
+    const schedule = await insert();
+    const { id, user } = schedule;
+    const paused = { conversationId: 'chat-1', scheduledFor: past };
+    await ScheduleRun.create(runData(schedule, { ...paused, status: 'requires_action' }));
+    const manual = { conversationId: 'chat-2', scheduledFor: new Date() };
+    await ScheduleRun.create(runData(schedule, manual));
+    await methods.recordRunOutcome({
+      ...manual,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+    await methods.recordRunOutcome({
+      ...paused,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: false });
+  });
+
+  it('stays on while a manual run is about to start', async () => {
+    const { id, user } = await insert();
+    const lease = await methods.acquireManualRunLease(id, user, 60_000);
+    expect(await methods.finishSchedule(id)).toBe(false);
+    expect(await methods.revalidateClaim(id, lease!.claimToken!, true)).toBe(true);
+    await methods.releaseLease(id, lease!.claimToken!);
+    expect(await methods.finishSchedule(id)).toBe(true);
+  });
+
+  it('stays on when a manual run starts between its two steps', async () => {
+    const { id, user } = await insert();
+    const exists = jest.spyOn(ScheduleRun, 'exists').mockImplementationOnce((async () => {
+      const lease = await methods.acquireManualRunLease(id, user, 60_000);
+      await methods.releaseLease(id, lease!.claimToken!);
+      return null;
+    }) as never);
+    expect(await methods.finishSchedule(id)).toBe(false);
+    exists.mockRestore();
+    expect(await methods.finishSchedule(id)).toBe(true);
+  });
+
   it('finds the ended ones, also where an older replica armed the next year', async () => {
     const ended = await insert();
     const armed = await insert({ nextRunAt: ahead }, false);

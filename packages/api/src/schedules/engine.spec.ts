@@ -1113,15 +1113,12 @@ describe('one-time schedules', () => {
   });
 
   describe('in the sweep', () => {
-    it('finishes one that ran, tells a missed one apart, and waits for a run', async () => {
+    it('finishes one that ran and tells a missed one apart', async () => {
       const at = minutesAgo(5);
       const ran = once(5, { id: 'ran', lastRun: { scheduledFor: at, status: 'success' } as never });
       const missed = once(5, { id: 'missed' });
-      const busy = once(5, { id: 'busy' });
       const methods = makeMethods(makeClaimedSchedule());
-      methods.getEndedSchedules.mockResolvedValue([ran, missed, busy]);
-      methods.getActiveRunsForSchedule.mockImplementation((async (id: string) =>
-        id === 'busy' ? [{}] : []) as never);
+      methods.getEndedSchedules.mockResolvedValue([ran, missed]);
       await reconcileOnce(makeDeps(methods));
       // Startup makes a pass of its own, so each call may be there twice.
       const finished = methods.finishSchedule.mock.calls.map(

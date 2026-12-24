@@ -1127,8 +1127,8 @@ describe("a schedule's own step, between the row write and the mark", () => {
       'schedule updateOne',
       'schedule updateOne',
       'schedule updateOne',
-      // Ends a schedule that had this one run; matches nothing for one that repeats.
-      'schedule updateOne',
+      // Looks for a schedule that had this one run; finds nothing for one that repeats.
+      'schedule findOne',
       'run updateOne',
     ]);
     expect(await card()).toMatchObject({
@@ -1308,8 +1308,8 @@ describe("a schedule's own step, between the row write and the mark", () => {
     expect(order()).toEqual([
       'run insertOne',
       'schedule updateOne',
-      // Ends a schedule that had this one run; matches nothing for one that repeats.
-      'schedule updateOne',
+      // Looks for a schedule that had this one run; finds nothing for one that repeats.
+      'schedule findOne',
       'schedule findOneAndUpdate',
       'schedule updateOne',
       'run updateOne',

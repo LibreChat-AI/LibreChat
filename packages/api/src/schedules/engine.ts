@@ -512,7 +512,6 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           await deps.methods.armSchedule(schedule.id, at, undefined, true);
           continue;
         }
-        if ((await deps.methods.getActiveRunsForSchedule(schedule.id)).length > 0) continue;
         await deps.methods.finishSchedule(schedule.id, endReason(schedule));
       } catch (error) {
         logger.warn(`[schedules] failed to finish ${schedule.id}:`, error);

@@ -2,6 +2,7 @@ export * from './access';
 export * from './cadence';
 export * from './context';
 export * from './engine';
+export * from './files';
 export * from './erasure';
 export * from './fire';
 export * from './handlers';

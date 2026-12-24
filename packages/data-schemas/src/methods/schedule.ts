@@ -260,8 +260,8 @@ export type ScheduleMethods = {
   ) => Promise<ISchedule | 'limit' | null>;
   /**
    * Ends an enabled schedule that has no run left: it is turned off, keeps its last result
-   * and gives its place back. Does nothing while a run is still due. Returns whether this
-   * call ended it.
+   * and gives its place back. Does nothing while a run is still due, going on or waiting for
+   * an approval. Returns whether this call ended it.
    */
   finishSchedule: (id: string, reason?: 'missed') => Promise<boolean>;
   /** Enabled one-time schedules with no run left, apart from those whose run waits for its
@@ -3171,10 +3171,30 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     };
   }
 
+  /**
+   * Ends a one-time schedule that has no run left, and leaves one alone while a run of it is
+   * still going, waits for an approval or is about to be dispatched: a disabled schedule would
+   * stop that run. The run's own outcome ends the schedule then, and the engine's sweep any
+   * that is left. For a schedule that repeats this is one read that finds nothing.
+   */
   async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
     const now = new Date();
+    const over: QueryFilter<ISchedule> = {
+      $and: [
+        { id, ...ended(now) },
+        { $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] },
+      ],
+    };
+    const row = await Schedule().findOne(over).select('claimToken').lean<ISchedule>();
+    if (
+      row == null ||
+      (await ScheduleRun().exists({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } }))
+    ) {
+      return false;
+    }
     const result = await Schedule().updateOne(
-      { id, ...ended(now) },
+      // A run that began since the read above has rotated the token.
+      { ...over, claimToken: row.claimToken ?? { $exists: false } },
       {
         $set: { enabled: false, finishedAt: now, ...(reason && { disabledReason: reason }) },
         $unset: { slot: 1, 'origin.place': 1, nextRunAt: 1, leaseUntil: 1, leaseBy: 1 },
