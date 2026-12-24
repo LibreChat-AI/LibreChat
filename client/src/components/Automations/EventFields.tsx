@@ -143,7 +143,7 @@ export function EventTypeField({ f, disabled }: { f: EventFormModel; disabled?: 
         disabled={disabled}
         showSelectedValues={true}
         showItemCheckboxes={true}
-        selectClassName="w-full"
+        variant="field"
         renderSelectedValues={(values, placeholder) => {
           if (values.length === 0) {
             return placeholder;
@@ -175,7 +175,7 @@ export function EventConditionsFields({
   return (
     <div className="flex flex-col gap-4">
       <div className="space-y-2">
-        <span id={`${id}-actors`} className="text-text-primary text-xs font-medium">
+        <span id={`${id}-actors`} className="text-text-primary block text-xs font-medium">
           {localize('com_ui_events_actors')}
         </span>
         <Radio
