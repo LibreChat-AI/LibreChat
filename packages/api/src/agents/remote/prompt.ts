@@ -518,7 +518,11 @@ export async function prepareRemoteResponsePrompt<
       ...params,
       requestInput: params.input,
       previousMessages: turn.previousMessages,
-      submitted: turn.submitted,
+      /** Under the ids they are stored with: a summary names the first message it leaves out. */
+      submitted: turn.submitted.map((message, i) => ({
+        ...message,
+        messageId: params.chain[i]?.messageId,
+      })),
       written: [...params.previousMessages, ...params.submitted],
     },
     deps,

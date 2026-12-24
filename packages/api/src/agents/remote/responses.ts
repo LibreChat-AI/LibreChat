@@ -98,6 +98,7 @@ import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { responseSummary } from '../responses/types';
 import { getTransactionsConfig } from '~/app/config';
 import { answersWithConfiguredModel } from '../sdk';
 import { collectTurnSkills } from '../skillFiles';
@@ -886,7 +887,7 @@ export async function runRemoteResponse(
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute } = await helpers.createRemoteRun(
+        const { run, execute, readSummary } = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
@@ -916,12 +917,12 @@ export async function runRemoteResponse(
           },
           services,
         );
-        return { run, ending: await execute() };
+        return { run, ending: await execute(), summary: readSummary() };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        run: Awaited<ReturnType<typeof runGraph>>['run'],
+        { run, summary }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
         { usage, mcpServerNames }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -931,7 +932,7 @@ export async function runRemoteResponse(
             ...turnInput,
             run,
             execution,
-            response,
+            response: summary ? { ...response, [responseSummary]: summary } : response,
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
@@ -967,7 +968,7 @@ export async function runRemoteResponse(
           emitClientToolDeferral,
         } = helpers.createResponsesEventHandlers(handlerConfig);
         failStream = fail;
-        const { run, ending } = await runGraph(
+        const graph = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
           () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
@@ -977,11 +978,11 @@ export async function runRemoteResponse(
         const whole = prepareStreamResponse(
           helpers.buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
-          ending && 'incomplete',
+          graph.ending && 'incomplete',
         );
-        const response = ending ? incompleteResponse(whole, ending) : whole;
+        const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
         reasonState.append(response, handlerConfig);
-        await stage(run, response, tracker, output.transport({ finalize: finalizeStream, fail }));
+        await stage(graph, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
         // Register artifact writes before the host drains and publishes the terminal response.
         if (artifactPromises.length > 0) {
@@ -996,7 +997,7 @@ export async function runRemoteResponse(
         defaultAgentId: primaryConfig.id,
         clientToolNames: clientTools.clientToolNames,
       });
-      const { run, ending } = await runGraph(
+      const graph = await runGraph(
         handlers,
         output.toolEnd({
           artifactPromises,
@@ -1018,9 +1019,9 @@ export async function runRemoteResponse(
         helpers.buildResponsesUsage(collectedUsage),
         snapshotAccounting(),
       );
-      const response = ending ? incompleteResponse(whole, ending) : whole;
+      const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
       reasonState.append(response);
-      await stage(run, response, aggregator, output.transport());
+      await stage(graph, response, aggregator, output.transport());
 
       logger.debug(
         `${LOG_PREFIX} Request ${responseId} completed in ${Date.now() - receivedAt}ms (non-streaming)`,

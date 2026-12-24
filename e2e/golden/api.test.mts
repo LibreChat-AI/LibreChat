@@ -606,6 +606,7 @@ for (const route of ROUTES) {
       ...questions.map(() => ({ reasoning: 'Let me see.', text: ['Noted'] })),
       { text: ['Three questions were asked.'] },
       { reasoning: 'Easy.', text: ['That is all'] },
+      ...(route === 'responses' ? [{ text: ['Still all'] }] : []),
     );
     const messages: Json[] = [];
     let previous: Json = {};
@@ -623,7 +624,9 @@ for (const route of ROUTES) {
     };
     for (const question of questions) await turn(question);
     await run.change(agent, { model_parameters: { maxContextTokens: 1500 } });
-    return { answer: await turn('And now?') };
+    const answer = await turn('And now?');
+    /** A stored reply keeps the summary, so the next turn makes none. */
+    return { answer, ...(route === 'responses' && { next: await turn('Sure?') }) };
   });
 }
 

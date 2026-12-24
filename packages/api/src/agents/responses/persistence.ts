@@ -9,7 +9,7 @@ import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
 import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
-import { responseToolRound } from './types';
+import { responseSummary, responseToolRound } from './types';
 
 const rootParent = String(Constants.NO_PARENT);
 
@@ -46,7 +46,7 @@ export function pendingResponseCalls(response: Response): Set<string> {
 /** Keep canonical tool content, including caller-owned calls awaiting a result. */
 export function projectResponseMessage(
   response: Pick<Response, 'output'> &
-    Partial<Pick<Response, 'status' | 'tools' | 'incomplete_details'>>,
+    Partial<Pick<Response, 'status' | 'tools' | 'incomplete_details' | typeof responseSummary>>,
   mcpServerNames?: Readonly<Record<string, string>>,
 ): {
   text: string;
@@ -61,6 +61,8 @@ export function projectResponseMessage(
   const clientTools = new Set(
     response.tools?.flatMap((tool) => (tool.type === 'function' ? [tool.name] : [])),
   );
+  const summary = response[responseSummary];
+  if (summary && !summary.afterCallId) content.push(summary.part);
   for (const item of response.output) {
     if (item.type === 'reasoning') {
       for (const part of item.content ?? []) {
@@ -102,6 +104,7 @@ export function projectResponseMessage(
           ...(result !== undefined ? { output: result.output } : {}),
         },
       });
+      if (summary && summary.afterCallId === item.call_id) content.push(summary.part);
       continue;
     }
     if (item.type !== 'message' || item.role !== 'assistant') continue;

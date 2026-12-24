@@ -1,4 +1,5 @@
-import type { Response, OutputItem, Usage } from './types';
+import { ContentTypes } from '@librechat/agents';
+import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
   pausedOutput,
   stoppedOutput,
@@ -13,7 +14,7 @@ import {
 } from './service';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { responsePrivateReasoning, responseToolRound } from './types';
+import { responsePrivateReasoning, responseSummary, responseToolRound } from './types';
 import { projectResponseMessage } from './persistence';
 
 const usage = (count: number): Usage => ({
@@ -347,4 +348,63 @@ it('restores each private pause prefix and retains its receipts and function rou
     { ...receipt(99), encrypted_content: 'lc_reason_1.' + 'a'.repeat(600000) },
   ];
   expect(combineResponseSegments(large, large, 'bytes')[responsePrivateReasoning]).toBeNull();
+});
+
+describe('the summary of a conversation too long for its model', () => {
+  const summary = (text: string, afterCallId?: string): RunSummary => ({
+    part: { type: ContentTypes.SUMMARY, content: [{ type: ContentTypes.TEXT, text }] },
+    ...(afterCallId && { afterCallId }),
+  });
+  const types = (reply: Response) => projectResponseMessage(reply).content.map(({ type }) => type);
+  const paused = () =>
+    response(
+      [message('before', 'Before. '), call('done-call', 'done'), call('open-call', 'open')],
+      1,
+      '0.1',
+    );
+  const resumed = () =>
+    response([result('open-result', 'open', 'ok'), message('after', 'After.')], 1, '0.1');
+
+  it('is stored before what the run wrote after it, and shown to no caller', () => {
+    const reply = response(
+      [call('one', 'one'), result('r1', 'one', 'ok'), message('text', 'Done.')],
+      1,
+      '0.1',
+    );
+    reply[responseSummary] = summary('Short.');
+    expect(types(reply)).toEqual(['summary', 'tool_call', 'text']);
+    reply[responseSummary] = summary('Short.', 'one');
+    expect(types(reply)).toEqual(['tool_call', 'summary', 'text']);
+    expect(projectResponseMessage(reply).text).toBe('Done.');
+    expect(JSON.stringify(reply)).not.toContain('Short.');
+  });
+
+  it('outlives a pause', () => {
+    const first = paused();
+    first[responseSummary] = summary('Short.');
+    const restored: Response = JSON.parse(JSON.stringify(first));
+    readResponseProjectionState(
+      restored,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(first))),
+    );
+    const whole = combineResponseSegments(restored, resumed(), 'resume');
+    expect(whole[responseSummary]).toEqual(summary('Short.'));
+  });
+
+  it('covers what was written before the pause when the run makes it after', () => {
+    const first = paused();
+    first[responseSummary] = summary('Short.');
+    const second = resumed();
+    second[responseSummary] = summary('Newer.');
+    const whole = combineResponseSegments(first, second, 'resume');
+    expect(whole[responseSummary]).toEqual(summary('Newer.', 'open'));
+    expect(types(whole)).toEqual(['text', 'tool_call', 'summary', 'text']);
+  });
+
+  it('is refused when what was stored is no summary', () => {
+    const state = JSON.parse('{"summary":{"part":{"type":"summary"}}}');
+    expect(() => readResponseProjectionState(paused(), state)).toThrow(
+      'Invalid private response turn projection',
+    );
+  });
 });

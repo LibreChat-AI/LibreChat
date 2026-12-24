@@ -2074,7 +2074,9 @@ describe('createResponse controller', () => {
 
     await createResponse(req, res);
 
-    expect(formatAgentMessages.mock.calls.at(-1)[0]).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(formatAgentMessages.mock.calls.at(-1)[0]).toEqual([
+      { role: 'user', content: 'Hello', messageId: 'mock-uuid-456' },
+    ]);
     const [{ agents }] = api.createRun.mock.calls.at(-1);
     expect(agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
   });

@@ -1511,3 +1511,60 @@ describe('the title of a conversation that a Responses run starts', () => {
     expect(asked).toHaveLength(1);
   });
 });
+
+describe('a stored conversation that has outgrown the window', () => {
+  const text = (content: unknown) =>
+    Array.isArray(content) ? content.map((part) => part.text).join('') : content;
+  const long = (word: string) => `${word}? ${'More words. '.repeat(250)}`;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      await mongoose.models.Agent.create({
+        id: 'agent_small',
+        name: 'Small window',
+        author: user.id,
+        tenantId: TENANT,
+        instructions: 'Answer briefly.',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        model_parameters: { maxContextTokens: 1500 },
+      });
+    }),
+  );
+
+  it.each([false, true])(
+    'is summarized once, and the next turn goes on from there (stream: %s)',
+    async (stream) => {
+      let previous: string | undefined;
+      const ask = async (input: string) => {
+        const before = asked.length;
+        const answer = await request(createApp())
+          .post('/responses')
+          .send({
+            model: 'agent_small',
+            store: true,
+            stream,
+            input,
+            previous_response_id: previous,
+          })
+          .expect(200);
+        previous = stream ? /"id":"(resp_[^"]+)"/.exec(answer.text)?.[1] : answer.body.id;
+        await settled;
+        return asked
+          .slice(before)
+          .map(({ messages }) => messages.map(({ content }) => text(content)));
+      };
+      await ask(long('One'));
+      expect(await ask(long('Two'))).toHaveLength(2);
+      const third = await ask('And now?');
+      expect(third).toEqual([
+        [
+          'Answer briefly.\n\n## Conversation Summary\n\nHello from the model.',
+          long('Two'),
+          'Hello from the model.',
+          'And now?',
+        ],
+      ]);
+    },
+  );
+});
