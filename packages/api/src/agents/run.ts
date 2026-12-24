@@ -189,6 +189,12 @@ import {
   protectCalculatorHandler,
 } from '~/protection/calculator';
 import {
+  constructAzureURL,
+  getAzureCredentials,
+  isCanonicalAzureURL,
+  constructAzureResponsesURL,
+} from '~/utils/azure';
+import {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   exemptAskUserQuestionFromApproval,
@@ -234,7 +240,6 @@ import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
-import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -1309,6 +1314,14 @@ function resolveAnthropicSummarization(
   };
 }
 
+function isSameAddress(left: string, right: string | undefined): boolean {
+  return left.replace(/\/+$/, '') === right?.replace(/\/+$/, '');
+}
+
+/** Why nothing is sent to an address the parameters name without a key that may go there. */
+const NO_SUMMARY_KEY =
+  'the address in "summarization.parameters" needs an API key set with it, or one the server sets for that endpoint.';
+
 type AzureSummarizationTarget = Omit<ReturnType<typeof mapModelToAzureConfig>, 'azureOptions'> & {
   azureOptions: t.AzureOptions;
   group?: TAzureConfig['groupMap'][string];
@@ -1374,9 +1387,41 @@ function azureSummarizationSource(agent: RunAgent): AzureSummarizationTarget {
 }
 
 /**
+ * Whether two base URLs lead to one place for an Azure key: the same Azure resource, whatever the
+ * path, or the same path of a gateway, whichever API of it they name.
+ */
+function isSameAzureAddress(
+  left: string,
+  right: string | undefined,
+  azureOptions: t.AzureOptions,
+): boolean {
+  try {
+    const [a, b] = [left, right].map((url) => constructAzureResponsesURL(url, azureOptions));
+    return (
+      a.origin === b.origin &&
+      (isCanonicalAzureURL(a.origin) || isSameAddress(a.pathname, b.pathname))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `address` is neither the one the target sends to nor its own Azure resource. */
+function leavesAzureTarget(
+  address: string,
+  { baseURL, azureOptions }: AzureSummarizationTarget,
+): boolean {
+  return ![baseURL ?? getSharedAzureBaseURL(), undefined].some((own) =>
+    isSameAzureAddress(address, own, azureOptions),
+  );
+}
+
+/**
  * Resolve the summary model's deployment and transport before the SDK inherits agent options.
  * A same-provider summarizer layers these over the agent's client options, so a summary group
  * without a base path clears the agent's instead of sending its deployment to that resource.
+ * A key a user entered stays with the address it was entered for: at another one the parameters
+ * name, the summary of that user's agent is resolved from the server's own Azure settings.
  * Returns `undefined` when the model cannot be resolved without a per-user lookup.
  */
 function resolveAzureSummarization(
@@ -1391,26 +1436,51 @@ function resolveAzureSummarization(
   },
   summaryModelFromCaller: boolean,
   storedTransport: boolean,
-  source?: RunAgent,
+  isKeyWithheld: boolean,
+  agent?: RunAgent,
 ): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
-  const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
-  const target = source
-    ? azureSummarizationSource(source)
-    : resolveAzureSummarizationTarget(
-        model,
-        appConfig?.endpoints?.[EModelEndpoint.azureOpenAI],
-        headerContext.tenantId,
-      );
+  const azureConfig = appConfig?.endpoints?.[EModelEndpoint.azureOpenAI];
+  const overrides = summarizationTransportOverrides(parameters);
+  const address = isNonEmptyString(overrides.baseURL) ? overrides.baseURL : undefined;
+  /** The Azure client also reads a key set under its own name for it. */
+  const ownKey = [overrides.apiKey, parameters?.azureOpenAIApiKey].find(isNonEmptyString);
+  const agentUsesUserCredentials =
+    agent != null &&
+    !(agent.model != null && azureConfig?.modelGroupMap[agent.model]) &&
+    (isUserProvided(process.env.AZURE_API_KEY) || isUserProvided(process.env.AZURE_OPENAI_BASEURL));
+  let source = agent;
+  let target = agent && azureSummarizationSource(agent);
+  if (
+    target == null ||
+    (agentUsesUserCredentials &&
+      address != null &&
+      ownKey == null &&
+      leavesAzureTarget(address, target))
+  ) {
+    source = undefined;
+    target = resolveAzureSummarizationTarget(model, azureConfig, headerContext.tenantId);
+  }
   if (!target) {
     return undefined;
   }
   const { baseURL, headers, serverless, group } = target;
-  const overrides = summarizationTransportOverrides(parameters);
+  const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
   const overridden = storedTransport && overrides.baseURL != null;
-  const azureOptions: t.AzureOptions = {
-    ...target.azureOptions,
-    azureOpenAIApiKey: overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey,
-  };
+  let apiKey = overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey;
+  if (address != null) {
+    apiKey = getSummaryKey(parameters, ownKey ?? target.azureOptions.azureOpenAIApiKey);
+    if (
+      apiKey == null ||
+      (isKeyWithheld && (ownKey != null || leavesAzureTarget(address, target)))
+    ) {
+      warnUnresolvedSummarization(
+        `Summarization with Azure OpenAI model "${model}" is disabled: ${NO_SUMMARY_KEY}`,
+        headerContext.tenantId,
+      );
+      return undefined;
+    }
+  }
+  const azureOptions: t.AzureOptions = { ...target.azureOptions, azureOpenAIApiKey: apiKey };
   /** An agent's own transport is already resolved, so a user-provided setting adds nothing to it. */
   const sharedBaseURL = source
     ? getSharedAzureBaseURL()
@@ -1440,14 +1510,7 @@ function resolveAzureSummarization(
     : undefined;
   const sourceURL = baseURL ? constructAzureURL({ baseURL, azureOptions }) : undefined;
   const sourceIsGuarded = sourceOptions?.configuration?.fetchOptions?.redirect === 'error';
-  const sourceModelGroup =
-    source?.model == null
-      ? undefined
-      : appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
-  const sourceUsesUserCredentials =
-    source != null &&
-    !sourceModelGroup &&
-    (isUserProvided(process.env.AZURE_API_KEY) || isUserProvided(process.env.AZURE_OPENAI_BASEURL));
+  const sourceUsesUserCredentials = source != null && agentUsesUserCredentials;
   const sameOrigin =
     sourceURL &&
     resolvedTransportURL &&
@@ -1470,7 +1533,6 @@ function resolveAzureSummarization(
   const userSelectedOrigin =
     (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
     (originTemplate != null && !hasFixedAzureOrigin(originTemplate));
-  const azureConfig = appConfig?.endpoints?.[EModelEndpoint.azureOpenAI];
   const groupName = azureConfig?.modelGroupMap[source?.model ?? model]?.group;
   const servedGroup = groupName ? azureConfig?.groupMap[groupName] : undefined;
   const isStoredGroup =
@@ -1597,14 +1659,6 @@ function resolveAzureSummarization(
 
 /** Where the OpenAI client sends its requests when no address is set for it. */
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
-
-function isSameAddress(left: string, right: string | undefined): boolean {
-  return left.replace(/\/+$/, '') === right?.replace(/\/+$/, '');
-}
-
-/** Why nothing is sent to an address the parameters name without a key that may go there. */
-const NO_SUMMARY_KEY =
-  'the address in "summarization.parameters" needs an API key set with it, or one the server sets for that endpoint.';
 
 /**
  * On the agent's provider the SDK layers these over the agent's own client options, so a
@@ -2050,14 +2104,16 @@ function shapeSummarizationConfig(
     (agentEndpoint !== EModelEndpoint.azureOpenAI ||
       model !== fallbackModel ||
       overridesAzureTransport);
+  const isKeyWithheld = needsOwnKey && isNonEmptyString(transportOverrides.baseURL);
   const azureOverrides = selectsAzureDeployment
     ? resolveAzureSummarization(
-        model,
+        selfAzureModel ? (agent?.model ?? model) : model,
         appConfig,
         userParameters,
         headerContext,
         config?.model == null || (selfAzureModel && agent?.model !== model),
         storedTransport,
+        isKeyWithheld,
         selfAzureModel ? agent : undefined,
       )
     : undefined;
@@ -2066,7 +2122,6 @@ function shapeSummarizationConfig(
     config?.provider === EModelEndpoint.openAI &&
     config.enabled !== false &&
     isNonEmptyString(model);
-  const isKeyWithheld = needsOwnKey && isNonEmptyString(transportOverrides.baseURL);
   const openAIOverrides =
     selectsOpenAIForAzureAgent && !isKeyWithheld
       ? resolveOpenAISummarization(model, appConfig, userParameters, headerContext, storedTransport)
