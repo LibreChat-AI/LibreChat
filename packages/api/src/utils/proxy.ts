@@ -1,5 +1,6 @@
 import { BlockList, isIP } from 'node:net';
 import { logger } from '@librechat/data-schemas';
+import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { Agent, EnvHttpProxyAgent, Pool, ProxyAgent } from 'undici';
 import { kHttpProxyAgent, kHttpsProxyAgent } from 'undici/lib/core/symbols';
@@ -9,11 +10,13 @@ import type { Dispatcher } from 'undici';
 import {
   createSocksAgent,
   createSocksDispatcher,
+  assertProxyUrl,
   isAddressCheckedAgent,
   isSocksProxy,
   agentTlsOf,
   SOCKS_ADDRESS_CHECK,
   withoutLogin,
+  unbracket,
 } from './socks';
 
 export type ProxyEnvConfig = {
@@ -32,6 +35,7 @@ const directDispatchers = new Map<string, Agent>();
 const envProxyDispatchers = new Map<string, EnvHttpProxyAgent>();
 const explicitDispatchers = new Map<string, Dispatcher>();
 const httpsProxyAgents = new Map<string, HttpsProxyAgentInstance>();
+const httpProxyAgents = new Map<string, HttpProxyAgent<string>>();
 const warnedSocksClients = new Set<string>();
 
 const thisMachine = new BlockList();
@@ -172,6 +176,9 @@ export function getEnvProxyDispatcher(
   const cached = envProxyDispatchers.get(key);
   if (cached) return cached;
 
+  for (const proxy of [proxyConfig.httpProxy, proxyConfig.httpsProxy]) {
+    if (proxy) assertProxyUrl(proxy);
+  }
   const dispatcher = new EnvHttpProxyAgent({
     ...proxyConfig,
     httpProxy: asPlaceholder(proxyConfig.httpProxy),
@@ -192,6 +199,8 @@ function getExplicitProxyDispatcher(
   const key = `${proxyUrl}|${getDispatcherOptionsKey(options)}`;
   const cached = explicitDispatchers.get(key);
   if (cached) return cached;
+
+  assertProxyUrl(proxyUrl);
 
   const dispatcher = isSocksProxy(proxyUrl)
     ? createSocksDispatcher({ uri: proxyUrl, ...options })
@@ -373,6 +382,8 @@ export function getNodeProxyAgent(proxyUrl: string): HttpsProxyAgentInstance {
   const cached = httpsProxyAgents.get(proxyUrl);
   if (cached) return cached;
 
+  assertProxyUrl(proxyUrl);
+
   const agent = isSocksProxy(proxyUrl) ? createSocksAgent(proxyUrl) : new HttpsProxyAgent(proxyUrl);
   httpsProxyAgents.set(proxyUrl, agent);
   return agent;
@@ -389,15 +400,36 @@ export function getTunnelAgent(proxyUrl: string, replaced?: HttpsAgent): HttpsPr
     : getNodeProxyAgent(proxyUrl);
 }
 
-export function getHttpsProxyAgent(targetUrl?: string | URL): HttpsProxyAgentInstance | undefined {
-  const url = parseUrl(targetUrl);
-  if (url && url.protocol !== 'https:' && url.protocol !== 'wss:') return undefined;
+/** For a plain target behind an HTTP or HTTPS proxy, which is sent the whole URL. */
+function getForwardProxyAgent(proxyUrl: string): HttpProxyAgent<string> {
+  const cached = httpProxyAgents.get(proxyUrl);
+  if (cached) return cached;
 
+  assertProxyUrl(proxyUrl);
+  const { protocol, hostname } = new URL(proxyUrl);
+  /** Unlike `HttpsProxyAgent`, this one does not name an HTTPS proxy in the handshake. */
+  const named = protocol === 'https:' && !isIP(unbracket(hostname));
+  const agent = new HttpProxyAgent(proxyUrl, named ? { servername: hostname } : {});
+  httpProxyAgents.set(proxyUrl, agent);
+  return agent;
+}
+
+/** The Node agent of the proxy for this URL; a SOCKS tunnel carries plain targets too. */
+export function getHttpsProxyAgent(
+  targetUrl?: string | URL,
+): HttpsProxyAgentInstance | HttpProxyAgent<string> | undefined {
   const proxyUrl = getProxyUrlForUrl(targetUrl);
-  return proxyUrl ? getNodeProxyAgent(proxyUrl) : undefined;
+  if (!proxyUrl) return undefined;
+
+  const protocol = parseUrl(targetUrl)?.protocol;
+  const plain = protocol === 'http:' || protocol === 'ws:';
+  return plain && !isSocksProxy(proxyUrl)
+    ? getForwardProxyAgent(proxyUrl)
+    : getNodeProxyAgent(proxyUrl);
 }
 
 function getAxiosProxyConfig(proxyUrl: string): AxiosProxyConfig {
+  assertProxyUrl(proxyUrl);
   const url = new URL(proxyUrl);
   const proxyConfig: Partial<AxiosProxyConfig> = {
     host: url.hostname.replace(/^\[|\]$/g, ''),

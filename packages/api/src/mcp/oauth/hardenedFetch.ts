@@ -20,6 +20,7 @@ import {
   createSSRFSafeUndiciConnect,
 } from '~/auth';
 import { getProxyUrlForUrl } from '~/utils/proxy';
+import { isSocksProxy } from '~/utils/socks';
 import { getOAuthUrlPort } from './url';
 
 type FetchInitWithDispatcher = RequestInit & {
@@ -57,10 +58,23 @@ function evictOldestDispatcher(): void {
   dispatcher?.destroy();
 }
 
-/** The HTTP(S) proxy of the environment for this URL. SOCKS does not carry OAuth requests. */
-function getOAuthProxy(url: URL): string | undefined {
+/** The proxy of the environment for this URL, under the SOCKS rule of a server's own proxy. */
+function getEnvironmentRoute(
+  url: URL,
+  targetAddresses: string[] | null | undefined,
+): string | undefined {
   const proxy = getProxyUrlForUrl(url);
-  return proxy && isHttpProxy(proxy) ? proxy : undefined;
+  if (!proxy || (!isHttpProxy(proxy) && !isSocksProxy(proxy))) {
+    return undefined;
+  }
+  if (isUncheckedName(proxy, url, targetAddresses)) {
+    const target = `${url.hostname}:${getOAuthUrlPort(url)}`;
+    logger.warn(
+      `[MCP] "${url.hostname}" was not requested through the SOCKS proxy of the environment, which would look it up unchecked. List "${target}" in mcpSettings.allowedAddresses, and allow the host in mcpSettings.allowedDomains if that is set, or list the host in NO_PROXY.`,
+    );
+    throw new Error(`OAuth endpoint "${target}" must be listed to be reached through SOCKS`);
+  }
+  return proxy;
 }
 
 /** A server's own proxy, under the rules its MCP requests follow, else the environment's. */
@@ -71,7 +85,7 @@ function getProxyRoute(
   targetAddresses: string[] | null | undefined,
 ): string | undefined {
   if (!proxy) {
-    return getOAuthProxy(url);
+    return getEnvironmentRoute(url, targetAddresses);
   }
   /** The parse error of Node carries the whole value, password included. */
   if (!URL.canParse(proxy.proxyUrl)) {

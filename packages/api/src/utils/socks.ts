@@ -27,6 +27,13 @@ export function isAddressCheckedAgent(agent: unknown): boolean {
   return typeof agent === 'object' && agent != null && addressChecked.has(agent);
 }
 
+/** A proxy address that cannot be parsed is reported as one, before anything tries to use it. */
+export function assertProxyUrl(proxyUrl: string): void {
+  if (!URL.canParse(proxyUrl)) {
+    throw new Error('Invalid proxy URL');
+  }
+}
+
 /** A proxy URL without its login, for parts that must not hold one or cannot decode it. */
 export const withoutLogin = (proxyUrl: string): string => proxyUrl.replace(/\/\/[^/?#]*@/, '//');
 
@@ -61,6 +68,7 @@ function createSocksTunnel(
   uri: string,
   connect?: buildConnector.BuildOptions,
 ): (host: string, port: number) => Promise<Socket> {
+  assertProxyUrl(uri);
   if (/^socks4/i.test(uri)) {
     return () => Promise.reject(new Error(SOCKS4_UNSUPPORTED));
   }
