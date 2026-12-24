@@ -5,11 +5,10 @@ import type { Fixture } from './versions.mts';
  * `heard` what the artifacts post to it directly, which is how they tell the test what they reached.
  */
 export const boardHost = (address: string): string => `<!doctype html><title>LibreChat</title>
-<iframe src="${address}" style="width: 900px; height: 500px"></iframe>
-<script type="module">
+<body><script>
   window.heard = [];
   window.asked = [];
-  const frame = document.querySelector('iframe');
+  const frame = document.createElement('iframe');
   const isInside = (source) => {
     try {
       return source.parent.parent === frame.contentWindow;
@@ -51,6 +50,10 @@ export const boardHost = (address: string): string => `<!doctype html><title>Lib
     serve(port, slot.title);
     port.postMessage({ method: 'exhibit/embedded', params: { ...slot, text: 'Not available' } });
   });
+  /** Only now, because a page from the cache says hello at once, and only once. */
+  frame.style = 'width: 900px; height: 500px';
+  frame.src = '${address}';
+  document.body.append(frame);
 </script>`;
 
 const tell = `const tell = (text) => top.postMessage(text, '*');

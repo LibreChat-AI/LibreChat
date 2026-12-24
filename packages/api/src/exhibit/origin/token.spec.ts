@@ -128,7 +128,8 @@ describe('createViewTokens', () => {
     const untenanted: LinkGrant = { ...linkGrant };
     delete untenanted.tenantId;
     for (const outer of [grant, linkGrant, chatGrant, live, untenanted]) {
-      const ticket = { outer, slot: 'sales' };
+      const page = tokens.sign(outer, START);
+      const ticket = { outer, slot: 'sales', expires: page.expiresAt.getTime() };
       const { tenantId } = outer;
       const shown: SlotGrant = {
         ...ticket,
@@ -136,15 +137,22 @@ describe('createViewTokens', () => {
         version: 7,
         ...(tenantId !== undefined && { tenantId }),
       };
-      const { token } = tokens.sign(shown, START);
-      const proof = tokens.signTicket(ticket, START);
+      /** Late, when a new address for the page would last an hour longer. */
+      const late = ticket.expires - 1;
+      const { token, expiresAt } = tokens.sign(shown, late);
+      const proof = tokens.signTicket(page.token, 'sales', late) ?? '';
+      expect(expiresAt).toEqual(page.expiresAt);
       expect(tokens.verify(token, START)).toEqual(shown);
       expect(tokens.verifyTicket(proof, START)).toEqual(ticket);
       expect(tokens.verifyTicket(token, START)).toBeUndefined();
       expect(tokens.verify(proof, START)).toBeUndefined();
-      expect(tokens.verifyTicket(tokens.sign(outer, START).token, START)).toBeUndefined();
-      expect(tokens.verify(token, START + 2 * HOUR)).toBeUndefined();
-      expect(tokens.verifyTicket(proof, START + 2 * HOUR)).toBeUndefined();
+      expect(tokens.verifyTicket(page.token, START)).toBeUndefined();
+      for (const none of [token, proof, 'x']) {
+        expect(tokens.signTicket(none, 'sales', START)).toBeUndefined();
+      }
+      expect(tokens.verify(token, ticket.expires)).toBeUndefined();
+      expect(tokens.verifyTicket(proof, ticket.expires)).toBeUndefined();
+      expect(tokens.signTicket(page.token, 'sales', ticket.expires)).toBeUndefined();
     }
   });
 

@@ -1566,6 +1566,11 @@ describe('artifacts that a page shows', () => {
     const refused = { error: { code: 'live_disabled' } };
     expect((await call(user, 'post', '', { ...page(), embeds: live })).body).toEqual(refused);
     expect((await publish(user, url, { baseVersion: 3, embeds: live })).body).toEqual(refused);
+    /** Also where the page has one already, which itself may stay. */
+    const more = { ...live, second: live.sales };
+    const from = { baseVersion: 3, from: 1 };
+    expect((await publish(user, url, { ...from, embeds: more })).body).toEqual(refused);
+    expect((await publish(user, url, { ...from, embeds: live })).status).toBe(201);
   });
 
   it('are ones that the author can open, but only those that change are looked at', async () => {

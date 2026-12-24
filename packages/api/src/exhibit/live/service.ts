@@ -737,22 +737,29 @@ export function createLiveService({
       };
     },
 
-    /** Nothing connects to a server here. One that they do not have counts as somebody else's. */
+    /** A server that they do not have counts as somebody else's, and so does every failure. */
     async mayJoin(session, outer, inner) {
+      const settings = liveSettingsOf(session);
       const calls = Object.values(readCalls(inner.calls).calls);
-      if (
-        calls.length === 0 ||
-        !liveSettingsOf(session).enabled ||
-        !(await canUseServers(session))
-      ) {
+      if (calls.length === 0 || !settings.enabled) {
         return false;
       }
       const all = [...calls, ...Object.values(readCalls(outer.calls).calls)];
-      const states = await openServers(session, [...new Set(all.map(({ server }) => server))]);
-      return [...states.values()].every((state) => {
-        const owner = state.ok ? state.server.owner : state.owner;
-        return owner === 'deployment' || owner === 'viewer';
-      });
+      const names = [...new Set(all.map(({ server }) => server))];
+      const { timeout } = endingOf(session, settings, new AbortController().signal);
+      try {
+        if (!(await orAborted(canUseServers(session), timeout))) {
+          return false;
+        }
+        const states = await orAborted(openServers(session, names), timeout);
+        return [...states.values()].every((state) => {
+          const owner = state.ok ? state.server.owner : state.owner;
+          return owner === 'deployment' || owner === 'viewer';
+        });
+      } catch (error) {
+        logger.error('[exhibit] The servers of a page are not known', getSafeErrorMetadata(error));
+        return false;
+      }
     },
 
     async withdraw({ user }, id, audit) {

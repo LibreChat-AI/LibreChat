@@ -83,11 +83,14 @@ const isShown = (link: PublicArtifact, grant: LinkGrant): boolean =>
   link.tenantId === grant.tenantId &&
   (link.version === grant.version || (link.newest && grant.newest));
 
-/** The address of a view names the tenant, because whoever opens it has no session. */
+/**
+ * The address of a view names the tenant, because whoever opens it has no session. Also when it
+ * names none: the tenant of somebody who is signed in must not decide what is found.
+ */
 export const inTenantOf = <T>(
   { tenantId }: Pick<ServedGrant, 'tenantId'>,
   run: () => Promise<T>,
-): Promise<T> => (tenantId === undefined ? run() : tenantStorage.run({ tenantId }, run));
+): Promise<T> => tenantStorage.run({ tenantId }, run);
 
 /**
  * Frames of one tab can always send each other messages. So in a page with live data everything is

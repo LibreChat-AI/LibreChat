@@ -49,6 +49,18 @@ export function parseEmbeds(input: unknown): EmbedsParsed {
       );
 }
 
+const keyOf = ({ name, artifactId, version, live }: ArtifactEmbed): string =>
+  JSON.stringify([name, artifactId, version, live === true]);
+
+/** Those that are not among the ones a page already has, exactly as they are. */
+export function changedEmbeds(
+  embeds: readonly ArtifactEmbed[],
+  kept: readonly ArtifactEmbed[] = [],
+): ArtifactEmbed[] {
+  const before = new Set(kept.map(keyOf));
+  return embeds.filter((embed) => !before.has(keyOf(embed)));
+}
+
 export const writeEmbeds = (embeds: TArtifactEmbeds): ArtifactEmbed[] =>
   Object.entries(embeds).map(([name, { artifact, version, live }]) => ({
     name,

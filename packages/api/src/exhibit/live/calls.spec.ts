@@ -1221,6 +1221,17 @@ describe('two pages that are live together', () => {
     expect([server.received, warehouse.received]).toEqual([[], []]);
   });
 
+  it('are not live together while the servers cannot be looked up in time', async () => {
+    const { viewer } = await setUp();
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    beforeServer = () => wait(3000);
+    const began = Date.now();
+    expect(await mayJoin(viewer, none, at('warehouse'))).toBe(false);
+    expect(Date.now() - began).toBeLessThan(2500);
+    beforeServer = async () => Promise.reject(new Error('down'));
+    expect(await mayJoin(viewer, none, at('warehouse'))).toBe(false);
+  });
+
   it('are not there without calls, for a role without servers, or while this is off', async () => {
     const { viewer } = await setUp();
     const house = at('warehouse');

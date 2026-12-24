@@ -529,7 +529,13 @@ describe('an artifact in a page, for a signed-in person', () => {
     const { address } = createSlotLinks(keys);
     const grantFor = (made: Made, version: number) =>
       address(
-        { outer: asPerson(reader, page), slot: 'sales', artifactId: made.id, version },
+        {
+          outer: asPerson(reader, page),
+          slot: 'sales',
+          expires: Date.now() + 60_000,
+          artifactId: made.id,
+          version,
+        },
         { kind: 'html', entry: 'index.html' },
         configOf(),
       )?.url ?? '';
@@ -844,6 +850,24 @@ describe('an artifact in a page of a shared chat', () => {
     ]);
     const app = await start();
     expect((await app.load(urlOf(await read(app, board)))).text).toContain('Sales 2');
+  });
+
+  it('is shown to somebody of a tenant when the chat has none', async () => {
+    await share([
+      [page, 1],
+      [inner, 1],
+    ]);
+    const reader = await join('reader', 'b');
+    const app = await start();
+    const outer: ViewGrant = {
+      ...outerOf(page),
+      reader: { userId: reader.id, credentials: 0, tenantId: 'b' },
+    };
+    const ticket = await app.ticketOf(outer);
+    const { body } = await tenantStorage.run({ tenantId: 'b' }, async () =>
+      app.exchange('forReader', ticket, { user: reader, shareId: SHARE_ID }),
+    );
+    expect((await app.load(body.url)).text).toContain('Sales 1');
   });
 
   it('refuses the ticket of another reader or another chat, and ends with the chat', async () => {

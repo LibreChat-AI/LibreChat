@@ -233,7 +233,8 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     const hosts = escapeAttribute(ancestors.join(' '));
     if (slot !== undefined) {
       const shown = version.embeds?.find(({ name }) => name === slot);
-      if (isInner || !shown) {
+      const ticket = tokens.signTicket(token, slot);
+      if (isInner || !shown || !ticket) {
         return notFound(res);
       }
       const inner = origin.of(shown.artifactId);
@@ -246,7 +247,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
         .type('text/html; charset=utf-8')
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><style>${SLOT_STYLE}</style></head><body>` +
-            `<script src="${scriptUrl}" data-ticket="${tokens.signTicket({ outer: grant, slot })}" data-sandbox="${FRAME_SANDBOX}" data-hosts="${hosts}"></script></body></html>`,
+            `<script src="${scriptUrl}" data-ticket="${ticket}" data-sandbox="${FRAME_SANDBOX}" data-hosts="${hosts}"></script></body></html>`,
         );
       return;
     }

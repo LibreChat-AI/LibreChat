@@ -56,12 +56,12 @@ import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { changedEmbeds, writeEmbeds } from './embed/declare';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { reportSettingsOf, withoutWords } from './report';
 import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEmbedReview } from './embed/review';
-import { writeEmbeds } from './embed/declare';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
 
@@ -856,7 +856,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const kept = embeds
       ? (await db.getArtifactVersion(artifact, input.from ?? input.baseVersion))?.embeds
       : undefined;
-    const isLive = Boolean(live) || (hasLiveEmbed(embeds ?? []) && !hasLiveEmbed(kept));
+    const isLive = Boolean(live) || hasLiveEmbed(changedEmbeds(embeds ?? [], kept));
     const refusal = isLive && refuseLive(caller, artifact.kind);
     if (refusal) {
       return refusal;

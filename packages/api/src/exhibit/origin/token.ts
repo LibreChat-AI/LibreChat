@@ -73,6 +73,8 @@ export interface SlotTicket {
   outer: ViewGrant;
   /** The name that the version has for the place. */
   slot: string;
+  /** When the address of the page ends, and with it everything that is shown inside. */
+  expires: number;
 }
 
 /**
@@ -93,8 +95,9 @@ export interface ViewTokens {
   sign: (grant: ServedGrant, now?: number) => SignedView;
   /** The grant, or nothing when the token is forged, damaged or expired. */
   verify: (token: string, now?: number) => ServedGrant | undefined;
-  /** Neither of these takes what is meant for the other. */
-  signTicket: (ticket: SlotTicket, now?: number) => string;
+  /** For a place in the page that this address opened. It ends when the address does. */
+  signTicket: (token: string, slot: string, now?: number) => string | undefined;
+  /** Takes no address, and `verify` takes no ticket. */
   verifyTicket: (token: string, now?: number) => SlotTicket | undefined;
 }
 
@@ -111,7 +114,7 @@ interface Opened<Grant = ViewGrant> {
 const viewContent = ({ live, ...grant }: ViewGrant, expires: number): unknown[] =>
   live ? [LIVE_MARK, formOf(grant, expires)] : formOf(grant, expires);
 
-/** The tenant and the end are those of the page around it. */
+/** The tenant is that of the page around it. */
 const contentOf = (grant: ServedGrant, expires: number): unknown[] =>
   'slot' in grant
     ? [SLOT_MARK, grant.slot, grant.artifactId, grant.version, viewContent(grant.outer, expires)]
@@ -211,7 +214,14 @@ function parseContent(value: unknown[]): Opened<ServedGrant> | undefined {
   const { grant: outer, expires } = opened;
   const { tenantId } = outer;
   return {
-    grant: { slot, outer, artifactId, version, ...(tenantId !== undefined && { tenantId }) },
+    grant: {
+      slot,
+      expires,
+      outer,
+      artifactId,
+      version,
+      ...(tenantId !== undefined && { tenantId }),
+    },
     expires,
   };
 }
@@ -219,7 +229,7 @@ function parseContent(value: unknown[]): Opened<ServedGrant> | undefined {
 function parseTicket([mark, slot, around]: unknown[]): Opened<SlotTicket> | undefined {
   const opened = mark === TICKET_MARK && Array.isArray(around) ? parseView(around) : undefined;
   return opened && typeof slot === 'string'
-    ? { grant: { slot, outer: opened.grant }, expires: opened.expires }
+    ? { grant: { slot, outer: opened.grant, expires: opened.expires }, expires: opened.expires }
     : undefined;
 }
 
@@ -292,7 +302,7 @@ export function createViewTokens(secrets: {
     token: string,
     now: number,
     parse: (content: unknown[]) => Opened<Grant> | undefined,
-  ): Grant | undefined {
+  ): Opened<Grant> | undefined {
     const match = token.length <= MAX_TOKEN ? SHAPE.exec(token) : null;
     if (!match) {
       return undefined;
@@ -304,17 +314,19 @@ export function createViewTokens(secrets: {
       .find(({ key, text }) => timingSafeEqual(sealOf(key, text), seal))?.text;
     const content: unknown = payload && JSON.parse(payload.toString('utf8'));
     const opened = Array.isArray(content) ? parse(content) : undefined;
-    return opened && opened.expires > now ? opened.grant : undefined;
+    return opened && opened.expires > now ? opened : undefined;
   }
 
   return {
     sign(grant, now = Date.now()) {
-      const expires = endAfter(now);
+      const expires = 'slot' in grant ? grant.expires : endAfter(now);
       return { token: write(contentOf(grant, expires)), expiresAt: new Date(expires) };
     },
-    verify: (token, now = Date.now()) => read(token, now, parseContent),
-    signTicket: ({ slot, outer }, now = Date.now()) =>
-      write([TICKET_MARK, slot, viewContent(outer, endAfter(now))]),
-    verifyTicket: (token, now = Date.now()) => read(token, now, parseTicket),
+    verify: (token, now = Date.now()) => read(token, now, parseContent)?.grant,
+    signTicket(token, slot, now = Date.now()) {
+      const page = read(token, now, parseView);
+      return page && write([TICKET_MARK, slot, viewContent(page.grant, page.expires)]);
+    },
+    verifyTicket: (token, now = Date.now()) => read(token, now, parseTicket)?.grant,
   };
 }

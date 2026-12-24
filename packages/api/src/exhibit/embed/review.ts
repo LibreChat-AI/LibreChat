@@ -2,8 +2,8 @@ import type { AllMethods, AppConfig, ArtifactEmbed, ArtifactKind } from '@librec
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { CheckArtifactAccess } from '../access';
 import type { EmbedsRefused } from './declare';
+import { changedEmbeds, refuseEmbeds } from './declare';
 import { embedSettingsOf } from './settings';
-import { refuseEmbeds } from './declare';
 
 /** Why these artifacts may not be shown on a page, or nothing. */
 export type ReviewEmbeds = (
@@ -25,11 +25,8 @@ export function createEmbedReview({
   db: Pick<AllMethods, 'getArtifactSnapshot'>;
   check: CheckArtifactAccess;
 }): ReviewEmbeds {
-  return async ({ user, config }, kind, embeds, kept = []) => {
-    const keyOf = ({ name, artifactId, version, live }: ArtifactEmbed): string =>
-      JSON.stringify([name, artifactId, version, live === true]);
-    const before = new Set(kept.map(keyOf));
-    const changed = embeds.filter((embed) => !before.has(keyOf(embed)));
+  return async ({ user, config }, kind, embeds, kept) => {
+    const changed = changedEmbeds(embeds, kept);
     if (changed.length === 0) {
       return undefined;
     }
