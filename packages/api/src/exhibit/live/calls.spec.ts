@@ -21,6 +21,7 @@ import {
 import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { IncomingHttpHeaders } from 'http';
 import type { AddressInfo } from 'net';
 import type { MCPOptions, ParsedServerConfig } from '~/mcp/types';
 import type { Declared, LiveService } from './service';
@@ -79,6 +80,8 @@ async function startServer(tools: Tools) {
   const state = {
     tools,
     received,
+    /** The headers of every request, whatever it was for. */
+    requests: [] as IncomingHttpHeaders[],
     running: 0,
     most: 0,
     cancelled: 0,
@@ -124,6 +127,7 @@ async function startServer(tools: Tools) {
   };
 
   const http = createServer(async (req, res) => {
+    state.requests.push(req.headers);
     if (state.isLocked) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
@@ -1527,6 +1531,15 @@ describe('limits', () => {
     expect(Date.now() - before).toBeLessThan(2500);
     await wait(100);
     expect(server.cancelled).toBe(1);
+  });
+
+  it('sends nothing about a call that is done when its time ends', async () => {
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    const { server, viewer, page } = await setUp();
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const { length } = server.requests;
+    await wait(1200);
+    expect(server.requests).toHaveLength(length);
   });
 
   it('stops the call when the page is gone', async () => {
