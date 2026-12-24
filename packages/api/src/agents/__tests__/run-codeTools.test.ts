@@ -550,6 +550,20 @@ describe('createRun code-tool eager/session wiring', () => {
     expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
   });
 
+  it('words a failed subagent run for the SDK', async () => {
+    const runConfig = await captureRunConfig();
+    const describeFailure = (
+      runConfig as {
+        onSubagentExecutionFailure?: (detail: object, error: unknown) => string | undefined;
+      }
+    ).onSubagentExecutionFailure;
+    const error = Object.assign(new Error('upstream detail text'), { status: 500 });
+
+    expect(describeFailure?.({ subagentType: 'researcher', cause: 'unavailable' }, error)).toBe(
+      'An error occurred while processing the request.',
+    );
+  });
+
   it('passes the trusted per-agent code-session partition to the SDK', async () => {
     const codeSessionKey = 'execute_code:stateful:v1:user';
     const runConfig = await captureRunConfig(makeAgent({ codeSessionKey }));

@@ -31,7 +31,7 @@ import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
 import { A2ARunError } from '../a2a/errors';
 
-const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
+export const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
 const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
 
 const VIDEO_MESSAGE =
@@ -39,7 +39,7 @@ const VIDEO_MESSAGE =
 
 /** Statuses with which a provider says what is wrong with the request. Others concern the
  *  deployment's own account, key or model, which are not the caller's to read about. */
-const REQUEST_REFUSALS = new Set([400, 413, 422]);
+export const REQUEST_REFUSALS = new Set([400, 413, 422]);
 
 /** The longest provider text a caller gets, whatever `maxProviderErrorChars` allows. */
 const MAX_DISCLOSED_CHARS = 1000;
@@ -142,6 +142,20 @@ function getDisclosableText(
   return text.slice(0, limit).trim() || undefined;
 }
 
+/** The words for a failure that this host or the agents SDK raised itself. */
+export function getKnownRunMessage(error: unknown): string | undefined {
+  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
+    return error.message;
+  }
+  if (error instanceof SubmissionRefusedError) return error.message;
+  if (error instanceof ModelNoAnswerError) return error.message;
+  if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
+  if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
+  if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
+  if (isNothingToSendError(error)) return NOTHING_TO_SEND_MESSAGE;
+  return getContentFilterError(error)?.message;
+}
+
 export interface RemoteRunFailureLogger extends TerminalRunErrorLogger {
   debug(message: string): void;
 }
@@ -189,19 +203,6 @@ export function createRemoteRunFailure({
     responseMessageId: responseId,
   });
 
-  const getKnownMessage = (error: unknown): string | undefined => {
-    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
-      return error.message;
-    }
-    if (error instanceof SubmissionRefusedError) return error.message;
-    if (error instanceof ModelNoAnswerError) return error.message;
-    if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
-    if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
-    if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
-    if (isNothingToSendError(error)) return NOTHING_TO_SEND_MESSAGE;
-    return getContentFilterError(error)?.message;
-  };
-
   const getModelMessage = (
     upstream: object,
     agents: readonly RemoteFailureAgent[],
@@ -221,7 +222,7 @@ export function createRemoteRunFailure({
     modelCallback: observer.modelCallback,
     reason: (error: unknown) => getRunFailureReason(error, observer.getUpstreamModelError(error)),
     describe(error: unknown, agents: readonly RemoteFailureAgent[], hasVideo = false) {
-      const known = getKnownMessage(error);
+      const known = getKnownRunMessage(error);
       if (known != null) return known;
       const upstream = observer.getUpstreamModelError(error);
       if (isOutputTruncationError(error) || isOutputTruncationError(upstream)) {
