@@ -13,7 +13,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { ChannelRunDependencies } from './runs';
-import { hasChannelRunAuthority } from './runs';
+import { channelMemory, hasChannelRunAuthority } from './runs';
 
 export interface ChannelResponseCredentialDependencies {
   encrypt: (value: string) => Promise<string>;
@@ -67,6 +67,7 @@ const requestSchema = z
     stream: z.literal(false).optional(),
     previous_response_id: z.string().optional(),
     timezone: z.string().optional(),
+    memory: z.literal('none').optional(),
   })
   .strict();
 const bindingFor = (run: ChannelRunRecord): AgentApiKeyBinding => ({
@@ -221,6 +222,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
           channelResponseInputsEqual(parsed.data.input, buildChannelResponseInput(run)) &&
           parsed.data.previous_response_id === previousResponse(run) &&
           parsed.data.timezone === run.execution?.timezone &&
+          parsed.data.memory === channelMemory(run) &&
           input.request.headers['idempotency-key'] === `channel:${run.runId}`
         );
       }

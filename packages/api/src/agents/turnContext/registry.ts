@@ -1,13 +1,14 @@
 import { createHash } from 'crypto';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
+import type { MemoryAccess } from 'librechat-data-provider';
 import type { LiveToolGroups, ToolPlanAgent } from './tools';
 import type { ContextAgent } from '../systemParts';
-import { agentHasInlineMemoryTools, formatMemoryContext } from '../memory';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { TOOL_GROUP_PREFIX, renderToolGroupUpdate } from './tools';
+import { formatMemoryContext, getMemoryAccess } from '../memory';
 import { generateArtifactsPrompt } from '~/prompts';
 import { ContextPartKeys } from '../systemParts';
 import { canonicalJson } from './canonical';
@@ -32,6 +33,7 @@ export interface TurnContextAgent extends ContextAgent, ToolPlanAgent {
     { id?: string; name?: string | null; description?: string | null }
   >;
   memoryToolsRegistered?: boolean;
+  memory_access?: MemoryAccess | null;
 }
 
 /** What the sources read, sampled once when the user sends the message. */
@@ -109,17 +111,16 @@ export function createSendSnapshot({
   memories?: { withKeys?: string; withoutKeys?: string } | null;
   toolGroups?: LiveToolGroups;
 }): SendSnapshot {
+  const extracts = isMemoryAgentEnabled(req.config?.memory);
+  const access = getMemoryAccess(agent, { first: true, extracts });
+  const edits = access === 'edit';
   return {
     agent,
     memory:
-      memories != null
-        ? formatMemoryContext(
-            agentHasInlineMemoryTools(agent) ? memories.withKeys : memories.withoutKeys,
-            {
-              announceEmpty:
-                agentHasInlineMemoryTools(agent) || isMemoryAgentEnabled(req.config?.memory),
-            },
-          )
+      memories != null && access !== 'none'
+        ? formatMemoryContext(edits ? memories.withKeys : memories.withoutKeys, {
+            announceEmpty: edits || extracts,
+          })
         : undefined,
     toolGroups,
   };

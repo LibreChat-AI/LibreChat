@@ -301,7 +301,7 @@ beforeAll(async () => {
       agent: object;
       config: { toolDefinitions?: object[] };
     }) => ({ agent, toolDefinitions: config.toolDefinitions }),
-    resolveMemoryAvailability: () => false,
+    resolveMemoryAvailability: () => true,
     getLinkedInstructionsResolver: () => async () => undefined,
     findAccessibleResources: async () => visible,
     withDeploymentSkillIds: (ids: object[]) => ids,
@@ -401,7 +401,7 @@ function createServices(): RemoteAgentServices {
       getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
     }),
     buildScopedContext: async () => new Map(),
-    buildMemory: async () => '',
+    openMemories: () => async () => ({ contents: [] }),
     applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
     files: (host) => ({ ...host, req: bare }),
   };
@@ -1255,6 +1255,80 @@ describe('a skill of someone else that the creator of an agent picked for it', (
     const turns = await run(first);
     /** A handoff passes the conversation on, so only the catalog tells what each agent may use. */
     expect(turns.map(({ catalog }) => catalog)).toEqual(expected);
+  });
+});
+
+describe('what the model of an API run is told about the person', () => {
+  const config = { ...appConfig, memory: { personalize: true } } as unknown as AppConfig;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'WITH_MEMORIES' : 'WITHOUT_MEMORIES',
+          tenantId: TENANT,
+          permissions: { MEMORIES: { USE } },
+        })),
+      );
+      await mongoose.models.MemoryEntry.create({
+        userId: user.id,
+        tenantId: TENANT,
+        key: 'colour',
+        value: 'They like green paint',
+      });
+    }),
+  );
+
+  const choose = (memory_access: string | null = null, tools: string[] = []) =>
+    runAsSystem(async () => {
+      await mongoose.models.Agent.updateOne({ id: 'agent_plain' }, { memory_access, tools });
+    });
+  afterAll(() => choose());
+
+  const told = async (path: string, body: object = {}, caller: object = {}) => {
+    const before = user;
+    user = { ...user, role: 'WITH_MEMORIES', ...caller } as RemoteRequest['user'];
+    const input =
+      path === '/chat' ? { messages: [{ role: 'user', content: 'Hi' }] } : { input: 'Hi' };
+    try {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_plain', store: false, ...input, ...body })
+        .expect(200);
+    } finally {
+      user = before;
+    }
+    expect(asked).toHaveLength(1);
+    return JSON.stringify([asked, sent]);
+  };
+
+  describe.each(['/chat', '/responses'])('on %s', (path) => {
+    it('is what the owner of the agent chose, and nothing before that', async () => {
+      await choose();
+      expect(await told(path)).not.toContain('green paint');
+      asked = [];
+      await choose('read');
+      expect(await told(path)).toContain('green paint');
+      asked = [];
+      await choose('none', ['memory']);
+      const text = await told(path);
+      expect(text).not.toContain('green paint');
+      expect(text).not.toContain('set_memory');
+    });
+
+    it('is also what an agent that can change memories needs for that', async () => {
+      await choose(undefined, ['memory']);
+      expect(await told(path)).toContain('colour');
+    });
+
+    it.each([
+      ['the person turned memories off', {}, { personalization: { memories: false } }],
+      ['their role may not use them', {}, { role: 'WITHOUT_MEMORIES' }],
+      ['the caller keeps them out', { memory: 'none' }, {}],
+    ])('is nothing when %s', async (_why, body, caller) => {
+      await choose('read');
+      expect(await told(path, body, caller)).not.toContain('green paint');
+    });
   });
 });
 

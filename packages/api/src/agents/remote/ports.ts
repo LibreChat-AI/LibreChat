@@ -61,13 +61,13 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { resolveCallerParameters } from './parameters';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
-import type { buildInlineMemoryContext } from '../memory';
 import type { PreparedTools, ToolBatch } from '../batch';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { openRemoteMemories } from './memories';
 import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
@@ -183,7 +183,6 @@ export interface RemoteRunFileTurn {
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
   extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
-    Pick<OpenAIRunContextParams, 'getUserMemories' | 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
@@ -327,9 +326,9 @@ export interface RemoteAgentServices
   buildScopedContext(
     params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,
   ): ReturnType<typeof buildAgentScopedContext>;
-  buildMemory(
-    params: WithoutHttp<Parameters<typeof buildInlineMemoryContext>[0]>,
-  ): ReturnType<typeof buildInlineMemoryContext>;
+  openMemories(
+    params: WithoutHttp<Parameters<typeof openRemoteMemories>[0]>,
+  ): ReturnType<typeof openRemoteMemories>;
   applyContext(
     apply: PreparedOpenAIRunPrompt['applyContext'],
     params: WithoutHttp<OpenAIRunContextParams>,

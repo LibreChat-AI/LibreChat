@@ -56,6 +56,7 @@ import {
   FileSources,
   PermissionTypes,
   RetentionMode,
+  MemoryAccess,
   AgentCapabilities,
   agentsEndpointSchema,
   exhibitsConfigSchema,
@@ -10056,11 +10057,17 @@ describe('initializeAgent — inline memory on temporary turns', () => {
     jest.clearAllMocks();
   });
 
-  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode; runtimeOnly?: boolean };
+  type Turn = {
+    isTemporary?: boolean;
+    retentionMode?: RetentionMode;
+    runtimeOnly?: boolean;
+    memory_access?: MemoryAccess;
+  };
 
-  async function inlineMemory({ isTemporary, retentionMode, runtimeOnly }: Turn) {
+  async function inlineMemory({ isTemporary, retentionMode, runtimeOnly, memory_access }: Turn) {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.tools = [Tools.memory];
+    agent.memory_access = memory_access;
     loadTools.mockResolvedValue({ toolDefinitions: [] });
     const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
     const body = { isTemporary } as RequestBody;
@@ -10098,6 +10105,7 @@ describe('initializeAgent — inline memory on temporary turns', () => {
   });
 
   it.each([
+    ['an agent that uses no memories', { memory_access: MemoryAccess.none }],
     ['a temporary chat', { isTemporary: true }],
     ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
     [

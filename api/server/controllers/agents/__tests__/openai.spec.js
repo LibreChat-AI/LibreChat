@@ -15,7 +15,6 @@ const mockGetBalanceConfig = jest.fn().mockReturnValue({ enabled: true });
 const mockGetTransactionsConfig = jest.fn().mockReturnValue({ enabled: true });
 const mockResolveMemoryAvailability = jest.fn().mockResolvedValue(true);
 const mockBuildAgentScopedContext = jest.fn().mockResolvedValue(new Map());
-const mockBuildInlineMemoryContext = jest.fn().mockResolvedValue('');
 const mockApplyContextToAgent = jest.fn().mockResolvedValue(undefined);
 const mockCompletionUsage = {
   prompt_tokens: 125,
@@ -207,7 +206,6 @@ jest.mock('@librechat/api', () => ({
       setUpSubagents: require('@librechat/api').setUpSubagents,
       context: {
         buildAgentScopedContext: (...given) => mockBuildAgentScopedContext(...given),
-        buildInlineMemoryContext: (...given) => mockBuildInlineMemoryContext(...given),
         applyContextToAgent: (...given) => mockApplyContextToAgent(...given),
       },
     }),
@@ -283,7 +281,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createTerminalRunErrorObserver(...args),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
-  buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
   createChunk: jest.fn().mockReturnValue({}),
   completeOpenAIToolCalls: jest.requireActual('@librechat/api').completeOpenAIToolCalls,
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
@@ -556,6 +553,7 @@ jest.mock('~/models', () => ({
   getCacheMultiplier: mockGetCacheMultiplier,
   getConvoFiles: jest.fn().mockResolvedValue([]),
   getFormattedMemories: jest.fn().mockResolvedValue({ withKeys: '', withoutKeys: '' }),
+  getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
   getConvo: jest.fn().mockResolvedValue(null),
   readAdmittedConvoCodeEnvironmentDecision: jest.fn().mockResolvedValue(null),
   isSubagentOwnerAdmissible: jest.fn().mockResolvedValue(true),
@@ -729,9 +727,8 @@ describe('OpenAIChatCompletionController', () => {
         memoryToolsRegistered: true,
       });
       mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
-      mockBuildInlineMemoryContext.mockImplementationOnce(
-        jest.requireActual('@librechat/api').buildInlineMemoryContext,
-      );
+      req.config.memory = { personalize: true };
+      req.user.role = 'USER';
       require('~/models').getFormattedMemories.mockImplementationOnce(
         step('memories', { withKeys: 'likes blue', withoutKeys: 'likes blue' }),
       );
@@ -750,7 +747,6 @@ describe('OpenAIChatCompletionController', () => {
       const { getFormattedMemories } = require('~/models');
       for (const [mock, value] of [
         [mockBuildAgentScopedContext, new Map()],
-        [mockBuildInlineMemoryContext, ''],
         [mockApplyContextToAgent, undefined],
         [getFormattedMemories, { withKeys: '', withoutKeys: '' }],
         [api.createRun, { processStream: mockProcessStream }],
@@ -795,7 +791,7 @@ describe('OpenAIChatCompletionController', () => {
 
       expect(steps).toEqual(['balance', 'files', 'memories', 'stream', 'model']);
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ runContext: { memory: '', agentFiles: undefined } }),
+        expect.objectContaining({ runContext: { memory: undefined, agentFiles: undefined } }),
       );
       expect(res.status).not.toHaveBeenCalled();
     });
@@ -1306,7 +1302,7 @@ describe('OpenAIChatCompletionController', () => {
 
   it('includes persistent-memory guidance in an inline agent with no saved memories', async () => {
     const api = require('@librechat/api');
-    const { memoryInstructions, buildInlineMemoryContext } = jest.requireActual('@librechat/api');
+    const { memoryInstructions } = jest.requireActual('@librechat/api');
     const agent = {
       id: 'agent-123',
       model: 'gpt-4',
@@ -1316,7 +1312,8 @@ describe('OpenAIChatCompletionController', () => {
       memoryToolsRegistered: true,
     };
     api.initializeAgent.mockResolvedValueOnce(agent);
-    mockBuildInlineMemoryContext.mockImplementationOnce(buildInlineMemoryContext);
+    req.config.memory = { personalize: true };
+    req.user.role = 'USER';
 
     await OpenAIChatCompletionController(req, res);
 
@@ -1347,7 +1344,6 @@ describe('OpenAIChatCompletionController', () => {
         prepareGrant: mockPrepareKeyGrant,
         ...require('~/server/services/MCP'),
         buildScopedContext: mockBuildAgentScopedContext,
-        buildMemory: mockBuildInlineMemoryContext,
         isGranted: mockIsGranted,
       };
       req.body.stream = stream;
@@ -1553,9 +1549,6 @@ describe('OpenAIChatCompletionController', () => {
     );
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({ agent: memberConfig, agentId: 'agent-graph-member' }),
-    );
-    expect(mockBuildInlineMemoryContext).toHaveBeenCalledWith(
-      expect.objectContaining({ agent: memberConfig, memoryAvailable: true }),
     );
     const { createRun } = require('@librechat/api');
     expect(createRun).toHaveBeenCalledWith(

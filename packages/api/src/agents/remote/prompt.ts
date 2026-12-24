@@ -1,7 +1,6 @@
 import { callerMay } from 'librechat-data-provider';
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
-import type { MemoryMethods } from '@librechat/data-schemas';
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
@@ -29,7 +28,6 @@ import { stripActivityLabelParts as defaultStripActivityLabelParts } from '../ac
 import { formatResponseMessages as defaultFormatResponseMessages } from '../responses/continuation';
 import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } from '../truncation';
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
-import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
 import { addYouTubeVideos, getYouTubeVideoParts } from '~/endpoints/google/youtube';
 import { collectLoadedAgents, completeInstructions } from '../instructions/run';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
@@ -40,7 +38,6 @@ import { shouldReplayReasoningContent } from '../run';
 import { formatTranscript } from '../transcript';
 import { readAgentFiles } from '../attachments';
 
-type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type FileAgents = Parameters<typeof readAgentFiles>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
@@ -69,10 +66,7 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
 export interface OpenAIRunContextParams {
   runAgents: readonly RemotePromptAgent[];
   req: ServerRequest;
-  userId: string;
-  memoryAvailable: boolean;
-  getUserMemories: MemoryMethods['getUserMemories'];
-  getFormattedMemories: MemoryMethods['getFormattedMemories'];
+  readMemories: RunInstructions['readMemories'];
   mcpManager: MCPManager;
   configServers?: Record<string, ParsedServerConfig>;
   user?: MCPLookupUser;
@@ -81,7 +75,6 @@ export interface OpenAIRunContextParams {
 
 export interface OpenAIRunContextDeps {
   buildAgentScopedContext?: typeof buildAgentScopedContext;
-  buildInlineMemoryContext?: typeof defaultBuildInlineMemoryContext;
   applyContextToAgent?: RunInstructions['applyContext'];
 }
 
@@ -120,9 +113,6 @@ export async function applyRemoteAgentContext(
   contextParams: OpenAIRunContextParams,
   contextDeps: OpenAIRunContextDeps = {},
 ): Promise<void> {
-  const buildInlineMemoryContext =
-    contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
-
   const contextAgents = collectLoadedAgents(contextParams.runAgents);
   /** API-only: a caller sends its files inside the messages, which are admitted apart, so no
    *  file of the turn is read beside an agent's own. */
@@ -142,21 +132,7 @@ export async function applyRemoteAgentContext(
           logger: contextParams.logger,
           mcpManager: contextParams.mcpManager,
           configServers: contextParams.configServers,
-          /** API-only: the API's own memory rule, kept apart from web chat's on purpose. Only an
-           *  agent that can change memories is told them, and the content filter has checked them
-           *  by the time they are returned. */
-          readMemories: async () => ({
-            contents: [],
-            // eslint-disable-next-line no-restricted-syntax -- the API's own memory rule, above
-            context: await buildInlineMemoryContext({
-              agent: runAgent as unknown as InlineMemoryAgentParam,
-              req: contextParams.req,
-              userId: contextParams.userId,
-              memoryAvailable: contextParams.memoryAvailable,
-              getUserMemories: contextParams.getUserMemories,
-              getFormattedMemories: contextParams.getFormattedMemories,
-            }),
-          }),
+          readMemories: contextParams.readMemories,
         },
       ),
     ),

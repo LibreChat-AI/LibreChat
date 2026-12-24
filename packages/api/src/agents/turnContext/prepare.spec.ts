@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import { MemoryScope } from 'librechat-data-provider';
+import { MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { TurnContextDb, TurnContextRequest } from './prepare';
 import type { ContextEntry } from './registry';
 import {
@@ -267,11 +267,17 @@ describe('prepareTurnContext memory', () => {
   const anchored = async ({
     memories,
     inlineTools = false,
+    memory_access,
   }: {
     memories?: { withKeys?: string; withoutKeys?: string };
     inlineTools?: boolean;
+    memory_access?: MemoryAccess;
   }) => {
-    const primary = { ...agent(), ...(inlineTools ? { memoryToolsRegistered: true } : {}) };
+    const primary = {
+      ...agent(),
+      memory_access,
+      ...(inlineTools ? { memoryToolsRegistered: true } : {}),
+    };
     const prepared = await prepareTurnContext({
       req: request({ config: ON }),
       agent: primary,
@@ -286,6 +292,14 @@ describe('prepareTurnContext memory', () => {
   it('anchors no memory notice for an agent that cannot use memory while the store is empty', async () => {
     expect(await anchored({ memories: EMPTY })).toBeUndefined();
     expect(await anchored({ memories: EMPTY, inlineTools: true })).toBeDefined();
+  });
+
+  it('anchors no memory for an agent whose owner chose none', async () => {
+    const memories = { withKeys: 'tea: yes', withoutKeys: 'yes' };
+    expect(await anchored({ memories })).toContain('yes');
+    const none = { memories, memory_access: MemoryAccess.none };
+    expect(await anchored(none)).toBeUndefined();
+    expect(await anchored({ ...none, inlineTools: true })).toBeUndefined();
   });
 
   it('keeps the retrieved context and the shared memory out of the tail of conversation agents', async () => {

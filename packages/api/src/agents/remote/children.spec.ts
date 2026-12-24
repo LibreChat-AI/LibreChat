@@ -106,10 +106,7 @@ async function setUp(
     },
     getEndpointModels: async () => ({}),
     getRunContext: () => ({
-      userId: 'u1',
-      memoryAvailable: false,
-      getUserMemories: jest.fn(),
-      getFormattedMemories: jest.fn(),
+      readMemories: async () => ({ contents: [] }),
       mcpManager: {} as MCPManager,
     }),
   } as unknown as RemoteSubagentsParams<object>;
@@ -138,7 +135,6 @@ async function setUp(
     },
     context: {
       buildAgentScopedContext: async () => new Map(),
-      buildInlineMemoryContext: async () => '',
       applyContextToAgent: async ({ agent }) => {
         await prepareSelectedAgent?.(agent as { id: string });
       },

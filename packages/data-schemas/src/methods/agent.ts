@@ -3513,6 +3513,7 @@ export function createAgentMethods(
       'text_only',
       'allow_parameter_overrides',
       'allow_caller_instructions',
+      'memory_access',
     ]) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;

@@ -9,6 +9,7 @@ import {
   PermissionBits,
   EToolResources,
   SkillsScope,
+  MemoryAccess,
   Constants,
   actionDelimiter,
 } from 'librechat-data-provider';
@@ -4152,7 +4153,7 @@ describe('Agent Methods', () => {
       expect(revertedAgent.text_only).toBeUndefined();
     });
 
-    test('clears what callers may change when the restored version predates it', async () => {
+    test('clears what callers may change and the choice for memories when the restored version predates it', async () => {
       const agentId = `agent_${uuidv4()}`;
 
       await createAgent({
@@ -4164,15 +4165,21 @@ describe('Agent Methods', () => {
       });
       const closed = await updateAgent(
         { id: agentId },
-        { allow_parameter_overrides: false, allow_caller_instructions: false },
+        {
+          allow_parameter_overrides: false,
+          allow_caller_instructions: false,
+          memory_access: MemoryAccess.none,
+        },
       );
       expect(closed?.allow_parameter_overrides).toBe(false);
       expect(closed?.allow_caller_instructions).toBe(false);
+      expect(closed?.memory_access).toBe(MemoryAccess.none);
 
       const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
 
       expect(revertedAgent.allow_parameter_overrides).toBeUndefined();
       expect(revertedAgent.allow_caller_instructions).toBeUndefined();
+      expect(revertedAgent.memory_access).toBeUndefined();
     });
 
     test('renews a code environment reference until the guarded write settles', async () => {

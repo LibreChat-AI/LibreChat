@@ -1,6 +1,6 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { ListingErrorCodes } from 'librechat-data-provider';
+import { ListingErrorCodes, MemoryAccess } from 'librechat-data-provider';
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { AgentDoc, AgentKindDeps, AgentActionDoc } from './agent';
 import type { ServerRequest } from '~/types';
@@ -380,6 +380,13 @@ describe('agent kind', () => {
     }
     expect(loaded.value.payload).toMatchObject({ skills: [], actions: [{ operations: ['ping'] }] });
     expect((loaded.value.payload as { actions: unknown[] }).actions).toHaveLength(1);
+  });
+
+  it('publishes what the agent does with memories, when its owner chose that', async () => {
+    const chosen = await load(await kindWith({ ...agent, memory_access: MemoryAccess.none }));
+    expect(chosen).toMatchObject({ ok: true, value: { payload: { memory_access: 'none' } } });
+    const unset = await load(await kindWith({ ...agent, memory_access: null }));
+    expect(unset.ok && unset.value.payload).not.toHaveProperty('memory_access');
   });
 
   it('refuses to publish an agent whose skills scope is all', async () => {

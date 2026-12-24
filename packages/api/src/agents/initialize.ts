@@ -151,6 +151,7 @@ import {
 } from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
+import { registerMemoryTools, memoryToolUsageGuard, agentHasInlineMemoryTools } from './memory';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './promptCache';
@@ -166,7 +167,6 @@ import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
-import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
@@ -2737,7 +2737,10 @@ export async function initializeAgent(
    * per-agent opt-in. The runtime instances are created in the tool service.
    * A temporary turn never changes stored memories, so it registers neither tool.
    */
-  const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
+  const agentRequestsMemory = agentHasInlineMemoryTools({
+    tools: agent.tools,
+    memory_access: agent.memory_access,
+  });
   const inlineMemoryRegistered =
     params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {

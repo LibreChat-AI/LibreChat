@@ -38,6 +38,9 @@ export function describeInvalidParameter(
   if (timezone && (typeof timezone !== 'string' || !isValidTimezone(timezone))) {
     return 'timezone must be an IANA time zone, such as Europe/Berlin';
   }
+  if (request.memory !== undefined && request.memory !== 'none') {
+    return 'memory must be none, or left out';
+  }
   const { name, value } = effort;
   if (value != null && (typeof value !== 'string' || !EFFORTS.includes(value))) {
     return `${name} must be one of ${EFFORTS.join(', ')}`;

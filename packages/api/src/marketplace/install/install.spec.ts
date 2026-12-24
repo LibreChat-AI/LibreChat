@@ -323,7 +323,7 @@ async function seedListing(
 async function nextVersion(
   listingId: string,
   payload: Record<string, unknown>,
-  kind: 'skill' | 'prompt' | 'mcpServer' = 'prompt',
+  kind: 'skill' | 'prompt' | 'mcpServer' | 'agent' = 'prompt',
 ) {
   const version = await mongoose.models.ListingVersion.create({
     listingId,
@@ -2508,6 +2508,17 @@ describe('marketplace agent install', () => {
       dependencies: { [mcp]: previous.versionId },
     });
     expect(stale.body).toMatchObject({ error: { code: ListingErrorCodes.VERSION_CHANGED } });
+  });
+
+  it('keeps what the author chose for memories, and clears it with a version without it', async () => {
+    const base = { ...agentPayload(''), tools: ['calculator'], mcpServers: [] };
+    const id = await seedListing('agent', 'helper', { ...base, memory_access: 'none' });
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-memory' }).expect(200);
+    expect(await mongoose.models.Agent.findOne({}).lean()).toMatchObject({ memory_access: 'none' });
+    await nextVersion(id, base, 'agent');
+    await post(`/listings/${id}/install/update`).expect(200);
+    const updated = await mongoose.models.Agent.findOne({}).lean();
+    expect(updated).not.toHaveProperty('memory_access');
   });
 
   it('installs the dependency first and points the copy at the materialized server', async () => {

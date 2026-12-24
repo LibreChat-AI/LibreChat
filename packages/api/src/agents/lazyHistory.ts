@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { Constants, Tools } from 'librechat-data-provider';
+import { Constants } from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type {
@@ -14,6 +14,7 @@ import {
   resolveAlwaysApplySkills,
   resolveSkillCatalog,
 } from './skills';
+import { agentHasInlineMemoryTools } from './memory';
 import { buildHistoricalToolNames } from './tools';
 
 type LazyHistoryAgent = Pick<
@@ -182,7 +183,7 @@ export function createLazyAgentHistoryResolver(
             toolOptions: agent.tool_options,
             rawMcpServerNames: historicalMcpServerNames,
             codeExecutionAvailable,
-            memoryAvailable: memoryAvailable && agent.tools?.includes(Tools.memory) === true,
+            memoryAvailable: memoryAvailable && agentHasInlineMemoryTools(agent),
             skillsAvailable: catalog.visibleCount > 0,
             skillFileAccessAvailable: catalog.activeSkills.length > 0,
             skillAuthoringAvailable,

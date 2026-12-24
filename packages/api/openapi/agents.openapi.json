@@ -2819,6 +2819,20 @@
               "agent"
             ]
           },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent_ids": {
             "type": "array",
             "items": {
@@ -3332,6 +3346,20 @@
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -3885,6 +3913,20 @@
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
