@@ -534,6 +534,29 @@ describe('agent attachment helpers', () => {
     ).toThrow(expect.objectContaining({ limitType: 'bytes', limit: 1024 * 1024 }));
   });
 
+  it.each([
+    { endpoint: EModelEndpoint.anthropic, endpointType: EModelEndpoint.anthropic },
+    { endpoint: EModelEndpoint.agents, endpointType: EModelEndpoint.agents },
+    { endpoint: 'Named Compatible Provider', endpointType: EModelEndpoint.custom },
+  ])(
+    'raises the attachment count limit from endpoints.default for $endpoint',
+    ({ endpoint, endpointType }) => {
+      const files = Array.from({ length: 12 }, (_, index) => ({
+        file_id: `file-${index}`,
+        bytes: 1,
+      }));
+
+      expect(() =>
+        assertAgentAttachmentLimits({
+          attachments: files,
+          req: { config: { fileConfig: { endpoints: { default: { fileLimit: 50 } } } } },
+          endpoint,
+          endpointType,
+        }),
+      ).not.toThrow();
+    },
+  );
+
   it('logs memory snapshots around model execution when attachments are present', () => {
     const loggerInfo = logger.info as jest.Mock;
     loggerInfo.mockClear();
