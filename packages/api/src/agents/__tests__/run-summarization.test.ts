@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import http2 from 'node:http2';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { HumanMessage, AIMessage } from '@langchain/core/messages';
 import { CallbackManager } from '@langchain/core/callbacks/manager';
@@ -3850,6 +3851,7 @@ describe('where a credential in `summarization.parameters` is sent', () => {
   const GATEWAY = 'https://gateway.example.com';
   const OPENAI = 'https://api.openai.com';
   const ANTHROPIC = 'https://api.anthropic.com';
+  const GOOGLE = 'https://generativelanguage.googleapis.com';
   const reply = {
     id: 'summary',
     model: 'summary',
@@ -3861,6 +3863,7 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     choices: [
       { index: 0, message: { role: 'assistant', content: 'They added.' }, finish_reason: 'stop' },
     ],
+    candidates: [{ content: { role: 'model', parts: [{ text: 'They added.' }] } }],
     usage: { prompt_tokens: 2, completion_tokens: 1, input_tokens: 2, output_tokens: 1 },
   };
 
@@ -3923,7 +3926,8 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     }
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const { origin } = new URL(url instanceof Request ? url.url : String(url));
-      requests.push({ origin, headers: new Headers(init?.headers) });
+      const headers = url instanceof Request ? url.headers : init?.headers;
+      requests.push({ origin, headers: new Headers(headers) });
       return Response.json(reply);
     });
     const actual = jest.requireActual<typeof import('@librechat/agents')>('@librechat/agents');
@@ -4041,6 +4045,90 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         summarization: { ...summarization, parameters: { apiKey: 'own-key' } },
       };
       expect(await send(base, [profile, own])).toEqual([[MOVED, 'Bearer own-key']]);
+    });
+  });
+
+  describe('for an agent on another provider', () => {
+    const PROXY = 'https://proxy.example.com';
+    const endpoints = {
+      all: { headers: { 'X-Team': 'shared', 'X-Scope': 'all' } },
+      openAI: { headers: { 'X-Scope': 'openAI' } },
+      anthropic: { headers: { 'X-Scope': 'anthropic' } },
+      google: { headers: { 'X-Scope': 'google' } },
+    };
+    const send = (
+      provider: string,
+      env: Record<string, string>,
+      served: AppConfig['endpoints'] = endpoints,
+      parameters: SummarizationConfig['parameters'] = {},
+    ) =>
+      summarize({
+        env: { GOOGLE_API_KEY: 'google-value', ...env },
+        agent: onGateway(
+          provider === 'anthropic' ? 'openAI' : 'anthropic',
+          provider === 'anthropic' ? 'openAI' : 'anthropic',
+        ),
+        served,
+        configured: served as never,
+        summarization: { provider, parameters: { streaming: false, ...parameters } },
+      });
+
+    it.each([
+      ['openAI', 'OPENAI_REVERSE_PROXY', 'authorization', 'Bearer openai-value', OPENAI],
+      ['anthropic', 'ANTHROPIC_REVERSE_PROXY', 'x-api-key', 'anthropic-value', ANTHROPIC],
+      ['google', 'GOOGLE_REVERSE_PROXY', 'x-goog-api-key', 'google-value', GOOGLE],
+    ])(
+      "uses the %s endpoint's proxy and its headers, and only with a proxy",
+      async (provider, variable, keyHeader, key, direct) => {
+        const proxied = await send(provider, { [variable]: PROXY });
+        expect(proxied.requests).toHaveLength(1);
+        const [{ origin, headers }] = proxied.requests;
+        expect(origin).toBe(PROXY);
+        expect(headers.get(keyHeader)).toBe(key);
+        expect(headers.get('x-team')).toBe('shared');
+        expect(headers.get('x-scope')).toBe(provider);
+
+        const unproxied = await send(provider, {});
+        expect(unproxied.requests.map((request) => request.origin)).toEqual([direct]);
+        expect(unproxied.requests[0].headers.get('x-team')).toBeNull();
+      },
+    );
+
+    it('uses the Google address and authorization header librechat.yaml and the environment set', async () => {
+      const google = { baseURL: '${GOOGLE_GATEWAY}' };
+      const env = {
+        GOOGLE_REVERSE_PROXY: 'https://unused.example.com',
+        GOOGLE_AUTH_HEADER: 'true',
+      };
+      const { requests } = await send('google', { ...env, GOOGLE_GATEWAY: PROXY }, { google });
+      expect(requests.map(({ origin }) => origin)).toEqual([PROXY]);
+      expect(requests[0].headers.get('authorization')).toBe('Bearer google-value');
+
+      expect((await send('google', env, { google })).requests).toEqual([]);
+    });
+
+    it("uses the Bedrock endpoint's proxy", async () => {
+      const connect = jest.spyOn(http2, 'connect').mockImplementation(() => {
+        throw new Error('offline');
+      });
+      const aws = {
+        AWS_DEFAULT_REGION: 'eu-west-1',
+        AWS_ACCESS_KEY_ID: 'id',
+        AWS_SECRET_ACCESS_KEY: 'key',
+      };
+      await send('bedrock', { ...aws, BEDROCK_REVERSE_PROXY: 'proxy.example.com' });
+      expect(new URL(String(connect.mock.calls[0]?.[0])).origin).toBe(PROXY);
+    });
+
+    it.each([
+      ['anthropic', 'ANTHROPIC_REVERSE_PROXY', 'anthropicApiUrl'],
+      ['google', 'GOOGLE_REVERSE_PROXY', 'baseUrl'],
+    ])('keeps the address the parameters set for %s', async (provider, variable, option) => {
+      const { requests } = await send(provider, { [variable]: PROXY }, endpoints, {
+        [option]: 'https://summary.example.com',
+      });
+      expect(requests.map(({ origin }) => origin)).toEqual(['https://summary.example.com']);
+      expect(requests[0].headers.get('x-team')).toBeNull();
     });
   });
 
@@ -4924,7 +5012,10 @@ describe('built-in provider request shaping', () => {
     process.env.OPENAI_REVERSE_PROXY = 'https://gateway.internal/v1';
     try {
       expect(await summarizeWith()).toEqual({
-        configuration: { fetchOptions: { dispatcher: expect.any(Object) } },
+        configuration: {
+          baseURL: 'https://gateway.internal/v1',
+          fetchOptions: { dispatcher: expect.any(Object) },
+        },
       });
     } finally {
       delete process.env.OPENAI_REVERSE_PROXY;

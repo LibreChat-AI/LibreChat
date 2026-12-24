@@ -197,6 +197,12 @@ import {
   getPromptCacheRetention,
 } from '~/endpoints/openai/initialize';
 import {
+  mergeHeaders,
+  mergeGoogleHeaders,
+  resolveModelHeaders,
+  resolveConfigHeaders,
+} from '~/utils/headers';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -211,7 +217,6 @@ import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/op
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
-import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
@@ -223,6 +228,7 @@ import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
+import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
@@ -234,6 +240,7 @@ import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
 import { getReasoningReplayTarget } from './reasoningReplay';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createMCPSignInToolTracker } from './hitl/signin';
@@ -898,6 +905,96 @@ function summarizationReasoningEffort(
     : undefined;
 }
 
+/** What the header templates of a summary request are filled in with. */
+interface SummaryHeaderContext {
+  user?: Partial<t.RequestUser>;
+  tenantId?: string;
+  requestBody?: t.RequestBody;
+  agent?: Partial<Agent>;
+}
+
+/** The headers librechat.yaml gives a built-in endpoint, its own over those of `endpoints.all`. */
+function getEndpointHeaders(
+  appConfig: AppConfig,
+  endpoint: EModelEndpoint.openAI | EModelEndpoint.anthropic | EModelEndpoint.google,
+  { user, tenantId, requestBody, agent }: SummaryHeaderContext,
+): Record<string, string> | undefined {
+  const { endpoints } = appConfig;
+  const headers = mergeHeaders(endpoints?.all?.headers, endpoints?.[endpoint]?.headers);
+  return (
+    headers &&
+    resolveModelHeaders({
+      headers,
+      user: createSafeUser(user),
+      tenantId,
+      body: requestBody,
+      agent,
+    })
+  );
+}
+
+/** The address the operator set for a built-in endpoint in place of the provider's own. */
+function getConfiguredAddress(provider: string, appConfig: AppConfig): string | undefined {
+  const { ANTHROPIC_REVERSE_PROXY, BEDROCK_REVERSE_PROXY } = process.env;
+  const { anthropic, google } = appConfig.endpoints ?? {};
+  switch (provider) {
+    case Providers.ANTHROPIC:
+      return usesVertexAI(anthropic?.vertexConfig) ? undefined : ANTHROPIC_REVERSE_PROXY;
+    case Providers.GOOGLE:
+      return getGoogleReverseProxyUrl(google?.baseURL, process.env);
+    case Providers.BEDROCK:
+      return BEDROCK_REVERSE_PROXY && `https://${BEDROCK_REVERSE_PROXY}`;
+    case Providers.OPENAI:
+      return getBuiltInBaseURL(provider);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The client options that send a summary to the address the operator set for the endpoint, with
+ * the headers a normal request there carries; `undefined` when the provider's own address stands.
+ */
+function getProxiedClientOptions(
+  provider: string,
+  model: string,
+  parameters: SummarizationConfig['parameters'],
+  appConfig: AppConfig,
+  headerContext: SummaryHeaderContext,
+): SummarizationClientOverrides | undefined {
+  const address = getConfiguredAddress(provider, appConfig);
+  if (!address) {
+    return undefined;
+  }
+  if (provider === Providers.BEDROCK) {
+    return { endpointHost: process.env.BEDROCK_REVERSE_PROXY };
+  }
+  if (provider === Providers.ANTHROPIC) {
+    /** Only the transport is used, so the key stays the one the client resolves. */
+    const { llmConfig } = getAnthropicLLMConfig('unused', {
+      modelOptions: { model },
+      proxy: process.env.PROXY ?? undefined,
+      reverseProxyUrl: address,
+      headers: getEndpointHeaders(appConfig, EModelEndpoint.anthropic, headerContext),
+    });
+    return { anthropicApiUrl: address, clientOptions: llmConfig.clientOptions };
+  }
+  if (provider === Providers.GOOGLE) {
+    /** The key this client sends, which `GOOGLE_AUTH_HEADER` repeats as a bearer token. */
+    const key = parameters?.apiKey ?? process.env.GOOGLE_API_KEY;
+    return {
+      baseUrl: address,
+      customHeaders: mergeGoogleHeaders(
+        getEndpointHeaders(appConfig, EModelEndpoint.google, headerContext),
+        key && isEnabled(process.env.GOOGLE_AUTH_HEADER)
+          ? { Authorization: `Bearer ${key}` }
+          : undefined,
+      ),
+    };
+  }
+  return undefined;
+}
+
 /**
  * Builds the model-specific request shaping a built-in provider's client needs,
  * for the cross-provider case where the SDK builds that client from these
@@ -909,9 +1006,10 @@ function summarizationReasoningEffort(
  * defaults its model-specific constraints off without that declaration
  * (LibreChat#15598).
  *
- * Credentials and base URLs are not returned: the SDK still resolves them as
- * before. Cross-provider OpenAI-family clients do receive the Agent transport
- * timeout policy, even when a URL override prevents built-in request shaping.
+ * Credentials are not returned: the SDK still resolves them as before. The address
+ * and headers are, when the operator set an address for the endpoint. Cross-provider
+ * OpenAI-family clients do receive the Agent transport timeout policy, even when a
+ * URL override prevents built-in request shaping.
  */
 function resolveBuiltInClientOverrides(
   provider: string,
@@ -921,8 +1019,9 @@ function resolveBuiltInClientOverrides(
     agentProvider?: string;
   },
   appConfig: AppConfig,
-  user?: Partial<t.RequestUser>,
+  headerContext: SummaryHeaderContext,
 ): SummarizationClientOverrides | undefined {
+  const { user } = headerContext;
   const { model, parameters } = target;
   /**
    * Mirrors the SDK's own condition: when the summarization provider matches the
@@ -946,18 +1045,32 @@ function resolveBuiltInClientOverrides(
         },
       },
     };
+  } else if (isNonEmptyString(model) && !setsSummarizationAddress(provider, false, parameters)) {
+    transportOverrides = getProxiedClientOptions(
+      provider,
+      model,
+      parameters,
+      appConfig,
+      headerContext,
+    );
   }
   const baseURL = getBuiltInBaseURL(provider);
   /** URL overrides still get timeouts, but must not inherit first-party request shaping. */
   if (!isNonEmptyString(model) || hasBaseURLOverride(parameters) || isUserProvided(baseURL)) {
     return transportOverrides;
   }
-  const { llmConfig } = getOpenAIConfig(
+  const isProxiedOpenAI = provider === Providers.OPENAI && !!baseURL;
+  const { llmConfig, configOptions } = getOpenAIConfig(
     '',
     {
       requestIdentity: { userId: user?.id, tenantId: user?.tenantId },
       modelOptions: { model, reasoning_effort: summarizationReasoningEffort(parameters) },
       reverseProxyUrl: baseURL,
+      proxy: process.env.PROXY ?? undefined,
+      headers: isProxiedOpenAI
+        ? getEndpointHeaders(appConfig, EModelEndpoint.openAI, headerContext)
+        : undefined,
+      transportTimeouts: resolveModelTransportTimeouts(appConfig.endpoints?.agents),
       promptCacheRetention:
         provider === Providers.OPENAI
           ? getPromptCacheRetention(appConfig, EModelEndpoint.openAI)
@@ -972,6 +1085,9 @@ function resolveBuiltInClientOverrides(
     streaming: _streaming,
     ...shaping
   } = llmConfig;
+  if (isProxiedOpenAI) {
+    transportOverrides = { configuration: configOptions };
+  }
   return Object.keys(shaping).length > 0
     ? { ...shaping, ...transportOverrides }
     : transportOverrides;
@@ -1516,7 +1632,7 @@ function resolveSummarizationProvider(
 ): {
   provider: string;
   clientOverrides?: SummarizationClientOverrides;
-  /** The endpoint's stored address is refused, so nothing is summarized there. */
+  /** The endpoint's address is refused or unusable, so nothing is summarized there. */
   unavailable?: boolean;
   /** Whether the client is the named custom endpoint's own. */
   isCustom?: boolean;
@@ -1530,13 +1646,30 @@ function resolveSummarizationProvider(
       appConfig,
     });
     if (!customEndpointConfig) {
+      const address =
+        overrideProvider === target.agentProvider ||
+        (overrideProvider === Providers.OPENAI && hasBaseURLOverride(target.parameters)) ||
+        setsSummarizationAddress(overrideProvider, false, target.parameters)
+          ? undefined
+          : getConfiguredAddress(overrideProvider, appConfig);
+      if (
+        address &&
+        !isUserProvided(address) &&
+        (hasUnresolvedPlaceholder(address) || !isSummarizationURLAvailable(address))
+      ) {
+        warnUnresolvedSummarization(
+          `Summarization with "${rawProvider}" is disabled: the address configured for that endpoint is not a valid URL.`,
+          headerContext.tenantId,
+        );
+        return { provider: overrideProvider, unavailable: true };
+      }
       return {
         provider: overrideProvider,
         clientOverrides: resolveBuiltInClientOverrides(
           overrideProvider,
           target,
           appConfig,
-          headerContext.user,
+          headerContext,
         ),
       };
     }
