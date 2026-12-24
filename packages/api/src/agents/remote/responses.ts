@@ -890,7 +890,8 @@ export async function runRemoteResponse(
           {
             ...step,
             runFiles,
-            messages: formattedMessages,
+            messages: responseRuntime.graphMessages(formattedMessages),
+            history: previousMessages,
             indexTokenCountMap,
             initialSummary,
             initialSessions,
@@ -906,7 +907,6 @@ export async function runRemoteResponse(
             options: {
               ...(await responseRuntime.graphOptions(runAgents)),
               a2aTurn,
-              messages: responseRuntime.graphMessages(formattedMessages),
               clientToolNames: clientTools.clientToolNames,
             },
             sdkFiles: sdkFiles?.session,
