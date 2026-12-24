@@ -48,6 +48,7 @@ import { holdFiles, holdScope } from './fileHolds';
 import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
 import { createListingMethods } from './listing';
+import { endWaitingRuns } from './waitingRuns';
 import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
@@ -2394,6 +2395,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      const { id: agentId, tenantId } = agent;
+      await endWaitingRuns(mongoose, { agentId, tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([

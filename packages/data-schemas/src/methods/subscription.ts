@@ -15,6 +15,7 @@ import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
 import { unchangedRunGrant } from './runGrant';
+import { endWaitingRuns } from './waitingRuns';
 import { DUPLICATE_KEY } from './triggerRun';
 
 /** What an owner may edit. The connection and the agent are fixed when it is created. */
@@ -355,7 +356,12 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       ? ((await write({ grant: { $exists: true } }, { 'grant.scheduleRevision': 1 })) ??
         (await write({}, {})))
       : await write(renewal ? unchangedRunGrant(renewal.basis, 'grant') : {}, {});
-    if (row != null) return { ok: true, value: view(row) };
+    if (row != null) {
+      const { revision, enabled } = row;
+      const code = enabled ? 'START_CHANGED' : 'START_OFF';
+      await endWaitingRuns(mongoose, { user: owner, source: id, revision }, code);
+      return { ok: true, value: view(row) };
+    }
     // Nothing matched: the owner has no such subscription, or its revision has moved.
     const exists = await Model.exists(mine);
     return { ok: false, error: { code: exists == null ? 'missing' : 'conflict' } };
@@ -364,8 +370,10 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
   async function remove(id: string, owner: string): Promise<boolean> {
     const { deletedCount } = await Model.deleteOne({ id, user: owner });
     // Its watches follow pull requests under its grant; without it they can continue nothing.
-    if (deletedCount === 1) await Watches.deleteMany({ subscription: id, user: owner });
-    return deletedCount === 1;
+    if (deletedCount !== 1) return false;
+    await Watches.deleteMany({ subscription: id, user: owner });
+    await endWaitingRuns(mongoose, { user: owner, source: id }, 'START_OFF');
+    return true;
   }
 
   async function purge(owner: string): Promise<number> {
@@ -523,7 +531,9 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       { ...mine, enabled: true, counted: run.key, failures },
       { $set: { enabled: false, suspended: { reason: 'failures', at, failures } } },
     );
-    return { suspended: modifiedCount === 1 };
+    if (modifiedCount !== 1) return { suspended: false };
+    await endWaitingRuns(mongoose, { user: owner, source: id }, 'START_OFF');
+    return { suspended: true };
   }
 
   async function count(connection: Pick<Connection, 'id' | 'tenantId'>): Promise<number> {

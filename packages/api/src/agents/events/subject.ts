@@ -179,6 +179,9 @@ interface Unrun {
 const UNRUN: Readonly<Record<string, Unrun>> = {
   [START_NO_CAPACITY]: { status: 'missed', error: 'no_capacity' },
   [START_EXPIRED]: { status: 'missed', error: 'not_started' },
+  START_CHANGED: { status: 'refused', error: 'changed' },
+  START_OFF: { status: 'refused', error: 'binding_mismatch' },
+  START_DENIED: { status: 'refused', error: 'rbac_denied' },
   WATCH_GONE: { status: 'refused', error: 'binding_mismatch' },
   WATCH_STALE: { status: 'refused', error: 'changed' },
   WATCH_NOT_ALLOWED: { status: 'refused', error: 'binding_mismatch' },
