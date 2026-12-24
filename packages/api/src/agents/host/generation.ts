@@ -1,8 +1,8 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Response } from 'express';
 import type { TurnGeneration } from './ledger';
+import { getRunTicket, nameRunTurn } from './context';
 import { updateChatTurnState } from '../chat/state';
-import { getRunTicket } from './context';
 
 /** Between the two processes only: the web process keeps it from the browser. */
 export const TURN_GENERATION_HEADER = 'x-lc-turn-generation';
@@ -18,6 +18,7 @@ export function announceTurn(
   { streamId, createdAt }: TurnGeneration,
 ): void {
   updateChatTurnState(req, { streamId });
+  nameRunTurn({ streamId, createdAt });
   if (!getRunTicket() || res.headersSent) return;
   res.setHeader(
     TURN_GENERATION_HEADER,

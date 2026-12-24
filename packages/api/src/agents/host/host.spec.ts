@@ -346,6 +346,12 @@ describe('a chat turn on a host', () => {
       );
     });
 
+    it('goes on when the answer is lost, since the turn may have begun', async () => {
+      const { noted, response } = await send(typed, (_req, res) => void res.destroy());
+      expect(response.status).toBe(502);
+      expect(noted).toEqual([]);
+    });
+
     it('ends with the answer of a turn that began none', async () => {
       const { noted, ticket } = await send(typed, (_req, res) => void res.status(409).json({}));
       expect(noted).toEqual([['ended', ticket?.ticketId]]);

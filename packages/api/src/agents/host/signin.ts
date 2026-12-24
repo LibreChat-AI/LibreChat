@@ -13,11 +13,11 @@ import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { BackgroundSignInTokens } from '~/auth/background/service';
 import type { RemoteTokenSource } from '~/auth/background/http';
+import type { TicketLedger, TurnGeneration } from './ledger';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignIn, RunTicket } from './ticket';
 import type { createPersonTokens } from './person';
 import type { RunHostSettings } from './settings';
-import type { TicketLedger } from './ledger';
 import {
   BACKGROUND_SIGN_IN_REQUIRED_CODE,
   BackgroundSignInRequiredError,
@@ -27,10 +27,11 @@ import { createAuthIdentityContext } from '~/utils/identity';
 import { digestToken, readRunTicket } from './ticket';
 import { forwardsIdToken } from '~/middleware/openid';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunTicket, getRunTurn } from './context';
 import { DEFAULT_GRAPH_SCOPES } from '~/utils/oidc';
 import { withSourceIdentity } from '~/app/service';
 import { getOpenIDCredential } from '~/mcp/utils';
-import { getRunTicket } from './context';
+import { turnSchema } from './ledger';
 
 /** Where the web process answers a run that needs a token of its user. */
 export const RUN_SIGN_IN_PATHS = {
@@ -49,14 +50,17 @@ const reasons = [
   'not_eligible',
 ] as const satisfies readonly BackgroundSignInRequiredReason[];
 
-const tokenRequest = z.object({
+const runQuestion = z.object({
   ticket: z.string(),
+  /** The generation of a chat turn, for when the answer that named it was lost. */
+  turn: turnSchema.optional(),
+});
+const tokenRequest = runQuestion.extend({
   /** The token the run got last. It is only compared, and replaced early when `renew` is set. */
   issued: z.string().optional(),
   renew: z.boolean().optional(),
 });
-const exchangeRequest = z.object({
-  ticket: z.string(),
+const exchangeRequest = runQuestion.extend({
   /** The MCP server the token is for; Microsoft Graph without one. */
   server: z.string().min(1).optional(),
   fresh: z.boolean().optional(),
@@ -135,7 +139,7 @@ export function createRunSignInClient({
       response = await fetch(new URL(path, web.url), {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
-        body: JSON.stringify({ ...question, ticket }),
+        body: JSON.stringify({ ...question, ticket, turn: getRunTurn() }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       answer = await response.json();
@@ -199,7 +203,7 @@ export function createRunSignInSwitch(): RunSignInSwitch {
 
 export interface RunSignInDependencies {
   signingSecret: () => string;
-  tickets: Pick<TicketLedger, 'read' | 'end' | 'claimRenewal'>;
+  tickets: Pick<TicketLedger, 'read' | 'end' | 'follow' | 'claimRenewal'>;
   /** Says how far the generation of a chat turn is. */
   jobs: Pick<typeof GenerationJobManager, 'getGenerationSettlementState'>;
   db: Pick<AllMethods, 'findUser' | 'isAgentTriggerPrincipalActive'>;
@@ -257,17 +261,19 @@ export function addRunSignInCalls(
   deps: RunSignInDependencies,
 ): void {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
-  async function endOf(run: RunTicket): Promise<number | undefined> {
+  async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
     const { ticketId } = run;
     if (run.queued) {
       const response = await deps.responses.readState(run, run.runId);
       if (!response) return 0;
       return ENDED.has(response.status) ? response.updatedAt.getTime() : undefined;
     }
-    const entry = await deps.tickets.read(ticketId);
-    if (typeof entry === 'number') return entry;
+    const noted = await deps.tickets.read(ticketId);
+    if (typeof noted === 'number') return noted;
     if (!run.turn) return undefined;
+    const entry = noted ?? named;
     if (!entry) return run.issuedAt + TURN_START_MS;
+    if (!noted) await deps.tickets.follow(ticketId, entry);
     /** Its chat may be at a later turn by now, whose job is not this run's. */
     const job = await deps.jobs.getGenerationSettlementState(entry.streamId);
     if (job && job.createdAt !== entry.createdAt) return job.createdAt;
@@ -278,13 +284,13 @@ export function addRunSignInCalls(
   }
 
   /** The run and its user, while the run may still ask. */
-  async function admit(ticket: string): Promise<Admitted> {
+  async function admit({ ticket, turn }: z.infer<typeof runQuestion>): Promise<Admitted> {
     const run = readRunTicket(ticket, deps.signingSecret());
     if (!run) throw new RunSignInRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
     const [endedAt, found, isActive] = await tenantStorage.run({ tenantId, userId }, async () =>
       Promise.all([
-        endOf(run),
+        endOf(run, turn),
         deps.db.findUser({ _id: userId }),
         deps.db.isAgentTriggerPrincipalActive(userId),
       ]),
@@ -379,7 +385,7 @@ export function addRunSignInCalls(
   }
 
   const answer =
-    <T extends { ticket: string }>(
+    <T extends z.infer<typeof runQuestion>>(
       schema: z.ZodType<T>,
       work: (admitted: Admitted, question: T) => Promise<object | null>,
     ) =>
@@ -388,7 +394,7 @@ export function addRunSignInCalls(
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return refuse(res, 400, { code: 'invalid_token_request' });
       try {
-        const admitted = await admit(parsed.data.ticket);
+        const admitted = await admit(parsed.data);
         const { userId, tenantId } = admitted.run;
         res.json(
           await tenantStorage.run({ tenantId, userId }, async () => work(admitted, parsed.data)),

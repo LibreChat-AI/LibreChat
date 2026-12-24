@@ -13,7 +13,7 @@ export interface TurnGeneration {
   createdAt: number;
 }
 
-const turnSchema: z.ZodType<TurnGeneration> = z.object({
+export const turnSchema: z.ZodType<TurnGeneration> = z.object({
   streamId: z.string().min(1),
   createdAt: z.number(),
 });

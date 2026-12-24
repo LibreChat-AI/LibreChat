@@ -12,9 +12,9 @@ import type { RunHostSettings } from './settings';
 import type { TurnGeneration } from './ledger';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { createRunSignInClient, createRunSignInSwitch, RunSignInError } from './signin';
+import { nameRunTurn, withRunTicket } from './context';
 import { digestToken, mintRunTicket } from './ticket';
 import { createRunQueueRouter } from './queue';
-import { withRunTicket } from './context';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -84,6 +84,7 @@ const deps = {
 };
 const read = jest.fn(async (id: string) => ended.get(id));
 const end = jest.fn(async (id: string) => void ended.set(id, Date.now()));
+const follow = jest.fn(async (id: string, turn: TurnGeneration) => void ended.set(id, turn));
 const claimRenewal = jest.fn(async () => true);
 const forwarding = {
   all: { headers: { 'x-id': '{{LIBRECHAT_OPENID_ID_TOKEN}}' } },
@@ -101,7 +102,7 @@ beforeAll(async () => {
       settings: () => settings,
       service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
       signingSecret: () => secret,
-      tickets: { read, end, claimRenewal },
+      tickets: { read, end, follow, claimRenewal },
       signIn: deps,
     }),
   );
@@ -304,6 +305,25 @@ describe('a chat turn, which is answered before it has ended', () => {
     job.mockResolvedValue(undefined);
     await expect(ask()).resolves.toEqual(stored);
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('names its generation itself when its answer did not reach the web process', async () => {
+    job.mockResolvedValue({ status: 'running', createdAt: 5000 });
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 11 * 60_000);
+    const { ticket, ticketId } = mintRunTicket(turn, secret);
+    now.mockRestore();
+    const asked = (named: typeof generation) =>
+      withRunTicket(ticket, () => {
+        nameRunTurn(named);
+        return client.token({});
+      });
+    await expect(asked(generation)).resolves.toEqual(stored);
+    expect(follow).toHaveBeenCalledWith(ticketId, generation);
+
+    /** The first one stays: a ticket does not move on to a later turn. */
+    job.mockResolvedValue({ status: 'running', createdAt: long });
+    await expect(asked({ ...generation, createdAt: long })).rejects.toMatchObject(refused);
+    expect(follow).toHaveBeenCalledTimes(1);
   });
 
   it('gets one before it names a generation, but not for long', async () => {

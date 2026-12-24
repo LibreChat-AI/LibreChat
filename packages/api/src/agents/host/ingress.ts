@@ -80,13 +80,17 @@ export function createRunIngress({
     rejectPrivateTextAdmission(req);
     if (!run.signIn || run.queued) return sendRun(to, handover, res);
     let begun: TurnGeneration | undefined;
+    let answered = false;
     try {
       await sendRun(to, handover, res, (headers) => {
+        answered = true;
         begun = run.turn && readTurnGeneration(headers);
         if (begun) void record(tickets.follow(ticketId, begun));
       });
     } finally {
-      if (!begun) await record(tickets.end(ticketId));
+      /** A turn whose answer never came may be running. Its own questions name its generation. */
+      const mayRun = begun || (run.turn && !answered);
+      if (!mayRun) await record(tickets.end(ticketId));
     }
   }
 
