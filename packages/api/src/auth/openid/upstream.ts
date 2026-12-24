@@ -1,5 +1,6 @@
 import type { Agent } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
+import { createOpenIDRefreshOwnershipError } from './errors';
 
 /**
  * Where a request keeps the source of its user's OpenID tokens when no browser session holds
@@ -27,6 +28,11 @@ export function bindUpstreamTokens(
 ): void {
   Object.assign(req, { [UPSTREAM]: Object.freeze({ userId, provide, prepare }) });
 }
+
+/** For a person whose OpenID session has no tokens any more: they have to sign in again. */
+export const refuseUpstreamTokens: UpstreamTokenProvider = async () => {
+  throw createOpenIDRefreshOwnershipError('OpenID session tokens are no longer available');
+};
 
 /** The source bound to this request, and only for the user it was bound for. */
 export function readUpstreamSource(

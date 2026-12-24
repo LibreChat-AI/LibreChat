@@ -11,40 +11,67 @@ const host = {
   webUrl: 'http://web:3080',
   tokenFile,
   queueTimeoutMs: 5000,
+  tokenTimeoutMs: 6000,
+  ticketGraceMs: 7000,
 };
+
+const env = { AGENT_SIGNING_KEY: 'signing-key-'.repeat(4), JWT_SECRET: 'login-key-'.repeat(4) };
+const read = (
+  agents: Parameters<typeof readRunHostSettings>[0],
+  sharedStreams: boolean,
+  changed: Record<string, string | undefined> = {},
+) => readRunHostSettings(agents, sharedStreams, { ...env, ...changed });
 
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe('readRunHostSettings', () => {
   it('changes nothing for a deployment that sets no host', () => {
-    expect(readRunHostSettings(undefined, false)).toBeUndefined();
-    expect(readRunHostSettings({}, false)).toBeUndefined();
+    expect(read(undefined, false)).toBeUndefined();
+    expect(read({}, false)).toBeUndefined();
   });
 
   it('accepts every line of the token file and sends the first', () => {
     writeFileSync(tokenFile, `${next}\r\n${old}\n\n`);
-    expect(readRunHostSettings({ host }, true)).toEqual({
+    expect(read({ host }, true)).toEqual({
       tokens: [next, old],
       host: { url: 'http://runs:3081', token: next },
       web: { url: 'http://web:3080', token: next },
       queueTimeoutMs: 5000,
+      tokenTimeoutMs: 6000,
+      ticketGraceMs: 7000,
     });
   });
 
   it('refuses a setup in which the web process could not follow a run', () => {
     writeFileSync(tokenFile, next);
-    expect(() => readRunHostSettings({ host }, false)).toThrow('USE_REDIS_STREAMS');
-    expect(() => readRunHostSettings({ host, checkpointer: { type: 'memory' } }, true)).toThrow(
+    expect(() => read({ host }, false)).toThrow('USE_REDIS_STREAMS');
+    expect(() => read({ host, checkpointer: { type: 'memory' } }, true)).toThrow(
       'in-memory checkpointer',
     );
     writeFileSync(tokenFile, '\n');
-    expect(() => readRunHostSettings({ host }, true)).toThrow('holds no token');
+    expect(() => read({ host }, true)).toThrow('holds no token');
   });
 
   it('refuses a token that the other process would not accept', () => {
     writeFileSync(tokenFile, `${next}\nshort`);
-    expect(() => readRunHostSettings({ host }, true)).toThrow('at least 32 characters');
+    expect(() => read({ host }, true)).toThrow('at least 32 characters');
     writeFileSync(tokenFile, `${next} ${old}`);
-    expect(() => readRunHostSettings({ host }, true)).toThrow('visible ASCII');
+    expect(() => read({ host }, true)).toThrow('visible ASCII');
+  });
+
+  it.each<[string, Record<string, string | undefined>, string]>([
+    ['no signing key', { AGENT_SIGNING_KEY: ' ' }, 'needs AGENT_SIGNING_KEY'],
+    ['a short signing key', { AGENT_SIGNING_KEY: 'short' }, 'at least 32 characters'],
+    ['the login key as its signing key', { AGENT_SIGNING_KEY: env.JWT_SECRET }, 'must differ'],
+    ['no key for the RAG API', { RAG_API_URL: 'http://rag:8000' }, 'needs RAG_JWT_SECRET'],
+    [
+      'the login key for the RAG API',
+      { RAG_API_URL: 'http://rag:8000', RAG_JWT_SECRET: env.JWT_SECRET },
+      'must differ',
+    ],
+  ])('refuses %s', (_name, changed, message) => {
+    writeFileSync(tokenFile, next);
+    expect(() => read({ host }, true, changed)).toThrow(message);
+    expect(read(undefined, true, changed)).toBeUndefined();
   });
 });

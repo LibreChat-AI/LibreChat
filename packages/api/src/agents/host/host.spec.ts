@@ -1,10 +1,12 @@
 import express from 'express';
 import { createServer } from 'node:http';
-import type { ErrorRequestHandler, RequestHandler } from 'express';
+import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { RunHandoverRequest } from './handover';
+import type { ChatTurnOrigin } from '../chat/origin';
+import type { RunSignIn, RunTicket } from './ticket';
 import type { RunHostTarget } from './client';
 import type { TurnRequest } from './turn';
 import {
@@ -12,15 +14,19 @@ import {
   readSealedPrivateText,
   requirePrivateTextAdmission,
 } from '~/protection/private/submission';
+import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
 import { createRunHandover, parseRunHandover, RUN_HANDOVER_VERSION } from './handover';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
-import { createRunIntake, getRunTicket, requireServiceToken } from './intake';
-import { readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { digestToken, mintRunTicket, readRunTicket } from './ticket';
+import { createRunIntake, requireServiceToken } from './intake';
+import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
-import { mintRunTicket, readRunTicket } from './ticket';
+import { createTurnSignInReader } from './person';
 import { createRunIngress } from './ingress';
+import { announceTurn } from './generation';
+import { getRunTicket } from './context';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -44,6 +50,9 @@ afterEach(async () => {
   );
 });
 
+const person = (fields: Partial<IUser> = {}) =>
+  ({ id: 'user-1', role: 'USER', provider: 'openid', ...fields }) as RunHandoverRequest['user'];
+
 const signIn: RequestHandler = (req, _res, next) => {
   const request = req as RunHandoverRequest;
   request.user = { id: 'user-1', role: 'USER' } as RunHandoverRequest['user'];
@@ -55,28 +64,45 @@ const signIn: RequestHandler = (req, _res, next) => {
   next();
 };
 
+const readTurnSignIn = createTurnSignInReader({ readQueuedSession: async () => undefined });
+
+/** Who calls, beyond what `signIn` sets, and who is told that the run is over. */
+interface Caller {
+  identity?: Partial<RunHandoverRequest>;
+  end?: (ticketId: string) => Promise<void>;
+}
+
 /** A web process whose own route must stay unused while a host is set. */
 async function web(
   target?: RunHostTarget,
   local: RequestHandler = (_req, res) => void res.send('here'),
+  { identity, end = async () => {} }: Caller = {},
 ) {
-  const ingress = createRunIngress({ signingSecret: () => secret });
+  const tickets = { end, follow: async () => {} };
+  const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, tickets });
   ingress.configure(target);
   const app = express();
-  app.use(express.json(), signIn);
+  app.use(express.json(), signIn, (req, _res, next) => {
+    Object.assign(req, identity);
+    next();
+  });
   app.post(chatPath, ingress.handOver('chat.completions'), local);
   app.post('/api/agents/v1/responses', ingress.handOver('responses'), local);
   return listen(app);
 }
 
-async function host(run: RequestHandler, tokens = [token]) {
+const givenTokens = async () => ({ access_token: 'given' });
+
+async function host(
+  run: RequestHandler,
+  tokens = [token],
+  admitWorker = async (_req: Request, res: Response) => void res.json({ worker: true }),
+) {
   const intake = createRunIntake({
     findUser: async (id) =>
       id === 'user-1' ? ({ _id: id, role: 'USER', name: 'Loaded' } as unknown as IUser) : null,
-    admitWorker: async (_req, res) => {
-      res.json({ worker: true });
-    },
-    turns: { getTextKey: () => textKey },
+    admitWorker,
+    turns: { getTextKey: () => textKey, signIn: () => ({ source: () => givenTokens }) },
   });
   const app = express();
   app.use(requireServiceToken(tokens), express.json());
@@ -102,6 +128,7 @@ describe('a run in one process', () => {
 });
 
 describe('a chat turn on a host', () => {
+  const discord = { source: { type: DISCORD_EVENT_SOURCE } };
   const turnPath = '/api/agents/chat/agents';
   const fire = {
     kind: 'schedule' as const,
@@ -111,8 +138,17 @@ describe('a chat turn on a host', () => {
   };
 
   /** The web process's chat route, after the steps that say who sent the turn. */
-  async function chatWeb(target: RunHostTarget, ingress: RequestHandler) {
-    const runs = createRunIngress({ signingSecret: () => secret });
+  async function chatWeb(
+    target: RunHostTarget,
+    ingress: RequestHandler,
+    dependencies: Partial<Parameters<typeof createRunIngress>[0]> = {},
+  ) {
+    const runs = createRunIngress({
+      signingSecret: () => secret,
+      readTurnSignIn,
+      tickets: { end: async () => {}, follow: async () => {} },
+      ...dependencies,
+    });
     runs.configure(target);
     const app = express();
     app.use(express.json(), signIn, ingress);
@@ -154,8 +190,9 @@ describe('a chat turn on a host', () => {
         strategy: turn.authStrategy,
         tokens: turn.user?.federatedTokens,
         session: turn.sessionID,
+        provides: readUpstreamTokens(turn, turn.user) === givenTokens,
         ticket: readRunTicket(ticket, secret),
-        shown: Buffer.from(ticket.split('.')[1], 'base64url').toString().includes('session-1'),
+        shown: /session-1|live/.test(Buffer.from(ticket.split('.')[1], 'base64url').toString()),
         protocol: req.headers['x-librechat-generation-protocol'],
         stop: req.headers[FIXED_STOP_HEADER],
         cookie: req.headers.cookie,
@@ -168,9 +205,13 @@ describe('a chat turn on a host', () => {
       restoreChatTurnOrigin(req, fire);
       restoreFixedDispatch(req, dispatch);
       restorePrivateText(req, sealed, textKey);
-      Object.assign(req, { authStrategy: 'openidJwt', sessionID: 'session-1' });
+      Object.assign(req, {
+        authStrategy: 'openidJwt',
+        sessionID: 'session-1',
+        session: { openidTokens: { refreshToken: 'long' }, cookie: { expires: new Date(5000) } },
+      });
       Object.assign((req as RunHandoverRequest).user ?? {}, {
-        federatedTokens: { access_token: 'live' },
+        federatedTokens: { access_token: 'live', refresh_token: 'long' },
       });
       res.cookie('web', '1');
       next();
@@ -208,9 +249,18 @@ describe('a chat turn on a host', () => {
         runId: 'request-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
-        authStrategy: 'openidJwt',
-        sessionId: 'session-1',
+        ticketId: expect.any(String),
+        issuedAt: expect.any(Number),
+        turn: true,
+        signIn: {
+          kind: 'person',
+          person: {
+            session: { id: 'session-1', lapsesAt: 5000 },
+            tokens: { access_token: 'live' },
+          },
+        },
       },
+      provides: true,
       shown: false,
       protocol: '2',
       stop: 'private',
@@ -238,6 +288,116 @@ describe('a chat turn on a host', () => {
     });
     await post(origin, { text: 'Hi' }, {}, turnPath + query);
     expect({ ...(seen as object) }).toEqual(expected);
+  });
+
+  describe('and its ticket', () => {
+    const openid = { provider: 'openid', openidId: 'subject' };
+    type Sent = { sign?: object; user?: object; origin?: ChatTurnOrigin };
+
+    /** Sends one turn and tells what the web process kept about its ticket. */
+    async function send(
+      { sign, user, origin = { kind: 'user' } }: Sent,
+      answer: RequestHandler,
+      readTurn = readTurnSignIn,
+    ) {
+      const noted: unknown[] = [];
+      let ticket: RunTicket | null = null;
+      const url = await host((req, res, next) => {
+        ticket = readRunTicket(getRunTicket() ?? '', secret);
+        answer(req, res, next);
+      });
+      const from = await chatWeb(
+        { url, token },
+        (req, _res, next) => {
+          restoreChatTurnOrigin(req, origin);
+          Object.assign(req, { apiKeyId: undefined }, sign);
+          Object.assign((req as RunHandoverRequest).user ?? {}, openid, user);
+          next();
+        },
+        {
+          readTurnSignIn: readTurn,
+          tickets: {
+            end: async (id) => void noted.push(['ended', id]),
+            follow: async (id, turn) => void noted.push([turn, id]),
+          },
+        },
+      );
+      const response = await post(from, { text: 'Hi' }, {}, turnPath);
+      await response.text();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { noted, response, ticket: ticket as RunTicket | null };
+    }
+
+    const session = { openidTokens: { accessToken: 'live' }, cookie: {} };
+    const typed = {
+      sign: { authStrategy: 'openidJwt', sessionID: 'session-1', session },
+      user: { federatedTokens: { access_token: 'live' } },
+    };
+
+    it('ends with the generation the turn began, which only the web process is told', async () => {
+      const begun = { streamId: 'chat 1:ü', createdAt: 1234 };
+      const { noted, response, ticket } = await send(typed, (req, res) => {
+        announceTurn(req, res, begun);
+        res.json({});
+      });
+      expect(noted).toEqual([[begun, ticket?.ticketId]]);
+      expect([...response.headers.keys()].filter((name) => name.includes('generation'))).toEqual(
+        [],
+      );
+    });
+
+    it('ends with the answer of a turn that began none', async () => {
+      const { noted, ticket } = await send(typed, (_req, res) => void res.status(409).json({}));
+      expect(noted).toEqual([['ended', ticket?.ticketId]]);
+    });
+
+    it.each<[string, Sent, RunSignIn | undefined]>([
+      [
+        'a request with its tokens in cookies, where no session is kept',
+        { ...typed, sign: { ...typed.sign, session: undefined } },
+        { kind: 'person', person: { tokens: { access_token: 'live' } } },
+      ],
+      [
+        'a session that was signed out of',
+        { ...typed, sign: { ...typed.sign, session: { cookie: {} } } },
+        undefined,
+      ],
+      [
+        'a request whose own bearer is the token',
+        {
+          sign: { ...typed.sign, session: { cookie: {} } },
+          user: { federatedTokens: { access_token: 'sk-caller' } },
+        },
+        { kind: 'person', person: { tokens: { access_token: 'sk-caller' } } },
+      ],
+      ['a person with another sign-in', { sign: { authStrategy: 'jwt' } }, undefined],
+      ['a schedule', { origin: fire }, { kind: 'automations' }],
+      [
+        'a message from a channel',
+        { origin: { kind: 'event', delivery: { agentTrigger: { event: discord } } } },
+        { kind: 'channels' },
+      ],
+      ['a schedule of a local account', { origin: fire, user: { provider: 'local' } }, undefined],
+      ['a key', { sign: { apiKeyId: 'key-1' } }, { kind: 'apiKey' }],
+    ])('names the sign-in of %s', async (_name, sent, signIn) => {
+      const { ticket } = await send(sent, (_req, res) => void res.json({}));
+      expect(ticket?.signIn).toEqual(signIn);
+    });
+
+    it('names the session a queued turn was sent from, or the turn is not handed over', async () => {
+      const queued: Sent = { origin: { kind: 'queued' } };
+      const answer: RequestHandler = (_req, res) => void res.json({});
+      const read = jest.fn(async () => () => 'session-2');
+      const known = createTurnSignInReader({ readQueuedSession: read });
+      expect((await send(queued, answer, known)).ticket?.signIn).toEqual({
+        kind: 'person',
+        person: { session: { id: 'session-2' } },
+      });
+      read.mockRejectedValueOnce(new Error('store'));
+      const { ticket, response } = await send(queued, answer, known);
+      expect(ticket).toBeNull();
+      expect(response.status).toBe(503);
+    });
   });
 
   it('is not handed over while nobody has said who sent it', async () => {
@@ -332,8 +492,88 @@ describe('a run on a host', () => {
       strict: false,
       ownChatsOnly: true,
       authorization: undefined,
-      ticket: { runId: 'request-1', userId: 'user-1', tenantId: 'tenant-1' },
+      ticket: {
+        runId: 'request-1',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        ticketId: expect.any(String),
+        issuedAt: expect.any(Number),
+      },
     });
+  });
+
+  it.each<[string, Partial<RunHandoverRequest>, RunSignIn]>([
+    [
+      'a caller who sent a token',
+      { user: person({ federatedTokens: { access_token: 'sent' } }) },
+      { kind: 'caller', digest: digestToken('sent') },
+    ],
+    ['a key of a person', { user: person() }, { kind: 'apiKey' }],
+    [
+      'a key made for one run',
+      { user: person(), apiKeyBound: true },
+      { kind: 'key', keyId: 'key-1' },
+    ],
+  ])('names the sign-in of %s until the run is over', async (_name, identity, signIn) => {
+    let seen: RunTicket | null = null;
+    const ended: string[] = [];
+    const url = await host((_req, res) => {
+      seen = readRunTicket(getRunTicket() ?? '', secret);
+      res.json({ ended: ended.length });
+    });
+    const over = new Promise<string>((resolve) => {
+      const end = async (id: string) => {
+        ended.push(id);
+        resolve(id);
+      };
+      void web({ url, token }, undefined, { identity, end }).then(async (origin) => {
+        expect(await (await post(origin, {})).json()).toEqual({ ended: 0 });
+      });
+    });
+
+    const ticketId = await over;
+    expect(seen).toMatchObject({ runId: 'request-1', signIn, ticketId });
+    expect(ended).toHaveLength(1);
+  });
+
+  it('marks nothing for a run that has no sign-in to ask for', async () => {
+    const end = jest.fn(async () => undefined);
+    const url = await host((_req, res) => void res.end());
+    await (await post(await web({ url, token }, undefined, { end }), {})).text();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('leaves the end of a queued response to its record', async () => {
+    let seen: RunTicket | null = null;
+    const end = jest.fn(async () => undefined);
+    const tickets = { end, follow: async () => {} };
+    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, tickets });
+    const run = jest.fn();
+    const url = await host(run, [token], async (_req, res) => {
+      seen = readRunTicket(getRunTicket() ?? '', secret);
+      res.status(202).end();
+    });
+    ingress.configure({ url, token });
+    const app = express();
+    app.use(express.json(), signIn);
+    const handedOver = new Promise<boolean>((resolve, reject) => {
+      app.post(chatPath, (req, res) => {
+        const claims = { purpose: 'responses_background' as const, responseId: 'response-1' };
+        ingress
+          .handOverWorker(req, res, { ...claims, userId: 'user-1', sourceKeyId: 'key-1' })
+          .then(resolve, reject);
+      });
+    });
+
+    expect((await post(await listen(app), {})).status).toBe(202);
+    expect(await handedOver).toBe(true);
+    expect(seen).toMatchObject({
+      runId: 'response-1',
+      signIn: { kind: 'key', keyId: 'key-1' },
+      queued: true,
+    });
+    expect(end).not.toHaveBeenCalled();
   });
 
   it('streams each piece as it is written', async () => {
@@ -372,7 +612,7 @@ describe('a run on a host', () => {
     ['a queued response', '/api/agents/v1/responses'],
   ])('starts nothing for %s whose caller left before it was handed over', async (_name, path) => {
     const reached = jest.fn();
-    const ingress = createRunIngress({ signingSecret: () => secret });
+    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn });
     ingress.configure({ url: await listen(reached), token });
     let left = () => {};
     let done = () => {};
@@ -473,7 +713,7 @@ describe('a run on a host', () => {
       }));
       res.json({ tools: req.body.tools });
     });
-    const ingress = createRunIngress({ signingSecret: () => secret });
+    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn });
     ingress.configure({ url, token });
     const app = express();
     app.use(express.json(), signIn, (req, _res, next) => {
@@ -586,8 +826,13 @@ describe('what a host accepts', () => {
 describe('a run ticket', () => {
   it('names its run only under the secret it was signed with', () => {
     const claims = { runId: 'run-1', userId: 'user-1' };
-    const ticket = mintRunTicket(claims, secret);
-    expect(readRunTicket(ticket, secret)).toEqual(claims);
+    const { ticket, ticketId } = mintRunTicket(claims, secret);
+    expect(readRunTicket(ticket, secret)).toEqual({
+      ...claims,
+      ticketId,
+      issuedAt: expect.any(Number),
+    });
+    expect(mintRunTicket(claims, secret).ticketId).not.toBe(ticketId);
     expect(readRunTicket(ticket, 'another')).toBeNull();
     expect(readRunTicket('nonsense', secret)).toBeNull();
   });

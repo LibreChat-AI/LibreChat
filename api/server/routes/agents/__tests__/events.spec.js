@@ -32,6 +32,13 @@ jest.mock('@librechat/api', () => ({
   createRemoteModeration: () => (_req, _res, next) => next(),
   createRunAdmission: () => () => [],
   createRunIngress: jest.requireActual('@librechat/api').createRunIngress,
+  createTurnSignInReader: () => jest.fn(),
+  createQueuedSessionReader: () => jest.fn(),
+  createRunSignInSwitch: () => ({
+    use: jest.fn(),
+    client: jest.fn(),
+    exchangeVia: (local) => local,
+  }),
   createStoredToolContinuation: jest.fn(),
 }));
 jest.mock('~/server/services/Agents/balance', () => ({}));

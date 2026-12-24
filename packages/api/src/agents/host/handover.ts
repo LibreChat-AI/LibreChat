@@ -173,7 +173,8 @@ function readCaller(req: RunHandoverRequest, turn: boolean): RunHandover['caller
 /** Collects what the rest of the route needs and cannot read again in the other process. */
 export function createRunHandover(
   req: RunHandoverRequest,
-  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker'>,
+  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker'> &
+    Pick<ChatTurnRecord, 'hasTokens'>,
 ): RunHandover {
   const parameters = takeParameters(req);
   const turn = isTurn(input.protocol);
@@ -187,7 +188,7 @@ export function createRunHandover(
     ...(req.ip ? { ip: req.ip } : {}),
     ...(parameters?.length ? { parameters } : {}),
     ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
-    ...(turn ? { turn: createTurnRecord(req) } : {}),
+    ...(turn ? { turn: createTurnRecord(req, input.hasTokens) } : {}),
   };
 }
 

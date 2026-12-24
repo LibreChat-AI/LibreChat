@@ -14,6 +14,7 @@ const {
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
 } = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
+const { runSignIn } = require('~/server/services/Agents/host');
 const getLogStores = require('~/cache/getLogStores');
 
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
@@ -243,7 +244,8 @@ async function exchangeOboToken(user, accessToken, scopes, fromCache = true, ide
 }
 
 module.exports = {
-  exchangeOboToken,
+  /** A process that only executes runs has no login client and asks the web process. */
+  exchangeOboToken: runSignIn.exchangeVia(exchangeOboToken),
   __internals: {
     buildOboCacheKey,
   },

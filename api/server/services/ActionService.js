@@ -1,4 +1,3 @@
-const jwt = require('jsonwebtoken');
 const { nanoid } = require('nanoid');
 const { GraphEvents, sleep } = require('@librechat/agents');
 const { tool } = require('@librechat/agents/langchain/tools');
@@ -18,6 +17,7 @@ const {
   decryptSensitiveValue,
   validateActionOAuthMetadata,
   assertActionSignInAttended,
+  signActionSignInState,
 } = require('@librechat/api');
 const {
   Time,
@@ -31,7 +31,6 @@ const { findToken, updateToken, createToken, getActions } = require('~/models');
 const { getActionFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 
-const JWT_SECRET = process.env.JWT_SECRET;
 const protocolRegex = /^https?:\/\//;
 const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
 
@@ -189,7 +188,7 @@ async function createActionTool({
                 action_id,
               };
 
-              const stateToken = jwt.sign(statePayload, JWT_SECRET, { expiresIn: '10m' });
+              const stateToken = signActionSignInState(statePayload, process.env);
               try {
                 const redirectUri = getOAuthCallbackUrl(
                   process.env.DOMAIN_SERVER || 'http://localhost:3080',

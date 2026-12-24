@@ -483,15 +483,18 @@ export function createLiveService({
     const missing: TLiveQuestion['missing'] = [];
     const offers: TLiveOffer[] = [];
     const offered: Asked['offered'] = [];
+    let isAnswered = true;
     for (const { name, call, code, server, kind, seen } of described) {
       if (!server) {
         missing.push({ name, server: call.server, code });
         continue;
       }
       const { owner, authorId, isShared, getsSignIn } = server;
+      const isSeen = (given: { seen: string }) => seen.includes(given.seen);
       const isTheirs = owner !== 'other' || authorId === session.user.id;
       const ownerName = isTheirs || !authorId ? undefined : names.get(authorId);
-      offered.push({ name, seen, call: digestCall(call) });
+      offered.push({ name, seen: seen[0], call: digestCall(call) });
+      isAnswered &&= answer?.calls.some(isSeen) === true;
       offers.push({
         name,
         server: call.server,
@@ -503,7 +506,7 @@ export function createLiveService({
         isShared,
         ...(getsSignIn && { getsSignIn }),
         kind,
-        isAllowed: known.find((given) => given.seen === seen)?.isAllowed === true,
+        isAllowed: known.find(isSeen)?.isAllowed === true,
       });
     }
     const nameOf = (id: string) => ({ id, ...(names.has(id) && { name: names.get(id) }) });
@@ -515,7 +518,6 @@ export function createLiveService({
       missing,
     };
     const stampFor = (revision: string | null) => stampOf(version.number, about, offered, revision);
-    const isAnswered = (seen: string) => answer?.calls.some((given) => given.seen === seen);
     return {
       offered,
       stampFor,
@@ -523,7 +525,7 @@ export function createLiveService({
         ...about,
         publishedAt: version.createdAt.toISOString(),
         offers,
-        isAnswered: offered.every(({ seen }) => isAnswered(seen)),
+        isAnswered,
         stamp: stampFor(consent?.revision ?? null),
       },
     };
@@ -566,7 +568,7 @@ export function createLiveService({
     const { tool } = declared;
     const hasAllowed = (kind: ToolKind) => {
       const seen = digestSeen(publisher, declared, server, kind);
-      return allowed.some((given) => given.seen === seen);
+      return allowed.some((given) => seen.includes(given.seen));
     };
     if (!KINDS.some(hasAllowed)) {
       return refuse('declined');

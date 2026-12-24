@@ -1,5 +1,15 @@
 /** Wiring of the process that executes agent runs (`endpoints.agents.host`). */
-require('../config/credentials');
+/* Not the web process's file, which holds secrets this process refuses to start with. */
+process.env.LIBRECHAT_ENV_PATH ||= '.env.agent-host';
+require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH });
+const {
+  reserveWebSecrets,
+  cleanClientVariables,
+  requireStorageCredentials,
+} = require('@librechat/api/credentials');
+reserveWebSecrets();
+cleanClientVariables();
+requireStorageCredentials();
 
 const telemetry = require('./telemetry');
 const path = require('path');
@@ -20,6 +30,7 @@ const {
   performStartupChecks,
   registerShutdownTask,
   createRunQueueClient,
+  createRunSignInClient,
   handleUncaughtErrors,
   waitForKeyvRedisClient,
   loadConfiguredToolApprovalHooks,
@@ -47,7 +58,7 @@ const { closeArtifactChecker } = require('./services/Exhibits');
 const { attachAuditPolicy, getAppConfig } = require('./services/Config');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
-const { readHostSettings } = require('./services/Agents/host');
+const { readHostSettings, runSignIn } = require('./services/Agents/host');
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
@@ -85,6 +96,7 @@ const mount = (app, appConfig) => {
     admitWorker: admitBackgroundResponse,
     findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
     turns: {
+      signIn: runSignIn.client,
       getTextKey: () => process.env.CREDS_KEY ?? '',
     },
   });
@@ -134,6 +146,7 @@ const mount = (app, appConfig) => {
 
 const open = async ({ config, settings, address }) => {
   const { agents } = config.endpoints;
+  runSignIn.use(createRunSignInClient(settings));
   await runAsSystem(async () => {
     await initializeMCPs();
     await initializeOAuthReconnectManager();

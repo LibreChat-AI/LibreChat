@@ -882,6 +882,29 @@ describe('consent', () => {
     ]);
   });
 
+  it('goes on when the deployment gets a new signing key, and is then kept with that', async () => {
+    const { viewer, page } = await setUp();
+    const use = (...secrets: string[]) =>
+      Reflect.set(manager, 'appBindingCodec', createMCPAppBindingCodec(...secrets));
+    const isAnswered = async () => (await ask(viewer, page)).body.isAnswered;
+    try {
+      use('new', 'secret');
+      expect(await run(viewer, page, [EU])).toEqual(['ok']);
+      expect(await isAnswered()).toBe(true);
+      use('new');
+      expect(await run(viewer, page, [EU])).toEqual(['declined']);
+      expect(await isAnswered()).toBe(false);
+
+      use('new', 'secret');
+      await agree(viewer, page);
+      use('new');
+      expect(await run(viewer, page, [EU])).toEqual(['ok']);
+      expect(await isAnswered()).toBe(true);
+    } finally {
+      use('secret');
+    }
+  });
+
   it('is not kept if the audit log needs it and does not take it', async () => {
     const { viewer, page } = await setUp();
     await request(app).delete(`/${page.id}/consent`).set('x-user', viewer).expect(200);

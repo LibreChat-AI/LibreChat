@@ -238,8 +238,8 @@ beforeEach(() => {
 });
 
 /** Signs in with an access token that has already expired, as a session left idle has. */
-async function signIn() {
-  const tokenset = tokenSet({ access: accessToken(now() - 60), refresh: 'refresh-at-sign-in' });
+async function signIn(refresh = 'refresh-at-sign-in') {
+  const tokenset = tokenSet({ access: accessToken(now() - 60), refresh });
   delete tokenset.claims;
   const response = await request(app).post('/test/openid-sign-in').send({ tokenset });
   expect(response.status).toBe(200);
@@ -333,8 +333,9 @@ it('starts a turn on an endpoint that does not forward the token without the ses
   expect(mockIdp.refreshTokenGrant).not.toHaveBeenCalled();
 }, 120000);
 
-describe('with a separate process for runs, which has none of the sign-in', () => {
+describe('with a separate process for runs, which asks for the tokens', () => {
   let host;
+  let web;
   const token = 'service-token-'.repeat(4);
 
   beforeAll(async () => {
@@ -342,10 +343,30 @@ describe('with a separate process for runs, which has none of the sign-in', () =
     const api = require('@librechat/api');
     const models = require('~/models');
     const { handedOver } = require('../turn');
+    const calls = express();
+    const settings = { tokens: [token], ticketGraceMs: 0, tokenTimeoutMs: 30000 };
+    calls.use(
+      '/api/agents/host',
+      api.createRunQueueRouter({
+        service: {},
+        settings: () => settings,
+        signingSecret: runIngress.signingSecret,
+        /* The specs here have no registry of MCP servers (`test/__mocks__/logger.js`). */
+        signIn: { ...require('~/server/services/Agents/signin'), resolveServers: async () => ({}) },
+      }),
+    );
+    web = await new Promise((resolve) => {
+      const server = calls.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    const url = `http://127.0.0.1:${web.address().port}`;
+    const client = api.createRunSignInClient({ ...settings, web: { url, token } });
     const intake = api.createRunIntake({
       admitWorker: jest.fn(),
       findUser: async (id) => api.withSourceIdentity(await models.findUser({ _id: id })),
-      turns: { getTextKey: () => process.env.CREDS_KEY ?? '' },
+      turns: {
+        getTextKey: () => process.env.CREDS_KEY ?? '',
+        signIn: () => client,
+      },
     });
     const runs = express();
     runs.use(express.json());
@@ -355,18 +376,36 @@ describe('with a separate process for runs, which has none of the sign-in', () =
       const server = runs.listen(0, '127.0.0.1', () => resolve(server));
     });
     runIngress.configure({ url: `http://127.0.0.1:${host.address().port}`, token });
-  });
+  }, 60000);
 
   afterAll(async () => {
     runIngress.configure(undefined);
-    await new Promise((resolve) => host.close(resolve));
+    await Promise.all([host, web].map((server) => new Promise((resolve) => server.close(resolve))));
   });
 
-  it('asks the person to sign in again where the endpoint needs their token', async () => {
+  it('renews the token of the session there and gives it to the run', async () => {
+    const session = await signIn('refresh-of-another-sign-in');
+    const refreshed = accessToken(now() + 3600);
+    mockIdp.refreshTokenGrant.mockResolvedValueOnce(
+      tokenSet({ access: refreshed, refresh: 'refresh-after-rotation' }),
+    );
+
+    for (let turns = 0; turns < 2; turns++) {
+      const turn = nextTurn();
+      const response = await sendTurn(session, 'gateway');
+      expect(response.status).toBe(200);
+      expect(response.headers).not.toHaveProperty('x-lc-turn-generation');
+      await expect(turn).resolves.toEqual({ headers: { Authorization: `Bearer ${refreshed}` } });
+    }
+    /** The second turn finds what the first one had renewed. */
+    expect(mockIdp.refreshTokenGrant).toHaveBeenCalledTimes(1);
+  }, 120000);
+
+  it('asks the person to sign in again when their session has lapsed', async () => {
     const session = await signIn();
     const reached = mockTurns.length;
 
-    const response = await sendTurn(session, 'gateway');
+    const response = await sendTurn(session, 'gateway', { lapsed: true });
 
     expect(response.status).toBe(401);
     expect(response.body).toEqual({

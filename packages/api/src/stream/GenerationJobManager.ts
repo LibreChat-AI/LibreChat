@@ -3686,6 +3686,7 @@ class GenerationJobManagerClass {
         previewActivity: jobData.previewActivity,
         previewTasks: jobData.previewTasks,
         a2aAnswers: jobData.a2aAnswers,
+        runTicketId: jobData.runTicketId,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -4616,6 +4617,7 @@ class GenerationJobManagerClass {
     if (job == null) return undefined;
     return {
       createdAt: job.createdAt,
+      completedAt: job.completedAt,
       status: job.status,
       terminalPersistencePending: job.terminalPersistencePending,
     };

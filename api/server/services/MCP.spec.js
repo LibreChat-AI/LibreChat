@@ -1228,6 +1228,7 @@ describe('tests for the new helper functions used by the MCP connection status e
         'https://graph.microsoft.com/.default',
         true,
         undefined,
+        undefined,
       );
     });
 

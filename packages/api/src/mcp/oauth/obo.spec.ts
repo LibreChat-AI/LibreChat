@@ -242,6 +242,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       undefined,
+      undefined,
     );
     expect(result.access_token).toBe('exchanged-mcp-token');
   });
@@ -266,6 +267,7 @@ describe('resolveOboToken', () => {
       'live-access-token',
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       false,
+      undefined,
       undefined,
     );
   });
@@ -359,6 +361,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       undefined,
+      undefined,
     );
 
     expect(result.access_token).toBe('exchanged-mcp-token');
@@ -440,8 +443,11 @@ describe('resolveOboToken', () => {
     });
   });
 
-  it('uses the correct scopes from oboConfig', async () => {
-    const customConfig = { scopes: 'api://other-app/Custom.Scope' };
+  it('uses the scopes from oboConfig and names the server they are for', async () => {
+    const customConfig = {
+      mcpServer: 'other-app',
+      scopes: 'api://other-app/Custom.Scope',
+    };
     await resolveOboToken(mockUser as IUser, customConfig, mockResolver, liveProvider);
 
     expect(mockResolver).toHaveBeenCalledWith(
@@ -450,6 +456,7 @@ describe('resolveOboToken', () => {
       'api://other-app/Custom.Scope',
       true,
       undefined,
+      'other-app',
     );
   });
 
@@ -474,6 +481,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       identityContext,
+      undefined,
     );
   });
 

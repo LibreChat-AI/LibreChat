@@ -67,6 +67,14 @@ describe('checkCredentialDatabase', () => {
     expect(metadata?.fingerprints).toEqual(getCredentialFingerprints());
   });
 
+  it('records and compares nothing in a process that has no login secrets', async () => {
+    delete process.env.JWT_SECRET;
+    delete process.env.JWT_REFRESH_SECRET;
+    await checkCredentialDatabase();
+
+    expect(await getCredentialMetadataCollection().countDocuments()).toBe(0);
+  });
+
   it('does not establish a marker for a database that already has users', async () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation();
     await mongoose.models.User.collection.insertOne({ email: 'existing@example.com' });

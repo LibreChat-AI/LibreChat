@@ -3,11 +3,15 @@ import { json, Router } from 'express';
 import { logger } from '@librechat/data-schemas';
 import type { RequestHandler, Response } from 'express';
 import type { AgentTriggerProducer, AgentTriggerService } from '../triggers/service';
+import type { RunSignInDependencies } from './signin';
 import type { RunHostSettings } from './settings';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
-import { getRunTicket, requireServiceToken } from './intake';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { requireServiceToken } from './intake';
+import { createTicketLedger } from './ledger';
+import { addRunSignInCalls } from './signin';
+import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
 
 /** Where the web process takes work from a run that executes elsewhere. */
@@ -103,10 +107,13 @@ export interface RunQueueRouterDependencies {
   settings: () => RunHostSettings | undefined;
   service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups'>;
   signingSecret: () => string;
+  /** Answers runs that need a token of their user. */
+  signIn?: Omit<RunSignInDependencies, 'signingSecret' | 'tickets'>;
+  tickets?: RunSignInDependencies['tickets'];
 }
 
 /**
- * The web side of the two calls. Work is queued for the run's own user and nobody else, whatever
+ * The web side of what a run asks for. Work is queued for the run's own user and nobody else, whatever
  * the envelope says. A wake-up only makes work that is already queued due at once.
  *
  * Mounted before the app's request sanitizer, which would drop keys from the work a run queues,
@@ -116,16 +123,22 @@ export function createRunQueueRouter({
   settings,
   service,
   signingSecret,
+  signIn,
+  tickets = createTicketLedger(),
 }: RunQueueRouterDependencies): Router {
   const refuse = (res: Response, status: number, code: string): void => {
     res.status(status).json({ error: { code } });
   };
 
   let authenticate: RequestHandler | undefined;
+  let graceMs = 0;
   const router = Router();
   router.use((req, res, next) => {
-    const tokens = authenticate ? undefined : settings()?.tokens;
-    if (tokens) authenticate = requireServiceToken(tokens);
+    const current = authenticate ? undefined : settings();
+    if (current) {
+      authenticate = requireServiceToken(current.tokens);
+      graceMs = current.ticketGraceMs;
+    }
     if (!authenticate) return refuse(res, 404, 'not_found');
     authenticate(req, res, next);
   });
@@ -157,5 +170,6 @@ export function createRunQueueRouter({
     service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
+  if (signIn) addRunSignInCalls(router, () => graceMs, { ...signIn, signingSecret, tickets });
   return router;
 }

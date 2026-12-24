@@ -4,10 +4,12 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { GenerationJobManager, LostRunHandler } from '~/stream/GenerationJobManager';
 import type { BackgroundResponsesHost } from './responses/host';
 import type { GenerationJob } from '~/types/stream';
+import type { TicketLedger } from './host/ledger';
 import type { StopGenerationDeps } from './stop';
 import { LOST_JOB_ERROR } from '~/stream/interfaces/IJobStore';
 import { isPrivateScheduleStream } from '~/schedules/private';
 import { fixedGeneration } from '~/schedules/occurrence';
+import { createTicketLedger } from './host/ledger';
 import { stopGeneration } from './stop';
 
 export interface LostRunDependencies {
@@ -15,6 +17,8 @@ export interface LostRunDependencies {
   stop: Omit<StopGenerationDeps, 'jobs'>;
   findUser: (userId: string) => Promise<IUser | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
+  /** Ends the ticket of an API run that was handed over: its answer may have ended for nobody. */
+  tickets?: Pick<TicketLedger, 'end'>;
   /** Ends a stored response that is read later, which records its own end. */
   failResponse: BackgroundResponsesHost['failResponse'];
 }
@@ -39,8 +43,12 @@ function privateTarget({ streamId, createdAt, metadata }: GenerationJob) {
  * run has nobody left to answer, so only its job ends. The caller has made sure that the dead
  * process saves nothing more.
  */
-export function createLostRunHandler(deps: LostRunDependencies): LostRunHandler {
+export function createLostRunHandler({
+  tickets = createTicketLedger(),
+  ...deps
+}: LostRunDependencies): LostRunHandler {
   const fail = async ({ streamId, createdAt, metadata }: GenerationJob): Promise<void> => {
+    if (metadata.runTicketId) await tickets.end(metadata.runTicketId);
     await deps.jobs.completeJob(streamId, LOST_JOB_ERROR, createdAt, {
       expectedProviderExecutionId: metadata.providerExecutionId,
     });

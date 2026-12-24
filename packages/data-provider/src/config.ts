@@ -2814,6 +2814,14 @@ export const agentsEndpointSchema = baseEndpointSchema
            * Work that was not confirmed in time counts as not queued.
            */
           queueTimeoutMs: z.number().int().min(1000).max(300000).default(30000),
+          /** How long the run process waits for the web process to answer with a user's token. */
+          tokenTimeoutMs: z.number().int().min(1000).max(300000).default(60000),
+          /**
+           * How long after it has ended a run may still ask for its user's tokens, for background
+           * tools that outlive it. Those stop after 30 minutes. A background subagent can take
+           * longer than this, and then goes on without new tokens.
+           */
+          ticketGraceMs: z.number().int().min(0).max(86400000).default(3600000),
         })
         .strict()
         .optional(),

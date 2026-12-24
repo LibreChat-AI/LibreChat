@@ -45,8 +45,11 @@ export interface LiveServer {
   getsSignIn: boolean;
   /** One that is made from it, so using the server can ask the identity provider. */
   isExchanged: boolean;
-  /** Changes when another server takes its place, or its configuration changes. */
-  identity: string;
+  /**
+   * Change when another server takes its place, or its configuration changes. The first is stored
+   * with a consent, and a stored one may be any of them.
+   */
+  identities: readonly string[];
   /** Tells servers of one name apart where calls are counted. */
   id: string;
   use: <T>(work: (server: MCPDirectServer) => Promise<T>, signal: AbortSignal) => Promise<T>;
@@ -138,8 +141,8 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
         return { ok: false, code: 'needs_connection', owner };
       }
       const target = { serverName: name, user: person, connectionTarget, customUserVars };
-      const identity = manager.identifyServer(target);
-      if (!identity) {
+      const identities = manager.identifyServer(target);
+      if (!identities) {
         return REFUSED;
       }
       const context: Omit<MCPDirectContext, 'signal'> = {
@@ -157,7 +160,7 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
         server: {
           name,
           owner,
-          identity,
+          identities,
           id: serverConfig.dbId ?? `config:${name}`,
           ...(owner !== 'deployment' && serverConfig.author && { authorId: serverConfig.author }),
           isShared: owner !== 'viewer' && !requiresUserScopedConnection(serverConfig),

@@ -27,6 +27,8 @@ export class OboNotTrustedError extends Error {
 
 export interface ServerTokenRequest {
   user: IUser;
+  /** The server the token is for. Undefined for Microsoft Graph. */
+  serverName?: string;
   server: { source?: string; author?: string; dbId?: string };
   scopes: string;
   resolver: OboTokenResolver;
@@ -49,6 +51,7 @@ export async function getServerToken({
   scopes,
   signal,
   resolver,
+  serverName,
   trustChecker,
   forceRefresh,
   identityContext,
@@ -67,7 +70,7 @@ export async function getServerToken({
   return awaitOboOperation(
     resolveOboToken(
       user,
-      { scopes },
+      { scopes, mcpServer: serverName },
       resolver,
       upstreamTokenProvider,
       identityContext,
@@ -121,7 +124,7 @@ export async function exchangeAll(
 ): Promise<ExchangedTokens> {
   const [forServer, forGraph] = await Promise.all([
     obo ? getServerToken({ ...request, scopes: obo }) : undefined,
-    graph ? getServerToken({ ...request, scopes: graph }) : undefined,
+    graph ? getServerToken({ ...request, serverName: undefined, scopes: graph }) : undefined,
   ]);
   const held = forGraph?.access_token;
   return {

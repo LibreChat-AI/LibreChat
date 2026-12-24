@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
+import jwt from 'jsonwebtoken';
 import { ask, received, Remote, ROUTES } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { Chat } from './chat.mts';
@@ -152,5 +153,22 @@ test('the web process queues work only for the holder of the token', async () =>
   for (const path of ['/api/agents/host/queue', '/api/agents/host/wake']) {
     const reply = await harness.client.send(path, { token: harness.owner.token, body: {} });
     assert.equal(reply.status, 401);
+  }
+});
+
+test('nothing in its environment signs a login that the web process accepts', async () => {
+  const login = (secret: string) =>
+    harness.client.send('/api/user', {
+      method: 'GET',
+      token: jwt.sign({ id: harness.owner.id }, secret, { expiresIn: '1m' }),
+    });
+  const { env, hostEnv } = harness.server;
+  assert.ok(env.JWT_SECRET);
+  assert.equal((await login(env.JWT_SECRET)).status, 200, 'the login itself is a valid one');
+
+  const values = Object.entries(hostEnv).filter(([, value]) => value);
+  assert.ok(values.some(([name]) => name === 'AGENT_SIGNING_KEY'));
+  for (const [name, value] of values) {
+    assert.equal((await login(String(value))).status, 401, `${name} signed a login`);
   }
 });

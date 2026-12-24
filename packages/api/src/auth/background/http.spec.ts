@@ -2,10 +2,15 @@ import express from 'express';
 import request from 'supertest';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
-import type { EligibleRun } from './http';
-import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
+import type { EligibleRun, RemoteSignIn, RemoteTokenSource } from './http';
+import {
+  AGENT_QUEUED_TURN_SOURCE,
+  captureChatTurnOrigin,
+  restoreChatTurnOrigin,
+} from '~/agents/chat/origin';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHttp, isReturnPath } from './http';
+import { readUpstreamTokens } from '~/auth/openid/upstream';
 
 const mockWorker = jest.fn();
 jest.mock('~/agents/responses/worker', () => ({
@@ -37,7 +42,7 @@ interface Identity {
 const EVENT = { agentTrigger: { event: { source: { type: 'remote_api_key' } } } };
 
 /** `body` makes it a request of the trigger host. */
-function setup(identity: Identity = { user: owner() }, body?: object) {
+function setup(identity: Identity = { user: owner() }, body?: object, remote?: RemoteSignIn) {
   const signIn = {
     begin: jest.fn(async () => ({
       url: 'https://issuer.example.test/a',
@@ -63,9 +68,10 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
   const runOfKey = jest.fn(async (): Promise<EligibleRun | null> => ({ run: 'channels' }));
   const http = createBackgroundSignInHttp({
     signIn,
+    remote: () => remote,
     runOfKey,
     runOfChannelMessage: async () => ({ run: 'channels' }),
-    redirectUri,
+    getLogin: () => ({ redirectUri }),
     clientUrl: 'https://chat.example.test/base/',
   });
   const app = express();
@@ -91,7 +97,7 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
   app.post('/run', as(http.attach), (_req, res) => {
     res.json({ ran: true, token: identity.user?.federatedTokens?.access_token });
   });
-  return { app, signIn, runOfKey };
+  return { app, http, signIn, runOfKey };
 }
 
 describe('isReturnPath', () => {
@@ -198,6 +204,67 @@ describe('the callback', () => {
       );
     },
   );
+});
+
+describe('a run in a process that signs nobody in', () => {
+  const source = jest.fn<ReturnType<RemoteTokenSource>, Parameters<RemoteTokenSource>>();
+
+  async function attach(identity: Identity) {
+    const { http, signIn, runOfKey } = setup(identity, undefined, { source: () => source });
+    const req = Object.assign({ body: {} } as Request, identity);
+    const next = jest.fn();
+    await http.attach(req, {} as Response, next);
+    expect(next).toHaveBeenCalledWith();
+    expect(signIn.source).not.toHaveBeenCalled();
+    expect(runOfKey).not.toHaveBeenCalled();
+    return { signIn, provide: readUpstreamTokens(req, identity.user) };
+  }
+
+  beforeEach(() => {
+    source.mockReset();
+  });
+
+  it('asks the web process, also when a server rejects the token', async () => {
+    source.mockResolvedValueOnce({ access_token: 'first' });
+    source.mockResolvedValueOnce({ access_token: 'second' });
+    const user = owner();
+    const { provide } = await attach({ user, apiKeyId: 'key' });
+    expect(user.federatedTokens).toEqual({ access_token: 'first' });
+
+    expect(await provide?.({ forceRefresh: true })).toEqual({ access_token: 'second' });
+    expect(user.federatedTokens).toEqual({ access_token: 'second' });
+    expect(source).toHaveBeenLastCalledWith({ forceRefresh: true });
+  });
+
+  it('asks for a turn that nobody sent themselves', async () => {
+    source.mockResolvedValueOnce({ access_token: 'first' });
+    const user = owner();
+    const identity = { user };
+    const { http } = setup(identity, undefined, { source: () => source });
+    const req = Object.assign({ body: {} } as Request, identity);
+    restoreChatTurnOrigin(req, { kind: 'schedule' });
+    await http.attach(req, {} as Response, jest.fn());
+    expect(user.federatedTokens).toEqual({ access_token: 'first' });
+  });
+
+  it('forgets the token once the run may no longer carry one', async () => {
+    source.mockResolvedValueOnce({ access_token: 'first' });
+    source.mockRejectedValueOnce(new BackgroundSignInRequiredError('not_eligible'));
+    const user = owner();
+    const { provide } = await attach({ user, apiKeyId: 'key' });
+    await expect(provide?.()).rejects.toMatchObject({ reason: 'not_eligible' });
+    expect(user.federatedTokens).toBeUndefined();
+  });
+
+  it.each<[string, Identity]>([
+    ['the caller sent a token', { user: owner({ federatedTokens: { access_token: 'sent' } }) }],
+    ['the person has another sign-in', { user: owner({ provider: 'local' }), apiKeyId: 'key' }],
+    ['no key started it', { user: owner() }],
+  ])('asks nothing when %s', async (_name, identity) => {
+    const { provide } = await attach(identity);
+    expect(provide).toBeUndefined();
+    expect(source).not.toHaveBeenCalled();
+  });
 });
 
 describe('attaching the sign-in to a run', () => {
