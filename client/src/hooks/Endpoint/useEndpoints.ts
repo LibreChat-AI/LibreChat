@@ -1,10 +1,9 @@
 import React, { useMemo, useCallback } from 'react';
 import { Feather } from 'lucide-react';
 import { ProviderIcon } from '@librechat/client';
-import { isUserProvidedEndpointConfig } from '@librechat/chat';
+import { getProviderName, isUserProvidedEndpointConfig } from '@librechat/chat';
 import {
   Permissions,
-  alternateName,
   EModelEndpoint,
   PermissionTypes,
   getEndpointField,
@@ -17,7 +16,7 @@ import type { Endpoint } from '~/common';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useModelCatalog, useGetEndpointsQuery } from '~/data-provider';
-import { useHasAccess, useShowMarketplace } from '~/hooks';
+import { useHasAccess, useLocalize, useShowMarketplace } from '~/hooks';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;
@@ -75,6 +74,7 @@ export const useEndpoints = ({
    *  the chat's model menu hides (`modelSelect`, `addedEndpoints`) does not limit it. */
   only?: readonly string[];
 }) => {
+  const localize = useLocalize();
   const modelsQuery = useModelCatalog(undefined, only ? { endpoints: only } : undefined);
   const { data: endpoints = [] } = useGetEndpointsQuery({ select: mapEndpoints });
   const interfaceConfig = startupConfig?.interface ?? defaultInterface;
@@ -145,7 +145,7 @@ export const useEndpoints = ({
       // Base result object with formatted default icon
       const result: Endpoint = {
         value: ep,
-        label: alternateName[ep] || ep,
+        label: getProviderName(ep, localize),
         hasModels,
         isLoading,
         isUnavailable,
@@ -201,6 +201,7 @@ export const useEndpoints = ({
     agentsQuery,
     endpointsConfig,
     filteredEndpoints,
+    localize,
     modelsQuery.data,
     modelsQuery.endpointQueries,
     showAgentMarketplace,

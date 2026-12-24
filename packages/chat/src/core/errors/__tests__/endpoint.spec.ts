@@ -3,7 +3,7 @@ import type { Agent, AgentDisplay, TConfig, TEndpointsConfig } from 'librechat-d
 import type { ErrorEnvironment } from '../endpoint';
 import {
   supportsCompaction,
-  resolveErrorEndpoint,
+  resolveErrorEndpoint as resolveNamed,
   resolveErrorIdentity,
   isUserProvidedEndpointConfig,
 } from '../endpoint';
@@ -97,6 +97,12 @@ describe('resolveErrorIdentity', () => {
     ).toBe('agent_lane');
   });
 });
+
+const resolveErrorEndpoint = (
+  source: Parameters<typeof resolveNamed>[0],
+  payloadEndpoint: string | undefined,
+  env: ErrorEnvironment,
+) => resolveNamed(source, payloadEndpoint, env, (key) => key);
 
 describe('resolveErrorEndpoint', () => {
   it('names a plain row’s provider and model, and who owns its key', () => {
