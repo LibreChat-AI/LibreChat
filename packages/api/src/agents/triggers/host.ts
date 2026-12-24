@@ -24,6 +24,7 @@ import {
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
 import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
+import { PROJECT_RESOURCES_CHANGED } from '~/projects/turn';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { SESSION_START_SOURCE } from '../sessions/origin';
 import { fill } from '~/agents/events/placeholders';
@@ -495,6 +496,17 @@ function isDefiniteConnectFailure(error: unknown): boolean {
 function isRetryableStatus(status: number): boolean {
   return status === 401 || status === 408 || status === 425 || status === 429 || status >= 500;
 }
+
+/**
+ * Refusals of a subscription's event that pass by themselves although their status reads as
+ * final: another turn came first, the start took too long, or the project's files moved. The same
+ * delivery is sent again under its own key, and the run record holds one run for each key.
+ */
+const PASSING_REFUSALS = [
+  'GENERATION_PREDECESSOR_MISMATCH',
+  'GENERATION_ADMISSION_EXPIRED',
+  PROJECT_RESOURCES_CHANGED,
+];
 
 function isRetryableSteerRejection(status: number, code: string): boolean {
   return code === 'RUN_PAUSED' || isRetryableStatus(status);
@@ -1051,6 +1063,9 @@ async function startRun(
         retryable:
           isRetryableStatus(response.status) ||
           deferredContinue ||
+          (envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+            response.status === 409 &&
+            PASSING_REFUSALS.includes(code ?? '')) ||
           (fixed && response.status === 409 && errorCode(payload) === 'PARENT_NOT_READY'),
         deferWithoutAttempt: deferredContinue,
         code: code ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
