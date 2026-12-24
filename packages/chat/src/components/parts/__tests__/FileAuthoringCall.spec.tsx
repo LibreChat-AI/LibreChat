@@ -134,15 +134,24 @@ describe('FileAuthoringCall', () => {
     expect(document.querySelector('.lucide-file-pen-line')).not.toBeNull();
   });
 
-  it.each(['edit_file', 'create_file'] as const)(
-    'says a %s change to a skill was suggested while it waits for review',
-    (toolName) => {
+  it.each([
+    { toolName: 'edit_file', intent: undefined },
+    { toolName: 'create_file', intent: undefined },
+    { toolName: 'edit_file', intent: 'Adding the missing step' },
+  ] as const)(
+    'says a $toolName change to a skill was suggested while it waits for review (label: $intent)',
+    ({ toolName, intent }) => {
       render(
         <FileAuthoringCall
           toolName={toolName}
           initialProgress={1}
           isSubmitting={false}
-          args={{ path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' }}
+          args={{
+            ...(intent != null && { intent }),
+            path: 'skills/notes/SKILL.md',
+            old_text: 'One.',
+            new_text: 'Two.',
+          }}
           output='Saved as a suggestion for the author of skill "notes" to review; the skill is unchanged.'
           skillLearning={{
             skillId: 'skill1',
