@@ -354,16 +354,21 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
       });
 
       it('that librechat.yaml does not set is reached only when its address is exempt', async () => {
-        const address = `127.0.0.1:${(socks.address() as AddressInfo).port}`;
-        const stored = (allowedAddresses: string[]) =>
+        const { port } = socks.address() as AddressInfo;
+        const address = `127.0.0.1:${port}`;
+        const stored = (allowedAddresses: string[], host = address) =>
           createHardenedOAuthFetch({
             allowedAddresses,
-            proxy: { proxyUrl: `socks5://${address}`, checked: true },
+            proxy: { proxyUrl: `socks5://${host}`, checked: true },
           })('http://auth.example.com/token');
 
         await expect(stored(['auth.example.com:80'])).rejects.toThrow(
           'SSRF protection: the MCP proxy must have a public address',
         );
+        /** A name is refused by the address its lookup returns. */
+        await expect(
+          stored(['auth.example.com:80'], `proxy.example.com:${port}`),
+        ).rejects.toHaveProperty('cause.code', 'ESSRF');
         expect(named).not.toHaveBeenCalled();
         const response = await stored(['auth.example.com:80', address]);
         await expect(response.json()).resolves.toEqual({ ok: true });
