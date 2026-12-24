@@ -1,7 +1,9 @@
 import type { FullConfig } from '@playwright/test';
 import authenticate, { authenticateWorker } from './authenticate';
+import { prepareAuthIndexes } from './indexes';
 import { waitForReadiness } from './readiness';
 import { getE2EUser } from './user';
+import { getMongoUri } from './env';
 
 /**
  * Signs in one account per worker the run can start (`--workers`, or the config's `workers`),
@@ -10,6 +12,7 @@ import { getE2EUser } from './user';
  */
 async function globalSetup(config: FullConfig) {
   await waitForReadiness(config);
+  await prepareAuthIndexes(getMongoUri());
   await authenticate(config, getE2EUser(0));
   for (let index = 1; index < config.workers; index++) {
     await authenticateWorker(config, index);

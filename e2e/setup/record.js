@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { sendRegistration } = require('./registration');
+const { prepareAuthIndexes } = require('./indexes');
 
 const rootPath = path.resolve(__dirname, '../..');
 const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3080';
@@ -405,6 +406,9 @@ async function main() {
       if (!(await waitForURL(baseURL, 120000))) {
         throw new Error(`LibreChat server did not become ready at ${baseURL}`);
       }
+      /** The server recorded which database it opened, a memory one included. */
+      const { MONGO_URI } = JSON.parse(fs.readFileSync(env.E2E_RUNTIME_ENV_PATH, 'utf8'));
+      await prepareAuthIndexes(MONGO_URI);
     }
 
     await writeStorageState(env, options.storage);
