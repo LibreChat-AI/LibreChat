@@ -69,6 +69,25 @@ function physical(key: CheckpointIdentity) {
     ...(key.owner == null ? {} : { lc_owner: key.owner }),
   };
 }
+/** Every row of one checkpoint, including the ones saved before rows had an owner. */
+function checkpointRows(key: CheckpointIdentity & { checkpointId: string }) {
+  const legacy = key.owner != null && key.checkpointId === key.legacyCheckpointId;
+  return {
+    checkpoint_id: key.checkpointId,
+    $or: [
+      physical(key),
+      ...(legacy
+        ? [
+            {
+              thread_id: key.threadId,
+              checkpoint_ns: key.checkpointNs,
+              lc_owner: { $exists: false },
+            },
+          ]
+        : []),
+    ],
+  };
+}
 function decode(row: CheckpointRow, owner?: string): SerializedCheckpoint {
   return {
     identity: {
@@ -234,26 +253,11 @@ class MongoCheckpointRepository implements CheckpointRepository {
     key: CheckpointIdentity & { checkpointId: string },
     options?: CheckpointReadOptions,
   ): Promise<SerializedCheckpointWrite[]> {
-    const legacy = key.owner != null && key.checkpointId === key.legacyCheckpointId;
     const rows = await this.db
       .collection<WriteRow>(this.writes, {
         ...(options?.consistency === 'authoritative' ? { readPreference: 'primary' } : {}),
       })
-      .find({
-        checkpoint_id: key.checkpointId,
-        $or: [
-          physical(key),
-          ...(legacy
-            ? [
-                {
-                  thread_id: key.threadId,
-                  checkpoint_ns: key.checkpointNs,
-                  lc_owner: { $exists: false },
-                },
-              ]
-            : []),
-        ],
-      })
+      .find(checkpointRows(key))
       .toArray();
     const slots = new Map<string, WriteRow>();
     for (const row of rows) {
@@ -349,6 +353,21 @@ class MongoCheckpointRepository implements CheckpointRepository {
     if (operations.length > 0) {
       // eslint-disable-next-line no-restricted-syntax -- Native collection; every operation carries its exact checkpoint ownership.
       await this.db.collection(this.writes).bulkWrite(operations);
+    }
+    if (this.timestamps) {
+      await this.renew(key);
+    }
+  }
+  /**
+   * An answer to one of several parallel questions only adds writes. The checkpoint and the
+   * results of finished tasks must then live as long as the questions that are still open.
+   */
+  private async renew(key: CheckpointIdentity & { checkpointId: string }): Promise<void> {
+    const rows = checkpointRows(key);
+    const now = { $currentDate: { upserted_at: true as const } };
+    const saved = await this.db.collection(this.checkpoints).updateMany(rows, now);
+    if (saved.matchedCount > 0) {
+      await this.db.collection(this.writes).updateMany(rows, now);
     }
   }
   measureMetadata(metadata: Record<string, unknown>): number {

@@ -659,13 +659,6 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
-const agentsFileConfig = {
-  fileLimit: 10,
-  fileSizeLimit: defaultSizeLimit,
-  totalSizeLimit: defaultSizeLimit,
-  supportedMimeTypes,
-  disabled: false,
-};
 
 /** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
 export const DEFAULT_PPTX_METAFILE_LIMITS = {
@@ -687,14 +680,6 @@ export const fileConfig = {
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   endpoints: {
-    [EModelEndpoint.agents]: agentsFileConfig,
-    [EModelEndpoint.anthropic]: {
-      fileLimit: 10,
-      fileSizeLimit: defaultSizeLimit,
-      totalSizeLimit: defaultSizeLimit,
-      supportedMimeTypes,
-      disabled: false,
-    },
     default: {
       fileLimit: 10,
       fileSizeLimit: defaultSizeLimit,

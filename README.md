@@ -55,7 +55,7 @@
 - Agent Channels (beta) adds live Slack replies, Slack file reading, Slack requests that follow a chat's approval mode, a workspace routing table, and Discord slash commands
 - Run an agent on a remote agent that speaks the A2A protocol, use one as a subagent, or opt in to offering your own agents to A2A clients
 - Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
-- Opt-in Artifact Library with editing, saved versions, and optional public links, React artifacts, and live data from MCP servers (Chrome 152 or later and current Edge)
+- Opt-in Artifact Library with editing, saved versions, and optional public links, React artifacts, artifacts inside artifacts, and live data from MCP servers (Chrome 152 or later and current Edge)
 - Install skills from public GitHub repositories, or opt in to skills that agents improve under review; skills an agent's creator selected are on for everyone who may use them
 - Choose for each agent what it does with a person's memories
 - New MCP server dialog that saves your values and connects in one step

@@ -292,6 +292,7 @@
               "shape": "string"
             }
           ],
+          "keyId": "<object:3>",
           "model": "<agent main>",
           "nullContent": false,
           "publication": "<object:4>",

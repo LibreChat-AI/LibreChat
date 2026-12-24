@@ -306,6 +306,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:2>",
             "outputLayout": [],
             "previousResponseId": null,
             "status": "cancelled",

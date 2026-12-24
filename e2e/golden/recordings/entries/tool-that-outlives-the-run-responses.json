@@ -340,6 +340,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:1>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",

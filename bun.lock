@@ -65,7 +65,7 @@
         "@contentauth/c2pa-wasm": "0.15.5",
         "@google/genai": "^2.8.0",
         "@keyv/redis": "5.1.6",
-        "@librechat/agents": "^4.2.38",
+        "@librechat/agents": "^4.2.40",
         "@librechat/api": "*",
         "@librechat/data-schemas": "*",
         "@microsoft/microsoft-graph-client": "^3.0.7",
@@ -131,7 +131,7 @@
         "nanoid": "^3.3.18",
         "node-fetch": "^2.7.0",
         "nodemailer": "^10.4.1",
-        "openai": "^6.49.0",
+        "openai": "^7.23.0",
         "openid-client": "^6.5.0",
         "passport": "^0.6.0",
         "passport-apple": "^2.0.2",
@@ -330,7 +330,7 @@
       "version": "1.7.57",
       "dependencies": {
         "@a2a-js/sdk": "^1.3.0",
-        "@langchain/langgraph-checkpoint": "^1.1.2",
+        "@langchain/langgraph-checkpoint": "^1.2.3",
         "@librechat/code": "file:../../vendor/code",
         "@simplewebauthn/server": "^13.3.2",
         "acorn": "^8.15.0",
@@ -349,7 +349,7 @@
       "devDependencies": {
         "@babel/preset-env": "^7.29.5",
         "@babel/preset-typescript": "^7.21.0",
-        "@langchain/langgraph": "^1.4.5",
+        "@langchain/langgraph": "1.7.10",
         "@types/bun": "^1.2.15",
         "@types/express": "^5.0.0",
         "@types/express-session": "^1.18.2",
@@ -397,7 +397,7 @@
         "@azure/storage-blob": "^12.30.0",
         "@contentauth/c2pa-wasm": "0.15.5",
         "@keyv/redis": "5.1.6",
-        "@librechat/agents": "^4.2.38",
+        "@librechat/agents": "^4.2.40",
         "@librechat/data-schemas": "*",
         "@modelcontextprotocol/sdk": "^1.32.1",
         "@opentelemetry/api": "^1.9.0",
@@ -809,7 +809,7 @@
     },
     "js-yaml": "^4.3.2",
     "katex": "^0.18.2",
-    "langsmith": "^0.6.0",
+    "langsmith": "^0.16.2",
     "mdast-util-gfm": {
       "mdast-util-gfm-autolink-literal": "2.0.0",
     },
@@ -1728,11 +1728,11 @@
 
     "@langchain/anthropic": ["@langchain/anthropic@1.5.2", "", { "dependencies": { "@anthropic-ai/sdk": "^0.115.0", "zod": "^3.25.76 || ^4" }, "peerDependencies": { "@langchain/core": "^1.2.3" } }, "sha512-lYOHo5BpRbgmQVSggwPLhBNFtatiAFlVirY44tnfocx5tQKfeLYo5emqPwNwcNBuw236sr0tsDxZcmbLASN/GA=="],
 
-    "@langchain/aws": ["@langchain/aws@1.4.3", "", { "dependencies": { "@aws-sdk/client-bedrock-agent-runtime": "^3.1078.0", "@aws-sdk/client-bedrock-runtime": "^3.1078.0", "@aws-sdk/client-kendra": "^3.1078.0", "@aws-sdk/credential-provider-node": "^3.972.61" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-X3oNXI1/pLizW6D4Wd1ojWTTPGnRgli8S+rm+CAhFAevIP3UdFfTDY6xih7xrQQ/0sO7po/eD0jHeZoLRKhhBg=="],
+    "@langchain/aws": ["@langchain/aws@1.4.2", "", { "dependencies": { "@aws-sdk/client-bedrock-agent-runtime": "^3.1059.0", "@aws-sdk/client-bedrock-runtime": "^3.1059.0", "@aws-sdk/client-kendra": "^3.1059.0", "@aws-sdk/credential-provider-node": "^3.972.49" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-QpgB7ogkPxHICXezWQx5GkwulCK5HvbsCEkWLMK3VRHaibHC9UMxJCI/78XDXSsGU6EDMmRXjbNR+2q0kxx++Q=="],
 
-    "@langchain/core": ["@langchain/core@1.2.8", "", { "dependencies": { "@cfworker/json-schema": "^4.0.2", "@standard-schema/spec": "^1.1.0", "js-tiktoken": "^1.0.12", "langsmith": ">=0.5.0 <1.0.0", "mustache": "^4.2.0", "p-queue": "^6.6.2", "zod": "^3.25.76 || ^4" } }, "sha512-ppi2UaCYKqM4LEY8NWQ/JZ0Of0MAngHRvclceVeEQklcD/M6QKanlHPWblDnLO2m4vz7987b1Z4r33Ps6lf/ig=="],
+    "@langchain/core": ["@langchain/core@1.3.6", "", { "dependencies": { "@cfworker/json-schema": "^4.1.4", "@standard-schema/spec": "^1.1.0", "js-tiktoken": "^1.0.12", "langsmith": ">=0.11.0 <1.0.0", "mustache": "^4.2.0", "p-queue": "^6.6.2", "zod": "^3.25.76 || ^4" } }, "sha512-naTWT669aLrNzfoecyiLenx5W2MFRn8EaM2dAmjlYt/b5Tx5zswHdhgAuli7kW/c2R6+kn269yte0dRQ9sJyOw=="],
 
-    "@langchain/deepseek": ["@langchain/deepseek@1.1.5", "", { "dependencies": { "@langchain/openai": "1.5.5" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-5IRoEUaHAgIF8TyIncNVhhjavCqsjWTjakWsnus1yJN2X3W15Bw8Qmf+vJzCnFo7yndICsGdOGfHJoIN5xNxoQ=="],
+    "@langchain/deepseek": ["@langchain/deepseek@1.1.18", "", { "dependencies": { "@langchain/openai": "1.6.3" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-R7ogLBTZyy6Bj6A+Sm99+mFIE2NZlxSu166GyWQplFOo0WoXM/s9FwUNDAS3UE1uDBYpLsaQCmbZDj8brfi12A=="],
 
     "@langchain/google-common": ["@langchain/google-common@2.2.0", "", { "peerDependencies": { "@langchain/core": "^1.2.0" } }, "sha512-4DqLF9Krtp9D3roQwdBKvw8YI6/qmaGatF3+VUs7bjM5hVLUcEPShenf8ffXAHIr9f0Qg1odZUrzr+3f/uqtxg=="],
 
@@ -1742,21 +1742,21 @@
 
     "@langchain/google-vertexai": ["@langchain/google-vertexai@2.2.0", "", { "dependencies": { "@langchain/google-gauth": "2.2.0" } }, "sha512-noOFOy8IIE6BCUPkBrU4GAiWpw2+R/Z/Cd0bZzwokyAbP0ZPa/IbhkCGf4sibUbobLWunKalb9/BsoyUkpaJcg=="],
 
-    "@langchain/langgraph": ["@langchain/langgraph@1.4.8", "", { "dependencies": { "@langchain/langgraph-checkpoint": "^1.1.3", "@langchain/langgraph-sdk": "~1.9.26", "@langchain/protocol": "^0.0.18", "@standard-schema/spec": "1.1.0" }, "peerDependencies": { "@langchain/core": "^1.1.48", "zod": "^3.25.32 || ^4.2.0" } }, "sha512-DN1Np1XefdBEbp1qBKlt39cwoL743AAGpR5Ipja0gY2YbWvsoQnOTIrjnj/orSAhaUYsdTKS8VSWdFzsHZo6Ig=="],
+    "@langchain/langgraph": ["@langchain/langgraph@1.7.10", "", { "dependencies": { "@langchain/langgraph-checkpoint": "^1.2.3", "@langchain/langgraph-sdk": "~1.18.0", "@langchain/protocol": "^0.0.21", "@standard-schema/spec": "1.1.0" }, "peerDependencies": { "@langchain/core": "^1.3.4", "zod": "^3.25.32 || ^4.2.0" } }, "sha512-XcfanWMu0SEGl9tVdwHIgZeMfQCks3CtDUNhK+B4I0NNSjEs9DxrBQHy0+PgGlkwU0y8NgGmBZCtd5Te2wf0YA=="],
 
-    "@langchain/langgraph-checkpoint": ["@langchain/langgraph-checkpoint@1.1.3", "", { "peerDependencies": { "@langchain/core": "^1.1.48" } }, "sha512-wgzdQNeEsdw1e+4lvlj0tdq/RYR/k1vPin10g0ymGoehZDDgd9nvIllGXSXN4TFgF9sf5qQP/KTkOcLfeseIhA=="],
+    "@langchain/langgraph-checkpoint": ["@langchain/langgraph-checkpoint@1.2.3", "", { "peerDependencies": { "@langchain/core": "^1.1.48" } }, "sha512-7pjMUAA23SgENm4kyrPACmvjh+hVb/dT9nutYlCWEErhZTPbBZe0KWcuAA62ZU+Xqopu7r/wDNxGjRXCrpYFVA=="],
 
-    "@langchain/langgraph-sdk": ["@langchain/langgraph-sdk@1.9.28", "", { "dependencies": { "@langchain/protocol": "^0.0.18", "@types/json-schema": "^7.0.15", "p-queue": "^9.0.1", "p-retry": "^7.1.1" }, "peerDependencies": { "@langchain/core": "^1.1.48", "react": "^18 || ^19", "react-dom": "^18 || ^19", "svelte": "^4.0.0 || ^5.0.0", "vue": "^3.0.0" }, "optionalPeers": ["react", "react-dom", "svelte", "vue"] }, "sha512-4j3XuM0PvtmAbL8mPfBS99ez3+ytRfgbOpAR/nOeaejTRF3Q9dNw2QnaGLGng8wLPtGLoSj+SYgUOVxy9Bv9vg=="],
+    "@langchain/langgraph-sdk": ["@langchain/langgraph-sdk@1.18.3", "", { "dependencies": { "@langchain/protocol": "^0.0.21", "@types/json-schema": "^7.0.15", "p-queue": "^9.0.1", "p-retry": "^7.1.1" }, "peerDependencies": { "@langchain/core": "^1.3.2", "react": "^18 || ^19", "react-dom": "^18 || ^19" }, "optionalPeers": ["react", "react-dom"] }, "sha512-os1OPccElTkGqhzzvTHbfo/Xki/IAKzt5jJYl4wSGCEf7oD1Ln26E6oDmFbRtnIqQS7HjM6DR9RwdcgYSCljjA=="],
 
     "@langchain/mistralai": ["@langchain/mistralai@1.2.0", "", { "dependencies": { "@mistralai/mistralai": "2.2.1" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-SRtCSDIBzcQc6ZK5qa1V2ZhqSdZomXOt4VzBWXkD//IYYhbMJHhbrlYuCIuHktwpF/1ME5a7Euyk+BujN9hkTA=="],
 
-    "@langchain/openai": ["@langchain/openai@1.5.8", "", { "dependencies": { "js-tiktoken": "^1.0.12", "openai": "^6.41.0", "zod": "^3.25.76 || ^4" }, "peerDependencies": { "@langchain/core": "^1.2.8" } }, "sha512-BKzIgWYSXQ03V9F9u46vC12vZjHy8wyOt8H7VUrTWt6VdwSnnxXmjeEUEIkLjpU/bqVkGzHLXGCSMEHYbDSi5Q=="],
+    "@langchain/openai": ["@langchain/openai@1.6.3", "", { "dependencies": { "js-tiktoken": "^1.0.12", "openai": "^7.23.0", "zod": "^3.25.76 || ^4" }, "peerDependencies": { "@langchain/core": "^1.2.20" } }, "sha512-vioA4Si8bIAczcsmrfV8C8KZ3QozAz2yiuTZSgR57WsjuDsuF2dzZ4tx/jTEEtyOrFzfKXnSYi32QsNz8Mah9w=="],
 
-    "@langchain/protocol": ["@langchain/protocol@0.0.18", "", {}, "sha512-XW1egQtPfsGI41w2AMZNFZrUIwFSQHTjVMZs0OaTpCAvht/QLoaPN8FQcsysMVypOhupG28J29yOorrc70otBQ=="],
+    "@langchain/protocol": ["@langchain/protocol@0.0.21", "", {}, "sha512-HJS8Cd5GJ437MIrCnbrPHx0FJcluyOk5HdZzD081ap4SBzfWpAj/6AtI7fqpNSMo6VZEoEdaN9fIts8R0XR1AQ=="],
 
     "@langchain/textsplitters": ["@langchain/textsplitters@1.0.1", "", { "dependencies": { "js-tiktoken": "^1.0.12" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-rheJlB01iVtrOUzttscutRgLybPH9qR79EyzBEbf1u97ljWyuxQfCwIWK+SjoQTM9O8M7GGLLRBSYE26Jmcoww=="],
 
-    "@langchain/xai": ["@langchain/xai@1.4.5", "", { "dependencies": { "@langchain/openai": "1.5.5" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-w5emVjqpguoNHO6rYOWsSIRAWscpN5N3THfe85wseWjrHMaNTto/P8eDQR7zg4M5Z3MmHshNrmSjPQiR+RS4eQ=="],
+    "@langchain/xai": ["@langchain/xai@1.4.18", "", { "dependencies": { "@langchain/openai": "1.6.3" }, "peerDependencies": { "@langchain/core": "^1.0.0" } }, "sha512-HZQoa8IK00BG8+TmfP/THp6XxmOgEPYQAF45kUk9urRh9i60KoqhIyMF/QfyI2MLc6/EKEpLjxS8Tc6a3E9QdA=="],
 
     "@langfuse/core": ["@langfuse/core@6.1.1", "", { "peerDependencies": { "@opentelemetry/api": "^1.9.0" } }, "sha512-vIZBxzbN06P865d8CQHkVOGaFASwoNjX/pQndAQxnX1uUrxGSw1b0oqYlRlirzWzCXhKqBLYjwd68iIv3pfGeg=="],
 
@@ -1780,7 +1780,7 @@
 
     "@lezer/lr": ["@lezer/lr@1.4.2", "", { "dependencies": { "@lezer/common": "^1.0.0" } }, "sha512-pu0K1jCIdnQ12aWNaAVU5bzi7Bd1w54J3ECgANPmYLtQKP0HBj2cE/5coBD66MT10xbtIuUr7tg0Shbsvk0mDA=="],
 
-    "@librechat/agents": ["@librechat/agents@4.2.38", "", { "dependencies": { "@anthropic-ai/sdk": "^0.115.0", "@aws-sdk/client-bedrock-runtime": "^3.1075.0", "@google/generative-ai": "^0.24.1", "@langchain/anthropic": "1.5.2", "@langchain/aws": "^1.4.2", "@langchain/core": "1.2.8", "@langchain/deepseek": "^1.1.3", "@langchain/google-common": "2.2.0", "@langchain/google-gauth": "2.2.0", "@langchain/google-genai": "2.2.0", "@langchain/google-vertexai": "2.2.0", "@langchain/langgraph": "1.4.8", "@langchain/mistralai": "^1.2.0", "@langchain/openai": "1.5.8", "@langchain/textsplitters": "^1.0.1", "@langchain/xai": "^1.4.3", "@langfuse/core": "^6.1.1", "@langfuse/langchain": "^6.1.1", "@langfuse/otel": "^6.1.1", "@langfuse/tracing": "^6.1.1", "@opentelemetry/api": "~1.9.0", "@opentelemetry/context-async-hooks": "^2.12.1", "@opentelemetry/core": "^2.12.1", "@opentelemetry/exporter-trace-otlp-http": "^0.223.2", "@opentelemetry/otlp-exporter-base": "^0.223.2", "@opentelemetry/sdk-node": "^0.223.2", "@opentelemetry/sdk-trace-base": "^2.12.1", "@types/diff": "^7.0.2", "@types/ws": "^8.18.1", "ai-tokenizer": "^1.0.6", "axios": "^1.20.0", "diff": "^9.0.0", "dotenv": "^16.4.7", "eventsource-parser": "^3.1.1", "https-proxy-agent": "^7.0.6", "jsonwebtoken": "^9.0.0", "lodash": "^4.17.23", "mathjs": "^15.2.0", "nanoid": "^3.3.18", "node-fetch": "^2.7.0", "okapibm25": "^1.4.1", "openai": "^6.46.0", "parse5": "^8.1.1", "reova": "^0.4.1", "socks-proxy-agent": "^8.0.5", "uuid": "^11.1.1", "ws": "^8.23.1", "zod": "4.6.7", "zod-to-json-schema": "3.25.2" }, "peerDependencies": { "@anthropic-ai/sandbox-runtime": "^0.0.78" }, "optionalPeers": ["@anthropic-ai/sandbox-runtime"] }, "sha512-YGtgXLIx8rMXB0dBIGU1iyS4bxi+v3SC5/wDBUyTGPkgwcH3UCYpyuoH4puP/ctn7GbpnGIgMlPyUFSBGvuUXw=="],
+    "@librechat/agents": ["@librechat/agents@4.2.40", "", { "dependencies": { "@anthropic-ai/sdk": "^0.115.0", "@aws-sdk/client-bedrock-runtime": "^3.1075.0", "@google/generative-ai": "^0.24.1", "@langchain/anthropic": "1.5.2", "@langchain/aws": "1.4.2", "@langchain/core": "1.3.6", "@langchain/deepseek": "1.1.18", "@langchain/google-common": "2.2.0", "@langchain/google-gauth": "2.2.0", "@langchain/google-genai": "2.2.0", "@langchain/google-vertexai": "2.2.0", "@langchain/langgraph": "1.7.10", "@langchain/mistralai": "^1.2.0", "@langchain/openai": "1.6.3", "@langchain/textsplitters": "^1.0.1", "@langchain/xai": "1.4.18", "@langfuse/core": "^6.1.1", "@langfuse/langchain": "^6.1.1", "@langfuse/otel": "^6.1.1", "@langfuse/tracing": "^6.1.1", "@opentelemetry/api": "~1.9.0", "@opentelemetry/context-async-hooks": "^2.12.1", "@opentelemetry/core": "^2.12.1", "@opentelemetry/exporter-trace-otlp-http": "^0.223.2", "@opentelemetry/otlp-exporter-base": "^0.223.2", "@opentelemetry/sdk-node": "^0.223.2", "@opentelemetry/sdk-trace-base": "^2.12.1", "@types/diff": "^7.0.2", "@types/ws": "^8.18.1", "ai-tokenizer": "^1.0.6", "axios": "^1.20.0", "diff": "^9.0.0", "dotenv": "^16.4.7", "eventsource-parser": "^3.1.1", "https-proxy-agent": "^7.0.6", "jsonwebtoken": "^9.0.0", "lodash": "^4.17.23", "mathjs": "^15.2.0", "nanoid": "^3.3.18", "node-fetch": "^2.7.0", "okapibm25": "^1.4.1", "openai": "^7.23.0", "parse5": "^8.1.1", "reova": "^0.4.1", "socks-proxy-agent": "^8.0.5", "uuid": "^11.1.1", "ws": "^8.23.1", "zod": "4.6.7", "zod-to-json-schema": "3.25.2" }, "peerDependencies": { "@anthropic-ai/sandbox-runtime": "^0.0.78" }, "optionalPeers": ["@anthropic-ai/sandbox-runtime"] }, "sha512-QSKjSDasa3tdCFI2NORpU6XUUmma4L4cOA9ZWt0hmKYGJYaf/+J390sPhLcVpOvrA/5Ng7pLK/mfU8A74rApfA=="],
 
     "@librechat/api": ["@librechat/api@workspace:packages/api"],
 
@@ -4218,7 +4218,7 @@
 
     "kuler": ["kuler@2.0.0", "", {}, "sha512-Xq9nH7KlWZmXAtodXDDRE7vs6DU1gTU8zYDHDiWLSip45Egwq3plLHzPn27NgvzL2r1LMPC1vdqh98sQxtqj4A=="],
 
-    "langsmith": ["langsmith@0.6.3", "", { "dependencies": { "p-queue": "6.6.2" }, "peerDependencies": { "@opentelemetry/api": "*", "@opentelemetry/exporter-trace-otlp-proto": "*", "@opentelemetry/sdk-trace-base": "*", "openai": "*", "ws": ">=7" }, "optionalPeers": ["@opentelemetry/api", "@opentelemetry/exporter-trace-otlp-proto", "@opentelemetry/sdk-trace-base", "openai", "ws"] }, "sha512-pXrQ4/4myQvjFFOAUmt5pWRrLEZR20gzIJD7MNdUH+5/S5nLI4ZRBo/SYKC6coaYj9pYTfQdBIzcs+3kfJ5uDA=="],
+    "langsmith": ["langsmith@0.16.2", "", { "dependencies": { "p-queue": "6.6.2" }, "peerDependencies": { "@modelcontextprotocol/sdk": "*", "@opentelemetry/api": "*", "@opentelemetry/exporter-trace-otlp-proto": "*", "@opentelemetry/sdk-trace-base": "*", "openai": "*", "ws": ">=7" }, "optionalPeers": ["@modelcontextprotocol/sdk", "@opentelemetry/api", "@opentelemetry/exporter-trace-otlp-proto", "@opentelemetry/sdk-trace-base", "openai", "ws"] }, "sha512-Ae3gC1NrryNalp+YkzBy1Ussc6xHK18NHSKop+adHE+e3h7lGM8hq41bprnhCE01s/eIQBd5HZZreBFk6M467Q=="],
 
     "language-subtag-registry": ["language-subtag-registry@0.3.23", "", {}, "sha512-0K65Lea881pHotoGEa5gDlMxt3pctLi2RplBb7Ezh4rRdLEOtgi7n4EwK9lamnUCkKBqaeKRVebTq6BAxSkpXQ=="],
 
@@ -4646,7 +4646,7 @@
 
     "open": ["open@8.4.2", "", { "dependencies": { "define-lazy-prop": "^2.0.0", "is-docker": "^2.1.1", "is-wsl": "^2.2.0" } }, "sha512-7x81NCL719oNbsq/3mh+hVrAWmFuEYUqrq/Iw3kUzH8ReypT9QQ0BLoJS7/G9k6N81XjW4qHWtjWwe/9eLy1EQ=="],
 
-    "openai": ["openai@6.49.0", "", { "peerDependencies": { "@aws-sdk/credential-provider-node": ">=3.972.0 <4", "@smithy/hash-node": ">=4.3.0 <5", "@smithy/signature-v4": ">=5.4.0 <6", "ws": "^8.18.0", "zod": "^3.25 || ^4.0" }, "optionalPeers": ["@aws-sdk/credential-provider-node", "@smithy/hash-node", "@smithy/signature-v4", "ws", "zod"] }, "sha512-aYCc0C6L864eR6WSYIwQGyXriw/nIyZx0ObvhzOEVuk0zoBDpynjSbrionWI7q65B5H8jJX0DXR9snEzM6bfPg=="],
+    "openai": ["openai@7.82.1", "", { "peerDependencies": { "@aws-sdk/credential-provider-node": ">=3.972.0 <4", "@smithy/hash-node": ">=4.3.0 <5", "@smithy/signature-v4": ">=5.4.0 <6", "google-auth-library": ">=9.15.1 <12", "undici": ">=5 <9", "ws": "^8.21.0", "zod": "^3.25 || ^4.0" }, "optionalPeers": ["@aws-sdk/credential-provider-node", "@smithy/hash-node", "@smithy/signature-v4", "google-auth-library", "undici", "ws", "zod"] }, "sha512-wp8iUrN4FgrT591fiB1LRBJ8DA30R3cO2CfCpBoARePYtbtVz4u3jTTqY7q5FRdC2w/ZK8fpRPDBn2ZhjfOEtA=="],
 
     "openapi-types": ["openapi-types@12.1.3", "", {}, "sha512-N4YtSYJqghVu4iek2ZUvcN/0aqH1kRDuNqzcycDxhOUpg7GdvLa2F3DgS6yBNhInhv2r/6I0Flkn7CqL8+nIcw=="],
 
@@ -5830,15 +5830,13 @@
 
     "@jridgewell/source-map/@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
-    "@langchain/deepseek/@langchain/openai": ["@langchain/openai@1.5.5", "", { "dependencies": { "js-tiktoken": "^1.0.12", "openai": "^6.41.0", "zod": "^3.25.76 || ^4" }, "peerDependencies": { "@langchain/core": "^1.2.2" } }, "sha512-wX7dwb9z4nf5FHXlIl/X2mk08pzonvRHCt1D4+s1zXLP0duYDC95j7dulPIQJ6fmhbyYQc9Ki8mEhY/D1lB8kw=="],
+    "@langchain/core/@cfworker/json-schema": ["@cfworker/json-schema@4.2.0", "", {}, "sha512-k6JlpjyFdPKZt9C1FjL2DXIh8ntcPIaPOjlhjv/XvqF5usnJAFaHw3yXB8WOTO9OIjaw40S6Uzfhx7E0ILHzsw=="],
 
     "@langchain/google-gauth/google-auth-library": ["google-auth-library@10.9.1", "", { "dependencies": { "base64-js": "^1.3.0", "ecdsa-sig-formatter": "^1.0.11", "gaxios": "^7.1.4", "gcp-metadata": "8.1.2", "google-logging-utils": "1.1.3", "jws": "^4.0.0" } }, "sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw=="],
 
     "@langchain/langgraph-sdk/p-queue": ["p-queue@9.3.3", "", { "dependencies": { "eventemitter3": "^5.0.4", "p-timeout": "^7.0.0" } }, "sha512-NXAOdnEe5FsZJfT4oK84lE1Y5cFFdWlRuOo5tww8DyNMxyRXwn39fIkUtNLKppcPC+UYU/bXujNCUGDv01y7CA=="],
 
     "@langchain/langgraph-sdk/p-retry": ["p-retry@7.1.1", "", { "dependencies": { "is-network-error": "^1.1.0" } }, "sha512-J5ApzjyRkkf601HpEeykoiCvzHQjWxPAHhyjFcEUP2SWq0+35NKh8TLhpLw+Dkq5TZBFvUM6UigdE9hIVYTl5w=="],
-
-    "@langchain/xai/@langchain/openai": ["@langchain/openai@1.5.5", "", { "dependencies": { "js-tiktoken": "^1.0.12", "openai": "^6.41.0", "zod": "^3.25.76 || ^4" }, "peerDependencies": { "@langchain/core": "^1.2.2" } }, "sha512-wX7dwb9z4nf5FHXlIl/X2mk08pzonvRHCt1D4+s1zXLP0duYDC95j7dulPIQJ6fmhbyYQc9Ki8mEhY/D1lB8kw=="],
 
     "@librechat/agents/@opentelemetry/exporter-trace-otlp-http": ["@opentelemetry/exporter-trace-otlp-http@0.223.2", "", { "dependencies": { "@opentelemetry/otlp-exporter-base": "0.223.2", "@opentelemetry/otlp-transformer": "0.223.2", "@opentelemetry/sdk-trace": "2.12.1" }, "peerDependencies": { "@opentelemetry/api": "^1.3.0" } }, "sha512-ERCu66nR7+0x/KzwxI+6GW9m26+u/Ett78yApmB/Oy42AaYJGhJSA0JTyrsFChyKvBQ9Bywo+dPSccYDY48UZQ=="],
 

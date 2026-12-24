@@ -19,6 +19,7 @@ export interface ApiKeyAuthDependencies {
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null>;
   validateBoundAgentApiKey?: (apiKey: string) => Promise<{
     userId: string;
@@ -52,6 +53,8 @@ export interface ApiKeyAuthRequest extends Request {
   apiKeyBound?: boolean;
   /** The key's own choice whether its runs need every MCP server; unset when it made none. */
   apiKeyMCPStrict?: boolean;
+  /** The key reaches only chats in which it received an answer. Set when its owner chose so. */
+  apiKeyOwnChatsOnly?: boolean;
 }
 
 export interface RemoteAgentAccessRequest extends ApiKeyAuthRequest {
@@ -166,6 +169,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       if (keyValidation.binding) req.apiKeyBound = true;
       if ('mcpStrict' in keyValidation && keyValidation.mcpStrict != null)
         req.apiKeyMCPStrict = keyValidation.mcpStrict;
+      if ('ownChatsOnly' in keyValidation && keyValidation.ownChatsOnly)
+        req.apiKeyOwnChatsOnly = true;
 
       next();
     } catch (error) {

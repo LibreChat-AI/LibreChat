@@ -9,6 +9,7 @@ import {
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
   LIBRECHAT_CHECKPOINT_OWNER_KEY,
 } from '../checkpointer';
+import { OwnedMongoSaver } from './saver';
 
 function storage(): CheckpointRepository {
   return {
@@ -90,6 +91,58 @@ test.each([true, false])(
     );
   },
 );
+
+describe('values that LangGraph 1.4 cannot read in their new form', () => {
+  const read = (value: { bytes: Uint8Array }) => JSON.parse(Buffer.from(value.bytes).toString());
+  const config = { configurable: { thread_id: 'thread', checkpoint_id: 'id' } };
+  const send = { node: 'agent', args: {} };
+
+  test.each([
+    { name: 'a plain list', tasks: [send], saved: [[], [send]] },
+    { name: 'a plain list of two', tasks: [send, send], saved: [[], [send, send]] },
+    { name: 'an empty list', tasks: [], saved: [[], []] },
+    { name: 'the old form', tasks: [['seen'], [send]], saved: [['seen'], [send]] },
+    { name: 'no list', tasks: undefined, saved: undefined },
+  ])('keeps the old form of the tasks for $name', async ({ tasks, saved }) => {
+    const repository = storage();
+    const saver = new OwnedMongoSaver({ repository });
+    const checkpoint = {
+      ...emptyCheckpoint(),
+      channel_values: { other: 1, ...(tasks && { __pregel_tasks: tasks }) },
+    };
+    const before = structuredClone(checkpoint);
+    await saver.put(config, checkpoint, metadata);
+    const stored = jest.mocked(repository.save).mock.calls[0][1];
+    expect(read(stored.checkpoint).channel_values).toEqual({
+      other: 1,
+      ...(saved && { __pregel_tasks: saved }),
+    });
+    expect(checkpoint).toEqual(before);
+  });
+
+  test.each([
+    { name: 'one question in a list', value: [{ id: 'a' }], saved: { id: 'a' } },
+    { name: 'the old form', value: { id: 'a' }, saved: { id: 'a' } },
+    {
+      name: 'several questions',
+      value: [{ id: 'a' }, { id: 'b' }],
+      saved: [{ id: 'a' }, { id: 'b' }],
+    },
+  ])('saves $name', async ({ value, saved }) => {
+    const repository = storage();
+    const saver = new OwnedMongoSaver({ repository });
+    await saver.putWrites(
+      config,
+      [
+        [INTERRUPT, value],
+        ['other', [1]],
+      ],
+      'task',
+    );
+    const [, writes] = jest.mocked(repository.saveWrites).mock.calls[0];
+    expect(writes.map((write) => read(write.value))).toEqual([saved, [1]]);
+  });
+});
 
 test('failed interrupt persistence unanchors an ordinary checkpoint through the injected boundary', async () => {
   const repository = storage();

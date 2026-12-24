@@ -48,6 +48,7 @@ export interface ResponseReservation extends ResponseOwner {
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
+  ownBranch?: true;
 }
 
 export type ResponseReservationResult =

@@ -40,6 +40,7 @@ import {
   updateArtifactSchema,
   updateLiveArtifactSchema,
   createBuiltLiveArtifactSchema,
+  withExtras,
   listArtifactsSchema,
   CREATE_ARTIFACT_DESCRIPTION,
   CREATE_BUILT_ARTIFACT_DESCRIPTION,
@@ -310,6 +311,101 @@ const newReview = () =>
     ok: true,
     value: live,
   }));
+
+describe('artifacts inside a page', () => {
+  const schema = withExtras(createBuiltArtifactSchema, { live: false, embeds: true });
+  const files = [
+    { path: 'index.html', content: '<librechat-artifact name="sales"></librechat-artifact>' },
+  ];
+  const board = async (run: ArtifactToolRun, embeds: object[], more: object = {}) =>
+    JSON.parse(
+      await createArtifact(
+        deps,
+        run,
+        schema.parse({ title: 'Board', kind: 'html', files, embeds, ...more }),
+      ),
+    );
+  const change = async (run: ArtifactToolRun, input: object) => {
+    const parsed = withExtras(updateArtifactSchema, { live: false, embeds: true }).parse(input);
+    return JSON.parse(await updateArtifact(deps, run, parsed));
+  };
+  beforeEach(() => {
+    settings = { embeds: { enabled: true } };
+  });
+
+  it('are saved in the version that is current then, and can be read, kept and removed', async () => {
+    const { user, artifact_id: inner } = await setup();
+    await update(as(user), { artifact_id: inner, base_version: 1, title: 'Sales now' });
+    const { artifact_id } = await board(as(user), [
+      { name: 'sales', artifact_id: inner },
+      { name: 'first', artifact_id: inner, version: 1 },
+      { name: 'follows', artifact_id: inner, version: 'newest' },
+    ]);
+    const embeds = [
+      { name: 'sales', artifact_id: inner, version: 2 },
+      { name: 'first', artifact_id: inner, version: 1 },
+      { name: 'follows', artifact_id: inner, version: 'newest' },
+    ];
+    expect((await read(as(user), { artifact_id })).embeds).toEqual(embeds);
+
+    await change(as(user), { artifact_id, base_version: 1, title: 'Wall' });
+    expect((await read(as(user), { artifact_id })).embeds).toEqual(embeds);
+    settings = {};
+    expect(await read(as(user), { artifact_id })).not.toHaveProperty('embeds');
+    settings = { embeds: { enabled: true } };
+    const [, second] = embeds;
+    await change(as(user), { artifact_id, base_version: 2, embeds: [second] });
+    expect((await read(as(user), { artifact_id })).embeds).toEqual([second]);
+    expect(await change(as(user), { artifact_id, base_version: 3, embeds: [] })).toMatchObject({
+      version: 4,
+    });
+    expect(await read(as(user), { artifact_id })).not.toHaveProperty('embeds');
+  });
+
+  it('are refused by name, without saying which of them exist', async () => {
+    const [mine, theirs] = [await setup(), await setup()];
+    const run = () => as(mine.user);
+    const refused = async (embeds: object[], more?: object) =>
+      (await board(run(), embeds, more)).error;
+    const count = await versions();
+    for (const version of [undefined, 1]) {
+      const { code, errors: found } = await refused([
+        { name: 'theirs', artifact_id: theirs.artifact_id, version },
+        { name: 'none', artifact_id: 'artifact_none', version },
+      ]);
+      expect(code).toBe('invalid_embeds');
+      const [first, second] = found.map(({ message }: { message: string }) => message);
+      expect(first).toMatch(/^embeds\.theirs: there is no such artifact/);
+      expect(second).toBe(first.replace('theirs', 'none'));
+    }
+    const own = { name: 'sales', artifact_id: mine.artifact_id };
+    expect((await refused([own, own])).errors[0].message).toBe('embeds: "sales" is there twice.');
+    expect((await refused([{ ...own, name: 'two words' }])).code).toBe('invalid_embeds');
+    expect(
+      (await refused([own], { kind: 'document', files: [{ path: 'a.md', content: '# A' }] })).code,
+    ).toBe('invalid_embeds');
+    const source = { artifact_id: mine.artifact_id, version: 1 };
+    expect((await refused([own], { files: undefined, copy_of: source })).message).toMatch(
+      /^A copy/,
+    );
+    settings = {};
+    expect((await refused([own])).code).toBe('embeds_disabled');
+    expect(await versions()).toBe(count);
+  });
+
+  it('make a page as strict as a live one when one of them may read live data', async () => {
+    settings = { embeds: { enabled: true }, live: { enabled: true } };
+    const { user, artifact_id: inner } = await setup();
+    const loose = [{ path: 'index.html', content: '<script>const a = 1;</script>' }];
+    const embeds = [{ name: 'sales', artifact_id: inner, version: 1, live: true }];
+    expect((await board(as(user), embeds, { files: loose })).error.code).toBe('live_script');
+    const { artifact_id, live } = await board(as(user), embeds);
+    expect(live).toBeUndefined();
+    const again = { artifact_id, base_version: 1, files: loose };
+    expect((await change(as(user), again)).error.code).toBe('live_script');
+    expect(await change(as(user), { ...again, embeds: [] })).toMatchObject({ version: 2 });
+  });
+});
 
 describe('live data', () => {
   const review = newReview();
@@ -1738,6 +1834,30 @@ describe('an agent that has the marker', () => {
     expect(await names(without.toolRegistry)).toEqual(NAMES);
     settings = { ...settings, react: { enabled: false } };
     expect(await names(offered.toolRegistry)).toEqual(NAMES);
+  });
+
+  it('is told of artifacts inside others only where they are on, also with everything else', async () => {
+    const user = member();
+    const report: LCTool = { name: 'run_report_mcp_warehouse', description: 'Runs a report' };
+    const toldOf = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
+      ['live', 'embeds'].map((key) =>
+        toolDefinitions
+          .filter(({ parameters }) => parameters?.properties?.[key])
+          .map(({ name }) => name),
+      );
+    const writers = ['create_artifact', 'update_artifact'];
+    expect(toldOf(await offer(user, [report]))).toEqual([[], []]);
+    settings = { ...settings, embeds: { enabled: true } };
+    const alone = await offer(user);
+    expect(toldOf(alone)).toEqual([[], writers]);
+    settings = { ...settings, live: { enabled: true }, react: { enabled: true } };
+    const all = await offer(user, [report]);
+    expect(toldOf(all)).toEqual([writers, writers]);
+    for (const { toolRegistry } of [alone, all]) {
+      const [guide] = await load(toolRegistry, user, ['artifact_guide']);
+      expect(await guide?.invoke({ topic: 'html' })).toContain('<librechat-artifact name="sales">');
+      expect(await guide?.invoke({ topic: 'diagram' })).not.toContain('librechat-artifact');
+    }
   });
 
   describe('with live data', () => {

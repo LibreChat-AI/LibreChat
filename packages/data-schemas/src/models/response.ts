@@ -96,6 +96,8 @@ export interface StoredResponseRecord {
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
+  /** The run goes on from its parent's own branch, whatever kind of id the caller gave. */
+  ownBranch?: true;
   status: StoredResponseStatus;
   revision: number;
   deliveryKey?: string;
@@ -146,6 +148,7 @@ export function createStoredResponseModel(
       requestJSON: { type: String, required: true },
       conversationId: { type: String, required: true },
       parentMessageId: { type: String, required: true },
+      ownBranch: { type: Boolean },
       status: {
         type: String,
         required: true,

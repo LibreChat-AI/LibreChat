@@ -245,6 +245,10 @@ const MESSAGES: Readonly<
     'This artifact makes calls, and such a page runs only classic script files. Correct every place listed here and send the change again.',
   invalid_live:
     'Nothing was saved, because of the calls in live. Correct every entry listed here and send the change again.',
+  invalid_embeds:
+    'Nothing was saved, because of the artifacts in embeds. Correct every entry listed here and send the change again.',
+  embeds_disabled:
+    'Artifacts cannot show others here for this person. Save the artifact without embeds.',
   live_disabled: 'Live data is not available here for this person. Save the artifact without live.',
   busy: 'The server is too busy to apply edits now. Nothing is known to be wrong with them. Send the same change again shortly.',
   check_failed:

@@ -95,10 +95,10 @@ import {
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
+import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { terminalOutcome } from './terminalOutcome';
 
 /**
@@ -169,13 +169,14 @@ function buildFallbackCreatedEvent(
   userMessage: NonNullable<SerializableJobData['userMessage']>,
   turn: SerializableJobData['createdTurn'],
 ): t.CreatedEvent {
+  /** A compaction names the message it summarizes up to, which is mostly an agent's reply. */
+  const author =
+    turn?.compact === true
+      ? { isCreatedByUser: userMessage.isCreatedByUser === true }
+      : { sender: 'User', isCreatedByUser: true };
   return {
     created: true,
-    message: {
-      ...userMessage,
-      sender: 'User',
-      isCreatedByUser: true,
-    },
+    message: { ...userMessage, ...author },
     streamId,
     ...(turn && { turn }),
   };
@@ -1102,6 +1103,9 @@ class GenerationJobManagerClass {
 
   private cleanupInterval: NodeJS.Timeout | null = null;
 
+  /** The latest periodic cleanup while it runs. Never rejects: its failure is already logged. */
+  private cleanupRun: Promise<void> | null = null;
+
   /** Generation-scoped retirement callbacks must not outlive the configured
    * store/transport pair that created them. */
   private fencedRuntimeRetirements = new Map<RuntimeJobState, FencedRuntimeRetirementContext>();
@@ -1225,7 +1229,16 @@ class GenerationJobManagerClass {
     this.jobStore.initialize();
 
     this.cleanupInterval = setInterval(() => {
-      this.cleanup();
+      const run = this.cleanup()
+        .catch((err) => {
+          logger.error(`[GenerationJobManager] Cleanup error: ${getSafeErrorText(err)}`);
+        })
+        .finally(() => {
+          if (this.cleanupRun === run) {
+            this.cleanupRun = null;
+          }
+        });
+      this.cleanupRun = run;
     }, 60000);
 
     if (this.cleanupInterval.unref) {
@@ -9326,6 +9339,7 @@ class GenerationJobManagerClass {
           }),
         // The server put it on the message it emitted; a resumed stream's row needs it too.
         ...(extra.trigger != null && { trigger: extra.trigger }),
+        ...(event.turn?.compact === true && { isCreatedByUser: message.isCreatedByUser === true }),
       },
       createdTurn: event.turn,
     };
@@ -11112,6 +11126,25 @@ class GenerationJobManagerClass {
     }
   }
 
+  /** Lets a cleanup that is still using the store finish before shutdown closes it, for at most
+   *  `budget` ms. A cleanup that outlasts it reports its own failure. */
+  private async awaitCleanupRun(budget: number): Promise<void> {
+    if (this.cleanupRun == null || budget <= 0) {
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.cleanupRun,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, budget);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async cleanup(): Promise<void> {
     // A crashed pause writer must never become resumable merely because its
     // lease elapsed. Give a locally-observed runtime the first chance to fail
@@ -11523,6 +11556,7 @@ class GenerationJobManagerClass {
         ? { timeoutMs: settlementBudgetMs, deadline: settlementDeadline }
         : undefined;
     await this.finalizeOwnedJobsForShutdown(recovery);
+    await this.awaitCleanupRun(settlementDeadline - performance.now());
     this.jobStore.setStaleGenerationHandler?.(undefined);
     this.jobStore.setStaleReapHandler?.(undefined);
     await this.jobStore.destroy();

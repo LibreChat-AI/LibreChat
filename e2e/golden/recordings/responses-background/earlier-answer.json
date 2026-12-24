@@ -372,6 +372,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",
@@ -495,6 +496,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "id": "<item:5>",
@@ -625,6 +627,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "id": "<item:1>",

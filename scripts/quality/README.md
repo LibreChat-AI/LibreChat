@@ -435,6 +435,10 @@ actually running far longer than intended. Unset, the after-merge budget default
 abort, so each shard runs as a supervised child process and is signalled (`SIGTERM`, then
 `SIGKILL` after a grace period) if it is still running when the budget elapses.
 
+The budget includes Stryker's first pass over the unchanged code, which has its own 25 minute
+limit (`dryRunTimeoutMinutes` in `run.mts`). A first pass that exceeds that limit fails the job;
+one that the budget stops first leaves the shard incomplete.
+
 A shard that hits its budget does not fail; the job succeeds with a warning. It writes a `completion.json` with
 `status: 'partial'`, the mutant results already finished (from `progress.jsonl`, flushed as
 each result arrives), and the exact ids of the mutants that never ran. The merge step accepts

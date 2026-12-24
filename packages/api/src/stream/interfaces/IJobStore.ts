@@ -210,6 +210,9 @@ export interface SerializableJobData {
     /** What started the turn, when no person sent it: the row a resumed stream rebuilds
      *  is recognized by it, as the stored row is. */
     trigger?: TMessageTrigger;
+    /** Who wrote the message a compaction summarizes up to. Not set for any other turn, whose
+     *  message is always the user's. */
+    isCreatedByUser?: boolean;
   };
 
   /** Response message ID for reconnection */
