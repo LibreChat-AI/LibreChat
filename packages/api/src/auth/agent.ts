@@ -14,7 +14,12 @@ import {
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
-import { isSocksProxy, markAddressChecked, SOCKS_ADDRESS_CHECK } from '~/utils/socks';
+import {
+  isSocksProxy,
+  assertProxyUrl,
+  markAddressChecked,
+  SOCKS_ADDRESS_CHECK,
+} from '~/utils/socks';
 import { getProxyUrlForUrl, getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
@@ -345,6 +350,7 @@ export function createSSRFSafeProxyAgent(
   if (isSocksProxy(proxy)) {
     throw new Error(SOCKS_ADDRESS_CHECK);
   }
+  assertProxyUrl(proxy);
   const { protocol } = new URL(proxy);
   if (protocol !== 'http:' && protocol !== 'https:') {
     throw new Error('DNS-guarded endpoints require an HTTP or HTTPS proxy');
@@ -447,6 +453,7 @@ export function createSSRFSafeNodeProxyAgent(
   allowedAddresses?: string[] | null,
   { allowProxyDns = false, onUnresolved }: NodeProxyAgentOptions = {},
 ): HttpsProxyAgent<string> {
+  assertProxyUrl(proxy);
   return new (class extends HttpsProxyAgent<string> {
     override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
       const hostname = options.host?.replace(/^\[|\]$/g, '');
