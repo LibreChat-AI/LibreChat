@@ -66,7 +66,8 @@ export interface LiveHandlerDeps {
   createOAuthCredentialsChanging: (req: ServerRequest) => Connect['onOAuthCredentialsChanging'];
   createUpstreamTokenProvider: (
     req: ServerRequest,
-    res: Response,
+    /** A run answers through its own stream, and may have none. */
+    res: Response | undefined,
     user: IUser,
   ) => Connect['upstreamTokenProvider'];
   service: LiveService;

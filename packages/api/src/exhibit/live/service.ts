@@ -1,7 +1,6 @@
 import {
   Permissions,
   PermissionTypes,
-  exhibitsConfigSchema,
   resolveMCPAppOperationLimits,
 } from 'librechat-data-provider';
 import type {
@@ -16,7 +15,6 @@ import type {
   TLiveQuestion,
   TLiveWithdrawal,
   TArtifactLive,
-  TExhibitsConfig,
 } from 'librechat-data-provider';
 import type {
   AllMethods,
@@ -26,8 +24,15 @@ import type {
   LeanArtifactVersion,
 } from '@librechat/data-schemas';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { LiveServer, LiveServerState, LiveSession, OpenLiveServers } from './servers';
+import type {
+  LiveServer,
+  LiveSession,
+  LiveSettings,
+  LiveServerState,
+  OpenLiveServers,
+} from './servers';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from '../service';
+import type { OboTokenResolutionReason } from '~/mcp/oauth/obo';
 import type { MCPAgentTools } from '~/mcp/apps/scope';
 import type { AdminAuditEvent } from '~/admin/audit';
 import type { CheckArtifactAccess } from '../access';
@@ -36,17 +41,18 @@ import type { MCPDirectTool } from '~/mcp/apps';
 import type { CountCall, Need } from './limits';
 import type { ApproveTool } from './approve';
 import type { Refusal } from './explain';
-import { isAuthorizationRequired, toOpenIDReauthError } from '~/mcp/errors';
 import { explainConflict, findConflict, isAllowed, kindOf } from './rules';
 import { digestCall, digestPage, digestSeen, stampOf } from './consent';
 import { explainCall, explainUnknown, refuseCalls } from './explain';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
+import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { isAuthorizationRequired } from '~/mcp/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { findOwnTools, namesOf } from './own';
 import { buildArguments } from './arguments';
-import { settingsOf } from '../service';
+import { liveSettingsOf } from './servers';
 import { readCalls } from './declare';
 import { Places } from './limits';
 
@@ -55,9 +61,13 @@ const DAY_MS = 86_400_000;
 /** Only the latest are kept, so that the row cannot grow without end. */
 const MAX_ANSWERS = 20;
 const KINDS: readonly ToolKind[] = ['reads', 'silent'];
+/** The sign-in was fine, and the identity provider has made no token from it. */
+const REFUSED_EXCHANGE = new Set<OboTokenResolutionReason>([
+  'exchange_failed',
+  'empty_exchange_response',
+]);
 
-type LiveSettings = TExhibitsConfig['live'];
-type Failed = { ok: false; code: TLiveCode };
+type Failed = Extract<TLiveAnswer, { ok: false }>;
 
 /** A version whose page may make calls, for a person who may see it. */
 interface OpenLive {
@@ -173,10 +183,6 @@ const fail = (code: ArtifactFailed['error']['code']): ArtifactFailed => ({
   error: { code },
 });
 
-/** A server of an earlier release may have left a configuration without this in the cache. */
-const liveSettingsOf = (caller: ArtifactCaller): LiveSettings =>
-  exhibitsConfigSchema.shape.live.parse(settingsOf(caller).live);
-
 /** Values that a page could send, to find out whether a rule is against the tool as such. */
 function sampleOf(param: TLiveParam): string | number | boolean {
   switch (param.type) {
@@ -205,12 +211,27 @@ function shape({ content, structuredContent }: CallToolResult): TLiveResult {
   };
 }
 
-/** Whether signing in to the server, or to LibreChat again, could help. */
-const needsConnection = (error: unknown): boolean =>
-  toOpenIDReauthError(error) != null ||
-  error instanceof OpenIDReauthRequiredError ||
-  error instanceof OAuthPromptUnattendedError ||
-  isAuthorizationRequired(error);
+/** What a failure means for the person: who has to do something, or that trying again can help. */
+function reasonOf(error: unknown, { isExchanged }: LiveServer): Failed {
+  if (error instanceof OpenIDReauthRequiredError) {
+    return refuse('sign_in');
+  }
+  if (error instanceof OboTokenResolutionError) {
+    const isRefused = REFUSED_EXCHANGE.has(error.reason);
+    if (error.retryable || isRefused) {
+      return { ...refuse('failed'), ...(!error.retryable && { isFinal: true }) };
+    }
+    return refuse('sign_in');
+  }
+  if (error instanceof OAuthPromptUnattendedError) {
+    return refuse('needs_connection');
+  }
+  if (isAuthorizationRequired(error)) {
+    /** The server refuses a token that was made for it. Nobody can connect to it in another way. */
+    return isExchanged ? { ...refuse('failed'), isFinal: true } : refuse('needs_connection');
+  }
+  return refuse('failed');
+}
 
 const kindOfTool = (tool: MCPDirectTool | null): ToolKind | null =>
   tool && kindOf(tool.hints, tool.isServerSilent);
@@ -411,7 +432,7 @@ export function createLiveService({
       if (timeout.aborted) {
         return refuse(hasPlace ? 'timeout' : 'busy');
       }
-      return refuse(needsConnection(error) ? 'needs_connection' : 'failed');
+      return reasonOf(error, server);
     } finally {
       release();
     }
@@ -558,6 +579,12 @@ export function createLiveService({
         if (!(await approveTool(session, { server: server.name, tool, args }, limit))) {
           return refuse('not_allowed');
         }
+        const isWithin = () =>
+          countCall({ user: session.user, artifactId, serverId: server.id }, settings.mcp);
+        /** Here before the server is used, because that alone can ask the identity provider. */
+        if (server.isExchanged && !(await isWithin())) {
+          return refuse('busy');
+        }
         return server.use(async ({ findTool, callTool }): Promise<TLiveAnswer> => {
           const kind = kindOfTool(findTool(tool));
           if (!kind) {
@@ -566,8 +593,7 @@ export function createLiveService({
           if (!hasAllowed(kind)) {
             return refuse('declined');
           }
-          const counted = { user: session.user, artifactId, serverId: server.id };
-          if (!(await countCall(counted, settings.mcp))) {
+          if (!server.isExchanged && !(await isWithin())) {
             return refuse('busy');
           }
           const result = await callTool(tool, args);

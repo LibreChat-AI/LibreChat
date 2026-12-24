@@ -17,6 +17,8 @@ import { JSX } from 'react/jsx-runtime';
 import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
+import { labelVariants } from './Label';
+import { fieldControl } from './Field';
 
 type MultiSelectItem<T extends string> = T | { label: string; value: T };
 
@@ -47,6 +49,8 @@ interface MultiSelectProps<T extends string> {
   /** `widget` paints the popover in the dashboard widget surface (`chart-widget-surface`), for a
    *  picker that opens over chart widgets; `default` keeps the shared menu surface. */
   surface?: 'default' | 'widget';
+  /** `field` matches the `Input` primitive and its secondary label, so this can sit in a form row. */
+  variant?: 'default' | 'field';
   selectItemsClassName?: string;
   selectedValues: T[];
   setSelectedValues: (values: T[]) => void;
@@ -98,6 +102,7 @@ export default function MultiSelect<T extends string>({
   selectClassName,
   popoverClassName,
   surface = 'default',
+  variant = 'default',
   selectItemsClassName,
   selectedValues = [],
   setSelectedValues,
@@ -149,7 +154,14 @@ export default function MultiSelect<T extends string>({
     <div className={className}>
       <SelectProvider store={select}>
         {label && (
-          <SelectLabel className={cn('text-text-primary mb-1 block text-sm', labelClassName)}>
+          <SelectLabel
+            className={cn(
+              variant === 'field'
+                ? cn(labelVariants({ variant: 'secondary' }), 'mb-1.5 block')
+                : 'text-text-primary mb-1 block text-sm',
+              labelClassName,
+            )}
+          >
             {label}
           </SelectLabel>
         )}
@@ -163,6 +175,11 @@ export default function MultiSelect<T extends string>({
             'disabled:hover:bg-surface-tertiary disabled:cursor-not-allowed disabled:opacity-60',
             disabledFillClasses,
             'focus-visible:ring-focus-control outline-hidden focus-visible:ring-2 focus-visible:outline-hidden',
+            variant === 'field' &&
+              cn(
+                fieldControl,
+                'hover:bg-surface-hover popup-open:bg-surface-hover shadow-none disabled:hover:bg-transparent',
+              ),
             selectClassName,
             selectedValues.length > 0 && selectItemsClassName != null && selectItemsClassName,
           )}

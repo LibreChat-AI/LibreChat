@@ -37,12 +37,19 @@ export interface GraphTokenResponse {
  * This function is injected from the main API layer since it requires
  * access to OpenID configuration and caching services.
  */
-export type GraphTokenResolver = (
-  user: IUser,
-  accessToken: string,
-  scopes: string,
-  fromCache?: boolean,
-) => Promise<GraphTokenResponse>;
+export interface GraphTokenResolver {
+  (
+    user: IUser,
+    accessToken: string,
+    scopes: string,
+    fromCache?: boolean,
+  ): Promise<GraphTokenResponse>;
+  /** The token, for a caller that has it already. Then nothing is read from the person. */
+  held?: string;
+}
+
+/** The scopes that a token for Microsoft Graph is asked with. */
+export const getGraphScopes = (): string => process.env.GRAPH_API_SCOPES || DEFAULT_GRAPH_SCOPES;
 
 /**
  * Options for processing Graph token placeholders.
@@ -75,6 +82,18 @@ export function recordContainsGraphTokenPlaceholder(
   }
   return Object.values(record).some(containsGraphTokenPlaceholder);
 }
+
+/** The headers with this token in each place that asks for one. */
+export const fillGraphToken = (
+  headers: Record<string, string>,
+  token: string,
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [
+      key,
+      value.replace(GRAPH_TOKEN_REGEX, () => token),
+    ]),
+  );
 
 function valueContainsGraphTokenPlaceholder(value: GraphTokenResolvable): boolean {
   if (typeof value === 'string') {
@@ -137,6 +156,10 @@ export async function resolveGraphTokenPlaceholder(
   }
 
   const { user, graphTokenResolver, scopes } = options;
+  const held = graphTokenResolver?.held;
+  if (held) {
+    return value.replace(GRAPH_TOKEN_REGEX, () => held);
+  }
 
   if (!user || !graphTokenResolver) {
     logger.warn(
@@ -159,7 +182,7 @@ export async function resolveGraphTokenPlaceholder(
   }
 
   try {
-    const graphScopes = scopes || process.env.GRAPH_API_SCOPES || DEFAULT_GRAPH_SCOPES;
+    const graphScopes = scopes || getGraphScopes();
     const graphTokenResponse = await graphTokenResolver(
       user,
       tokenInfo.accessToken,

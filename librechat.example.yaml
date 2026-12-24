@@ -2557,6 +2557,7 @@ endpoints:
 #       parallelPerServer: 4 # Calls of one person from one artifact to one server at the same time
 #       maxActivePerServer: 20 # (optional) the same for all people, for each LibreChat process
 #       callTimeoutMs: 30000 # Time one call may take, with connecting
+#       exchangeRetrySeconds: 300 # After your identity provider refuses a token for a server, ask again. At least 30
 #       maxResultKB: 256     # A larger result is refused
 #     consentDays: 90        # Days until a person is asked again
 #     cacheSeconds: 60       # Time for which a browser uses a result again. 0 turns it off
