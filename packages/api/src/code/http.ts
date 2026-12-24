@@ -48,6 +48,7 @@ import { resolveConversationCodeEnvironmentMove } from './decision';
 import { resolveCodeWorkerEnrollmentLimit } from './enrollment';
 import { CodeWorkspaceSelectionError } from './capabilities';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { resolveSetupInstance } from './setup/policy';
 import { revokePairedWorker } from './revocation';
 
 type Registry = {
@@ -563,6 +564,16 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
     const configurationById = new Map(
       details.configurations.map((configuration) => [configuration.id, configuration]),
     );
+    const mayConnect =
+      principalAuthEnabled() &&
+      resolveCodeWorkerEnrollmentLimit(
+        deploymentConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
+        appConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
+        deps.maxPrincipalEnvironments,
+      ) > 0;
+    const setupInstance = mayConnect
+      ? resolveSetupInstance(deploymentConfig, appConfig)
+      : undefined;
     return res.status(200).json({
       environments: details.summaries.map((environment) => {
         const configuration = configurationById.get(environment.id);
@@ -576,15 +587,8 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
           settings: configuration?.settings,
         };
       }),
-      controlPlanes:
-        principalAuthEnabled() &&
-        resolveCodeWorkerEnrollmentLimit(
-          deploymentConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
-          appConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
-          deps.maxPrincipalEnvironments,
-        ) > 0
-          ? principalControlPlanes(appConfig)
-          : [],
+      controlPlanes: mayConnect ? principalControlPlanes(appConfig) : [],
+      ...(setupInstance != null && { setupInstance }),
     });
   }
 

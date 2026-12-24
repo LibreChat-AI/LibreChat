@@ -1,9 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { createCodeWorkerSetupCommand, isCodeWorkerShell } from 'librechat-data-provider';
 import {
   cn,
   Button,
   Chip,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  disclosureChevronVariants,
   Input,
   Dropdown,
   Label,
@@ -66,8 +71,35 @@ function EnvironmentStatus({ environmentId }: { environmentId: string }) {
   );
 }
 
-function WorkerCommand({ pairing }: { pairing: CodeEnvironmentPairingResponse['pairing'] }) {
+function CommandBlock({ command }: { command: string }) {
   const { showToast } = useToastContext();
+  const localize = useLocalize();
+  return (
+    <>
+      <pre className="bg-surface-tertiary text-text-primary overflow-x-auto rounded-md p-3 text-xs break-all whitespace-pre-wrap">
+        {command}
+      </pre>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="self-start"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(command);
+            showToast({ message: localize('com_ui_copied_to_clipboard'), status: 'success' });
+          } catch {
+            showToast({ message: localize('com_ui_copy_failed'), status: 'error' });
+          }
+        }}
+      >
+        {localize('com_ui_copy_to_clipboard')}
+      </Button>
+    </>
+  );
+}
+
+function WorkerCommand({ pairing }: { pairing: CodeEnvironmentPairingResponse['pairing'] }) {
   const localize = useLocalize();
   const [shell, setShell] = useState<CodeWorkerShell>('posix');
   const command = createCodeWorkerSetupCommand(pairing, shell, {
@@ -100,25 +132,26 @@ function WorkerCommand({ pairing }: { pairing: CodeEnvironmentPairingResponse['p
       <p className="text-text-secondary text-xs">
         {localize('com_ui_code_environment_pairing_description')}
       </p>
-      <pre className="bg-surface-tertiary text-text-primary overflow-x-auto rounded-md p-3 text-xs break-all whitespace-pre-wrap">
-        {command}
-      </pre>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="self-start"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(command);
-            showToast({ message: localize('com_ui_copied_to_clipboard'), status: 'success' });
-          } catch {
-            showToast({ message: localize('com_ui_copy_failed'), status: 'error' });
-          }
-        }}
-      >
-        {localize('com_ui_copy_to_clipboard')}
-      </Button>
+      <CommandBlock command={command} />
+    </div>
+  );
+}
+
+/** Installs the worker and starts setup, which this user then approves in the browser. */
+function ConnectComputer({ instance }: { instance: string }) {
+  const localize = useLocalize();
+  return (
+    <div className="border-border-medium bg-surface-secondary flex flex-col gap-2 rounded-lg border p-3">
+      <p className="text-text-primary text-sm font-medium">
+        {localize('com_ui_code_environment_connect')}
+      </p>
+      <p className="text-text-secondary text-xs">
+        {localize('com_ui_code_environment_connect_description')}
+      </p>
+      <CommandBlock command={`npm install -g @librechat/code\nlc-code setup ${instance}`} />
+      <p className="text-text-secondary text-xs">
+        {localize('com_ui_code_environment_connect_bun', { 0: 'bun add -g @librechat/code' })}
+      </p>
     </div>
   );
 }
@@ -214,12 +247,16 @@ export function CodeEnvironmentsManager() {
   const nameId = useId();
   const planeId = useId();
   const { showToast } = useToastContext();
-  const query = useCodeEnvironmentsQuery();
+  /** A computer is approved in another tab, so the list looks for it while this one is open. */
+  const query = useCodeEnvironmentsQuery(true, {
+    refetchInterval: (data) => (data?.setupInstance == null ? false : 5_000),
+  });
   const pairMutation = usePairCodeEnvironmentMutation();
   const deleteMutation = useDeleteCodeEnvironmentMutation();
   const [name, setName] = useState('');
   const [controlPlaneId, setControlPlaneId] = useState('');
   const [pairing, setPairing] = useState<CodeEnvironmentPairingResponse['pairing']>();
+  const [showPairing, setShowPairing] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [managingId, setManagingId] = useState<string | null>(null);
   const manageTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -405,6 +442,29 @@ export function CodeEnvironmentsManager() {
           </span>
         </Button>
       </form>
+    );
+  }
+
+  const setupInstance = query.data?.setupInstance;
+  if (setupInstance != null && controlPlanes.length > 0) {
+    pairingControls = (
+      <>
+        <ConnectComputer instance={setupInstance} />
+        <Collapsible open={showPairing} onOpenChange={setShowPairing}>
+          <CollapsibleTrigger appearance="disclosure" className="flex items-center">
+            <ChevronDown
+              className={disclosureChevronVariants({ expanded: showPairing, className: 'size-4' })}
+              aria-hidden="true"
+            />
+            <span className="text-text-primary text-sm font-medium">
+              {localize('com_ui_code_environment_use_pairing_code')}
+            </span>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <div className="pt-3">{pairingControls}</div>
+          </CollapsibleContent>
+        </Collapsible>
+      </>
     );
   }
 
