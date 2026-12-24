@@ -51,7 +51,8 @@ function makeMethods(schedule: FireableSchedule) {
     claimDueSchedule: jest.fn(async () => (claims++ === 0 ? schedule : null)),
     countActiveRuns: jest.fn(async () => 0),
     advanceSchedule: jest.fn(
-      async (_id: string, _next: Date | null, _from?: Date, _token?: string) => true,
+      async (_id: string, _next: Date | null, _from?: Date, _token?: string, _missed?: unknown) =>
+        true,
     ),
     markCapacityFull: jest.fn(async () => undefined),
     recordPendingMissed: jest.fn(async () => undefined),
