@@ -21,12 +21,13 @@ jest.mock('librechat-data-provider', () => {
 });
 
 const mockSave = jest.fn<Promise<unknown>, [TUpdateUserPlugins]>();
+const mockCancel = jest.fn();
 const mockConnect = jest.fn<Promise<MCPReinitializeResponse>, [string]>();
 jest.mock('librechat-data-provider/react-query', () => ({
   ...jest.requireActual('librechat-data-provider/react-query'),
   useUpdateUserPluginsMutation: () => ({ mutateAsync: mockSave }),
   useReinitializeMCPServerMutation: () => ({ mutateAsync: mockConnect }),
-  useCancelMCPOAuthMutation: () => ({ mutate: jest.fn() }),
+  useCancelMCPOAuthMutation: () => ({ mutate: mockCancel }),
   useGetAllEffectivePermissionsQuery: () => ({ data: {} }),
 }));
 
@@ -143,6 +144,17 @@ describe('MCPConfigDialog', () => {
 
     await waitFor(() => expect(opener).toHaveFocus());
     opener.remove();
+  });
+
+  it('can cancel a sign-in that was begun elsewhere, or start it again', async () => {
+    live = { ...live, other: { requiresOAuth: true, connectionState: 'connecting' } };
+    open('other');
+
+    await userEvent.click(await button('Cancel'));
+    expect(mockCancel).toHaveBeenCalledWith('other', expect.anything());
+
+    await userEvent.click(await button('Connect'));
+    expect(mockConnect).toHaveBeenCalledWith('other');
   });
 
   it('saves the typed values and connects with one press', async () => {
