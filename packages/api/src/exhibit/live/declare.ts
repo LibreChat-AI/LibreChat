@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { TArtifactBuildError, TArtifactLive, TLiveParam } from 'librechat-data-provider';
+import { nameSchema, reasonOf } from '../names';
 
 /**
  * Not settings. A person agrees to calls because they can read all of them, and because so little
@@ -47,12 +48,16 @@ function countValues(param: TLiveParam): number {
   }
 }
 
+const paramName = z
+  .string()
+  .regex(/^[\w.$-]{1,64}$/, 'the name of a parameter has only letters, digits and _ . $ -');
+
 const callSchema = z
   .object({
     server: z.string().min(1).max(MAX_NAME),
     tool: z.string().min(1).max(MAX_NAME),
     arguments: z.record(z.string(), z.unknown()).default({}),
-    params: z.record(z.string().regex(/^[\w.$-]{1,64}$/), paramSchema).default({}),
+    params: z.record(paramName, paramSchema).default({}),
     refresh: z.number().int().min(1).max(DAY_SECONDS).optional(),
   })
   .strict()
@@ -82,7 +87,7 @@ const callSchema = z
   });
 
 const liveSchema = z
-  .object({ calls: z.record(z.string().regex(/^[a-z]\w{0,63}$/i), callSchema) })
+  .object({ calls: z.record(nameSchema, callSchema) })
   .strict()
   .refine(({ calls }) => Object.keys(calls).length > 0, 'names no call')
   .refine(
@@ -100,9 +105,9 @@ export function parseLive(input: unknown): LiveParsed {
   if (parsed.success) {
     return { ok: true, value: parsed.data };
   }
-  const errors = parsed.error.issues.slice(0, MAX_ERRORS).map(({ path, message }) => ({
+  const errors = parsed.error.issues.slice(0, MAX_ERRORS).map((issue) => ({
     code: 'invalid_call',
-    message: `${['live', ...path].join('.')}: ${message}`.slice(0, MAX_MESSAGE),
+    message: `${['live', ...issue.path].join('.')}: ${reasonOf(issue)}`.slice(0, MAX_MESSAGE),
   }));
   return { ok: false, error: { code: 'invalid_live', errors } };
 }
