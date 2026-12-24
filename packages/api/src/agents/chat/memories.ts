@@ -57,7 +57,6 @@ export function createMemoryReader({
   const entries = new Map<string | undefined, Promise<MemoryEntries>>();
 
   const read = async (agentId?: string): Promise<LoadedMemories | undefined> => {
-    if (!allowed) return undefined;
     if (memories && agentId === loaded) return memories;
     try {
       return await getRequestMemories({ req, userId, agentId, getFormattedMemories });
@@ -75,12 +74,15 @@ export function createMemoryReader({
 
   return async (agent) => {
     const access = getMemoryAccess(agent, { first: agent?.id === primaryId, extracts, reader });
-    if (access === 'none') return { contents: [] };
+    if (!allowed || access === 'none') return { contents: [] };
     const edits = access === 'edit';
     const agentId = getMemoryAgentId(agent);
+    const checked = filtered ? readEntries(agentId) : undefined;
+    /** Started beside the other read. A failure counts below, where the entries are needed. */
+    checked?.catch(() => undefined);
     const found = await read(agentId);
     if (!found) return { contents: [] };
-    const contents: AgentMemories['contents'] = filtered ? [...(await readEntries(agentId))] : [];
+    const contents: AgentMemories['contents'] = checked ? [...(await checked)] : [];
     /** The text itself is checked as well, in case the entries could not be read. */
     if (found.withoutKeys) contents.push(found.withoutKeys);
     return {
@@ -90,4 +92,56 @@ export function createMemoryReader({
       contents,
     };
   };
+}
+
+/** Whether the automatic memory step runs after the turns of an agent. */
+export function runsMemoryStep(
+  agent: MemoryAgent,
+  config?: Parameters<typeof isMemoryAgentEnabled>[0],
+): boolean {
+  return isMemoryAgentEnabled(config) && getMemoryAccess(agent, { first: true }) !== 'none';
+}
+
+/** The memories one pool showed to the agents of a run. */
+export type MemorySnapshot = { scope: string } & Partial<LoadedMemories>;
+
+/**
+ * The memories that the agents of a run are told, one entry for each pool. A run that was started
+ * by an event goes on only while they are the same.
+ */
+export async function readMemorySnapshots({
+  req,
+  agents,
+  primary,
+  memories,
+  getFormattedMemories,
+}: {
+  req: TurnCaller;
+  agents: MemoryAgent[];
+  /** The run's first agent. */
+  primary: MemoryAgent;
+  /** The ones of the first agent; left out when the person may not use memories. */
+  memories?: Partial<LoadedMemories>;
+} & Pick<MemoryMethods, 'getFormattedMemories'>): Promise<MemorySnapshot[]> {
+  if (!memories) return [];
+  const userId = `${req.user?.id}`;
+  const loaded = getMemoryAgentId(primary);
+  const told = [primary, ...agents].filter(
+    (agent) => getMemoryAccess(agent, { first: agent === primary }) !== 'none',
+  );
+  const pools = [...new Set(told.map((agent) => getMemoryAgentId(agent)))];
+  const snapshots = await Promise.all(
+    pools.map(async (agentId) => {
+      const { withKeys, withoutKeys } =
+        agentId === loaded
+          ? memories
+          : await getRequestMemories({ req, userId, agentId, getFormattedMemories });
+      return {
+        scope: agentId || 'shared',
+        ...(withKeys ? { withKeys } : {}),
+        ...(withoutKeys ? { withoutKeys } : {}),
+      };
+    }),
+  );
+  return snapshots.sort((left, right) => left.scope.localeCompare(right.scope));
 }

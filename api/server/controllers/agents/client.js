@@ -165,7 +165,8 @@ const {
   getMemoryAgentInstructions,
   createMemoryProcessor,
   selectMemoryWindow,
-  getMemoryAccess,
+  runsMemoryStep,
+  readMemorySnapshots,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
   createHistoryRowMapping,
@@ -2852,10 +2853,7 @@ class AgentClient extends BaseClient {
       getFormattedMemories: db.getFormattedMemories,
     };
 
-    if (
-      !isMemoryAgentEnabled(memoryConfig) ||
-      getMemoryAccess(this.options.agent, { first: true }) === 'none'
-    ) {
+    if (!runsMemoryStep(this.options.agent, memoryConfig)) {
       return loadRequestMemories(memoryParams);
     }
 
@@ -3033,42 +3031,13 @@ class AgentClient extends BaseClient {
    * @returns {Promise<Array<{scope: string, withKeys?: string, withoutKeys?: string}>>}
    */
   async getEventActorMemorySnapshots(agents) {
-    const primary = await this.getSharedMemoryContext();
-    if (!primary) {
-      return [];
-    }
-    const userId = this.options.req.user.id + '';
-    const primaryScope = getMemoryAgentId(this.options.agent);
-    const scopes = new Map();
-    if (getMemoryAccess(this.options.agent, { first: true }) !== 'none') {
-      scopes.set(primaryScope ?? '', primary);
-    }
-    await Promise.all(
-      agents.map(async (agent) => {
-        if (getMemoryAccess(agent, { first: agent === this.options.agent }) === 'none') {
-          return;
-        }
-        const agentId = getMemoryAgentId(agent);
-        const scope = agentId ?? '';
-        if (scopes.has(scope)) {
-          return;
-        }
-        const snapshot = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-        scopes.set(scope, snapshot);
-      }),
-    );
-    return [...scopes]
-      .map(([scope, snapshot]) => ({
-        scope: scope || 'shared',
-        ...(snapshot.withKeys ? { withKeys: snapshot.withKeys } : {}),
-        ...(snapshot.withoutKeys ? { withoutKeys: snapshot.withoutKeys } : {}),
-      }))
-      .sort((left, right) => left.scope.localeCompare(right.scope));
+    return readMemorySnapshots({
+      agents,
+      req: this.options.req,
+      primary: this.options.agent,
+      memories: await this.getSharedMemoryContext(),
+      getFormattedMemories: db.getFormattedMemories,
+    });
   }
 
   /**

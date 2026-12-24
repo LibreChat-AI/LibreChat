@@ -2820,14 +2820,17 @@
             ]
           },
           "memory_access": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "read",
-              "none",
-              null
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -3346,14 +3349,17 @@
             ]
           },
           "memory_access": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "read",
-              "none",
-              null
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -3910,14 +3916,17 @@
             ]
           },
           "memory_access": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "read",
-              "none",
-              null
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {

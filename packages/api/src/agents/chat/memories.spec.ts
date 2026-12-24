@@ -1,6 +1,6 @@
 import { EImageOutputType, FileSources, MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { createMemoryReader } from './memories';
+import { createMemoryReader, readMemorySnapshots, runsMemoryStep } from './memories';
 
 type Input = Parameters<typeof createMemoryReader>[0];
 
@@ -105,8 +105,72 @@ describe('createMemoryReader', () => {
     expect(getUserMemories).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the text and the entries to filter at the same time', async () => {
+    const { read, getUserMemories, getFormattedMemories } = setup(filtering, {
+      memories: undefined,
+      allowed: true,
+    });
+    const reading = read(primary);
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+    expect(getUserMemories).toHaveBeenCalledTimes(1);
+    expect((await reading).context).toMatch(/about the user:\nblue$/);
+  });
+
+  it('reads no entries to filter for a person who may not use memories', async () => {
+    const { read, getUserMemories } = setup(filtering, { memories: undefined });
+    expect(await read(primary)).toEqual({ contents: [] });
+    expect(getUserMemories).not.toHaveBeenCalled();
+  });
+
   it('refuses when the entries to filter cannot be read', async () => {
     const getUserMemories = jest.fn().mockRejectedValue(new Error('database down'));
     await expect(setup(filtering, { getUserMemories }).read(primary)).rejects.toThrow();
+  });
+});
+
+describe('runsMemoryStep', () => {
+  it('runs where the deployment has it on and the owner did not choose never', () => {
+    expect(runsMemoryStep(primary, extracting.memory)).toBe(true);
+    expect(
+      runsMemoryStep({ ...primary, memory_access: MemoryAccess.read }, extracting.memory),
+    ).toBe(true);
+    expect(
+      runsMemoryStep({ ...primary, memory_access: MemoryAccess.none }, extracting.memory),
+    ).toBe(false);
+    expect(runsMemoryStep(primary, undefined)).toBe(false);
+  });
+});
+
+describe('readMemorySnapshots', () => {
+  const snapshot = (input: Partial<Parameters<typeof readMemorySnapshots>[0]> = {}) =>
+    readMemorySnapshots({
+      req: { user },
+      agents: [primary, editor, isolated],
+      primary,
+      memories,
+      getFormattedMemories: jest.fn(async () => ({
+        withKeys: 'own: blue',
+        withoutKeys: 'blue',
+      })),
+      ...input,
+    });
+
+  it('holds each pool that an agent of the run is told, once', async () => {
+    expect(await snapshot()).toEqual([
+      { scope: 'isolated', withKeys: 'own: blue', withoutKeys: 'blue' },
+      { scope: 'shared', ...memories },
+    ]);
+  });
+
+  it('leaves out the pool of an agent that is told nothing', async () => {
+    const refused = { ...primary, memory_access: MemoryAccess.none };
+    const other = { id: 'other', memory_scope: MemoryScope.agent, tools: [] };
+    expect(await snapshot({ primary: refused, agents: [refused, other] })).toEqual([]);
+  });
+
+  it('is empty when the person may not use memories', async () => {
+    const getFormattedMemories = jest.fn();
+    expect(await snapshot({ memories: undefined, getFormattedMemories })).toEqual([]);
+    expect(getFormattedMemories).not.toHaveBeenCalled();
   });
 });
