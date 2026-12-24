@@ -1,4 +1,4 @@
-import { SystemCapabilities } from '@librechat/data-schemas';
+import { hasLiveEmbed, NO_ARTIFACT_CALLS, SystemCapabilities } from '@librechat/data-schemas';
 import {
   ResourceType,
   AccessRoleIds,
@@ -56,10 +56,12 @@ import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { changedEmbeds, writeEmbeds } from './embed/declare';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { reportSettingsOf, withoutWords } from './report';
 import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createEmbedReview } from './embed/review';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
 
@@ -311,6 +313,7 @@ export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
  */
 export function createArtifactService(deps: ArtifactServiceDeps): ArtifactService {
   const { db, store, check, logger } = deps;
+  const reviewEmbeds = createEmbedReview({ db, check });
 
   async function authorize(
     { user }: ArtifactCaller,
@@ -544,14 +547,21 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     input: CreateInput,
     call?: ArtifactCall,
   ): Outcome<ArtifactChange> {
-    const { live, ...rest } = input;
+    const { live, embeds: shown = {}, ...rest } = input;
     const { title, description, files, kind } = rest;
-    const refusal = live && refuseLive(caller, kind);
+    const embeds = writeEmbeds(shown);
+    const isLive = live !== undefined || hasLiveEmbed(embeds);
+    const refusal = isLive && refuseLive(caller, kind);
     if (refusal) {
       return refusal;
     }
+    const refused = await reviewEmbeds(caller, kind, embeds);
+    if (refused) {
+      return refused;
+    }
     const calls = live && writeCalls(live);
-    const texts = [description, call?.origin.reason, calls];
+    const places = embeds.map(({ name }) => name);
+    const texts = [description, call?.origin.reason, calls, ...places];
     assertArtifactAllowed(caller.config.filters, { names: [title], texts, files });
     /** Looked up first only where making it again is expensive. */
     const done =
@@ -561,7 +571,11 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (done) {
       return reopen(caller, done);
     }
-    const made = { ...rest, ...(calls && { live: { calls, links: findLinks(files) } }) };
+    const made = {
+      ...rest,
+      ...(embeds.length > 0 && { embeds }),
+      ...(isLive && { live: { calls: calls ?? NO_ARTIFACT_CALLS, links: findLinks(files) } }),
+    };
     return (await hasRoom(caller, call?.key)) ? make(caller, made, call) : fail('artifact_limit');
   }
 
@@ -679,9 +693,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const { kind, description } = artifact;
     const name = title ?? artifact.title;
-    const texts = [description, call?.origin.reason, version.live?.calls];
+    const places = version.embeds?.map((embed) => embed.name) ?? [];
+    const texts = [description, call?.origin.reason, version.live?.calls, ...places];
     try {
-      const { files, toolchain, live } = version;
+      const { files, toolchain, live, embeds } = version;
       const [{ inline, stored }, built] = await Promise.all([
         collect(id, files.filter(isSource), config),
         toolchain === undefined
@@ -705,6 +720,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
             built && { bundle: { toolchain, files: [...built.inline, ...built.stored] } }),
           /** Its files are the same, and so are the links in them. */
           ...(live && { live }),
+          ...(embeds && { embeds }),
           copiedFrom: { artifactId: id, number },
           screen: () => assertArtifactSourcesAllowed(config.filters, stored),
         },
@@ -833,23 +849,34 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!opened.ok) {
       return opened;
     }
-    const { live, ...rest } = input;
+    const { live, embeds: shown, ...rest } = input;
     const { title, label: newLabel, files } = rest;
     const { artifact, permissions } = opened.value;
-    const refusal = live && refuseLive(caller, artifact.kind);
+    const embeds = shown && writeEmbeds(shown);
+    const kept = embeds
+      ? (await db.getArtifactVersion(artifact, input.from ?? input.baseVersion))?.embeds
+      : undefined;
+    const isLive = Boolean(live) || hasLiveEmbed(changedEmbeds(embeds ?? [], kept));
+    const refusal = isLive && refuseLive(caller, artifact.kind);
     if (refusal) {
       return refusal;
+    }
+    const refused = embeds && (await reviewEmbeds(caller, artifact.kind, embeds, kept));
+    if (refused) {
+      return refused;
     }
     const calls = live && writeCalls(live);
     const origin = call?.origin ?? BY_PERSON;
     const names = [title, newLabel];
-    const texts = [origin.reason, calls];
+    const places = embeds?.map(({ name }) => name) ?? [];
+    const texts = [origin.reason, calls, ...places];
     assertArtifactAllowed(caller.config.filters, { names, texts, files });
     const load = sourceLoader(caller, { artifactId: id, signal: call?.signal });
     const published = await db.publishArtifact(
       {
         ...rest,
         calls,
+        embeds,
         findLinks: linkFinder(load),
         artifactId: id,
         user: caller.user.id,

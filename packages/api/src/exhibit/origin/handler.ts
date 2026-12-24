@@ -1,18 +1,22 @@
 import { createHash } from 'node:crypto';
 import type { Request, RequestHandler, Response } from 'express';
-import type { ViewGrant, ViewTokens } from './token';
+import type { ServedGrant, ViewTokens } from './token';
 import type { ArtifactOrigin } from './address';
 import type { ReaderBundle } from './reader';
+import type { Shown } from './content';
 import {
+  connectionsWith,
   contentTypeOf,
   readerPolicy,
   checkPolicy,
   filePolicy,
+  slotPolicy,
   viewPolicy,
   FRAME_SANDBOX,
   CONNECTIONS,
   GUARD,
 } from './policy';
+import { contentOf, entryOf, isRead } from './content';
 
 const PREFIX = '/exhibit/';
 /** Kept, and asked for again at each use, so that a copy does not outlive the access to it. */
@@ -25,8 +29,9 @@ const CHECKED_PAGE = `${CHECKED}, no-transform`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
 const CHECK = /^\/exhibit\/check\/(open|closed)$/;
-const VIEW = /^\/exhibit\/[^/]+\/view$/;
-const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
+/** Our pages around an artifact, which are only ever opened by a frame. */
+const FRAMED = /^\/exhibit\/[^/]+\/(?:view|embed\/[^/]+)$/;
+const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+)|embed\/(\w+))$/;
 
 /**
  * White behind the artifact, as in a browser tab. Without it the dark theme of LibreChat shows
@@ -34,17 +39,22 @@ const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
  */
 const FRAME_STYLE =
   'html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}iframe{background:#fff}';
+/** And for what stands in the place of an artifact that is not shown. */
+const SLOT_STYLE =
+  `${FRAME_STYLE}iframe[hidden]{display:none}` +
+  'p{box-sizing:border-box;margin:0;height:100%;padding:8px;display:grid;place-content:center;' +
+  'text-align:center;font:14px/1.4 system-ui,sans-serif;color:#595959;background:#f4f4f4}' +
+  '[data-theme=dark] p{color:#b4b4b4;background:#2f2f2f}';
 
 export interface ServedFile {
   path: string;
   sha256: string;
 }
 
-export interface ServedVersion<File extends ServedFile = ServedFile> {
-  /** Documents and diagrams are shown by our reader page, everything else is a page itself. */
-  kind: 'html' | 'react' | 'document' | 'diagram';
-  entry: string;
+export interface ServedVersion<File extends ServedFile = ServedFile> extends Shown {
   files: readonly File[];
+  /** The artifacts that its page may show. Left out for one that is itself inside another. */
+  embeds?: readonly { name: string; artifactId: string }[];
   /** Set for a live version, with the addresses that its page may ask to open. */
   live?: { links: readonly string[] };
 }
@@ -56,8 +66,8 @@ export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   scripts: { view: string; shim: string; check: string };
   reader: ReaderBundle;
   /** The version, if it still exists and the person or link of the grant still opens it. */
-  loadVersion: (grant: ViewGrant) => Promise<ServedVersion<File> | null>;
-  loadContent: (grant: ViewGrant, file: File) => Promise<string | Buffer | null>;
+  loadVersion: (grant: ServedGrant) => Promise<ServedVersion<File> | null>;
+  loadContent: (grant: ServedGrant, file: File) => Promise<string | Buffer | null>;
   /** Called without address or content: the address is a credential. */
   onError: (error: unknown) => void;
 }
@@ -145,7 +155,7 @@ function isOutside(req: Request, isSecure: boolean): boolean {
     /** Browsers leave it out on plain http. On https all that can run LibreChat send it. */
     return isSecure;
   }
-  return STANDALONE.has(dest) || (VIEW.test(req.path) && dest !== 'iframe');
+  return STANDALONE.has(dest) || (FRAMED.test(req.path) && dest !== 'iframe');
 }
 
 function decodePath(value: string): string | undefined {
@@ -203,41 +213,69 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     if (!match || !grant || !origin.serves(host, grant.artifactId)) {
       return notFound(res);
     }
-    const [, token, page, rawPath] = match;
+    const [, token, page, rawPath, slot] = match;
+    const isInner = 'slot' in grant;
+    /** Our pages around an artifact are for the outermost one. This is what ends the nesting. */
+    if (isInner && (page === 'view' || slot !== undefined)) {
+      return notFound(res);
+    }
     const base = origin.of(grant.artifactId);
-    const contentUrl = `${base}${PREFIX}${token}/files/`;
+    const signedUrl = `${base}${PREFIX}${token}/`;
+    const contentUrl = `${signedUrl}files/`;
     const { ancestors } = origin;
     const version = await loadVersion(grant);
     if (!version) {
       return notFound(res);
     }
 
-    const entryUrl = contentUrl + version.entry.split('/').map(encodeURIComponent).join('/');
-    const isRead = version.kind === 'document' || version.kind === 'diagram';
     const shimUrl = `${base}${PREFIX}${shim.name}`;
+    const scriptUrl = `${base}${PREFIX}${view.name}`;
+    const hosts = escapeAttribute(ancestors.join(' '));
+    if (slot !== undefined) {
+      const shown = version.embeds?.find(({ name }) => name === slot);
+      const ticket = tokens.signTicket(token, slot);
+      if (isInner || !shown || !ticket) {
+        return notFound(res);
+      }
+      const inner = origin.of(shown.artifactId);
+      if (inner !== base) {
+        res.setHeader('Connection-Allowlist', connectionsWith(inner));
+      }
+      res.setHeader('Cache-Control', CHECKED_PAGE);
+      res.setHeader('Content-Security-Policy', slotPolicy({ scriptUrl, frameUrl: inner + PREFIX }));
+      res
+        .type('text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html><head><meta charset="utf-8"><style>${SLOT_STYLE}</style></head><body>` +
+            `<script src="${scriptUrl}" data-ticket="${ticket}" data-sandbox="${FRAME_SANDBOX}" data-hosts="${hosts}"></script></body></html>`,
+        );
+      return;
+    }
+
     if (page === 'view') {
-      const scriptUrl = `${base}${PREFIX}${view.name}`;
-      const readerUrl = `${base}${PREFIX}${token}/reader`;
-      const frameUrl = isRead ? readerUrl : contentUrl;
-      /** An image or text file cannot say that it is there, so the frame's own event has to do. */
-      const isPlain = !isRead && !contentTypeOf(version.entry).startsWith('text/html');
+      const { url, scope, isPlain } = contentOf(signedUrl, version);
       const links = version.live
         ? ` data-links="${escapeAttribute(JSON.stringify(version.live.links))}"`
         : '';
       res.setHeader('Cache-Control', CHECKED_PAGE);
-      res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
+      res.setHeader(
+        'Content-Security-Policy',
+        viewPolicy({ scriptUrl, frameUrl: scope, ancestors }),
+      );
       res
         .type('text/html; charset=utf-8')
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
-            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}${links}></script></body></html>`,
+            `<script src="${scriptUrl}" data-src="${escapeAttribute(url)}" data-hosts="${hosts}"${isPlain ? ' data-plain' : ''}${links}></script></body></html>`,
         );
       return;
     }
 
+    /** Whoever shows this one inside itself has no origin to name. */
+    const framed = isInner ? {} : { ancestors: [...ancestors, base] };
     if (page === 'reader') {
-      if (!isRead) {
+      if (!isRead(version)) {
         return notFound(res);
       }
       const bundleUrl = base + READER_PREFIX;
@@ -251,14 +289,14 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
           bundleUrl,
           contentUrl,
           scriptUrl: shimUrl,
-          ancestors: [...ancestors, base],
+          ...framed,
         }),
       );
       res
         .type('text/html; charset=utf-8')
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><script src="${shimUrl}"></script>${styles.join('')}</head>` +
-            `<body><main id="reader" data-kind="${version.kind}" data-src="${escapeAttribute(entryUrl)}" data-files="${escapeAttribute(contentUrl)}"></main>` +
+            `<body><main id="reader" data-kind="${version.kind}" data-src="${escapeAttribute(entryOf(signedUrl, version))}" data-files="${escapeAttribute(contentUrl)}"></main>` +
             `<script type="module" crossorigin src="${bundleUrl}${reader.entry}"></script></body></html>`,
         );
       return;
@@ -279,7 +317,13 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     res.setHeader('ETag', `"${file.sha256}${added ? `-${added}` : ''}"`);
     res.setHeader(
       'Content-Security-Policy',
-      filePolicy({ contentUrl, scriptUrl: shimUrl, ancestors: [...ancestors, base], isLive }),
+      filePolicy({
+        ...framed,
+        isLive,
+        contentUrl,
+        scriptUrl: shimUrl,
+        ...(version.embeds && { slotsUrl: `${signedUrl}embed/` }),
+      }),
     );
     if (res.req.fresh) {
       res.status(304).end();

@@ -24,8 +24,10 @@ import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
 import {
   INLINE_CONTENT_MAX_BYTES,
+  NO_ARTIFACT_CALLS,
   parseDescription,
   buildManifest,
+  hasLiveEmbed,
   parseLabel,
   addBundle,
   parseOrigin,
@@ -99,14 +101,24 @@ async function withBundle(
   return built.ok ? addBundle(manifest, built.value, limits) : built;
 }
 
-/** Adds the calls of a live version, those of its source unless the input says otherwise. */
-async function withCalls(
+/**
+ * Adds the calls of a page and the artifacts it shows, those of its source unless the input says
+ * otherwise. Together they decide whether the version is a live one.
+ */
+async function withDeclared(
   manifest: Manifest,
-  source: Pick<IArtifactVersion, 'live'>,
-  { calls = source.live?.calls, findLinks }: Pick<PublishArtifactInput, 'calls' | 'findLinks'>,
+  source: Pick<IArtifactVersion, 'live' | 'embeds'>,
+  {
+    calls: given = source.live?.calls,
+    embeds = source.embeds,
+    findLinks,
+  }: Pick<PublishArtifactInput, 'calls' | 'embeds' | 'findLinks'>,
 ): Promise<ArtifactResult<Manifest>> {
-  if (calls === undefined || calls === null) {
-    return { ok: true, value: manifest };
+  const calls = given ?? NO_ARTIFACT_CALLS;
+  const shown = embeds ?? [];
+  const declared: Manifest = { ...manifest, ...(shown.length > 0 && { embeds: shown }) };
+  if (calls === NO_ARTIFACT_CALLS && !hasLiveEmbed(shown)) {
+    return { ok: true, value: declared };
   }
   if (!findLinks) {
     throw new Error('[exhibit] The links of a live version are not known');
@@ -115,7 +127,7 @@ async function withCalls(
   const files = [...kept.filter(({ built }) => !built), ...added];
   const links = await findLinks({ entry, files });
   return links.ok
-    ? { ok: true, value: { ...manifest, live: { calls, links: links.value } } }
+    ? { ok: true, value: { ...declared, live: { calls, links: links.value } } }
     : links;
 }
 
@@ -555,6 +567,7 @@ export function createExhibitPublishMethods(
           totalSize: manifest.totalSize,
           ...(manifest.toolchain !== undefined && { toolchain: manifest.toolchain }),
           ...(manifest.live && { live: manifest.live }),
+          ...(manifest.embeds && { embeds: manifest.embeds }),
           published: false,
           createdBy: { user },
           ...(label !== undefined && { label }),
@@ -638,7 +651,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey, copiedFrom, bundle, live } = input;
+    const { author, kind, files, entry, callKey, copiedFrom, bundle, live, embeds } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -680,7 +693,7 @@ export function createExhibitPublishMethods(
       commit(
         {
           artifact,
-          manifest: { ...manifest.value, live },
+          manifest: { ...manifest.value, live, embeds },
           user: author,
           reserve,
           callKey,
@@ -799,7 +812,7 @@ export function createExhibitPublishMethods(
       entry,
       limits: withStorage(limits, reserve),
     });
-    const complete = sources.ok ? await withCalls(sources.value, source, input) : sources;
+    const complete = sources.ok ? await withDeclared(sources.value, source, input) : sources;
     const manifest = complete.ok ? await withBundle(complete.value, input.build, limits) : complete;
     if (!manifest.ok) {
       /** The live version only loses its content to one that has replaced it. */

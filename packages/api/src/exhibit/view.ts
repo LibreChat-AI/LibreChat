@@ -11,6 +11,7 @@ import type {
   TArtifactDetail,
   TArtifact,
 } from 'librechat-data-provider';
+import { readEmbeds } from './embed/declare';
 import { readCalls } from './live/declare';
 
 export function toArtifact(artifact: LeanArtifact, permissions: number): TArtifact {
@@ -53,6 +54,7 @@ export function toVersion(version: LeanArtifactVersion): TArtifactVersion {
       .filter(({ built }) => !built)
       .map(({ path, size, sha256 }) => ({ path, size, sha256 })),
     ...(version.live && { live: readCalls(version.live.calls) }),
+    ...(version.embeds && { embeds: readEmbeds(version.embeds) }),
   };
 }
 

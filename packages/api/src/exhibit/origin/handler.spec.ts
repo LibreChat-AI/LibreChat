@@ -3,8 +3,8 @@ import request from 'supertest';
 import { gzipSync } from 'node:zlib';
 import type { Express } from 'express';
 import type { ServedVersion, OriginHandlerDeps } from './handler';
+import type { ServedGrant, ViewGrant } from './token';
 import type { ReaderBundle } from './reader';
-import type { ViewGrant } from './token';
 import { resolveArtifactOrigin } from './address';
 import { createOriginHandler } from './handler';
 import { createViewTokens } from './token';
@@ -55,7 +55,7 @@ function setup(
     origin: origin.value,
     scripts: { view: 'view();', shim: 'shim();', check: 'check();' },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
-    loadVersion: jest.fn(async (asked: ViewGrant) =>
+    loadVersion: jest.fn(async (asked: ServedGrant) =>
       asked.artifactId === grant.artifactId &&
       asked.version === grant.version &&
       asked.tenantId === grant.tenantId

@@ -14,6 +14,8 @@ export interface Fixture {
   delay?: number;
   /** A live version, with the addresses that its page may ask to open. */
   live?: { links: string[]; calls?: LiveCalls };
+  /** What it shows inside itself, in version 1. */
+  embeds?: { name: string; artifactId: string }[];
 }
 
 const css = `

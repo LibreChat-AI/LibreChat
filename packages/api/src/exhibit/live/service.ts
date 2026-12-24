@@ -20,6 +20,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   AllMethods,
+  ArtifactLive,
   LeanArtifact,
   ArtifactConsent,
   LeanArtifactVersion,
@@ -124,6 +125,11 @@ export interface LiveService {
     declared: Declared,
     signal: AbortSignal,
   ) => Promise<ArtifactOutcome<TArtifactLive>>;
+  /**
+   * Whether a page may be live inside another, for this person. Frames of one tab can always send
+   * each other messages, so the two are looked at as one page.
+   */
+  mayJoin: (session: LiveSession, outer: ArtifactLive, inner: ArtifactLive) => Promise<boolean>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
   withdraw: (caller: ArtifactCaller, id: string, audit: LiveAudit) => Promise<TLiveWithdrawal>;
   /**
@@ -729,6 +735,31 @@ export function createLiveService({
         ok: true,
         value: { ...question, offers, isAnswered: true, stamp: stampFor(revision) },
       };
+    },
+
+    /** A server that they do not have counts as somebody else's, and so does every failure. */
+    async mayJoin(session, outer, inner) {
+      const settings = liveSettingsOf(session);
+      const calls = Object.values(readCalls(inner.calls).calls);
+      if (calls.length === 0 || !settings.enabled) {
+        return false;
+      }
+      const all = [...calls, ...Object.values(readCalls(outer.calls).calls)];
+      const names = [...new Set(all.map(({ server }) => server))];
+      const { timeout } = endingOf(session, settings, new AbortController().signal);
+      try {
+        if (!(await orAborted(canUseServers(session), timeout))) {
+          return false;
+        }
+        const states = await orAborted(openServers(session, names), timeout);
+        return [...states.values()].every((state) => {
+          const owner = state.ok ? state.server.owner : state.owner;
+          return owner === 'deployment' || owner === 'viewer';
+        });
+      } catch (error) {
+        logger.error('[exhibit] The servers of a page are not known', getSafeErrorMetadata(error));
+        return false;
+      }
     },
 
     async withdraw({ user }, id, audit) {

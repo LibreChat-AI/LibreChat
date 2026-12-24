@@ -40,9 +40,47 @@ export type TArtifactVersionSummary = {
 
 export type TArtifactVersion = TArtifactVersionSummary & {
   files: { path: string; size: number; sha256: string }[];
-  /** Only a version with calls of its own has this. */
+  /** For a version whose page makes calls, or, without any, for one that shows a live artifact. */
   live?: TArtifactLive;
+  embeds?: TArtifactEmbeds;
 };
+
+/** An artifact that a page shows inside itself, to whoever may open it. */
+export type TArtifactEmbed = {
+  artifact: string;
+  /** With `newest`, whoever changes that artifact changes what the page shows. */
+  version: number | 'newest';
+  /** It may read live data there. The whole page is then served as strictly as a live one. */
+  live?: boolean;
+};
+
+/** The artifacts that the page of a version shows, by the name that the page uses for each. */
+export type TArtifactEmbeds = Record<string, TArtifactEmbed>;
+
+/**
+ * What is shown in one of these places. `isShown` is false for every reason there is, so that
+ * nobody learns whether there is such an artifact.
+ */
+export type TArtifactSlot =
+  | { isShown: false }
+  | {
+      isShown: true;
+      title: string;
+      kind: TArtifactKind;
+      url: string;
+      /** The only address that the frame around it may be led to, or with a slash all below it. */
+      scope: string;
+      expiresAt: string;
+      /** The page cannot say that it is there, because it is no page. */
+      isPlain?: true;
+      /** The only addresses that it may ask to open. Without this, any. */
+      links?: string[];
+      /** Only for a signed-in person. */
+      artifactId?: string;
+      version?: number;
+      /** Its calls may be answered here. */
+      isLive?: true;
+    };
 
 /** What a page may fill in when it makes a call. There is no free text on purpose. */
 export type TLiveParam =
@@ -156,6 +194,7 @@ export type TCreateArtifact = {
   files: TArtifactFileInput[];
   entry?: string;
   live?: TArtifactLive;
+  embeds?: TArtifactEmbeds;
 };
 
 export type TPublishArtifact = {
@@ -171,6 +210,8 @@ export type TPublishArtifact = {
   title?: string;
   /** Null takes the calls away. Left out, they are those of the version this one starts from. */
   live?: TArtifactLive | null;
+  /** The same for the artifacts that it shows. */
+  embeds?: TArtifactEmbeds | null;
 };
 
 /** Makes an artifact of the person's own from one version of another. */
@@ -348,6 +389,11 @@ export type TArtifactErrorCode =
   /** What a person was asked about has changed since. */
   | 'live_changed'
   | 'too_many_calls'
+  /** Artifacts inside artifacts are switched off, or not for this person. */
+  | 'embeds_disabled'
+  /** One of them does not exist, or is not written as it should be. */
+  | 'invalid_embeds'
+  | 'too_many_embeds'
   | 'server_error';
 
 /** One reason why the sources of an artifact do not build. Its texts repeat the sources. */
@@ -373,7 +419,7 @@ export type TArtifactError = {
     link?: TArtifactLink | null;
     /** Set on `live_changed`: what there is to answer now. */
     question?: TLiveQuestion;
-    /** Set on `build_failed` and `invalid_live`. */
+    /** Set on `build_failed`, `invalid_live` and `invalid_embeds`. */
     errors?: TArtifactBuildError[];
     /** Set on `invalid_end`: the most days a link may last. */
     maxDays?: number;

@@ -3,6 +3,7 @@ import type {
   IArtifactLink,
   ArtifactSource,
   ArtifactOrigin,
+  ArtifactEmbed,
   IArtifactVersion,
   IArtifactReport,
   IArtifactConsent,
@@ -93,6 +94,20 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
         { calls: { type: String, required: true }, links: { type: [String], required: true } },
         { _id: false },
       ),
+    },
+    embeds: {
+      type: [
+        new Schema<ArtifactEmbed>(
+          {
+            name: { type: String, required: true },
+            artifactId: { type: String, required: true },
+            version: { type: Number },
+            live: { type: Boolean },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
     },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
     linkedAt: { type: Date },

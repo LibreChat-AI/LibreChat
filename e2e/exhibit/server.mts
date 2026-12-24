@@ -11,6 +11,7 @@ import type * as OriginModule from '../../packages/api/src/exhibit/origin/index.
 import type { Fixture } from './versions.mts';
 import { fixtures } from './versions.mts';
 import { createLibrary } from './library.mts';
+import { boardHost } from './board.mts';
 
 /** A key for this page only. It signs addresses of made-up artifacts on this machine. */
 const KEY = '5e'.repeat(32);
@@ -49,11 +50,14 @@ export async function startExhibitServer({
   port = 4280,
   versions = fixtures,
   panel = false,
+  hasOwnHosts = false,
 }: {
   port?: number;
   versions?: Record<string, Fixture>;
   /** Also builds LibreChat's panel and serves it on `/panel/`. */
   panel?: boolean;
+  /** Gives each artifact a host. */
+  hasOwnHosts?: boolean;
 } = {}): Promise<ExhibitServer> {
   const vite = await createServer({
     root: root('packages/api'),
@@ -67,7 +71,7 @@ export async function startExhibitServer({
   const url = `http://localhost:${port}`;
   const siblingUrl = `http://chat.artifacts.localhost:${port}`;
   const origin = module.resolveArtifactOrigin({
-    url: `http://artifacts.localhost:${port}`,
+    url: `http://${hasOwnHosts ? '{artifact}.' : ''}artifacts.localhost:${port}`,
     appUrls: [url, siblingUrl],
     frameAncestors: [url, siblingUrl],
   });
@@ -109,13 +113,15 @@ export async function startExhibitServer({
       origin: origin.value,
       reader,
       scripts: { view, shim, check },
-      loadVersion: async ({ artifactId, version: number }) => {
+      loadVersion: async (grant) => {
+        const { artifactId, version: number } = grant;
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);
         return version
           ? {
               kind: version.kind,
               entry: version.entry,
               live: version.live,
+              ...(!('slot' in grant) && { embeds: version.embeds }),
               files: Object.entries(version.files).map(([path, text]) => ({
                 path,
                 sha256: sha256(text),
@@ -151,6 +157,22 @@ export async function startExhibitServer({
   });
   app.use('/api/artifacts', library.router);
   app.use('/panel', express.static(root('e2e/exhibit/.panel')));
+  app.get('/board', ({ query }, res) => {
+    res.type('html').send(boardHost(sign(String(query.case), 1).url));
+  });
+  app.post('/embeds', express.json(), ({ body }, res) => {
+    const ticket = tokens.verifyTicket(String(body.ticket));
+    const outer = ticket && versions[ticket.outer.artifactId];
+    const id = outer?.embeds?.find(({ name }) => name === ticket?.slot)?.artifactId;
+    if (!ticket || !id || closed.has(id)) {
+      res.json({ isShown: false });
+      return;
+    }
+    const { title, entry, live } = versions[id];
+    const { token } = tokens.sign({ ...ticket, artifactId: id, version: 1 });
+    const scope = `${origin.value.of(id)}/exhibit/${token}/files/`;
+    res.json({ isShown: true, title, url: scope + entry, scope, links: live?.links });
+  });
   app.get('/', (_req, res) => {
     res.type('html').send(gallery);
   });

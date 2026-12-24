@@ -1,8 +1,10 @@
 import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ViewGrant } from './token';
+import type { SlotGrant, SlotTicket, ViewGrant } from './token';
+import type { ContentAddress, Shown } from './content';
 import { resolveArtifactOrigin } from './address';
 import { createViewTokens } from './token';
+import { contentOf } from './content';
 
 /** What the address of artifact content is made from, besides the configuration. */
 export interface OriginEnv {
@@ -19,6 +21,18 @@ export interface ViewLink {
 
 /** The address of one version, for a person, a public link or a shared chat, or nothing when none is served. */
 export type ViewLinks = (grant: ViewGrant, config?: AppConfig) => ViewLink | null;
+
+/** For what is shown inside another artifact. */
+export interface SlotLinks {
+  /** The place that a ticket is for, unless it is forged, damaged or expired. */
+  read: (ticket: string) => SlotTicket | undefined;
+  /** Where the artifact in it is loaded from, or nothing when none is served. */
+  address: (
+    grant: SlotGrant,
+    shown: Shown,
+    config?: AppConfig,
+  ) => (ContentAddress & { expiresAt: Date }) | null;
+}
 
 const isUrl = (value?: string): value is string => value !== undefined && URL.canParse(value);
 
@@ -44,5 +58,21 @@ export function createViewLinks(env: OriginEnv): ViewLinks {
     }
     const { token, expiresAt } = tokens.sign(grant);
     return { url: `${origin.value.of(grant.artifactId)}/exhibit/${token}/view`, expiresAt };
+  };
+}
+
+export function createSlotLinks(env: OriginEnv): SlotLinks {
+  const tokens = configuredTokens(env);
+  return {
+    read: (ticket) => tokens?.verifyTicket(ticket),
+    address(grant, shown, config) {
+      const origin = configuredOrigin(env, config);
+      if (!tokens || !origin.ok) {
+        return null;
+      }
+      const { token, expiresAt } = tokens.sign(grant);
+      const base = `${origin.value.of(grant.artifactId)}/exhibit/${token}/`;
+      return { ...contentOf(base, shown), expiresAt };
+    },
   };
 }

@@ -56,6 +56,11 @@ What a person allows, sees and takes back of a live page is in `live.spec.mts`. 
 only in Chrome 152 or later, so these tests run in the installed Chrome. In Firefox and WebKit one
 test requires that nothing is read.
 
+An artifact can show others inside itself. In `embed.spec.mts` the page around one tries to read it,
+to put a page of its own in its place and to lead its frame elsewhere, also to a second artifact that
+helps it. Every test runs with one host for all artifacts and with a host for each. `board.mts` has
+these pages and LibreChat's side of the messages.
+
 Documents and diagrams are shown by our own reader page (`client/src/exhibit/reader`). One test gives
 it a document and a diagram that try to run scripts and to load from another server, and requires
 that nothing runs and nothing arrives.
