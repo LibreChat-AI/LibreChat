@@ -139,6 +139,66 @@ period, so add its duration on top. Setting the value to `null` falls back to
 the Kubernetes default of 30 seconds, and the chart notes print a warning for
 anything at or below 60.
 
+## Agent runs in their own process
+
+`agentHost.enabled=true` adds a second Deployment of the same image that executes agent runs. The web process hands runs to it and passes their answers on. The default is `false`, and then nothing about the release changes.
+
+What each process gets:
+
+| | Web process | Run process |
+| --- | --- | --- |
+| Secret | `global.librechat.existingSecretName` | `agentHost.existingSecretName`, which has to be another one |
+| `librechat.configEnv` | all of it | without the names only the web process uses, plus `agentHost.configEnv` |
+| `global.librechat.env`, `volumes` | yes | no; it has `agentHost.env` and `agentHost.volumes` |
+| `librechat.yaml` and the token of `agentHost.tokenSecret` | yes | yes |
+| ServiceAccount | the chart's | its own, without an API token |
+
+The run process still needs the values of `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET` and `JWT_REFRESH_SECRET` that the web process uses. Both database logins can read and write the whole LibreChat database.
+
+Setup:
+
+1. Redis is required: `redis.enabled=true`, or your own with `USE_REDIS=true`. `image.tag` has to be a release that contains `api/server/agent-host.js`; both Deployments use the same tag.
+2. Create a database login for the run process. For the bundled MongoDB, open `kubectl exec -it deployment/<release>-mongodb -- mongosh admin -u root -p` and enter:
+
+   ```
+   db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: [{ role: "readWrite", db: "LibreChat" }] })
+   ```
+
+3. Create the two Secrets. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), the four values above, the provider keys agents use, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
+
+   ```
+   kubectl create secret generic librechat-agent-host --from-env-file=run.env
+   openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic librechat-agent-host-token --from-file=token=/dev/stdin
+   ```
+
+4. Set the values. The chart names the address of each process when the block in `librechat.yaml` is missing:
+
+   ```yaml
+   agentHost:
+     enabled: true
+     existingSecretName: librechat-agent-host
+     tokenSecret:
+       name: librechat-agent-host-token
+   librechat:
+     configYamlContent: |
+       endpoints:
+         agents:
+           host:
+             url: http://<release>-librechat-agent-host:3081
+             webUrl: http://<release>-librechat:3080
+             tokenFile: /etc/librechat/agent-host/token
+   ```
+
+**Files.** With local file storage both processes have to see the same files. Set `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`, or keep files in S3, Azure or Firebase and set it to `false`. The chart does not persist `/app/uploads`, so object storage is the better choice here.
+
+**Network.** `agentHost.networkPolicy` allows the web process and `metricsFrom` in, and out to DNS, the web process, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies.
+
+**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis, and returns 503 during shutdown. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
+
+**Shutdown.** The run process has the same 60 seconds as described above and the same rule for `agentHost.terminationGracePeriodSeconds`; a longer value alone does not give runs more time. `agentHost.lifecycle` waits 5 seconds before SIGTERM so that the Service stops sending runs there first.
+
+**Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is sent. Add the new one as the second line, then move it to the first, then remove the old one, and restart both Deployments after each step.
+
 ## Generation protocol compatibility
 
 Generation protocol v2 is selected automatically; no deployment setting is

@@ -1,0 +1,76 @@
+name: Agent host deployment
+
+on:
+  pull_request:
+    paths: &paths
+      - 'docker-compose.yml'
+      - 'docker-compose.agent-host.yml'
+      - 'agent-host.env.example'
+      - 'docs/agent-host.md'
+      - 'utils/docker/mongo-logins.js'
+      - '.github/scripts/test-agent-host-compose.mjs'
+      - '.github/workflows/agent-host.yml'
+      - 'helm/librechat/**'
+  push:
+    branches: [dev]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - name: Install the YAML parser of the tests
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version")
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --prefix "$RUNNER_TEMP/yaml" "js-yaml@$version"
+          ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
+      - uses: azure/setup-helm@v5
+      - name: Render the chart
+        run: node helm/librechat/tests/agent_host_render_test.mjs
+      - name: Render the Compose files
+        run: node .github/scripts/test-agent-host-compose.mjs
+      - name: Create the database logins, in old data and again
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          cp agent-host.env.example .env.agent-host
+          mkdir -p data-node
+          cat >> .env <<EOF_ENV
+          UID=$(id -u)
+          GID=$(id -g)
+          AGENT_HOST_TOKEN=$(openssl rand -hex 32)
+          MONGO_ROOT_PASSWORD=$(openssl rand -hex 16)
+          MONGO_APP_PASSWORD=$(openssl rand -hex 16)
+          MONGO_AGENT_HOST_PASSWORD=$(openssl rand -hex 16)
+          REDIS_PASSWORD=$(openssl rand -hex 16)
+          EOF_ENV
+          password() { grep "^$1=" .env | tail -1 | cut -d= -f2; }
+          plain() { env -u UID docker compose -f docker-compose.yml "$@"; }
+          both() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml "$@"; }
+          query() { both exec -T mongodb mongosh --quiet "mongodb://$1@127.0.0.1:27017/LibreChat?authSource=admin" --eval "$2"; }
+          trap 'both logs mongodb mongodb-logins redis | tail -50; both down -v --remove-orphans' EXIT
+          plain up -d mongodb
+          for _ in $(seq 60); do plain exec -T mongodb mongosh --quiet --eval 'db.version()' && break; sleep 1; done
+          plain exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.insertOne({ _id: "old" })'
+          both up -d --wait mongodb redis
+          both run --rm mongodb-logins
+          both run --rm mongodb-logins
+          test "$(query "librechat:$(password MONGO_APP_PASSWORD)" 'db.canary.countDocuments()')" = 1
+          query "agent-host:$(password MONGO_AGENT_HOST_PASSWORD)" 'db.canary.insertOne({ _id: "new" })'
+          if both exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.countDocuments()'; then
+            echo 'MongoDB answers without a login' >&2
+            exit 1
+          fi

@@ -78,6 +78,9 @@ spec:
           - name: image-volume
             mountPath: "/app/client/public/images"
           {{- end }}
+          {{- if .Values.agentHost.enabled }}
+          {{- include "librechat.agentHost.tokenMount" . | nindent 10 }}
+          {{- end }}
           {{- if .Values.volumeMounts }}
           {{- toYaml .Values.volumeMounts | nindent 10 }}
           {{- end }}
@@ -140,6 +143,9 @@ spec:
       - name: image-volume
         persistentVolumeClaim:
           claimName: {{ include "librechat.fullname" $ }}-images
+      {{- end }}
+      {{- if .Values.agentHost.enabled }}
+      {{- include "librechat.agentHost.tokenVolume" . | nindent 6 }}
       {{- end }}
       {{- if .Values.volumes }}
       {{- toYaml .Values.volumes | nindent 6 }}
