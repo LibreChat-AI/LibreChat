@@ -35,11 +35,11 @@ import {
   inferClientAuthMethod,
 } from './methods';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
+import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
 import { getSafeOAuthError, getSafeOAuthErrorCode } from './errors';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
-import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeUrlForLogging } from '~/mcp/utils';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -1539,15 +1539,16 @@ export class MCPOAuthHandler {
         scope: tokens.scope,
       });
 
+      const { expires_in: rawExpiresIn, ...tokenFields } = tokens;
+      const expiresIn = normalizeExpiresIn(rawExpiresIn);
+      const now = Date.now();
       let mcpTokens: MCPOAuthTokens = {
-        ...tokens,
+        ...tokenFields,
         ...lifetime,
+        ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
         credential_set_id: randomBytes(16).toString('hex'),
-        obtained_at: Date.now(),
-        expires_at:
-          typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)
-            ? Date.now() + tokens.expires_in * 1000
-            : undefined,
+        obtained_at: now,
+        expires_at: expiresIn !== undefined ? now + expiresIn * 1000 : undefined,
       };
 
       /**
@@ -1974,13 +1975,15 @@ export class MCPOAuthHandler {
       );
     }
 
+    const { expires_in: rawExpiresIn, ...rest } = tokens;
+    const expiresIn = normalizeExpiresIn(rawExpiresIn);
+    const now = Date.now();
+
     return {
-      ...tokens,
-      obtained_at: Date.now(),
-      expires_at:
-        typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)
-          ? Date.now() + tokens.expires_in * 1000
-          : undefined,
+      ...rest,
+      ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
+      obtained_at: now,
+      expires_at: expiresIn !== undefined ? now + expiresIn * 1000 : undefined,
     } as MCPOAuthTokens;
   }
 

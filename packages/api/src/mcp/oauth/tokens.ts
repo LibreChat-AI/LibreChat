@@ -11,7 +11,7 @@ import type {
 import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
-import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
+import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
 import { getSafeOAuthError } from './errors';
@@ -803,6 +803,7 @@ export class MCPTokenStorage {
 
       const defaultTTL = 365 * 24 * 60 * 60;
 
+      const expiresIn = normalizeExpiresIn(tokens.expires_in);
       let accessTokenExpiry: Date;
       let expiresInSeconds: number;
       // Zero is a stated lifetime, not an omitted one. Only unknown/invalid lifetimes
@@ -816,11 +817,11 @@ export class MCPTokenStorage {
         logger.debug(`${logPrefix} Using expires_at: ${tokens.expires_at}`);
         accessTokenExpiry = new Date(tokens.expires_at);
         expiresInSeconds = Math.floor((accessTokenExpiry.getTime() - Date.now()) / 1000);
-      } else if (typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)) {
+      } else if (expiresIn !== undefined) {
         /** Standard OAuthTokens format - use expires_in directly to avoid lossy Date round-trip */
-        logger.debug(`${logPrefix} Using expires_in: ${tokens.expires_in}`);
-        expiresInSeconds = tokens.expires_in;
-        accessTokenExpiry = new Date(Date.now() + tokens.expires_in * 1000);
+        logger.debug(`${logPrefix} Using expires_in: ${expiresIn}`);
+        expiresInSeconds = expiresIn;
+        accessTokenExpiry = new Date(Date.now() + expiresIn * 1000);
       } else {
         /**
          * RFC 6749 §5.1 makes `expires_in` only RECOMMENDED, so some providers
@@ -985,8 +986,10 @@ export class MCPTokenStorage {
         }
       }
 
+      const { expires_in: _rawExpiresIn, ...restTokens } = tokens;
       const storedTokens: MCPOAuthTokens = {
-        ...tokens,
+        ...restTokens,
+        ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
         ...tokenMetadata,
         obtained_at:
           'obtained_at' in tokens && typeof tokens.obtained_at === 'number'
