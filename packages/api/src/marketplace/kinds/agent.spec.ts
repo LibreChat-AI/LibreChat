@@ -385,7 +385,11 @@ describe('agent kind', () => {
   it('publishes what the agent does with memories, when its owner chose that', async () => {
     const chosen = await load(await kindWith({ ...agent, memory_access: MemoryAccess.none }));
     expect(chosen).toMatchObject({ ok: true, value: { payload: { memory_access: 'none' } } });
+  });
+
+  it('publishes no memory access when its owner chose none', async () => {
     const unset = await load(await kindWith({ ...agent, memory_access: null }));
+    expect(unset.ok).toBe(true);
     expect(unset.ok && unset.value.payload).not.toHaveProperty('memory_access');
   });
 
