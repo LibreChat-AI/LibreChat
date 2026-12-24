@@ -1541,21 +1541,22 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       const last = rows.length === size ? rows[rows.length - 1] : undefined;
       const next = last != null ? encodeRunCursor(last) : undefined;
       res.json({
-        runs: rows.map((run) => ({
-          id: String(run._id),
-          scheduleId: run.scheduleId,
-          scheduledFor: new Date(run.scheduledFor).toISOString(),
-          ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
-          // A run's stored `error` can hold exception text from a failed enqueue or preflight,
-          // so it is never sent: the status is the code the list shows, with the reason code
-          // of a missed run.
-          status: run.status,
-          ...(missedReasonOf(run.status, run.error) && {
-            reason: missedReasonOf(run.status, run.error),
-          }),
-          ...(run.conversationId != null && { conversationId: run.conversationId }),
-          ...(run.durationMs != null && { durationMs: run.durationMs }),
-        })),
+        runs: rows.map((run) => {
+          const reason = missedReasonOf(run.status, run.error);
+          return {
+            id: String(run._id),
+            scheduleId: run.scheduleId,
+            scheduledFor: new Date(run.scheduledFor).toISOString(),
+            ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
+            // A run's stored `error` can hold exception text from a failed enqueue or preflight,
+            // so it is never sent: the status is the code the list shows, with the reason code
+            // of a missed run.
+            status: run.status,
+            ...(reason && { reason }),
+            ...(run.conversationId != null && { conversationId: run.conversationId }),
+            ...(run.durationMs != null && { durationMs: run.durationMs }),
+          };
+        }),
         ...(next != null && { next }),
       });
     } catch (error) {

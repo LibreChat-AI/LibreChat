@@ -356,6 +356,7 @@ describe('runTick error handling', () => {
       null,
       schedule.nextRunAt,
       'ct-1',
+      undefined,
     );
   });
 
@@ -1069,13 +1070,19 @@ describe('runTick at capacity', () => {
     ...makeMethods(makeClaimedSchedule()),
     revalidateClaim: jest.fn(async () => true),
   });
+  /** A live engine: a stopped one declines to start anything before it asks for a place. */
+  const liveTick = async (deps: ScheduleEngineDeps): Promise<void> => {
+    const engine = startScheduleEngine(deps);
+    await engine.runTick();
+    engine.stop();
+  };
   const full: Partial<ScheduleEngineDeps> = {
     withGlobalCapacitySlot: (async () => 'capacity') as never,
   };
 
   it('notes that every due schedule found the deployment full', async () => {
     const methods = held();
-    await tickOnce(makeDeps(methods, full));
+    await liveTick(makeDeps(methods, full));
 
     expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), undefined);
   });
@@ -1084,7 +1091,7 @@ describe('runTick at capacity', () => {
     const methods = held();
     const getLimits = async (user?: ScheduleUserContext) =>
       user ? { ...LIMITS, fireConcurrency: 1 } : LIMITS;
-    await tickOnce(makeDeps(methods, { ...full, getLimits }));
+    await liveTick(makeDeps(methods, { ...full, getLimits }));
 
     expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), ['sched-1']);
   });
