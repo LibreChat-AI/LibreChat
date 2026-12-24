@@ -105,9 +105,18 @@ test('the error page explains a known code and falls back for an unknown one @sc
   await expect(known.getByText('Invalid state parameter. Please try again.')).toBeVisible();
   await known.close();
 
-  const unknown = await openPopup(page, '/oauth/error?error=access_denied');
+  const standard = await openPopup(page, '/oauth/error?error=access_denied');
+  await expect(
+    standard.getByText(
+      'Sign-in was cancelled or access was denied. Please try again, or contact your administrator if you need access.',
+    ),
+  ).toBeVisible();
+  await expect(standard.getByText('access_denied')).toHaveCount(0);
+  await standard.close();
+
+  const unknown = await openPopup(page, '/oauth/error?error=unrecognized_provider_code');
   await expect(unknown.getByText('Authentication failed. Please try again.')).toBeVisible();
-  await expect(unknown.getByText('access_denied')).toHaveCount(0);
+  await expect(unknown.getByText('unrecognized_provider_code')).toHaveCount(0);
   await closeWith(unknown, () => unknown.getByRole('button', { name: 'Close Window' }).click());
 });
 
