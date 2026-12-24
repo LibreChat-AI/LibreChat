@@ -55,8 +55,8 @@ export const pendingRepliesByConvoId: Family<QuoteReply[]> = atomFamily((_conver
 );
 
 /** Replies that were closed before they were added, by the passage they are to. */
-export const replyDraftsByConvoId: Family<Record<string, string>> = atomFamily(
-  (_conversationId: string) => atom<Record<string, string>>({}),
+export const replyDraftsByConvoId: Family<ReadonlyMap<string, string>> = atomFamily(
+  (_conversationId: string) => atom<ReadonlyMap<string, string>>(new Map()),
 );
 
 /** Release every staged reasoning selection except the `keep` keys. A selection
@@ -101,7 +101,7 @@ export const clearPendingComposerContext = (
   }
   for (const key of Array.from(replyDraftsByConvoId.getParams())) {
     if (!keep.has(key)) {
-      jotaiStore.set(replyDraftsByConvoId(key), {});
+      jotaiStore.set(replyDraftsByConvoId(key), new Map());
       replyDraftsByConvoId.remove(key);
     }
   }

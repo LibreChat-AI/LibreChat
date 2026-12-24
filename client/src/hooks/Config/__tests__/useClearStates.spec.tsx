@@ -79,7 +79,7 @@ describe('useClearStates', () => {
     jotaiStore.set(pendingRepliesByConvoId('unmounted-conversation'), [
       { quote: 'quote', reply: 'reply' },
     ]);
-    jotaiStore.set(replyDraftsByConvoId('unmounted-conversation'), { quote: 'draft' });
+    jotaiStore.set(replyDraftsByConvoId('unmounted-conversation'), new Map([['quote', 'draft']]));
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <JotaiProvider store={jotaiStore}>
         <RecoilRoot>{children}</RecoilRoot>

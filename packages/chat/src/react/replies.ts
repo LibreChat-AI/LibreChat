@@ -96,7 +96,7 @@ const stagedReply = (store: Store, conversationId: string, quote: string): strin
 
 /** What the field for a passage opens with: a reply left unfinished, or the one it has. */
 export const readReply = (store: Store, conversationId: string, quote: string): string =>
-  store.get(replyDraftsByConvoId(conversationId))[quote] ??
+  store.get(replyDraftsByConvoId(conversationId)).get(quote) ??
   stagedReply(store, conversationId, quote);
 
 /** Keeps an unfinished reply for when its passage is quoted again. True when there was one. */
@@ -107,8 +107,13 @@ export function keepReply(
   text: string,
 ): boolean {
   const drafts = replyDraftsByConvoId(conversationId);
-  const { [quote]: _previous, ...others } = store.get(drafts);
+  const next = new Map(store.get(drafts));
   const kept = text.trim() !== '' && text !== stagedReply(store, conversationId, quote);
-  store.set(drafts, kept ? { ...others, [quote]: text } : others);
+  if (kept) {
+    next.set(quote, text);
+  } else {
+    next.delete(quote);
+  }
+  store.set(drafts, next);
   return kept;
 }
