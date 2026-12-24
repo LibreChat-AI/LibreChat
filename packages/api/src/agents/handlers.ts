@@ -2714,7 +2714,7 @@ async function handleWorkspaceListCall(
       ...(codeExecutionContext.codeWorkspace?.linkedWorktrees ? { linked_worktrees: true } : {}),
       ...(path.length > 0 ? { path } : {}),
       ...(typeof args.after_path === 'string' && args.after_path.length > 0
-        ? { after_path: toWorkspaceRelativePath(args.after_path) }
+        ? { after_path: args.after_path }
         : {}),
       max_results: Number(maxResults),
       codeApiBaseUrl: codeExecutionContext.baseUrl,

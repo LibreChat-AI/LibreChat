@@ -10482,7 +10482,7 @@ describe('createToolExecuteHandler', () => {
           {
             id: `list_${index}`,
             name: 'list_workspace_files',
-            args: { path, after_path: `${path}/a.ts` },
+            args: { path, after_path: 'src/a.ts' },
           },
           { id: `read_${index}`, name: 'read_file', args: { path: `${path}/app.ts` } },
         ]),
@@ -10504,6 +10504,39 @@ describe('createToolExecuteHandler', () => {
         );
       }
       expect(readSandboxFile).not.toHaveBeenCalled();
+    });
+
+    it('passes a listing cursor back unchanged when the project has its own workspace folder', async () => {
+      const listWorkspaceFiles = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'list_files' as const,
+        workspaceId: 'primary',
+        paths: ['workspace/b.ts'],
+        truncated: false,
+      }));
+      const handler = makeReadFileHandler({
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          baseUrl: 'https://code.example.com/v1',
+          codeSessionKey: 'execute_code:stateful:attached',
+          executionProfile: 'stateful',
+          environmentType: 'attached',
+          statefulSessions: true,
+        },
+        listWorkspaceFiles,
+      });
+
+      await invokeHandler(handler, [
+        {
+          id: 'call_next_page',
+          name: 'list_workspace_files',
+          args: { path: 'workspace/workspace', after_path: 'workspace/a.ts' },
+        },
+      ]);
+
+      expect(listWorkspaceFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'workspace', after_path: 'workspace/a.ts' }),
+      );
     });
 
     it('rejects workspace search outside attached environments', async () => {
