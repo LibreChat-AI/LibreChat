@@ -163,7 +163,7 @@ router.get(
           `MCP server ${serverName} is not available to this OAuth flow (${target.error.code})`,
         );
       }
-      const { oauthHeaders, recoveryPolicy } = target.value;
+      const { oauthHeaders, proxy, recoveryPolicy } = target.value;
       const rollbackStoredTokens = async (storedTokens) => {
         const storedMetadata = MCPOAuthHandler.buildStoredClientMetadata(
           flowState.metadata,
@@ -199,6 +199,7 @@ router.get(
               oauthHeaders,
               flowState.allowedDomains,
               flowState.allowedAddresses,
+              proxy,
             );
           } catch (error) {
             logger.warn(
@@ -295,6 +296,7 @@ router.get(
           return storedTokens;
         },
         rollbackStoredTokens,
+        proxy,
       );
       logger.info('[MCP OAuth] OAuth flow completed, tokens received in callback route');
 

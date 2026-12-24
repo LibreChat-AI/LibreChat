@@ -1,7 +1,8 @@
 import dns from 'node:dns';
 import http from 'node:http';
-import { connect } from 'node:net';
-import type { AddressInfo, Socket } from 'node:net';
+import { inspect } from 'node:util';
+import { connect, createServer, isIP } from 'node:net';
+import type { AddressInfo, Server, Socket } from 'node:net';
 import { createHardenedOAuthFetch, resetHardenedOAuthFetchDispatchers } from './hardenedFetch';
 
 type TestServer = {
@@ -195,7 +196,9 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
         process.nextTick(callback, error, []);
         return;
       }
-      const address = host === 'auth.example.com' ? '8.8.8.8' : '10.1.2.3';
+      /** A server that listens on a literal looks it up too. */
+      const named = host === 'auth.example.com' ? '8.8.8.8' : '10.1.2.3';
+      const address = isIP(host) ? host : named;
       process.nextTick(callback, null, [{ address, family: 4 }]);
     });
   });
@@ -241,5 +244,122 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
     })(`http://127.0.0.1:${target.port}/token`);
     await expect(response.json()).resolves.toEqual({ ok: true });
     expect(asked).not.toHaveBeenCalled();
+  });
+
+  describe('that the server sets itself', () => {
+    const ownProxy = () => `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    const ownHost = () => new URL(ownProxy()).host;
+
+    beforeEach(() => {
+      /** Nothing listens there, so a request that took the environment's proxy would fail. */
+      process.env.PROXY = 'http://127.0.0.1:9';
+    });
+
+    it('is used for every host, whatever NO_PROXY says', async () => {
+      process.env.NO_PROXY = '*';
+      const oauthFetch = createHardenedOAuthFetch({ proxy: { proxyUrl: ownProxy() } });
+      const response = await oauthFetch('http://auth.example.com/token');
+      await expect(response.json()).resolves.toEqual({ ok: true });
+      expect(asked.mock.calls).toEqual([['8.8.8.8:80']]);
+    });
+
+    it('is refused at a private address when librechat.yaml does not set it, cached or not', async () => {
+      const proxyUrl = ownProxy();
+      const allowedDomains = ['auth.example.com'];
+      const url = 'http://auth.example.com/token';
+      const stored = { proxyUrl, checked: true };
+      await createHardenedOAuthFetch({ allowedDomains, proxy: { proxyUrl } })(url);
+      await createHardenedOAuthFetch({
+        allowedDomains,
+        proxy: stored,
+        allowedAddresses: [ownHost()],
+      })(url);
+      asked.mockClear();
+
+      await expect(
+        createHardenedOAuthFetch({ allowedDomains, proxy: stored })(url),
+      ).rejects.toThrow('SSRF protection: the MCP proxy must have a public address');
+      const named = proxyUrl.replace('127.0.0.1', 'proxy.example.com');
+      await expect(
+        createHardenedOAuthFetch({ allowedDomains, proxy: { proxyUrl: named, checked: true } })(
+          url,
+        ),
+      ).rejects.toThrow();
+      expect(asked).not.toHaveBeenCalled();
+    });
+
+    it('does not carry the requests of a server that has another proxy', async () => {
+      const url = 'http://auth.example.com/token';
+      await createHardenedOAuthFetch({ proxy: { proxyUrl: ownProxy() } })(url);
+      asked.mockClear();
+      await expect(
+        createHardenedOAuthFetch({ proxy: { proxyUrl: 'http://127.0.0.1:9' } })(url),
+      ).rejects.toThrow();
+      expect(asked).not.toHaveBeenCalled();
+    });
+
+    it('does not show its password when it cannot be used', async () => {
+      const failures = ['http://user:hunter2@127.0.0.1:9', 'http://user:hunter2@bad host'].map(
+        (proxyUrl) =>
+          createHardenedOAuthFetch({ proxy: { proxyUrl } })('http://auth.example.com/token').catch(
+            (error: unknown) => error,
+          ),
+      );
+      for (const error of await Promise.all(failures)) {
+        expect(error).toHaveProperty('message');
+        expect(inspect(error, { depth: 5 })).not.toContain('hunter2');
+      }
+    });
+
+    describe('over SOCKS', () => {
+      const named = jest.fn();
+      let socks: Server;
+
+      beforeEach(async () => {
+        named.mockClear();
+        /** Greeting, CONNECT with a host name, then a plain tunnel to the test's endpoint. */
+        socks = createServer((client) => {
+          client.on('error', () => undefined);
+          client.once('data', () => {
+            client.write(Buffer.from([5, 0]));
+            client.once('data', (request: Buffer) => {
+              named(request.subarray(5, 5 + request[4]).toString());
+              const upstream = connect(target.port, '127.0.0.1', () => {
+                client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+                client.pipe(upstream).pipe(client);
+              });
+              upstream.on('error', () => client.destroy());
+            });
+          });
+        });
+        await new Promise<void>((resolve) => socks.listen(0, '127.0.0.1', resolve));
+      });
+
+      afterEach(async () => {
+        resetHardenedOAuthFetchDispatchers();
+        await new Promise<void>((resolve) => socks.close(() => resolve()));
+      });
+
+      const socksFetch = (allowedAddresses: string[], allowedDomains?: string[]) =>
+        createHardenedOAuthFetch({
+          allowedDomains,
+          allowedAddresses,
+          proxy: { proxyUrl: `socks5://127.0.0.1:${(socks.address() as AddressInfo).port}` },
+        })('http://auth.example.com/token');
+
+      it('gets the name of a listed host', async () => {
+        const response = await socksFetch(['auth.example.com:80']);
+        await expect(response.json()).resolves.toEqual({ ok: true });
+        expect(named.mock.calls).toEqual([['auth.example.com']]);
+      });
+
+      it('is not asked for a host that is not listed, or listed outside the allowed domains', async () => {
+        const listed = ['auth.example.com:80'];
+        await expect(socksFetch([])).rejects.toThrow('auth.example.com:80');
+        /** An exemption does not reach past the allowed domains, as for every OAuth request. */
+        await expect(socksFetch(listed, ['mcp.example.com'])).rejects.toThrow(listed[0]);
+        expect(named).not.toHaveBeenCalled();
+      });
+    });
   });
 });

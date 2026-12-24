@@ -23,6 +23,7 @@ function generateTestCsrfToken(flowId) {
 
 const mockRegistryInstance = {
   getServerConfig: jest.fn(),
+  markStoredProxy: jest.fn((_serverName, config) => config),
   getOAuthServers: jest.fn(),
   getAllServerConfigs: jest.fn(),
   ensureConfigServers: jest.fn().mockResolvedValue({}),
@@ -723,6 +724,7 @@ describe('MCP Routes', () => {
           null,
           undefined,
           null,
+          undefined,
           undefined,
         );
         expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
@@ -2052,6 +2054,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
+        undefined,
       );
       expect(MCPTokenStorage.storeTokens).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2277,6 +2280,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
+        undefined,
       );
       expect(mockRegistryInstance.getServerConfig).not.toHaveBeenCalled();
     });
@@ -2347,6 +2351,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
       });
 
@@ -2365,6 +2370,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
         expect(mockResolveAllMcpConfigs).toHaveBeenCalledWith('test-user-id', {
           userId: 'test-user-id',
@@ -2388,6 +2394,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
       });
     });
@@ -2425,6 +2432,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         { createdAt, state },
+        undefined,
       );
       expect(flowManager.failFlowIfCurrent).toHaveBeenCalledTimes(1);
       expect(flowManager.failFlowIfCurrent).toHaveBeenCalledWith(

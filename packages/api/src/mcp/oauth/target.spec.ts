@@ -19,7 +19,13 @@ function createDeps({
   return {
     getAppConfig: jest.fn(async () => appConfig as AppConfig),
     getServerConfigs: jest.fn(async () => configs),
-    registry: { getServerConfig: jest.fn(async () => registryConfig) },
+    registry: {
+      getServerConfig: jest.fn(async () => registryConfig),
+      markStoredProxy: jest.fn((_name: string, config: t.MCPOptions) => ({
+        ...config,
+        ...('proxy' in config && { storedProxy: true }),
+      })),
+    },
   } satisfies MCPOAuthTargetDeps;
 }
 
@@ -88,6 +94,19 @@ describe('resolveMCPOAuthTarget', () => {
 
     expect(result).toEqual({ ok: true, value: expect.objectContaining({ config: merged }) });
     expect(deps.registry.getServerConfig).not.toHaveBeenCalled();
+  });
+
+  it('gives the proxy of the config, checked when only the merged config has it', async () => {
+    process.env.TARGET_SPEC_PROXY = 'http://proxy.example.com:8080';
+    const docs = { type: 'streamable-http', url: URL, proxy: '${TARGET_SPEC_PROXY}' } as const;
+    const flow = { serverName: 'docs', serverUrl: URL };
+    const listed = await resolve(createDeps({ configs: { docs } }), flow);
+    const merged = await resolve(createDeps({ appConfig: { mcpConfig: { docs } } }), flow);
+    delete process.env.TARGET_SPEC_PROXY;
+
+    const proxyUrl = 'http://proxy.example.com:8080';
+    expect(listed.ok && listed.value.proxy).toEqual({ proxyUrl });
+    expect(merged.ok && merged.value.proxy).toEqual({ proxyUrl, checked: true });
   });
 
   it('answers server_changed for a redefined server, by generation or, for older flows, by URL', async () => {

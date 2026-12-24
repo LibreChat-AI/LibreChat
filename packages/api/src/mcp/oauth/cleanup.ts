@@ -6,9 +6,10 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
+import { isOAuthServer, isUserSourced } from '~/mcp/utils';
 import { assertCredentialHosts } from '~/mcp/hosts';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { MCPOAuthHandler } from './handler';
-import { isOAuthServer } from '~/mcp/utils';
 
 export function getMCPServerGeneration(config: ParsedServerConfig): string {
   const definitionGeneration = getMCPAppToolsPublicationGeneration(config);
@@ -24,6 +25,8 @@ interface CleanupConfig {
     allowedAddresses?: string[] | null;
   };
   mcpServers?: Record<string, MCPOptions>;
+  /** The caller's merged servers, where an admin override of a librechat.yaml server shows. */
+  mcpConfig?: Record<string, MCPOptions> | null;
 }
 
 export interface OAuthAclSubject {
@@ -258,7 +261,9 @@ export interface MCPOAuthCleanupDependencies {
     Partial<Pick<typeof MCPTokenStorage, 'beginRefreshTeardown'>>;
   findToken: TokenMethods['findToken'];
   deleteTokens: TokenMethods['deleteTokens'];
-  getServerConfig: (serverName: string, userId: string) => Promise<MCPOptions | undefined>;
+  getServerConfig: (serverName: string, userId: string) => Promise<ParsedServerConfig | undefined>;
+  /** Tags a merged config whose proxy librechat.yaml does not set, so its address is checked. */
+  markStoredProxy: (serverName: string, config: MCPOptions) => ParsedServerConfig;
   isRegisteredOAuthServer: (serverName: string, userId: string) => Promise<boolean>;
 }
 
@@ -514,10 +519,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     }
     return tokenRecords.get(`${query.type}:${query.identifier}`) ?? null;
   };
-  const serverConfig =
-    serverConfigOverride ??
-    (await dependencies.getServerConfig(serverName, userId)) ??
-    appConfig?.mcpServers?.[serverName];
+  const registered = serverConfigOverride
+    ? undefined
+    : await dependencies.getServerConfig(serverName, userId);
+  const serverConfig = serverConfigOverride ?? registered ?? appConfig?.mcpServers?.[serverName];
   const oauthServer = serverConfigOverride
     ? isOAuthServer(serverConfigOverride)
     : await dependencies.isRegisteredOAuthServer(serverName, userId);
@@ -658,6 +663,14 @@ async function cleanupMCPServerOAuthWithFenceHeld({
   const revocationTemplate = oauth?.revocation_endpoint ?? oauth?.token_url ?? serverUrl;
   const allowedDomains = appConfig?.mcpSettings?.allowedDomains;
   const allowedAddresses = appConfig?.mcpSettings?.allowedAddresses;
+  /** The proxy sign-in used: an admin override applies, except to a user's own server. */
+  const merged =
+    registered && !isUserSourced(registered) ? appConfig?.mcpConfig?.[serverName] : undefined;
+  /** A removed server's config is a stored one, and can come as a raw row without its tags. */
+  const proxied = registered ?? { ...serverConfig, storedProxy: true };
+  const proxy = resolveServerProxy(
+    merged ? dependencies.markStoredProxy(serverName, merged) : proxied,
+  );
   const revocationFailures: string[] = [];
   for (const [tokenType, token] of [
     ['access', tokens?.access_token],
@@ -684,6 +697,7 @@ async function cleanupMCPServerOAuthWithFenceHeld({
         oauthHeaders,
         allowedDomains,
         allowedAddresses,
+        proxy,
       );
     } catch (error) {
       revocationFailures.push(tokenType);

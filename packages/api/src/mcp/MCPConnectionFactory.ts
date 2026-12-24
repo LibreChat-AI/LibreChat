@@ -65,6 +65,7 @@ import { preProcessGraphTokens } from '~/utils/graph';
 import { assertCredentialHosts } from './hosts';
 import { isAbortError } from '~/utils/errors';
 import { MCPConnection } from './connection';
+import { getServerProxy } from './proxy';
 import { processMCPEnv } from '~/utils';
 import { mcpConfig } from './mcpConfig';
 
@@ -1278,6 +1279,7 @@ export class MCPConnectionFactory {
         this.allowedDomains,
         this.allowedAddresses,
         signal,
+        getServerProxy(this.serverConfig),
       );
     };
   }
@@ -2104,6 +2106,7 @@ export class MCPConnectionFactory {
               this.tokenMethods?.deleteTokens ? this.tokenMethods.findToken : undefined,
               this.allowedAddresses,
               this.tenantId,
+              getServerProxy(this.serverConfig),
             ),
           );
 
@@ -2600,6 +2603,7 @@ export class MCPConnectionFactory {
           this.tokenMethods?.deleteTokens ? this.tokenMethods.findToken : undefined,
           this.allowedAddresses,
           this.tenantId,
+          getServerProxy(this.serverConfig),
         ),
       );
 

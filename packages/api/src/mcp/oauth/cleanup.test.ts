@@ -86,6 +86,7 @@ describe('cleanupMCPServerOAuth', () => {
           findToken: jest.fn().mockRejectedValue(new Error('database unavailable')),
           deleteTokens,
           getServerConfig: jest.fn(),
+          markStoredProxy: jest.fn(),
           isRegisteredOAuthServer: jest.fn(),
         },
       }),
@@ -154,6 +155,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken: findToken as never,
         deleteTokens,
         getServerConfig: jest.fn(),
+        markStoredProxy: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -235,6 +237,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken: findToken as never,
         deleteTokens,
         getServerConfig: jest.fn(),
+        markStoredProxy: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -285,6 +288,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken,
         deleteTokens,
         getServerConfig: jest.fn(),
+        markStoredProxy: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -344,6 +348,7 @@ describe('cleanupMCPServerOAuth', () => {
           findToken,
           deleteTokens,
           getServerConfig: jest.fn(),
+          markStoredProxy: jest.fn(),
           isRegisteredOAuthServer: jest.fn(),
         } satisfies MCPOAuthCleanupDependencies,
       };
@@ -402,6 +407,30 @@ describe('cleanupMCPServerOAuth', () => {
       });
       await remove(undefined, { revocation_endpoint: 'https://auth.example.com/revoke' });
       expect(revokeOAuthToken).toHaveBeenCalled();
+    });
+
+    it("uses the proxy of the user's merged config, which sign-in used", async () => {
+      const revokeOAuthToken = jest.fn();
+      const { dependencies } = createRevocationDependencies(revokeOAuthToken);
+      const merged = {
+        ...params.serverConfigOverride,
+        proxy: 'http://proxy.example.com:8080',
+      };
+      await cleanupMCPServerOAuth({
+        ...params,
+        serverConfigOverride: undefined,
+        appConfig: { mcpConfig: { 'test-server': merged } },
+        dependencies: {
+          ...dependencies,
+          isRegisteredOAuthServer: async () => true,
+          getServerConfig: async () => params.serverConfigOverride,
+          markStoredProxy: (_name, config) => ({ ...config, storedProxy: true }),
+        },
+      });
+      expect(revokeOAuthToken.mock.calls[0]).toContainEqual({
+        proxyUrl: 'http://proxy.example.com:8080',
+        checked: true,
+      });
     });
 
     it('clears local credentials and then rejects in strict mode', async () => {
