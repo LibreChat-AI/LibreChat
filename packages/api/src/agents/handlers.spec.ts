@@ -6216,6 +6216,11 @@ describe('createToolExecuteHandler', () => {
         '---\nname: notes\ndescription: Use for notes\n---- \n# Notes\n\nOne.\n',
         '---\nname: notes\ndescription: Use for notes\n---\n- \n# Notes\n\nTwo.\n',
       ],
+      [
+        'keeps a setting with a comment behind it',
+        '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nOne.\n',
+        '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nTwo.\n',
+      ],
     ])('changes only the edited line of SKILL.md: %s', async (_case, body, expected) => {
       const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
         status: 'updated',
@@ -6242,6 +6247,47 @@ describe('createToolExecuteHandler', () => {
 
       expect(result.status).toBe('success');
       expect(updateSkill.mock.calls[0][0].update.body).toBe(expected);
+    });
+
+    it.each([
+      ['a quoted key', 'name: notes\ndescription: Use for notes\n"always-apply": true'],
+      [
+        'a value on the next line',
+        'name: notes\ndescription: Use for notes\nalways-apply:\n  true',
+      ],
+      ['a mapping in braces', '{ name: notes, description: Use for notes, always-apply: true }'],
+    ])('writes a setting given as %s on a line of its own', async (_case, block) => {
+      const updateSkill = jest.fn(
+        async ({ update }: { update: { body: string; alwaysApply?: boolean } }) => ({
+          status: 'updated',
+          skill: { _id: SKILL_ID, name: 'notes', body: update.body, version: 2 },
+        }),
+      );
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => ({
+          _id: SKILL_ID,
+          name: 'notes',
+          body: `---\n${block}\n---\n\nOne.\n`,
+          fileCount: 0,
+          version: 1,
+        })),
+        updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_edit_setting',
+          name: 'edit_file',
+          args: { path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      const { update } = updateSkill.mock.calls[0][0];
+      expect(update.alwaysApply).toBe(true);
+      expect(update.body).toBe(
+        '---\nname: notes\ndescription: Use for notes\nalways-apply: true\n---\n\nTwo.\n',
+      );
     });
 
     it('passes structured frontmatter when editing SKILL.md', async () => {

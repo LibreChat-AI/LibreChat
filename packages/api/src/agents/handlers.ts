@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  escapeRegExp,
   validateSkillBody,
   validateSkillFrontmatter,
   validateSkillDescription,
@@ -1752,6 +1753,25 @@ function skillNameMismatchError(frontmatterName: string, skillName: string): str
   return `${SKILL_MD} frontmatter name "${frontmatterName}" must match path skill name "${skillName}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`;
 }
 
+/**
+ * Whether each boolean setting stands on a plain `key: true` line. Some readers look for the line
+ * instead of parsing the YAML, and miss a quoted key, a value on the next line or a `{ }` mapping.
+ */
+function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boolean {
+  return Object.entries(frontmatter).every(([key, value]) => {
+    const flag =
+      typeof value === 'boolean' || typeof value === 'string' ? `${value}`.toLowerCase() : '';
+    if (flag !== 'true' && flag !== 'false') {
+      return true;
+    }
+    const line = new RegExp(
+      `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
+      'i',
+    );
+    return block.split('\n').some((candidate) => line.test(candidate));
+  });
+}
+
 function normalizeSkillMdContent(
   content: string,
   skillName: string,
@@ -1785,13 +1805,14 @@ function normalizeSkillMdContent(
         error: skillNameMismatchError(frontmatterName, skillName),
       };
     }
-    /** A block that already names and describes the skill is kept as written: writing it again
+    /** A block that names and describes the skill, and that every reader can read, is kept as written: writing it again
      *  from its parsed values would change quoting, comments and spacing the edit never touched. */
     const isComplete =
       split.isFenced &&
       typeof frontmatter.name === 'string' &&
       typeof frontmatter.description === 'string' &&
-      frontmatter.description !== '';
+      frontmatter.description !== '' &&
+      hasPlainFlags(split.block, frontmatter);
     if (!isComplete) {
       frontmatter.name = skillName;
       const frontmatterDescription =
