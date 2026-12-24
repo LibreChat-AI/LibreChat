@@ -8,23 +8,29 @@ import type { Sessions } from './plan';
 import { runCodeSetupCommand } from './command';
 
 const SECRET = 'administrator-secret-0123456789abcdef';
+const SIGNED = 'signed-token-0123456789';
 const FLAGS = ['--code-api', 'https://code.example.com/v1', '--limit', 'run'];
 const BROWSER = [...FLAGS, '--browser', 'on', '--instance', 'https://chat.example.com/'];
 
 interface CodeApi {
   token?: string;
+  /** How Code API answers a token LibreChat signed, and any other one. */
+  trust?: [signed: number, unknown: number];
   recovery?: boolean;
   dynamic?: boolean;
   requests: string[];
 }
 
 function codeApi(api: CodeApi): NonNullable<CodeSetupDependencies['fetchImpl']> {
-  const { token = SECRET, recovery = true, dynamic = true, requests } = api;
+  const { token = SECRET, recovery = true, dynamic = true, trust = [200, 401], requests } = api;
   return async (input, init) => {
     const url = String(input);
     requests.push(`${init?.method ?? 'GET'} ${url}`);
     if (url.endsWith('/v1/health')) return new Response('OK');
     const sent = new Headers(init?.headers).get('Authorization');
+    if (url.endsWith('/workspace-tools/capabilities')) {
+      return new Response(null, { status: trust[sent === `Bearer ${SIGNED}` ? 0 : 1] });
+    }
     if (sent !== `Bearer ${token}`) return Response.json({ error: 'no' }, { status: 401 });
     if (url.endsWith('/enrollments/capabilities')) {
       return recovery && dynamic
@@ -56,6 +62,7 @@ async function run(argv: string[], options: Partial<CodeSetupDependencies & Code
     readSecret: (name) => (name === 'CODE_BRIDGE_ADMIN_TOKEN' ? SECRET : undefined),
     signingEnabled: () => true,
     assertSigningReady: () => undefined,
+    signToken: async () => SIGNED,
     fetchImpl: codeApi({ ...options, requests }),
     ask: () => Promise.reject(new Error('asked')),
     write: (line) => lines.push(line),
@@ -63,6 +70,7 @@ async function run(argv: string[], options: Partial<CodeSetupDependencies & Code
   });
   const output = lines.join('\n');
   expect(output).not.toContain(SECRET);
+  expect(output).not.toContain(SIGNED);
   return { code, output, requests };
 }
 
@@ -194,6 +202,9 @@ it.each([
   ['dynamic workers off', { dynamic: false }, 'CODEAPI_BRIDGE_DYNAMIC_WORKERS=true'],
   ['no secret', { readSecret: () => undefined }, 'CODE_BRIDGE_ADMIN_TOKEN is not set.'],
   ['a short secret', { token: 'short', readSecret: () => 'short' }, 'is too short.'],
+  ['an unknown signing key', { trust: [401, 401] }, 'does not know the key'],
+  ['nobody checked', { trust: [200, 200] }, 'remove LOCAL_MODE=true'],
+  ['an older Code API', { trust: [404, 401] }, 'answered 404 to a request LibreChat signed'],
   ['unsigned requests', { signingEnabled: () => false }, 'CODEAPI_JWT_ENABLED=true'],
   [
     'a bad signing key',

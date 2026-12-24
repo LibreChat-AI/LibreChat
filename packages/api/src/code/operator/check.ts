@@ -23,6 +23,8 @@ export interface CheckDependencies {
   readSecret: (name: string) => string | undefined;
   signingEnabled: () => boolean;
   assertSigningReady: () => void;
+  /** A request token as LibreChat signs them for its users. */
+  signToken: () => Promise<string>;
   fetchImpl?: CodeBridgeFetch;
 }
 
@@ -208,6 +210,76 @@ async function checkBridge(
   ];
 }
 
+/**
+ * Reads which workspace features Code API has, once with a token LibreChat signed and once with a
+ * made-up one. Only a Code API that knows LibreChat's key refuses just the second.
+ */
+async function checkTrust(
+  baseURL: string,
+  deps: CheckDependencies,
+  fetchImpl: CodeBridgeFetch,
+): Promise<CheckResult[]> {
+  const ask = async (token: string): Promise<number> => {
+    const response = await fetchImpl(`${baseURL}/workspace-tools/capabilities`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    return response.status;
+  };
+  let signed: number;
+  let unknown: number;
+  try {
+    [signed, unknown] = await Promise.all([
+      deps.signToken().then(ask),
+      ask('librechat-setup-check'),
+    ]);
+  } catch {
+    return [
+      {
+        ok: false,
+        message: 'Whether Code API trusts LibreChat could not be checked.',
+        fix: ['Run this again. If it stays, look at the Code API log.'],
+      },
+    ];
+  }
+  if (signed === 401) {
+    return [
+      {
+        ok: false,
+        message: 'Code API does not know the key LibreChat signs its requests with.',
+        fix: [
+          'On Code API, set CODEAPI_JWT_PUBLIC_KEY to the public half of that key, and',
+          'CODEAPI_JWT_KID to the same value as in LibreChat. Then restart it.',
+        ],
+      },
+    ];
+  }
+  if (unknown !== 401) {
+    return [
+      {
+        ok: false,
+        message: 'Code API does not check who is calling, so it refuses commands on computers.',
+        fix: [
+          'On Code API, remove LOCAL_MODE=true, set CODEAPI_JWT_PUBLIC_KEY and CODEAPI_JWT_KID',
+          "to match LibreChat's key, and restart it.",
+        ],
+      },
+    ];
+  }
+  if (signed !== 200) {
+    return [
+      {
+        ok: false,
+        message: `Code API answered ${signed} to a request LibreChat signed.`,
+        fix: ['Check that Code API is up to date and look at its log.'],
+      },
+    ];
+  }
+  return [{ ok: true, message: 'Code API trusts requests from LibreChat.' }];
+}
+
 function checkCapabilities(written?: readonly string[]): CheckResult {
   const missing = missingCapabilities(written);
   if (missing.length === 0) return { ok: true, message: 'Agents may use connected computers.' };
@@ -288,7 +360,11 @@ export async function checkSetup(
   const health = await checkHealth(baseURL, fetchImpl, deps.container);
   results.push(health);
   if (health.ok) {
-    results.push(...(await checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl)));
+    const [bridge, trust] = await Promise.all([
+      checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl),
+      signing.ok ? checkTrust(baseURL, deps, fetchImpl) : [],
+    ]);
+    results.push(...bridge, ...trust);
   }
   return results;
 }
