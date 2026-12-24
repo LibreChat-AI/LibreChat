@@ -1,9 +1,32 @@
+import { Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
-import { grantToolLabel } from '~/components/MCP/GrantTools';
+import GrantTools, { grantToolLabel } from '~/components/MCP/GrantTools';
 import { useLocalize } from '~/hooks';
 
 const HOUR_MS = 3_600_000;
+
+/** The tools a new trigger's runs may use, and until when. */
+export function NewEventAccess({ f }: { f: EventFormModel }) {
+  const localize = useLocalize();
+  const { data, isFetching } = f.offer;
+  if (data == null && isFetching) return <Spinner />;
+  const hours = f.allowing?.maxLifetimeHours;
+  return (
+    <div className="text-text-secondary flex flex-col gap-2 text-xs">
+      {data?.offer != null && f.roots == null && (
+        <GrantTools data={data} choosing state={f.tools} busy={isFetching || f.isSaving} />
+      )}
+      <p>
+        {hours == null
+          ? localize('com_ui_events_grant_required')
+          : localize('com_ui_events_grant_until', {
+              time: new Date(Date.now() + hours * HOUR_MS).toLocaleString(),
+            })}
+      </p>
+    </div>
+  );
+}
 
 /** Until when a trigger's runs may use tools, and what saving it does to that. */
 export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOnly: boolean }) {
@@ -17,8 +40,9 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
     ) : null;
   }
   const servers = data.tools.servers ?? [];
-  const keys = renewing?.everything ? data.tools.offered : (renewing?.tools ?? []);
-  const tools = [...new Set(keys.map((tool) => grantToolLabel(tool, servers, localize)))];
+  const tools = [
+    ...new Set(renewing?.tools.map((tool) => grantToolLabel(tool, servers, localize, true))),
+  ];
   /** Nothing is renewed, and there is access an edit would end. */
   const ends = renewing == null && data.state === 'active' && grantWarning(data) == null;
   return (
@@ -30,13 +54,15 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
           })}
         </p>
       )}
+      {data.state === 'active' && data.everything && (
+        <p>{localize('com_ui_schedule_consent_everything_allowed')}</p>
+      )}
       {!readOnly && renewing != null && (
         <>
           <p>
-            {localize(
-              renewing.everything ? 'com_ui_events_renews_everything' : 'com_ui_events_renews',
-              { time: new Date(Date.now() + renewing.lifetimeHours * HOUR_MS).toLocaleString() },
-            )}
+            {localize('com_ui_events_renews', {
+              time: new Date(Date.now() + renewing.lifetimeHours * HOUR_MS).toLocaleString(),
+            })}
           </p>
           {tools.length > 0 && (
             <ul

@@ -218,9 +218,15 @@ export function runsAsApproved(
  * The same for one grant read in full. An agent with nothing to allow runs as it is, so a
  * grant it lacks is not a warning.
  */
-export function grantWarning({ state, targets, tools }: RunGrantView): TranslationKeys | undefined {
+export function grantWarning({
+  state,
+  offer,
+  targets,
+  tools,
+}: RunGrantView): TranslationKeys | undefined {
   const bare = targets.length === 0 && tools.offered.length === 0 && !tools.servers?.length;
-  return bare && state !== 'changed' ? undefined : grantLabels[state];
+  // Without an offer nothing could be read, which is not the same as nothing to allow.
+  return bare && (state !== 'changed' || offer != null) ? undefined : grantLabels[state];
 }
 
 /** How one run went, by the same words in every list of runs. */

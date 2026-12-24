@@ -395,6 +395,7 @@ describe('Event full-page route', () => {
     service.getAgentEventSubscriptionGrant.mockResolvedValue({
       ...(await service.getAgentEventSubscriptionGrant('sub-lin')),
       state: 'changed',
+      tools: { offered: ['web_search'], allowed: [] },
     });
     let finish: (value: Subscription) => void = () => undefined;
     service.updateAgentEventSubscription.mockImplementationOnce(
@@ -480,10 +481,11 @@ describe('Event full-page route', () => {
       service.getAgentEventSubscriptionGrant.mockResolvedValue({
         ...(await service.getAgentEventSubscriptionGrant('sub-lin')),
         everything: false,
+        offer: { digest: 'offer-1', maxLifetimeHours: 168 },
         tools: { offered: ['web_search', 'file_search'], allowed: ['web_search'] },
         ...overrides,
       });
-    const renewal = { lifetimeHours: 24, everything: false, tools: ['web_search'] };
+    const renewal = { lifetimeHours: 24, tools: ['web_search'] };
     const saveButton = () => screen.getAllByRole('button', { name: 'com_ui_save' })[0];
 
     it('names the tools, and sends the access it showed with the edit', async () => {

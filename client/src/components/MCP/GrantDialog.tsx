@@ -50,6 +50,7 @@ export default function GrantDialog({
   canConfirm = true,
   blocked = false,
   longest = false,
+  listed = false,
   source,
   copy,
   name,
@@ -66,6 +67,8 @@ export default function GrantDialog({
    * as long as it exists, like a schedule. Otherwise it starts at one hour.
    */
   longest?: boolean;
+  /** The grant names its tools, so the whole agent is not offered. */
+  listed?: boolean;
   source: GrantSource;
   copy: GrantCopy;
   name: string;
@@ -90,6 +93,7 @@ export default function GrantDialog({
               canConfirm={canConfirm}
               blocked={blocked}
               longest={longest}
+              listed={listed}
               source={source}
               copy={copy}
             />
@@ -105,12 +109,14 @@ function Grant({
   canConfirm,
   blocked,
   longest,
+  listed,
   source,
   copy,
 }: {
   canConfirm: boolean;
   blocked: boolean;
   longest: boolean;
+  listed: boolean;
   source: GrantSource;
   copy: GrantCopy;
 }) {
@@ -126,7 +132,7 @@ function Grant({
   const busy = blocked || confirm.isLoading || revoke.isLoading || query.isFetching;
   const data: RunGrantView | undefined = query.data;
   const choosing = canConfirm && data?.offer != null;
-  const state = useGrantChoice(data);
+  const state = useGrantChoice(data, listed);
   const needsCode =
     data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
   const commit = () => {

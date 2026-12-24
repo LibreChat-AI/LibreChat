@@ -83,6 +83,7 @@ export default function EventGrant({
       blocked={draft != null || update.isLoading}
       subjectKey={`${id}:${current.revision}`}
       longest
+      listed
       source={{ query, confirm, revoke }}
       copy={copy}
       name={name}

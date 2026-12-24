@@ -2239,7 +2239,7 @@ describe("the owner's grant, made through the consent service", () => {
     ...(getNodes && { getNodes }),
   });
 
-  it('offers the whole agent or its tools one by one, and says the grant is required', async () => {
+  it('offers the tools one by one, never the whole agent, and says the grant is required', async () => {
     host = served();
     const subscription = await made();
     const view = await host.service.view(identityOf(subscription));
@@ -2250,8 +2250,19 @@ describe("the owner's grant, made through the consent service", () => {
       // No server is declared for subscriptions, so none is offered as a recipient.
       targets: [],
       tools: { offered: ['query_mcp_warehouse', 'web_search'], allowed: [] },
-      offer: { maxLifetimeHours: DEFAULT_RUN_GRANT_LIFETIME_HOURS, everything: true },
+      offer: { maxLifetimeHours: DEFAULT_RUN_GRANT_LIFETIME_HOURS },
     });
+    expect(view.offer).not.toHaveProperty('everything');
+    await expect(
+      host.service.confirm(identityOf(subscription), {
+        offerDigest: view.offer!.digest,
+        expectedRevision: null,
+        lifetimeHours: 1,
+        allow: {},
+        everything: true,
+      }),
+    ).rejects.toThrow('consent_invalid');
+    expect((await host.service.view(identityOf(subscription))).state).toBe('missing');
   });
 
   it('offers a tool to ask about only where the deployment can hold a pause', async () => {
@@ -2310,7 +2321,7 @@ describe("the owner's grant, made through the consent service", () => {
       expectedRevision: offered.revision,
       lifetimeHours: 1,
       allow: {},
-      everything: true,
+      tools: ['web_search'],
     });
     await subscriptions.update(subscription.id, OWNER, { prompt: 'Do something else.' });
     expect(await host.service.view(identity)).toMatchObject({ state: 'changed' });
@@ -2329,7 +2340,7 @@ describe("the owner's grant, made through the consent service", () => {
       offerDigest: offered.offer!.digest,
       expectedRevision: offered.revision,
       allow: {},
-      everything: true as const,
+      tools: ['web_search'],
     };
     await expect(host.service.confirm(identity, { ...choice, lifetimeHours: 3 })).rejects.toThrow(
       'consent_invalid',
@@ -2361,7 +2372,7 @@ describe("the owner's grant, made through the consent service", () => {
         expectedRevision: offered.revision,
         lifetimeHours: 1,
         allow: {},
-        everything: true,
+        tools: ['web_search'],
       });
     };
     const missing = await made();
@@ -2479,6 +2490,8 @@ describe('saving a subscription, and the tool access it renews', () => {
       Object.assign(req, { user: { id: req.get('x-user') ?? OWNER, role: 'USER' } });
       next();
     });
+    app.post('/', handlers.create as express.RequestHandler);
+    app.post('/offer', handlers.offer as express.RequestHandler);
     app.patch('/:id', handlers.update as express.RequestHandler);
     app.get('/:id/grant', handlers.grant.get as express.RequestHandler);
     app.get('/:id/runs', handlers.runs as express.RequestHandler);
@@ -2488,7 +2501,7 @@ describe('saving a subscription, and the tool access it renews', () => {
     (await mongoose.models.AgentEventSubscription.collection.findOne({ id }))?.grant;
 
   /** The owner allows some tools for a while in the Tool access dialog. */
-  async function allowed(tools: string[] | 'everything' = ['web_search'], lifetimeHours = 24) {
+  async function allowed(tools = ['web_search'], lifetimeHours = 24) {
     const subscription = await made();
     const { offer, revision } = await host.service.view(identityOf(subscription));
     await host.service.confirm(identityOf(subscription), {
@@ -2496,7 +2509,7 @@ describe('saving a subscription, and the tool access it renews', () => {
       expectedRevision: revision,
       lifetimeHours,
       allow: {},
-      ...(tools === 'everything' ? { everything: true } : { tools }),
+      tools,
     });
     return subscription;
   }
@@ -2549,7 +2562,7 @@ describe('saving a subscription, and the tool access it renews', () => {
     const shown = await view(subscription);
     expect(shown).toMatchObject({
       state: 'expired',
-      renewal: { lifetimeHours: 24, everything: false, tools: ['web_search'] },
+      renewal: { lifetimeHours: 24, tools: ['web_search'] },
     });
     const before = Date.now();
     const { body } = await save(subscription, shown).expect(200);
@@ -2568,11 +2581,101 @@ describe('saving a subscription, and the tool access it renews', () => {
     ['turns it on', { enabled: true }],
     ['edits nothing', {}],
   ])('renews with a save that %s', async (_what, patch) => {
-    const subscription = await allowed('everything');
+    const subscription = await allowed();
     await expire(subscription);
     await save(subscription, await view(subscription), patch).expect(200);
-    expect(await held(subscription)).toMatchObject({ scheduleRevision: 1, everything: true });
+    expect(await held(subscription)).toMatchObject({
+      scheduleRevision: 1,
+      tools: [{ agentId: AGENT, tools: ['web_search'] }],
+    });
     expect((await view(subscription)).state).toBe('active');
+  });
+
+  it('turns access to the whole agent into the tools it has at that moment, by name', async () => {
+    const subscription = await made();
+    await grant(subscription, { everything: true });
+    const shown = await view(subscription);
+    expect(shown).toMatchObject({
+      state: 'active',
+      renewal: { tools: ['file_search', 'web_search'] },
+    });
+    await save(subscription, shown).expect(200);
+    const stored = await held(subscription);
+    expect(stored).not.toHaveProperty('everything');
+    expect(stored.tools).toEqual([{ agentId: AGENT, tools: ['file_search', 'web_search'] }]);
+    nodes[AGENT].tools.push('execute_code');
+    expect((await run(subscription)).loaded).toEqual(['web_search', 'file_search']);
+  });
+
+  describe('allowed as the trigger is created', () => {
+    const offered = async (user = OWNER) =>
+      (await request(app).post('/offer').set('x-user', user).send({ agentId: AGENT }).expect(200))
+        .body as RunGrantView;
+    const create = (authorization?: object, extra: object = {}, user = OWNER) =>
+      request(app)
+        .post('/')
+        .set('x-user', user)
+        .send({ ...draft, connection: connectionId, ...extra, authorization });
+    const choice = (shown: RunGrantView, tools: string[]) => ({
+      offerDigest: shown.offer!.digest,
+      lifetimeHours: shown.offer!.maxLifetimeHours,
+      allow: {},
+      tools,
+    });
+    const stored = () => mongoose.models.AgentEventSubscription.countDocuments({});
+
+    it('gives its runs exactly the tools its owner chose, and none added later', async () => {
+      const shown = await offered();
+      expect(shown.tools.offered).toEqual(['file_search', 'web_search']);
+      const { body } = await create(choice(shown, ['web_search'])).expect(201);
+      expect(body).not.toHaveProperty('grant');
+      expect(await held(body)).toMatchObject({
+        scheduleRevision: 0,
+        tools: [{ agentId: AGENT, tools: ['web_search'] }],
+      });
+      nodes[AGENT].tools.push('execute_code');
+      expect((await run(body)).loaded).toEqual(['web_search']);
+    });
+
+    it('gives none without a choice, as before', async () => {
+      const { body } = await create().expect(201);
+      expect(await held(body)).toBeUndefined();
+      expect((await run(body)).loaded).toEqual([]);
+    });
+
+    it.each([
+      ['asks for the whole agent', 409, { everything: true, tools: undefined }, {}],
+      ['names a tool that was not on offer', 409, { tools: ['execute_code'] }, {}],
+      ['asks for longer than the maximum', 409, { lifetimeHours: 169 }, {}],
+      [
+        'brings workspaces nobody named beside the tools',
+        400,
+        {},
+        { codeWorkspaces: [{ environmentId: 'byom', workspaceId: 'new' }] },
+      ],
+    ])('stores no trigger when the request %s', async (_what, status, change, extra) => {
+      const before = await stored();
+      const authorization = { ...choice(await offered(), ['web_search']), ...change };
+      await create(authorization, extra).expect(status);
+      expect(await stored()).toBe(before);
+    });
+
+    it('stores no trigger when the tools changed since, or the choice was made by another user', async () => {
+      const before = await stored();
+      const shown = await offered();
+      await create(choice(shown, ['web_search']), {}, OTHER).expect(409);
+      nodes[AGENT].tools.push('execute_code');
+      await create(choice(shown, ['web_search'])).expect(409, {
+        code: 'subscription_grant_changed',
+      });
+      expect(await stored()).toBe(before);
+    });
+
+    it('offers nothing of an agent the user may not use', async () => {
+      access.mockResolvedValue('forbidden');
+      const { body } = await request(app).post('/offer').send({ agentId: AGENT }).expect(403);
+      expect(body).toEqual({ code: 'consent_forbidden' });
+    });
   });
 
   it('never lasts longer than the maximum now', async () => {
@@ -2659,7 +2762,7 @@ describe('saving a subscription, and the tool access it renews', () => {
   });
 
   it('leaves new workspaces for the owner to allow where they are named', async () => {
-    const subscription = await allowed('everything');
+    const subscription = await allowed();
     const codeWorkspaces = [{ environmentId: 'byom', workspaceId: 'new' }];
     await save(subscription, await view(subscription), { codeWorkspaces }).expect(400);
     const edited = await subscriptions.update(subscription.id, OWNER, { codeWorkspaces });
@@ -2693,7 +2796,7 @@ describe('saving a subscription, and the tool access it renews', () => {
   }
 
   it('does not carry a run that paused before the edit on under the renewed access', async () => {
-    const subscription = await allowed('everything');
+    const subscription = await allowed();
     const change = async () => save(subscription, await view(subscription)).expect(200);
     expect(await resumedAfter(subscription, change)).toBe('binding_mismatch');
     expect(await latest(subscription)).toMatchObject({ status: 'interrupted' });
@@ -2703,7 +2806,7 @@ describe('saving a subscription, and the tool access it renews', () => {
     ['carries on a run its owner allowed long before', 10 * 60_000, 'placed'],
     ['takes access given as the run began for a save it missed', 1000, 'binding_mismatch'],
   ])('%s, once turned off and on', async (_what, age, result) => {
-    const subscription = await allowed('everything');
+    const subscription = await allowed();
     await mongoose.models.AgentEventSubscription.collection.updateOne(
       { id: subscription.id },
       { $set: { 'grant.grantedAtMs': Date.now() - age } },

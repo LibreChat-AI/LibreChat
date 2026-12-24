@@ -377,8 +377,7 @@ export type RenewRunGrant = z.infer<typeof renewRunGrantSchema>;
 /** What a Save would renew: never more than the stored grant allows, or for longer. */
 export interface RunGrantRenewal {
   lifetimeHours: number;
-  everything: boolean;
-  /** As `tools.allowed`. Empty for the whole agent. */
+  /** As `tools.allowed`. */
   tools: string[];
 }
 

@@ -282,27 +282,31 @@ export async function grantOf(
   request: APIRequestContext,
   token: string,
   id: string,
-): Promise<Pick<RunGrantView, 'state' | 'revision' | 'offer'>> {
+): Promise<Pick<RunGrantView, 'state' | 'revision' | 'offer' | 'tools'>> {
   const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
   const view = await json<RunGrantView>(request, token, 'GET', path);
   expect(view.status, JSON.stringify(view.body)).toBe(200);
   return view.body;
 }
 
-/** Allows the subscription's runs the whole agent, as its owner does in the tool access dialog. */
+/**
+ * Allows the subscription's runs every tool the agent has, as its owner does in the tool access
+ * dialog. An agent without tools has nothing to allow.
+ */
 export async function allowTools(
   request: APIRequestContext,
   token: string,
   id: string,
 ): Promise<void> {
   const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
-  const { offer, revision } = await grantOf(request, token, id);
+  const { offer, revision, tools } = await grantOf(request, token, id);
+  if (tools.offered.length === 0) return;
   const confirmed = await json(request, token, 'POST', path, {
     offerDigest: offer?.digest,
     expectedRevision: revision,
     lifetimeHours: 24,
     allow: {},
-    everything: true,
+    tools: tools.offered,
   });
   expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
 }

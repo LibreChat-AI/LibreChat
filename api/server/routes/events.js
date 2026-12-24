@@ -136,6 +136,7 @@ router.get('/activity', checkUse, handlers.feed);
 router.get('/subscriptions', checkUse, handlers.list);
 router.get('/subscriptions/grants', checkUse, handlers.grants);
 router.post('/subscriptions', checkCreate, handlers.create);
+router.post('/subscriptions/offer', checkCreate, handlers.offer);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);
 router.delete('/subscriptions/:id', checkUse, handlers.remove);
 router.post(

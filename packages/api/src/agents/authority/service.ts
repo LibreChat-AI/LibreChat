@@ -90,6 +90,8 @@ export interface RunGrantServiceDeps<Identity extends RunGrantIdentity = Schedul
   canPause?: (identity: Identity) => Promise<boolean>;
   /** Whether saving a stored subject renews its grant (`extend`), so a view says what it would. */
   extends?: boolean;
+  /** A grant of this subject names its tools: none is offered, made or renewed for the whole agent. */
+  listed?: boolean;
   now?: () => number;
 }
 
@@ -334,7 +336,6 @@ function heldTools(
 /** What a renewal carries on, and for how long. */
 interface Held {
   others: readonly RunGrantToolSelection[];
-  everything: boolean;
   lifetimeHours: number;
 }
 
@@ -343,7 +344,8 @@ interface Held {
  * there is none, it was revoked, or nothing it allows is on offer. So is one that holds a
  * consent for a declared server: its tools may have changed, and which of them ask first is
  * the owner's to see and choose. It only ever narrows, and it lasts as long as the owner
- * chose, within the maximum there is now.
+ * chose, within the maximum there is now. One made for the whole agent narrows to the tools
+ * the agents have now, by name: what they take up later is not in it.
  */
 function heldGrant<Identity extends RunGrantIdentity>(input: {
   snapshot: RunGrantSnapshot<Identity>;
@@ -356,13 +358,12 @@ function heldGrant<Identity extends RunGrantIdentity>(input: {
   const { revoked, expiresAtMs } = grantLifetime(enrollment);
   const workspaces = enrollment.version === 2 ? enrollment.workspaceDigest : undefined;
   if (revoked || workspaces !== input.scope) return null;
-  const everything = enrollment.everything === true;
-  const others = everything ? [] : heldTools(input.others, enrollment.tools ?? []);
-  if (!everything && others.length === 0) return null;
+  const others =
+    enrollment.everything === true ? input.others : heldTools(input.others, enrollment.tools ?? []);
+  if (others.length === 0) return null;
   const hours = Math.floor((expiresAtMs - (enrollment.grantedAtMs ?? expiresAtMs)) / 3_600_000);
   return {
     others,
-    everything,
     lifetimeHours: Math.max(1, Math.min(input.maxLifetimeHours, hours)),
   };
 }
@@ -424,6 +425,8 @@ function offerDigest(
   changed: Record<string, string[]>,
   tools: readonly RunGrantToolSelection[],
   workspaces?: string,
+  /** The grant names its tools, so an offer read as one of the whole agent is not this one. */
+  listed = false,
 ): string {
   return createHash('sha256')
     .update(
@@ -436,6 +439,7 @@ function offerDigest(
         // Likewise for an offer with no other tools to choose from.
         ...(tools.length > 0 && { tools }),
         ...(workspaces !== undefined && { workspaces }),
+        ...(listed && { listed }),
       }),
     )
     .digest('hex');
@@ -537,9 +541,10 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
 
   /**
    * A grant that covers the agents' other tools covers the whole run, so it can be made for
-   * the whole agent. One that limits MCP tools only lists them.
+   * the whole agent, unless its subject has it name them. One that limits MCP tools only
+   * lists them.
    */
-  const standing = deps.resolveTools != null;
+  const standing = deps.resolveTools != null && deps.listed !== true;
 
   /**
    * What each view offered beyond the MCP targets it lists, for the confirmation of it: the
@@ -649,7 +654,9 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       }
       // Nothing the owner could allow: no MCP tool on a declared server, no other tool, and
       // not a grant that can be made for the whole agent whatever it has.
-      if (resolved.length === 0 && offeredOther.length === 0 && !standing)
+      // A server in use that cannot be offered is something to look into, not nothing.
+      const bare = resolved.length === 0 && offeredOther.length === 0;
+      if (bare && !standing && (deps.listed !== true || (!enrollment && used.length === 0)))
         return {
           state: enrollment ? 'changed' : 'unsupported',
           revision: enrollment?.revision ?? null,
@@ -673,6 +680,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         changedByServer,
         offeredOther,
         scope,
+        deps.listed,
       );
       offer = {
         digest,
@@ -740,7 +748,6 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       ...(held && {
         renewal: {
           lifetimeHours: held.lifetimeHours,
-          everything: held.everything,
           tools: toolNames(held.others),
         },
       }),
@@ -856,7 +863,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         ...(used.length > 0 && { servers: [...used] }),
       },
       offer: {
-        digest: offerDigest(subject, 0, targets, {}, others, scope),
+        digest: offerDigest(subject, 0, targets, {}, others, scope, deps.listed),
         ...(scope !== undefined && { workspaceDigest: scope }),
         maxLifetimeHours: limits.maxLifetimeHours,
         ...(standing && { everything: true as const }),
@@ -948,6 +955,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       changedTools(snapshot.enrollment?.consents ?? []),
       offered,
       scope,
+      deps.listed,
     );
     if (digest !== input.offerDigest) throw new RunGrantError('consent_changed');
     return { current, offer: current.offer, snapshot, offered, servers, used, scope };
@@ -1063,7 +1071,6 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       chosen: [],
       others: held.others,
       asking: {},
-      everything: held.everything,
     });
     return { enrollment, basis };
   }

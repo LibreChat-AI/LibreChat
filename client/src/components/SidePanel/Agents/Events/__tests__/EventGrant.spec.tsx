@@ -66,12 +66,12 @@ const active: RunGrantView = {
   allowed: {},
   changed: {},
   asking: {},
-  tools: { offered: [], allowed: [] },
-  everything: true,
+  tools: { offered: ['execute_code'], allowed: ['execute_code'] },
+  everything: false,
   approval: false,
   required: false,
   requireAfterMs: null,
-  offer: { digest: 'offer-3', maxLifetimeHours: 168, everything: true },
+  offer: { digest: 'offer-3', maxLifetimeHours: 168 },
 };
 
 function show({ current = subscription, canConfirm = true, workspaces = true } = {}) {
@@ -117,7 +117,7 @@ it('saves primary and additional workspaces before allowing a separate authoriza
     ...active,
     state: 'changed',
     revision: 'grant-4',
-    offer: { digest: 'offer-4', maxLifetimeHours: 168, everything: true },
+    offer: { digest: 'offer-4', maxLifetimeHours: 168 },
   };
   let finish = (_view: RunGrantView) => {};
   service.getAgentEventSubscriptionGrant
@@ -191,16 +191,21 @@ it('does not offer workspace changes on a server that lacks subscription workspa
   ).not.toBeInTheDocument();
 });
 
+it('says that access given to the whole agent takes in later tools until it is confirmed again', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({ ...active, everything: true });
+  show();
+  expect(await screen.findByRole('checkbox', { name: /execute_code|code/i })).toBeChecked();
+  expect(screen.getByText('com_ui_schedule_consent_everything_allowed')).toBeInTheDocument();
+});
+
 it('shows no section that has nothing in it: no workspaces, and no MCP server', async () => {
   mockNoMachines = true;
   service.getAgentEventSubscriptionGrant.mockResolvedValue({
     ...active,
-    everything: false,
     tools: { offered: ['web_search'], allowed: ['web_search'] },
-    offer: { digest: 'offer-3', maxLifetimeHours: 168 },
   });
   show();
-  await screen.findByRole('group', { name: 'com_ui_schedule_consent_other_tools' });
+  await screen.findByRole('group', { name: 'com_ui_tools' });
   expect(
     screen.queryByRole('region', { name: 'com_ui_events_workspaces' }),
   ).not.toBeInTheDocument();

@@ -184,6 +184,8 @@ export enum QueryKeys {
   agentEventSubscriptions = 'agentEventSubscriptions',
   agentEventConnections = 'agentEventConnections',
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
+  /** What a subscription of an agent could be allowed, before the subscription exists. */
+  agentEventSubscriptionOffer = 'agentEventSubscriptionOffer',
   /** The state of every grant the caller's subscriptions hold, read together for the list. */
   agentEventSubscriptionGrants = 'agentEventSubscriptionGrants',
   agentEventWatches = 'agentEventWatches',
