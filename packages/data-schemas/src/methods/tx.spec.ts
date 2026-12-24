@@ -1948,17 +1948,41 @@ describe('Google Model Tests', () => {
     expect(getPremiumRate('gemini-4-neon', 'prompt', 900000)).toBeNull();
   });
 
-  it('should apply the introductory Flash rates to Gemini 3.6, 3.7 and 3.8 Flash', () => {
-    for (const model of ['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash']) {
-      expect(getMultiplier({ model, tokenType: 'prompt', endpoint: EModelEndpoint.google })).toBe(
-        0.75,
-      );
-      expect(
-        getMultiplier({ model, tokenType: 'completion', endpoint: EModelEndpoint.google }),
-      ).toBe(3.75);
-      expect(getCacheMultiplier({ model, cacheType: 'write' })).toBe(0.75);
-      expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(0.075);
-    }
+  describe('Gemini 3.6, 3.7 and 3.8 Flash price change on 2027-01-01 UTC', () => {
+    const models = ['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash'];
+    const ratesFor = (model: string) => [
+      getMultiplier({ model, tokenType: 'prompt', endpoint: EModelEndpoint.google }),
+      getMultiplier({ model, tokenType: 'completion', endpoint: EModelEndpoint.google }),
+      getCacheMultiplier({ model, cacheType: 'write' }),
+      getCacheMultiplier({ model, cacheType: 'read' }),
+    ];
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('moves to the new rates at midnight without reloading the tables', () => {
+      jest.useFakeTimers({ now: new Date('2026-12-31T23:59:59.999Z') });
+      for (const model of models) {
+        expect(ratesFor(model)).toEqual([0.75, 3.75, 0.75, 0.075]);
+      }
+
+      jest.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+      for (const model of models) {
+        expect(ratesFor(model)).toEqual([1.5, 7.5, 1.5, 0.15]);
+      }
+    });
+
+    it('keeps configured rates after the change', () => {
+      jest.useFakeTimers({ now: new Date('2027-01-01T00:00:00.000Z') });
+      const model = 'gemini-3.8-flash';
+      const endpointTokenConfig = { [model]: { prompt: 1, completion: 2, write: 3, read: 4 } };
+
+      expect(getMultiplier({ model, tokenType: 'prompt', endpointTokenConfig })).toBe(1);
+      expect(getMultiplier({ model, tokenType: 'completion', endpointTokenConfig })).toBe(2);
+      expect(getCacheMultiplier({ model, cacheType: 'write', endpointTokenConfig })).toBe(3);
+      expect(getCacheMultiplier({ model, cacheType: 'read', endpointTokenConfig })).toBe(4);
+    });
   });
 
   it('should return correct rates for Gemini 3.5 Flash-Lite', () => {

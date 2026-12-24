@@ -30,6 +30,33 @@ export interface TxDeps {
 
 export const defaultRate = 6;
 
+/** Google's page names the day of the Flash price change but no time zone, so UTC is used. */
+const GEMINI_FLASH_REPRICE_AT = Date.UTC(2027, 0, 1);
+
+/** Compared on every lookup, so a running server moves to the new price without a restart. */
+function geminiFlashRate(before: number, after: number): number {
+  return Date.now() < GEMINI_FLASH_REPRICE_AT ? before : after;
+}
+
+/* Gemini 3.6/3.7/3.8 Flash: https://aistudio.google.com/docs/pricing#gemini-3.8-flash */
+const geminiFlashValues = {
+  get prompt() {
+    return geminiFlashRate(0.75, 1.5);
+  },
+  get completion() {
+    return geminiFlashRate(3.75, 7.5);
+  },
+};
+
+const geminiFlashCacheValues = {
+  get write() {
+    return geminiFlashRate(0.75, 1.5);
+  },
+  get read() {
+    return geminiFlashRate(0.075, 0.15);
+  },
+};
+
 /** AWS Bedrock pricing (source: https://aws.amazon.com/bedrock/pricing/) */
 const bedrockValues: Record<string, { prompt: number; completion: number }> = {
   llama2: { prompt: 0.75, completion: 1.0 },
@@ -269,7 +296,7 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gemini-2.5': { prompt: 0.3, completion: 2.5 },
     'gemini-2.5-flash': { prompt: 0.3, completion: 2.5 },
     'gemini-2.5-flash-lite': { prompt: 0.1, completion: 0.4 },
-    // Routed to Gemini 3.8 Flash at its rates since 2026-12-01; recheck with the 2027-01-01 Flash rise.
+    // The Developer API has routed 2.5 Pro to 3.8 Flash since 2026-12-01; Vertex still lists this price.
     // https://aistudio.google.com/docs/deprecations#gemini-2.5-pro-models
     'gemini-2.5-pro': { prompt: 1.25, completion: 10 },
     'gemini-2.5-flash-image': { prompt: 0.15, completion: 30 },
@@ -280,11 +307,9 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gemini-3.1-flash-lite': { prompt: 0.25, completion: 1.5 },
     'gemini-3.5-flash': { prompt: 1.5, completion: 9 },
     'gemini-3.5-flash-lite': { prompt: 0.3, completion: 2.5 },
-    // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; change to { prompt: 1.5, completion: 7.5 } on 2027-01-01.
-    // https://aistudio.google.com/docs/pricing#gemini-3.8-flash
-    'gemini-3.6-flash': { prompt: 0.75, completion: 3.75 },
-    'gemini-3.7-flash': { prompt: 0.75, completion: 3.75 },
-    'gemini-3.8-flash': { prompt: 0.75, completion: 3.75 },
+    'gemini-3.6-flash': geminiFlashValues,
+    'gemini-3.7-flash': geminiFlashValues,
+    'gemini-3.8-flash': geminiFlashValues,
     // Google routes Gemini 4 Argon to Carbon at Carbon rates.
     'gemini-4-argon': { prompt: 4, completion: 20 },
     'gemini-4-carbon': { prompt: 4, completion: 20 },
@@ -639,11 +664,9 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'gemini-3.5-flash': { write: 1.5, read: 0.15 },
   // Gemini 3.5 Flash-Lite - cache write: $0.30/1M, cache read: $0.03/1M
   'gemini-3.5-flash-lite': { write: 0.3, read: 0.03 },
-  // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; change to { write: 1.5, read: 0.15 } on 2027-01-01.
-  // https://aistudio.google.com/docs/pricing#gemini-3.8-flash
-  'gemini-3.6-flash': { write: 0.75, read: 0.075 },
-  'gemini-3.7-flash': { write: 0.75, read: 0.075 },
-  'gemini-3.8-flash': { write: 0.75, read: 0.075 },
+  'gemini-3.6-flash': geminiFlashCacheValues,
+  'gemini-3.7-flash': geminiFlashCacheValues,
+  'gemini-3.8-flash': geminiFlashCacheValues,
   // From 2027-01-12 cache writes on every Gemini 4 model cost 1.25x input: Argon and Carbon 5, Hydrogen 1.875, Neon 3.75.
   // https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes
   // Gemini 4 Argon supports implicit caching only.
