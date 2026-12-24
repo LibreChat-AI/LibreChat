@@ -1,8 +1,8 @@
 import dns from 'node:dns';
 import http from 'node:http';
-import { isIP } from 'node:net';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import { createServer, isIP } from 'node:net';
+import type { AddressInfo, Server } from 'node:net';
 import type * as t from '../types';
 import { MCPConnection } from '../connection';
 
@@ -62,11 +62,12 @@ describe('MCP connections through a configured proxy', () => {
     storedProxy: boolean,
     allowed: string[] = [],
     target = TARGET,
+    scheme = 'http://',
   ) {
     const serverConfig: t.ParsedServerConfig = {
       type,
       url: `https://${target}/mcp`,
-      proxy: `http://${host}:${port}`,
+      proxy: `${scheme}${host}:${port}`,
       ...(storedProxy && { storedProxy }),
     };
     connection = new MCPConnection({
@@ -118,6 +119,63 @@ describe('MCP connections through a configured proxy', () => {
     it('uses the private proxy of librechat.yaml', async () => {
       await connect(type, '127.0.0.1', false);
       expect(asked).toHaveBeenCalledWith(TARGET);
+    });
+
+    describe('over SOCKS5', () => {
+      const greeted = jest.fn();
+      let socks: Server;
+
+      beforeEach(async () => {
+        greeted.mockClear();
+        /** Takes a username and password, notes the CONNECT target, then refuses the tunnel. */
+        socks = createServer((client) => {
+          client.on('error', () => undefined);
+          client.once('data', () => {
+            greeted();
+            client.write(Buffer.from([5, 2]));
+            client.once('data', (auth: Buffer) => {
+              const user = auth.subarray(2, 2 + auth[1]).toString();
+              const password = auth.subarray(3 + auth[1]).toString();
+              client.write(Buffer.from([1, 0]));
+              client.once('data', (request: Buffer) => {
+                const host = [...request.subarray(4, 8)].join('.');
+                asked(`${host}:${request.readUInt16BE(8)}`, `${user}:${password}`);
+                client.end(Buffer.from([5, 1, 0, 1, 0, 0, 0, 0, 0, 0]));
+              });
+            });
+          });
+        });
+        socks.listen(0, '127.0.0.1');
+        await once(socks, 'listening');
+        port = (socks.address() as AddressInfo).port;
+      });
+
+      afterEach(async () => {
+        await connection?.disconnect().catch(() => undefined);
+        await new Promise((resolve) => socks.close(resolve));
+      });
+
+      const scheme = 'socks5://agent:p%40ss@';
+
+      it('uses a stored proxy that the operator exempts', async () => {
+        await connect(
+          type,
+          'proxy.example.com',
+          true,
+          [`proxy.example.com:${port}`],
+          TARGET,
+          scheme,
+        );
+        expect(asked).toHaveBeenCalledWith(TARGET, 'agent:p@ss');
+      });
+
+      it.each(['127.0.0.1', 'localhost', 'proxy.example.com'])(
+        'does not reach a stored proxy at the private address of %s',
+        async (host) => {
+          await connect(type, host, true, [], TARGET, scheme);
+          expect(greeted).not.toHaveBeenCalled();
+        },
+      );
     });
   });
 });

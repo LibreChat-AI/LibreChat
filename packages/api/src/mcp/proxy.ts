@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { logger } from '@librechat/data-schemas';
+import { ProxyAgent, buildConnector, Socks5ProxyAgent } from 'undici';
 import type { BlockedDestinationHandler } from '~/auth';
 import type { ParsedServerConfig } from './types';
 import { createSSRFSafeUndiciConnect, isSSRFTarget } from '~/auth';
@@ -49,6 +50,25 @@ export function getProxyConnect(
     return undefined;
   }
   return createSSRFSafeUndiciConnect(allowedAddresses, getProxyPort(proxy.proxyUrl));
+}
+
+/**
+ * The dispatcher of a proxy, with the connector of {@link getProxyConnect} when it has one.
+ * `ProxyAgent` takes that only as `proxyTls`, which makes it speak TLS to a SOCKS proxy, so a
+ * checked SOCKS proxy gets undici's SOCKS agent directly. That agent sets no timeouts, as when
+ * `ProxyAgent` builds it.
+ */
+export function createProxyAgent(
+  options: ProxyAgent.Options & { uri: string },
+  connect?: ReturnType<typeof getProxyConnect>,
+): ProxyAgent | Socks5ProxyAgent {
+  if (!connect) {
+    return new ProxyAgent(options);
+  }
+  if (isHttpProxy(options.uri)) {
+    return new ProxyAgent({ ...options, proxyTls: connect });
+  }
+  return new Socks5ProxyAgent(options.uri, { connect: buildConnector(connect) });
 }
 
 /** Refuses such a proxy by name or IP literal, which a connection does not look up. */
