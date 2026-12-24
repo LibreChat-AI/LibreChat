@@ -30,6 +30,7 @@ const executor = createRemoteAgentExecutor(remoteAgentPorts.deps);
 const createResponse = async (req, res) => {
   const receivedAt = Date.now();
   const validation = validateResponseRequest(req.body, {
+    agent: req.agent,
     toolSchemaLimits: req.config?.endpoints?.[EModelEndpoint.agents]?.responsesToolSchemaLimits,
   });
   if (isValidationFailure(validation)) {

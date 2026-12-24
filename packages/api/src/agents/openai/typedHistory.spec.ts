@@ -130,10 +130,9 @@ it.each([{ type: 'text', text: 'malformed' }, 7, true, null, undefined])(
   },
 );
 it('accepts plain and typed developer instructions and null or omitted content on a tool declaration', () => {
-  const user = { role: 'user', content: 'Hi' };
   for (const content of ['plain', [{ type: 'text', text: 'typed' }]]) {
     expect(
-      validateRequest({ model: 'agent', messages: [{ role: 'developer', content }, user] }),
+      validateRequest({ model: 'agent', messages: [{ role: 'developer', content }] }),
     ).toMatchObject({ valid: true });
   }
   for (const content of [null, undefined]) {

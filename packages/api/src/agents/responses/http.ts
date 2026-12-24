@@ -9,6 +9,8 @@ import { createAgentRunEnvelope, AgentRunEnvelopeError } from '../envelope';
 import { getBackgroundResponseWorkerRecord } from './worker';
 import { responseTenantId } from './scope';
 
+type RequestedAgent = NonNullable<Parameters<typeof validateResponseRequest>[1]>['agent'];
+
 export interface BackgroundResponseHttpDependencies {
   /** Fail before any durable reservation; ordinary and worker execution do not use producer admission. */
   isAdmissionReady?: () => boolean;
@@ -63,6 +65,7 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
           'response_service_unavailable',
         );
       const validation = validateResponseRequest(req.body, {
+        agent: (req as Request & { agent?: RequestedAgent }).agent,
         toolSchemaLimits: (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
           ?.responsesToolSchemaLimits,
       });

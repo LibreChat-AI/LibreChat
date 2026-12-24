@@ -203,7 +203,14 @@ export function isChatCompletionValidationFailure(
  */
 export function validateRequest(
   body: unknown,
-  { admitsWorkspaceDecisions = false }: { admitsWorkspaceDecisions?: boolean } = {},
+  {
+    agent,
+    admitsWorkspaceDecisions = false,
+  }: {
+    admitsWorkspaceDecisions?: boolean;
+    /** The agent asked for, which decides what a system message of the caller is. */
+    agent?: Parameters<typeof hasNothingToSend>[1];
+  } = {},
 ): ChatCompletionValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
@@ -327,7 +334,7 @@ export function validateRequest(
     return { valid: false, error: 'parent_message_id must be a string' };
   }
 
-  if (!invokesSkill(request) && hasNothingToSend(request.messages as ChatMessage[])) {
+  if (!invokesSkill(request) && hasNothingToSend(request.messages as ChatMessage[], agent)) {
     return { valid: false, error: NOTHING_TO_SEND_MESSAGE };
   }
 

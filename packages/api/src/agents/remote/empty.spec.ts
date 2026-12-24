@@ -6,6 +6,9 @@ import { getAgentErrorMetadata } from '../errors';
 import { NOTHING_TO_SEND_MESSAGE } from './empty';
 
 const user = (content: unknown) => ({ type: 'message', role: 'user', content });
+/** An agent that reads the system messages of a caller as instructions, and one that does not. */
+const agent = { id: 'agent_1' };
+const closed = { id: 'agent_1', allow_caller_instructions: false };
 
 describe('a request with nothing to send', () => {
   it.each([
@@ -19,7 +22,7 @@ describe('a request with nothing to send', () => {
     ['a null part', [user([null])]],
     ['an unknown part', [user([{ type: 'mystery' }])]],
   ])('refuses a Responses request with %s', (_name, input) => {
-    expect(validateResponseRequest({ model: 'agent_1', input })).toEqual({
+    expect(validateResponseRequest({ model: 'agent_1', input }, { agent })).toEqual({
       valid: false,
       error: NOTHING_TO_SEND_MESSAGE,
     });
@@ -31,10 +34,26 @@ describe('a request with nothing to send', () => {
     ['empty content', [{ role: 'user', content: [] }]],
     ['an assistant turn without content', [{ role: 'assistant', content: null }]],
   ])('refuses a Chat Completions request with %s', (_name, messages) => {
-    expect(validateRequest({ model: 'agent_1', messages })).toEqual({
+    expect(validateRequest({ model: 'agent_1', messages }, { agent })).toEqual({
       valid: false,
       error: NOTHING_TO_SEND_MESSAGE,
     });
+  });
+
+  it.each([
+    ['of an agent that reads it as the person', 'Be brief.', closed],
+    ['that is not text', [{ type: 'image_url', image_url: { url: 'data:,' } }], agent],
+    ['before the agent is known', 'Be brief.', undefined],
+  ])('accepts a system message %s', (_name, content, asked) => {
+    const messages = [{ role: 'system', content }];
+    expect(validateRequest({ model: 'agent_1', messages }, { agent: asked }).valid).toBe(true);
+  });
+
+  it('accepts a developer message of a Responses caller that the agent reads as the person', () => {
+    const input = [{ role: 'developer', content: 'Be brief.' }];
+    expect(validateResponseRequest({ model: 'agent_1', input }, { agent: closed }).valid).toBe(
+      true,
+    );
   });
 
   it.each([
@@ -66,5 +85,12 @@ describe('a request with nothing to send', () => {
 
     expect(getAgentErrorMetadata(error)).toEqual({ status: 400, code: ErrorTypes.EMPTY_MESSAGES });
     expect(failure.describe(error, [])).toBe(NOTHING_TO_SEND_MESSAGE);
+  });
+
+  it('does not blame the request for an agent that fills the window by itself', () => {
+    const info = 'Instructions (9000 tokens) exceed maxContextTokens (8000).';
+    const error = new Error(JSON.stringify({ type: ErrorTypes.EMPTY_MESSAGES, info }));
+
+    expect(getAgentErrorMetadata(error)?.status).toBeUndefined();
   });
 });
