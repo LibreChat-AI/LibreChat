@@ -6221,6 +6221,11 @@ describe('createToolExecuteHandler', () => {
         '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nOne.\n',
         '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nTwo.\n',
       ],
+      [
+        'keeps such a setting beside Windows line endings',
+        '---\r\nname: notes\r\ndescription: Use for notes\r\nalways-apply: true # Every chat\r\n---\r\n\r\nOne.\r\n',
+        '---\r\nname: notes\r\ndescription: Use for notes\r\nalways-apply: true # Every chat\r\n---\r\n\r\nTwo.\r\n',
+      ],
     ])('changes only the edited line of SKILL.md: %s', async (_case, body, expected) => {
       const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
         status: 'updated',

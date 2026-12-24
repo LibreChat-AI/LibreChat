@@ -1768,7 +1768,7 @@ function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boo
       `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
       'i',
     );
-    return block.split('\n').some((candidate) => line.test(candidate));
+    return block.split('\n').some((candidate) => line.test(candidate.trimEnd()));
   });
 }
 
