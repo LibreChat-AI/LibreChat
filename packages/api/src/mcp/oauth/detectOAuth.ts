@@ -7,11 +7,12 @@
 
 import { discoverOAuthProtectedResourceMetadata } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport';
+import type { MCPServerProxy } from '../proxy';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
-import { getOAuthUrlPort } from './url';
 import { mcpConfig } from '../mcpConfig';
+import { getOAuthUrlPort } from './url';
 
 export interface OAuthDetectionResult {
   requiresOAuth: boolean;
@@ -34,13 +35,15 @@ export interface OAuthDetectionResult {
  *    `MCP_OAUTH_ON_AUTH_ERROR=true`.
  *
  * @param serverUrl - The MCP server URL to check for OAuth requirements
+ * @param proxy - The proxy the server's config sets, if any
  */
 export async function detectOAuthRequirement(
   serverUrl: string,
   allowedDomains?: string[] | null,
   allowedAddresses?: string[] | null,
+  proxy?: MCPServerProxy,
 ): Promise<OAuthDetectionResult> {
-  const fetchFn = createHardenedOAuthFetch({ allowedDomains, allowedAddresses });
+  const fetchFn = createHardenedOAuthFetch({ allowedDomains, allowedAddresses, proxy });
   const hint = await probeResourceMetadataHint(serverUrl, fetchFn);
 
   /**

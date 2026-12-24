@@ -86,6 +86,7 @@ describe('cleanupMCPServerOAuth', () => {
           findToken: jest.fn().mockRejectedValue(new Error('database unavailable')),
           deleteTokens,
           getServerConfig: jest.fn(),
+          ensureConfigServers: jest.fn(),
           isRegisteredOAuthServer: jest.fn(),
         },
       }),
@@ -154,6 +155,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken: findToken as never,
         deleteTokens,
         getServerConfig: jest.fn(),
+        ensureConfigServers: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -235,6 +237,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken: findToken as never,
         deleteTokens,
         getServerConfig: jest.fn(),
+        ensureConfigServers: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -285,6 +288,7 @@ describe('cleanupMCPServerOAuth', () => {
         findToken,
         deleteTokens,
         getServerConfig: jest.fn(),
+        ensureConfigServers: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
@@ -344,6 +348,7 @@ describe('cleanupMCPServerOAuth', () => {
           findToken,
           deleteTokens,
           getServerConfig: jest.fn(),
+          ensureConfigServers: jest.fn(),
           isRegisteredOAuthServer: jest.fn(),
         } satisfies MCPOAuthCleanupDependencies,
       };
@@ -402,6 +407,29 @@ describe('cleanupMCPServerOAuth', () => {
       });
       await remove(undefined, { revocation_endpoint: 'https://auth.example.com/revoke' });
       expect(revokeOAuthToken).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the admin override', 'http://override.example.com:8080'],
+      ['the working server, when the override failed inspection', 'http://yaml.example.com:8080'],
+    ])('uses the proxy the registry resolves for sign-in: %s', async (_case, effective) => {
+      const revokeOAuthToken = jest.fn();
+      const { dependencies } = createRevocationDependencies(revokeOAuthToken);
+      const withProxy = (proxy: string) => ({ ...params.serverConfigOverride, proxy });
+      const override = { 'test-server': withProxy('http://override.example.com:8080') };
+      await cleanupMCPServerOAuth({
+        ...params,
+        serverConfigOverride: undefined,
+        appConfig: { mcpConfig: override },
+        dependencies: {
+          ...dependencies,
+          isRegisteredOAuthServer: async () => true,
+          ensureConfigServers: async () => override,
+          getServerConfig: async (_name, _userId, configServers) =>
+            withProxy(configServers ? effective : 'http://yaml.example.com:8080'),
+        },
+      });
+      expect(revokeOAuthToken.mock.calls[0]).toContainEqual({ proxyUrl: effective });
     });
 
     it('clears local credentials and then rejects in strict mode', async () => {

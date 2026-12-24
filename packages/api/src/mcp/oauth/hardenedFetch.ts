@@ -1,14 +1,23 @@
 import { isIP } from 'node:net';
 import { Agent, ProxyAgent } from 'undici';
+import { logger } from '@librechat/data-schemas';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport';
 import type { Dispatcher } from 'undici';
+import type { MCPServerProxy } from '../proxy';
+import {
+  isHttpProxy,
+  getProxyConnect,
+  isUncheckedName,
+  assertProxyAllowed,
+  usesCheckedAddress,
+  reportUnresolvedTarget,
+} from '../proxy';
 import {
   isSSRFTarget,
   isOAuthUrlAllowed,
   createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect,
 } from '~/auth';
-import { isHttpProxy, reportUnresolvedTarget, usesCheckedAddress } from '../proxy';
 import { getProxyUrlForUrl } from '~/utils/proxy';
 import { getOAuthUrlPort } from './url';
 
@@ -16,14 +25,22 @@ type FetchInitWithDispatcher = RequestInit & {
   dispatcher?: Dispatcher;
 };
 
+export interface HardenedOAuthFetchOptions {
+  allowedDomains?: string[] | null;
+  allowedAddresses?: string[] | null;
+  /** The proxy the server's config sets; without one, the environment's applies. */
+  proxy?: MCPServerProxy;
+}
+
 const MAX_OAUTH_DISPATCHERS = 64;
 const oauthDispatchers = new Map<string, Agent | ProxyAgent>();
 
+function normalizeAddresses(allowedAddresses?: string[] | null): string {
+  return Array.isArray(allowedAddresses) ? [...new Set(allowedAddresses)].sort().join('\n') : '';
+}
+
 function getDispatcherCacheKey(route: string, allowedAddresses?: string[] | null): string {
-  const normalizedAddresses = Array.isArray(allowedAddresses)
-    ? [...new Set(allowedAddresses)].sort().join('\n')
-    : '';
-  return `${route}\0${normalizedAddresses}`;
+  return `${route}\0${normalizeAddresses(allowedAddresses)}`;
 }
 
 function evictOldestDispatcher(): void {
@@ -43,24 +60,50 @@ function getOAuthProxy(url: URL): string | undefined {
   return proxy && isHttpProxy(proxy) ? proxy : undefined;
 }
 
+/** A server's own proxy, under the rules its MCP requests follow, else the environment's. */
+function getProxyRoute(
+  url: URL,
+  proxy: MCPServerProxy | undefined,
+  allowedAddresses: string[] | null | undefined,
+  targetAddresses: string[] | null | undefined,
+): string | undefined {
+  if (!proxy) {
+    return getOAuthProxy(url);
+  }
+  /** The parse error of Node carries the whole value, password included. */
+  if (!URL.canParse(proxy.proxyUrl)) {
+    throw new Error('The proxy of this MCP server is not a valid URL');
+  }
+  assertProxyAllowed(proxy, allowedAddresses);
+  if (isUncheckedName(proxy.proxyUrl, url, targetAddresses)) {
+    const target = `${url.hostname}:${getOAuthUrlPort(url)}`;
+    logger.warn(
+      `[MCP] "${url.hostname}" was not requested through the SOCKS proxy of this server, which would look it up unchecked. List "${target}" in mcpSettings.allowedAddresses, and allow the host in mcpSettings.allowedDomains if that is set.`,
+    );
+    throw new Error(`OAuth endpoint "${target}" must be listed to be reached through SOCKS`);
+  }
+  return proxy.proxyUrl;
+}
+
 function createOAuthDispatcher(
   port: string,
   allowedAddresses: string[] | null | undefined,
   proxy: string | undefined,
   checkedAddress: boolean,
+  proxyConnect: ReturnType<typeof getProxyConnect>,
 ): Agent | ProxyAgent {
   if (!proxy) {
     return new Agent({ connect: createSSRFSafeUndiciConnect(allowedAddresses, port) });
   }
+  const options = proxyConnect ? { proxyTls: proxyConnect } : {};
   return checkedAddress
-    ? createSSRFSafeProxyAgent(proxy, allowedAddresses, {}, null, reportUnresolvedTarget)
-    : new ProxyAgent(proxy);
+    ? createSSRFSafeProxyAgent(proxy, allowedAddresses, options, null, reportUnresolvedTarget)
+    : new ProxyAgent({ uri: proxy, ...options });
 }
 
 function getOAuthDispatcher(
   url: string | URL,
-  allowedDomains?: string[] | null,
-  allowedAddresses?: string[] | null,
+  { allowedDomains, allowedAddresses, proxy: serverProxy }: HardenedOAuthFetchOptions,
 ): Agent | ProxyAgent {
   const parsedUrl = url instanceof URL ? url : new URL(url);
   const port = getOAuthUrlPort(parsedUrl);
@@ -73,9 +116,12 @@ function getOAuthDispatcher(
   if (isIP(literalHost) && isSSRFTarget(literalHost, effectiveAddresses, port)) {
     throw new Error('OAuth endpoint targets a blocked address');
   }
-  const proxy = getOAuthProxy(parsedUrl);
+  const proxy = getProxyRoute(parsedUrl, serverProxy, allowedAddresses, effectiveAddresses);
   const checkedAddress = usesCheckedAddress(proxy, parsedUrl, effectiveAddresses);
-  const route = proxy ? `${proxy}\0${checkedAddress ? 'checked' : 'named'}` : port;
+  const proxyConnect = getProxyConnect(serverProxy, allowedAddresses);
+  /** A proxy checked against the exemptions is not shared with a caller that has others. */
+  const proxyPolicy = proxyConnect ? `stored\0${normalizeAddresses(allowedAddresses)}` : 'trusted';
+  const route = proxy ? `${proxy}\0${checkedAddress ? 'checked' : 'named'}\0${proxyPolicy}` : port;
   const cacheKey = getDispatcherCacheKey(route, effectiveAddresses);
   const cached = oauthDispatchers.get(cacheKey);
   if (cached) {
@@ -88,20 +134,20 @@ function getOAuthDispatcher(
     evictOldestDispatcher();
   }
 
-  const dispatcher = createOAuthDispatcher(port, effectiveAddresses, proxy, checkedAddress);
+  const dispatcher = createOAuthDispatcher(
+    port,
+    effectiveAddresses,
+    proxy,
+    checkedAddress,
+    proxyConnect,
+  );
   oauthDispatchers.set(cacheKey, dispatcher);
   return dispatcher;
 }
 
-export function createHardenedOAuthFetch({
-  allowedDomains,
-  allowedAddresses,
-}: {
-  allowedDomains?: string[] | null;
-  allowedAddresses?: string[] | null;
-} = {}): FetchLike {
+export function createHardenedOAuthFetch(options: HardenedOAuthFetchOptions = {}): FetchLike {
   return async (url: string | URL, init?: RequestInit): Promise<Response> => {
-    const dispatcher = getOAuthDispatcher(url, allowedDomains, allowedAddresses);
+    const dispatcher = getOAuthDispatcher(url, options);
     const fetchInit: FetchInitWithDispatcher = { ...init, dispatcher, redirect: 'error' };
     return fetch(url, fetchInit);
   };

@@ -167,6 +167,7 @@ export function createMCPOAuthInitiateHandler(
         undefined,
         allowedAddresses,
         tenantId,
+        target.value.proxy,
       );
 
       logger.debug('[MCP OAuth] OAuth flow initiated', { oauthFlowId });
@@ -200,6 +201,7 @@ interface CallbackCompletion {
     oauthHeaders: Parameters<CompleteOAuthFlow>[3],
     persistBeforeComplete: Parameters<CompleteOAuthFlow>[4],
     rollbackPersistedTokens: Parameters<CompleteOAuthFlow>[5],
+    proxy: Parameters<CompleteOAuthFlow>[7],
   ) => ReturnType<CompleteOAuthFlow>;
 }
 
@@ -284,7 +286,12 @@ export function createMCPOAuthCallbackHandler(
           flowId,
           flowState,
           flowManager,
-          completeOAuthFlow: (oauthHeaders, persistBeforeComplete, rollbackPersistedTokens) =>
+          completeOAuthFlow: (
+            oauthHeaders,
+            persistBeforeComplete,
+            rollbackPersistedTokens,
+            proxy,
+          ) =>
             oauth.completeOAuthFlow(
               flowId,
               authorizationCode,
@@ -293,6 +300,7 @@ export function createMCPOAuthCallbackHandler(
               persistBeforeComplete,
               rollbackPersistedTokens,
               attempt,
+              proxy,
             ),
         });
       let server: Awaited<ReturnType<typeof complete>>;

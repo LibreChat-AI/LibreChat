@@ -1055,8 +1055,9 @@ actions:
 #   # Hostname entries trust whatever IP they resolve to on the listed port.
 #   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
 #   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
-#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, every MCP
-#   # server hostname must be listed.
+#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, the hostname of
+#   # every MCP server must be listed, and that of the OAuth sign-in host when a server's own
+#   # `proxy` is SOCKS. If `allowedDomains` is set, it must allow that sign-in host too.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
@@ -1077,7 +1078,10 @@ actions:
 #   everything:
 #     # type: sse # type can optionally be omitted
 #     url: http://localhost:3001/sse
-#     # proxy: "${MCP_PROXY_URL}"  # optional outbound proxy (http/https/socks/socks5)
+#     # Optional outbound proxy (http/https/socks/socks5) for all requests to this server, its OAuth
+#     # requests to the sign-in host included. It replaces PROXY and HTTP(S)_PROXY, and NO_PROXY
+#     # does not apply to it.
+#     # proxy: "${MCP_PROXY_URL}"
 #     timeout: 60000  # 1 minute timeout for this server, this is the default timeout for MCP servers.
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.

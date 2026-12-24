@@ -1023,6 +1023,7 @@ describe('removing a shared MCP server with its owner', () => {
           findToken: methods.findToken,
           deleteTokens,
           getServerConfig: async () => undefined,
+          ensureConfigServers: async () => ({}),
           isRegisteredOAuthServer: async () => false,
         },
       });
