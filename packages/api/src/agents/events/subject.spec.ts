@@ -426,6 +426,58 @@ describe('signed Linear Stop before run admission', () => {
     await expect(run.read()).resolves.toMatchObject({ status: 'started' });
   });
 
+  it.each([
+    ['edited', { prompt: 'Do more.' }],
+    ['switched off', { enabled: false }],
+  ] as const)(
+    'puts a session event on record and answers it when its trigger was %s while it was queued',
+    async (_what, patch) => {
+      const { receive, enqueue, runs, receipts, methods } = await setup();
+      await receive(settings, 'linear', signed(created()));
+      const envelope = enqueue.mock.calls[0][0];
+      if (envelope.mode !== 'fire') throw new Error('Expected a fire');
+      const post = jest.fn(async () => ({ ok: true }) as const);
+      host = build({
+        stops: receipts,
+        runs,
+        generation: {
+          getEpoch: async () => 0,
+          getJob: async () => undefined,
+          getConvo: methods.getConvo,
+        },
+        reply: {
+          answer: async () => '',
+          source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+        },
+      });
+      const id = envelope.event.source.id;
+      expect((await subscriptions.update(id, OWNER, patch)).ok).toBe(true);
+      const key = getAgentTriggerIdempotencyKey(envelope);
+      const req = delivery(id, { key });
+      req.body!.agentTrigger = {
+        event: envelope.event,
+        detail: envelope.event.payload,
+        metadata: envelope.run?.metadata,
+      };
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(at));
+      try {
+        await expect(
+          host.fenceGeneration(req, createTriggerExecutionContext(req), 'chat'),
+        ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
+      } finally {
+        now.mockRestore();
+      }
+      expect(await mongoose.models.ScheduleRun.findOne({ deliveryKey: key }).lean()).toMatchObject({
+        status: 'refused',
+        error: 'binding_mismatch',
+      });
+      for (let i = 0; i < 100 && post.mock.calls.length === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(post).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('refuses a delivery written after Stop swept the queue, including a redelivered claim', async () => {
     const { receive, replica, enqueue, take, admit } = await setup();
     const write = enqueue.getMockImplementation()!;
@@ -1712,6 +1764,78 @@ describe('a subscription with a grant', () => {
       { $set: { grant: { version: 2 } } },
     );
     expect(await outcome(inputFor(delivery(subscription.id)))).toBe('binding_mismatch');
+  });
+});
+
+describe('an event that was queued and never gets a run', () => {
+  const queued = (subscription: Subscription, id: string) =>
+    createAgentTriggerEnvelope({
+      mode: 'fire',
+      requestId: 'request-1',
+      deliveryId: id,
+      receivedAt: NOW,
+      principal: { id: OWNER },
+      target: { agentId: AGENT },
+      event: {
+        id,
+        type: 'github.check_suite.completed',
+        occurredAt: NOW,
+        source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+      },
+      input: 'Read the result.',
+      run: { conversationId: `chat-${id}`, metadata: { revision: subscription.revision } },
+    });
+  const runOf = (subscription: Subscription, envelope: ReturnType<typeof queued>) =>
+    createTriggerRuns(mongoose).get(
+      {
+        subject: { kind: 'subscription', id: subscription.id },
+        delivery: { key: getAgentTriggerIdempotencyKey(envelope), event: { occurredAt: NOW } },
+      },
+      ['status', 'error'],
+    );
+
+  it.each(['WATCH_GONE', 'WATCH_STALE', 'WATCH_NOT_ALLOWED'] as const)(
+    'is on record once, as refused (%s)',
+    async (code) => {
+      const subscription = await made();
+      const envelope = queued(subscription, code);
+      await host.giveUp(envelope, code);
+      await host.giveUp(envelope, code);
+
+      expect(await runOf(subscription, envelope)).toMatchObject({
+        status: 'refused',
+        error: 'binding_mismatch',
+      });
+    },
+  );
+
+  it('still owes a waiting item its answer when the post could not be claimed', async () => {
+    const subscription = await made();
+    const post = jest.fn(async () => ({ ok: true }) as const);
+    const record = createTriggerRuns(mongoose);
+    jest.spyOn(record, 'answering').mockRejectedValueOnce(new Error('Lost before the claim'));
+    host = build({
+      runs: record,
+      reply: {
+        answer: async () => '',
+        source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+      },
+    });
+    const envelope = queued(subscription, 'awaiting');
+    envelope.event.payload = { item: { key: 'linear:session:1' } };
+    await expect(host.giveUp(envelope, 'WATCH_GONE')).rejects.toThrow('Lost before the claim');
+    expect(post).not.toHaveBeenCalled();
+
+    await mongoose.models.ScheduleRun.updateOne(
+      { subject: subscription.id, deliveryKey: getAgentTriggerIdempotencyKey(envelope) },
+      { $set: { settledAt: new Date(Date.now() - 3 * 3_600_000) } },
+    );
+    await expect(host.reconcile()).resolves.toBe(1);
+    await expect(host.reconcile()).resolves.toBe(0);
+    for (let i = 0; i < 100 && post.mock.calls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -3601,19 +3725,31 @@ describe("a subscription's runs on record", () => {
     expect(await stored(subscription.id)).not.toHaveProperty('usage');
   });
 
-  it('refuses a watched turn whose revision changed before chat admission', async () => {
-    const subscription = await made();
-    const req = delivery(subscription.id);
-    const fire = req.body?.agentTrigger as { event: object };
-    Object.assign(req.body ?? {}, {
-      agentEvent: { ...fire.event, detail: { subscriptionRevision: subscription.revision } },
-      agentTrigger: undefined,
-    });
-    await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
-    expect(await refusal(inputFor(req))).toBe('binding_mismatch');
-    expect(await row(subscription, req)).toBeNull();
-    expect(await stored(subscription.id)).not.toHaveProperty('usage');
-  });
+  it.each(['followed', 'recovered'] as const)(
+    'refuses a %s turn whose revision changed before chat admission, and says so',
+    async (turn) => {
+      const subscription = await made();
+      const { revision } = subscription;
+      const req = delivery(subscription.id);
+      const fire = req.body?.agentTrigger as { event: object };
+      Object.assign(
+        req.body ?? {},
+        turn === 'followed'
+          ? {
+              agentEvent: { ...fire.event, detail: { subscriptionRevision: revision } },
+              agentTrigger: undefined,
+            }
+          : { agentTrigger: { ...fire, metadata: { revision, watchRecovery: true } } },
+      );
+      await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+      expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'refused',
+        error: 'binding_mismatch',
+      });
+      expect(await stored(subscription.id)).not.toHaveProperty('usage');
+    },
+  );
 
   it('does not add a subscription read or run write to a funded ordinary webhook balance check', async () => {
     const subscription = await made();

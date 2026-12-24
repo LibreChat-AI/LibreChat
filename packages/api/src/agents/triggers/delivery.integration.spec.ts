@@ -16,9 +16,11 @@ import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './ser
 import type { AgentTriggerFetch } from './host';
 import { createBackgroundToolCompletionWakeupHandler } from '../backgroundCompletionWakeup';
 import { __resetShutdownStateForTests } from '../../app/shutdown';
+import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { createAgentTriggerEnvelope } from './envelope';
 import { createAgentTriggerService } from './service';
+import { AgentTriggerExecutionError } from './host';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 let mongoServer: MongoMemoryServer;
@@ -171,6 +173,97 @@ describe('durable trigger delivery integration', () => {
     expect(delivered).toMatchObject({ tenantId: 'tenant-1', attempts: 1 });
     expect(scopes).toEqual([{ protected: true, tenantId: 'tenant-1' }]);
     expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
+  it('checks an event against its API key when its run starts', async () => {
+    const methods = createMethods(mongoose);
+    const sent: string[] = [];
+    let key: { expiresAt?: Date } | null = { expiresAt: new Date(Date.now() + 60_000) };
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      getApiKey: async () => key,
+      mintToken: () => 'trigger-token',
+      fetch: async (_url, init) => {
+        const { conversationId } = JSON.parse(String(init?.body)) as { conversationId?: string };
+        sent.push('sent');
+        return Response.json({
+          status: 'started',
+          streamId: 's',
+          conversationId,
+          generationCreatedAt: 25,
+        });
+      },
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const run = () => {
+      const base = envelope();
+      return service!.dispatch({
+        ...base,
+        event: { ...base.event, source: { id: 'key-1', type: 'remote_api_key' } },
+      });
+    };
+    await run().catch(() => undefined);
+    expect(sent).toHaveLength(1);
+    for (key of [null, { expiresAt: new Date(Date.now() - 1) }]) {
+      await expect(run()).rejects.toMatchObject({ code: 'API_KEY_GONE', retryable: false });
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it('puts an event on record whose conversation was never started, also after its last attempt', async () => {
+    const methods = createMethods(mongoose);
+    const told: string[] = [];
+    const start = async (settleGivenUp: (envelope: unknown, code: string) => Promise<void>) => {
+      service = createAgentTriggerService({
+        methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+        deliveryOptions: { concurrency: 1, tickMs: 5, maxAttempts: 1 },
+        settleGivenUp,
+        prepareContinue: async () => {
+          throw new AgentTriggerExecutionError('gone', {
+            mode: 'continue',
+            certainty: 'definite',
+            retryable: false,
+            code: 'WATCH_GONE',
+          });
+        },
+      });
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+      return service;
+    };
+    const until = async (key: string, met: (found: { status: string } | null) => boolean) => {
+      for (let i = 0; i < 200 && !met(await service!.getDelivery(key)); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const first = await start(async (_envelope, code) => {
+      told.push(code);
+      throw new Error('The row could not be written');
+    });
+    const { event, input } = envelope();
+    const { deliveryKey } = await first.enqueue(
+      createAgentTriggerEnvelope({
+        mode: 'continue',
+        requestId: 'late',
+        deliveryId: 'late',
+        receivedAt: 20,
+        principal: { id: new mongoose.Types.ObjectId().toString() },
+        target: { agentId: 'agent-1', conversationId: 'chat', parentMessageId: 'none' },
+        event: { ...event, id: 'late', source: { id: 'sub_1', type: SUBSCRIPTION_SOURCE } },
+        input,
+      }),
+    );
+    await until(deliveryKey, (found) => told.length === 1 && found?.status === 'pending');
+    await first.stop();
+    const now = new Date();
+    await mongoose.models.AgentTriggerDelivery.updateOne(
+      { deliveryKey },
+      { $set: { availableAt: now, claimAvailableAt: now } },
+    );
+
+    await start(async (_envelope, code) => void told.push(code));
+    await until(deliveryKey, (found) => found?.status === 'dead');
+    expect(await service!.getDelivery(deliveryKey)).toMatchObject({ status: 'dead' });
+    expect(told).toEqual(['WATCH_GONE', 'WATCH_GONE']);
   });
 
   it('recovers an abandoned publication across two idle workers without a producer wake', async () => {
