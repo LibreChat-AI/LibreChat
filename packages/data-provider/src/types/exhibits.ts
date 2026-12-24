@@ -13,6 +13,8 @@ export type TArtifact = {
   kind: TArtifactKind;
   author: string;
   currentVersion: number;
+  /** The page of the current version reads live data. */
+  isLive?: true;
   /** Send as `expectedRevision` when changing the title or description. */
   revision: number;
   /** Permission bits the caller holds. `0` for someone who only manages artifacts. */
@@ -122,6 +124,8 @@ export type TLiveQuestion = {
   /** Who made the artifact, and who published this version of it. Without a name if unknown. */
   maker: { id: string; name?: string };
   publisher: { id: string; name?: string };
+  /** The maker, who is asked, has it from another artifact. Nobody else is told. */
+  isCopy?: true;
   publishedAt: string;
   offers: TLiveOffer[];
   /** Calls that cannot be made now, whatever the person answers. */

@@ -152,7 +152,7 @@ export function createLibrary(
   router.use(live.router);
   router.get('/:id', ({ params: { id } }, res) => {
     const shelf = shelves[id];
-    const version = summaryOf(shelf, shelf.versions.length);
+    const version = versionOf(shelf, shelf.versions.length);
     res.json({ artifact: artifactOf(id, shelf), version });
   });
   router.get('/:id/versions', ({ params: { id }, query }, res) => {

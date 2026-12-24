@@ -2525,6 +2525,25 @@ endpoints:
 #                            # program. See docs/artifact-library.md
 #     enabled: false         # (default: false) turn it on only after every server was updated
 #     timeoutMs: 30000       # Time a build may take, with sending the files and fetching the result
+#   live:                    # Pages that read current data through MCP tools, with the access of the person
+#                            # who looks at them, after asking them. See docs/artifact-library.md
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     mcp:
+#       allow:               # (optional) only these tools, of servers in `mcpServers`. Default: the
+#         warehouse:         # servers the person has, with the tools that say they only read
+#           tools: [run_report]
+#       exclude:             # Never these. `true` leaves out a whole server
+#         crm: true
+#       callsPerMinute: 30   # Calls of one person from one artifact
+#       callsPerMinuteTotal: 60 # Calls of one person from all artifacts
+#       callsPerMinutePerServer: 600 # (optional) calls of all people to one server. Default: no limit
+#       parallelPerServer: 4 # Calls of one person from one artifact to one server at the same time
+#       maxActivePerServer: 20 # (optional) the same for all people, for each LibreChat process
+#       callTimeoutMs: 30000 # Time one call may take, with connecting
+#       maxResultKB: 256     # A larger result is refused
+#     consentDays: 90        # Days until a person is asked again
+#     cacheSeconds: 60       # Time for which a browser uses a result again. 0 turns it off
+#     minRefreshSeconds: 60  # Shortest time after which an open page may repeat a call by itself
 #   reports:                 # What the panel found out when it displayed an artifact (errors, missing
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed

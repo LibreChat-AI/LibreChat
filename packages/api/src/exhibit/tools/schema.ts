@@ -23,6 +23,37 @@ const edit = z
   })
   .strict();
 
+/** Lists instead of free keys, which some providers do not know. `parseLive` checks the rest. */
+const text = z.union([z.string(), z.number()]);
+const live = z
+  .array(
+    z
+      .object({
+        name: z.string().min(1).max(64),
+        tool: z.string().min(1).max(400),
+        server: z.string().min(1).max(200).optional(),
+        arguments: z.record(z.string(), z.unknown()).optional(),
+        params: z
+          .array(
+            z
+              .object({
+                name: z.string().min(1).max(64),
+                type: z.enum(['enum', 'boolean', 'date', 'integer']),
+                values: z.array(text).optional(),
+                min: text.optional(),
+                max: text.optional(),
+              })
+              .strict(),
+          )
+          .optional(),
+        refresh: number.optional(),
+      })
+      .strict(),
+  )
+  .max(20);
+
+export type LiveArgs = z.output<typeof live>;
+
 /** Small fields come first, so that a card can show them while the content is still written. */
 export const createArtifactSchema = z
   .object({
@@ -54,6 +85,13 @@ export const updateArtifactSchema = z
   })
   .strict();
 
+/** Where live artifacts are on, and the agent has tools of MCP servers that a page could call. */
+export const createLiveArtifactSchema = createArtifactSchema.extend({ live: live.optional() });
+export const createBuiltLiveArtifactSchema = createBuiltArtifactSchema.extend({
+  live: live.optional(),
+});
+export const updateLiveArtifactSchema = updateArtifactSchema.extend({ live: live.optional() });
+
 export const readArtifactSchema = z
   .object({
     artifact_id: id,
@@ -84,8 +122,8 @@ export const builtArtifactGuideSchema = z
   .object({ topic: z.enum(['html', 'react', 'document', 'diagram']) })
   .strict();
 
-export type CreateArtifactArgs = z.output<typeof createBuiltArtifactSchema>;
-export type UpdateArtifactArgs = z.output<typeof updateArtifactSchema>;
+export type CreateArtifactArgs = z.output<typeof createBuiltLiveArtifactSchema>;
+export type UpdateArtifactArgs = z.output<typeof updateLiveArtifactSchema>;
 export type ReadArtifactArgs = z.output<typeof readArtifactSchema>;
 export type ListArtifactsArgs = z.output<typeof listArtifactsSchema>;
 export type InspectArtifactArgs = z.output<typeof inspectArtifactSchema>;
@@ -93,6 +131,14 @@ export type ArtifactGuideArgs = z.output<typeof builtArtifactGuideSchema>;
 
 /** How a person gets from the answer to what was saved, wherever they read it. */
 const LINK = `The result has url, the address of this version. In LibreChat's own chat the person already has a row that opens it, so do not repeat url there. Everywhere else, such as in Slack, for an API or in a scheduled run, and always when render has the reason no_viewer, end your answer with url as a Markdown link. It opens only for people who may view the artifact. Without url in the result, do not make up an address.`;
+
+const describeLive = (kinds: string): string =>
+  `live lets a page of kind ${kinds} read current data through MCP tools: each viewer's page calls them with that viewer's own access, after LibreChat has asked them. Use it only when the person wants data that stays current, not for data you already have. Each entry declares one call: name (what the page says), tool (one of your own MCP tools, by the full name under which you call it; only tools that read), arguments (fixed) and params (what the page may choose: enum with values, boolean, date or integer with min and max). refresh is a number of seconds. Everything that is declared is shown to each viewer, so declare little. Read the section on live data in artifact_guide first.`;
+
+export const LIVE_DESCRIPTION: string = describeLive('"html"');
+export const BUILT_LIVE_DESCRIPTION: string = describeLive('"html" or "react"');
+export const UPDATE_LIVE_DESCRIPTION: string =
+  'live replaces all calls that a live page may make, in the form that read_artifact gives them. Leave it out to keep them, and pass an empty list to remove them. When calls are new or changed, each viewer is asked again.';
 
 const describeCreate = (
   react: string,
@@ -149,3 +195,5 @@ export const INSPECT_ARTIFACT_DESCRIPTION: string =
 
 export const ARTIFACT_GUIDE_DESCRIPTION: string =
   'Advice for building good artifacts of one kind: theme colors, layout, data files, charts without external libraries, and common mistakes. Read it once before your first artifact of that kind.';
+export const LIVE_GUIDE_DESCRIPTION: string =
+  'For html and react it also covers live data: how a page makes the calls declared with live, and what it has to handle.';

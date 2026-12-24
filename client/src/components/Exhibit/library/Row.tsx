@@ -3,6 +3,7 @@ import type { TArtifactEntry } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import type { FormattedActivity } from '~/components/Projects/format';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import { artifactPath } from '../links';
 import { KINDS } from '../kinds';
@@ -19,10 +20,13 @@ function Row({
   changed: FormattedActivity | null;
 } & Pick<ComponentProps<typeof Menu>, 'isAsking' | 'onAsk'>) {
   const localize = useLocalize();
+  const { data: startup } = useGetStartupConfig();
+  const isLive = entry.isLive && startup?.exhibitsLive !== undefined;
   const id = useId();
   const { label, icon: Icon } = KINDS[entry.kind];
   const facts = [
     localize(label),
+    ...(isLive ? [localize('com_ui_exhibit_live_mark')] : []),
     localize('com_ui_exhibit_version', { 0: entry.currentVersion }),
     ...(entry.owner ? [entry.owner] : []),
   ];

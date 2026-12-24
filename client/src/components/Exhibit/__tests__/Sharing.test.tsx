@@ -1,0 +1,85 @@
+import { dataService } from 'librechat-data-provider';
+import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TArtifactView, TLiveCall, TStartupConfig } from 'librechat-data-provider';
+import Sharing from '../Sharing';
+
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, dataService: { ...actual.dataService, getArtifact: jest.fn() } };
+});
+let mockStartup: Partial<TStartupConfig>;
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: mockStartup }),
+}));
+jest.mock('../public/Section', () => ({ __esModule: true, default: () => null }));
+
+const loaded = jest.mocked(dataService.getArtifact);
+const call = (tool: string): TLiveCall => ({
+  tool,
+  server: 'warehouse',
+  arguments: {},
+  params: {},
+});
+const view = (calls: Record<string, TLiveCall>): TArtifactView => ({
+  artifact: {
+    _id: 'db-sales',
+    kind: 'html',
+    title: 'Sales',
+    revision: 1,
+    isLive: true,
+    author: 'me',
+    permissions: 15,
+    currentVersion: 1,
+    artifactId: 'sales',
+    createdAt: '2026-12-01T09:00:00.000Z',
+    updatedAt: '2026-12-01T09:00:00.000Z',
+  },
+  version: {
+    number: 1,
+    files: [],
+    fileCount: 0,
+    totalSize: 0,
+    live: { calls },
+    entry: 'index.html',
+    createdBy: { user: 'me' },
+    createdAt: '2026-12-01T09:00:00.000Z',
+  },
+});
+const open = (isLive?: boolean) =>
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
+    >
+      <Sharing artifactId="sales" kind="html" shown={1} isLive={isLive} />
+    </QueryClientProvider>,
+  );
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStartup = { exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } };
+});
+
+it('names the tools that a live page may call, with what is hidden in a name', async () => {
+  loaded.mockResolvedValue(view({ sales: call('run_report'), odd: call('find\u202E') }));
+  open(true);
+  const items = await screen.findAllByRole('listitem');
+  expect(items.map(({ textContent }) => textContent)).toEqual([
+    'run_report (warehouse)',
+    'findU+202E (warehouse)',
+  ]);
+});
+
+it('says so when they cannot be loaded', async () => {
+  loaded.mockRejectedValue(new Error('down'));
+  open(true);
+  expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
+});
+
+it('asks for nothing when the page has no live data, or while that is off', () => {
+  open();
+  mockStartup = {};
+  open(true);
+  expect(screen.queryByText(/gets live data/)).toBeNull();
+  expect(loaded).not.toHaveBeenCalled();
+});

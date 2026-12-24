@@ -8,7 +8,10 @@ export interface DraftJob {
   /** New files, and files replaced whole. */
   files: DraftFile[];
   edits: ArtifactEdit[];
-  /** Current text of the files that `edits` names. */
+  /**
+   * Current text of the files that `edits` names. A page that is about to get calls brings its
+   * others as well, because they were saved under looser rules.
+   */
   sources: ReadonlyMap<string, string>;
   /** Files that `edits` names and that hold no text. */
   binary?: ReadonlySet<string>;
@@ -49,7 +52,11 @@ export function prepareDraft({ files, edits, isBuilt, isLive, ...input }: DraftJ
   if (errors.length > 0) {
     return { ok: false, error: { code: 'syntax_error', errors } };
   }
-  const refused = isLive ? findBlockedScripts(written) : [];
+  const paths = new Set(written.map(({ path }) => path));
+  const others = Array.from(input.sources, ([path, content]): DraftFile => ({ path, content }));
+  const refused = isLive
+    ? findBlockedScripts([...written, ...others.filter(({ path }) => !paths.has(path))])
+    : [];
   return refused.length > 0
     ? { ok: false, error: { code: 'live_script', errors: refused } }
     : { ok: true, files: written, unchecked };

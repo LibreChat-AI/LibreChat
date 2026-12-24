@@ -1,4 +1,8 @@
+import type { LCToolRegistry } from '@librechat/agents';
 import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
+import type { MCPAgentTools } from '~/mcp/apps/scope';
+import type { LiveService } from '../live/service';
+import type { LiveSession } from '../live/servers';
 import type { ArtifactChannel } from './display';
 import type { DraftChecker } from '../checker';
 import { getContentFilterError } from '~/middleware/contentFilter';
@@ -13,6 +17,14 @@ export interface ArtifactToolDeps {
   appUrl?: string;
 }
 
+/** What a run needs to declare calls: the person it is for, and what its agent may use itself. */
+export interface LiveAuthor {
+  session: LiveSession;
+  agent: MCPAgentTools;
+  registry?: LCToolRegistry;
+  review: LiveService['review'];
+}
+
 /** One tool call: always on behalf of the person in the chat, never of an agent's author. */
 export interface ArtifactToolRun {
   caller: ArtifactCaller;
@@ -20,6 +32,8 @@ export interface ArtifactToolRun {
   signal?: AbortSignal;
   /** Only in a run that a client can follow. */
   channel?: ArtifactChannel;
+  /** Only where live artifacts are on. */
+  live?: LiveAuthor;
 }
 
 const UNKNOWN_OUTCOME =

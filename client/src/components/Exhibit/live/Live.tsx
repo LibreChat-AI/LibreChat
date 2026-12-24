@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { visible } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { RefreshCw, TriangleAlert, Zap, ZapOff } from 'lucide-react';
@@ -10,7 +11,6 @@ import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 import { createSession } from './session';
 import { createMemory } from './memory';
-import { visible } from './reveal';
 
 const Consent = lazyWithRecovery(() => import('./Consent'));
 const Connection = lazyWithRecovery(() => import('./Connection'));

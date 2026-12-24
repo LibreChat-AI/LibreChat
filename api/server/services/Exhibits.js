@@ -78,9 +78,19 @@ const artifactHandlers = createArtifactHandlers({
   links: views,
 });
 
+const liveService = createLiveService({
+  db,
+  check,
+  logger,
+  approveTool,
+  openServers: createLiveServers({ ...mcpSession, db }),
+  countCall: createCallCounter({ limiterCache }),
+});
+
 /** What the artifact tools of agents are built from. Starts no process before the first check. */
 const artifactTools = {
   logger,
+  live: { ...mcpSession, review: liveService.review },
   appUrl: process.env.DOMAIN_CLIENT,
   service: artifactService,
   checker: createDraftChecker(draftWorkerPath(), {
@@ -110,14 +120,7 @@ const linkHandlers = createLinkHandlers({
 const liveHandlers = createLiveHandlers({
   ...mcpSession,
   logger,
-  service: createLiveService({
-    db,
-    check,
-    logger,
-    approveTool,
-    openServers: createLiveServers({ ...mcpSession, db }),
-    countCall: createCallCounter({ limiterCache }),
-  }),
+  service: liveService,
   usageKey: process.env.CREDS_KEY,
   recordItemUsage: db.recordItemUsage,
   recordAuditEntry: db.recordAuditEntry,

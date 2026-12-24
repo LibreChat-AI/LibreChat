@@ -4,7 +4,7 @@ import { PermissionBits, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import type { TArtifactEntry, TArtifactListParams } from 'librechat-data-provider';
+import type { TArtifactEntry, TArtifactListParams, TStartupConfig } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { PublicLinksContext } from '../../public/offer';
@@ -38,6 +38,11 @@ jest.mock('~/components/Sharing', () => ({
       <button type="button" aria-label="Save sharing" onClick={onGrantAccess} />
     </div>
   ),
+}));
+let mockStartup: Partial<TStartupConfig>;
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: mockStartup }),
 }));
 let mockCanShare: boolean;
 jest.mock('~/hooks/Sharing/useShareScopes', () => ({
@@ -130,11 +135,31 @@ const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockStartup = {};
   mockCanShare = true;
   mockMayCreate = false;
   mockAccess = { loaded: true, canUse: true, publicLinks: false };
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
   loaded.mockResolvedValue({ artifact: entry('Garden'), version: null });
+});
+
+it('marks the ones whose page reads live data, while that is on', async () => {
+  mockStartup = { exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } };
+  listed.mockResolvedValue({
+    data: [entry('Garden'), entry('Sales', { isLive: true })],
+    nextCursor: null,
+  });
+  open();
+  expect(await screen.findByRole('link', { name: 'Sales' })).toHaveAccessibleDescription(
+    /Live data/,
+  );
+  expect(screen.getByRole('link', { name: 'Garden' })).not.toHaveAccessibleDescription(/Live data/);
+  cleanup();
+  mockStartup = {};
+  open();
+  expect(await screen.findByRole('link', { name: 'Sales' })).not.toHaveAccessibleDescription(
+    /Live data/,
+  );
 });
 
 it('lists what the person made, and opens it at its own address', async () => {

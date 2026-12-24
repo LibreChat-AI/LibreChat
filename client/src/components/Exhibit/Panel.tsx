@@ -327,6 +327,7 @@ export default function Panel({
                     <Sharing
                       artifactId={artifactId}
                       kind={known.kind}
+                      isLive={known.isLive}
                       shown={shown ?? known.currentVersion}
                     />
                   }

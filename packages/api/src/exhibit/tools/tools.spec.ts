@@ -34,9 +34,12 @@ import type { ArtifactBuilder } from '../builder';
 import type { VersionMessage } from './display';
 import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
+import type { LiveAuthor } from './run';
 import {
   createBuiltArtifactSchema,
   updateArtifactSchema,
+  updateLiveArtifactSchema,
+  createBuiltLiveArtifactSchema,
   listArtifactsSchema,
   CREATE_ARTIFACT_DESCRIPTION,
   CREATE_BUILT_ARTIFACT_DESCRIPTION,
@@ -54,6 +57,7 @@ import { createArtifactChannel } from './display';
 import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
 import { ARTIFACT_TOOL_NAMES } from './names';
+import { refuseCalls } from '../live/explain';
 import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
 import { prepareDraft } from '../draft';
@@ -297,6 +301,219 @@ describe('create_artifact', () => {
     expect(blocked).toMatchObject({ saved: false, error: { code: 'blocked_content' } });
     expect(blocked).not.toHaveProperty('live_version');
     expect(JSON.stringify(blocked)).not.toContain('4711');
+  });
+});
+
+type Review = LiveAuthor['review'];
+const newReview = () =>
+  jest.fn<ReturnType<Review>, Parameters<Review>>(async (_session, { live }) => ({
+    ok: true,
+    value: live,
+  }));
+
+describe('live data', () => {
+  const review = newReview();
+  /** Each run is another call, so it is made anew for each. */
+  const own = (user: string, ...keys: string[]): ArtifactToolRun => {
+    const run = as(user);
+    const { user: caller, config: settingsNow } = run.caller;
+    const author: LiveAuthor = {
+      session: {
+        user: caller,
+        config: settingsNow,
+        person: { id: user } as IUser,
+        connect: { onOAuthCredentialsChanging: async () => async () => undefined },
+      },
+      agent: { keys, serverNames: ['warehouse'] },
+      review,
+    };
+    return { ...run, live: author };
+  };
+  const SALES = {
+    name: 'sales',
+    tool: 'run_report_mcp_warehouse',
+    arguments: { report: 'sales' },
+    params: [{ name: 'region', type: 'enum', values: ['EU', 'US'] }],
+  };
+  const stored = {
+    server: 'warehouse',
+    tool: 'run_report',
+    arguments: { report: 'sales' },
+    params: { region: { type: 'enum', values: ['EU', 'US'] } },
+  };
+  const files = [
+    { path: 'index.html', content: '<h1>Sales</h1><script src="app.js"></script>' },
+    { path: 'app.js', content: "librechat.call('sales', { region: 'EU' });" },
+  ];
+  const createLive = async (run: ArtifactToolRun, input: object = {}) =>
+    JSON.parse(
+      await createArtifact(
+        deps,
+        run,
+        createBuiltLiveArtifactSchema.parse({
+          files,
+          title: 'Sales',
+          kind: 'html',
+          live: [SALES],
+          ...input,
+        }),
+      ),
+    );
+  const updateLive = async (run: ArtifactToolRun, input: object) =>
+    JSON.parse(await updateArtifact(deps, run, updateLiveArtifactSchema.parse(input)));
+
+  beforeEach(() => {
+    settings = { live: { enabled: true } };
+  });
+
+  it('is saved under the names of the server, and told to the person and the agent', async () => {
+    const user = newUser();
+    const run = () => own(user, 'run_report_mcp_warehouse');
+    const created = await createLive(run());
+    expect(created).toMatchObject({ version: 1, live: [['warehouse', 'run_report']] });
+    expect(created).not.toHaveProperty('unused_calls');
+    expect(review.mock.lastCall?.[1]).toMatchObject({
+      live: { calls: { sales: stored } },
+      agent: { keys: ['run_report_mcp_warehouse'] },
+    });
+    const { live } = await read(run(), { artifact_id: created.artifact_id });
+    const [call] = live;
+    expect(live).toEqual([{ ...SALES, server: 'warehouse', tool: 'run_report' }]);
+
+    /** What was read can be sent back, and a call that is left out of it is gone. */
+    const both = await updateLive(run(), {
+      artifact_id: created.artifact_id,
+      base_version: 1,
+      live: [call, { name: 'stock', tool: 'run_report_mcp_warehouse', refresh: 300 }],
+    });
+    expect(both.unused_calls).toMatch(/^"stock" is declared, but no file of this version/);
+    expect(review.mock.lastCall?.[1]).toMatchObject({
+      kept: { calls: { sales: stored } },
+      artifactId: created.artifact_id,
+    });
+    const kept = await updateLive(run(), {
+      artifact_id: created.artifact_id,
+      base_version: 2,
+      edits: [edit('EU', 'US', 'app.js')],
+    });
+    expect(kept.live).toEqual([['warehouse', 'run_report']]);
+    settings = {};
+    const { artifact_id } = created;
+    expect(await read(run(), { artifact_id })).not.toHaveProperty('live');
+    const changes = { artifact_id, base_version: 3, edits: [edit('US', 'EU', 'app.js')] };
+    expect(await updateLive(run(), changes)).not.toHaveProperty('live');
+    settings = { live: { enabled: true } };
+    expect((await read(run(), { artifact_id })).live).toHaveLength(2);
+    const none = await updateLive(run(), {
+      artifact_id,
+      base_version: 4,
+      live: [],
+    });
+    expect(none).not.toHaveProperty('live');
+    expect(await read(run(), { artifact_id: created.artifact_id })).not.toHaveProperty('live');
+  });
+
+  it('is refused with every fault, and nothing is saved', async () => {
+    const run = () => own(newUser(), 'run_report_mcp_warehouse');
+    const faultsOf = async (live: object[]) => (await createLive(run(), { live })).error;
+    expect(await faultsOf([SALES, SALES, { name: 'x', tool: 'find' }])).toMatchObject({
+      code: 'invalid_live',
+      errors: [
+        { message: 'live: "sales" is there twice.' },
+        { message: expect.stringContaining('"find" is not a tool of an MCP server') },
+      ],
+    });
+    const [region] = SALES.params;
+    expect((await faultsOf([{ ...SALES, params: [region, region] }])).errors).toEqual([
+      expect.objectContaining({
+        message: 'live.calls.sales.params: "region" is there twice.',
+      }),
+    ]);
+    expect((await faultsOf([{ ...SALES, params: [{ name: 'q', type: 'date' }] }])).code).toBe(
+      'invalid_live',
+    );
+    expect(await versions()).toBe(0);
+  });
+
+  it('comes along with a copy only for an agent that has the tools itself', async () => {
+    const maker = newUser();
+    const { artifact_id } = await createLive(own(maker, 'run_report_mcp_warehouse'));
+    const row = await db.getArtifact(artifact_id);
+    const reader = newUser();
+    const id = row?._id.toString() ?? '';
+    await grant(PrincipalType.USER, reader, id, AccessRoleIds.ARTIFACT_VIEWER);
+    const copy = { files: undefined, live: undefined, copy_of: { artifact_id, version: 1 } };
+
+    const refused = await createLive(as(reader), copy);
+    expect(refused.error).toMatchObject({
+      code: 'invalid_live',
+      message: expect.stringContaining('The person can copy it with the button'),
+    });
+    review.mockResolvedValueOnce(refuseCalls(['live.calls.sales: no']));
+    expect((await createLive(own(reader), copy)).error.code).toBe('invalid_live');
+    expect(await versions()).toBe(1);
+
+    const copied = await createLive(own(reader, 'run_report_mcp_warehouse'), copy);
+    expect(copied.live).toEqual([['warehouse', 'run_report']]);
+    expect(review.mock.lastCall?.[1]).toMatchObject({ live: { calls: { sales: stored } } });
+    expect(review.mock.lastCall?.[1]).not.toHaveProperty('kept');
+  });
+
+  it('does not get by an old page that cannot be checked', async () => {
+    const user = newUser();
+    const run = () => own(user, 'run_report_mcp_warehouse');
+    const base = Buffer.from('<script>alert(1)</script>\u00e9', 'latin1');
+    const made = await service.create(run().caller, {
+      kind: 'html',
+      title: 'Old',
+      entry: 'index.html',
+      files: [
+        { path: 'index.html', content: Buffer.from('<p>Hi</p>') },
+        { path: 'old.html', content: base },
+      ],
+    });
+    if (!made.ok) {
+      throw new Error(made.error.code);
+    }
+    const change = { artifact_id: made.value.artifact.artifactId, base_version: 1, live: [SALES] };
+    expect((await updateLive(run(), change)).error).toMatchObject({
+      code: 'live_script',
+      errors: [expect.objectContaining({ path: 'old.html' })],
+    });
+    checks.mockResolvedValueOnce({ ok: false, error: { code: 'busy' } });
+    expect((await updateLive(run(), change)).error.code).toBe('busy');
+    expect(await versions()).toBe(1);
+  });
+
+  it('is not saved for a run without it, or as part of a copy', async () => {
+    const user = newUser();
+    expect((await createLive(as(user))).error.code).toBe('live_disabled');
+    const { artifact_id } = await createLive(own(user, 'run_report_mcp_warehouse'));
+    const copied = await createLive(own(user, 'run_report_mcp_warehouse'), {
+      files: undefined,
+      copy_of: { artifact_id, version: 1 },
+    });
+    expect(copied.error.code).toBe('invalid_request');
+    expect(await versions()).toBe(1);
+  });
+
+  it('needs pages without script text, also the ones that the change leaves alone', async () => {
+    const user = newUser();
+    const run = () => own(user, 'run_report_mcp_warehouse');
+    const { artifact_id } = await create(run(), {
+      files: [
+        { path: 'index.html', content: '<script src="app.js"></script>' },
+        { path: 'old.html', content: PAGE },
+        { path: 'app.js', content: '' },
+      ],
+    });
+    const change = { artifact_id, base_version: 1, live: [SALES] };
+    expect((await updateLive(run(), change)).error).toMatchObject({
+      code: 'live_script',
+      errors: [expect.objectContaining({ path: 'old.html' })],
+    });
+    const done = await updateLive(run(), { ...change, remove: ['old.html'] });
+    expect(done).toMatchObject({ version: 2, live: [['warehouse', 'run_report']] });
   });
 });
 
@@ -1511,6 +1728,70 @@ describe('an agent that has the marker', () => {
     expect(await names(without.toolRegistry)).toEqual(NAMES);
     settings = { ...settings, react: { enabled: false } };
     expect(await names(offered.toolRegistry)).toEqual(NAMES);
+  });
+
+  describe('with live data', () => {
+    const REPORT: LCTool = { name: 'run_report_mcp_warehouse', description: 'Runs a report' };
+    const isTold = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
+      toolDefinitions
+        .filter(({ name, parameters }) => name !== REPORT.name && parameters?.properties?.live)
+        .map(({ name }) => name);
+
+    it('is told of it only where it is on, and with a tool that a page could call', async () => {
+      const user = member();
+      expect(isTold(await offer(user, [REPORT]))).toEqual([]);
+      settings = { ...settings, live: { enabled: true } };
+      expect(isTold(await offer(user, [{ name: 'execute_code' }]))).toEqual([]);
+      const offered = await offer(user, [REPORT]);
+      expect(isTold(offered)).toEqual(['create_artifact', 'update_artifact']);
+      expect(offered.toolNames).toEqual(NAMES);
+      const names = (await load(offered.toolRegistry, user, NAMES)).map((tool) => tool?.name);
+      expect(names).toEqual(NAMES);
+    });
+
+    it('declares calls with the tools that its run has, and not with what else is saved', async () => {
+      settings = { ...settings, live: { enabled: true } };
+      const user = member();
+      const { toolRegistry } = await offer(user, [REPORT]);
+      const review = newReview();
+      const resolve = createArtifactToolResolver({
+        ...deps,
+        getRoleByName: db.getRoleByName,
+        checkCapability: async () => true,
+        live: {
+          review,
+          createUpstreamTokenProvider: () => undefined,
+          createOAuthCredentialsChanging: () => async () => async () => undefined,
+        },
+      });
+      const req = {
+        user,
+        config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+      } as ServerRequest;
+      const tool = await resolve({
+        req,
+        toolRegistry,
+        tool: 'create_artifact',
+        agent: { id: 'agent_1', tools: ['drop_mcp_warehouse'] },
+        serverNames: ['warehouse'],
+      })?.();
+      const live = [{ name: 'sales', tool: REPORT.name }];
+      const args = { ...page('<h1>Sales</h1>'), live };
+      const answer = await tool?.invoke(args, {
+        configurable: { thread_id: 'chat' },
+        metadata: { run_id: 'message' },
+        toolCall: { id: 'c', name: 'create_artifact', args },
+      });
+      expect(JSON.parse(String(answer.content))).toMatchObject({
+        live: [['warehouse', 'run_report']],
+      });
+      const [session, declared] = review.mock.calls[0];
+      expect(session.person).toBe(user);
+      expect(declared.agent).toMatchObject({ serverNames: ['warehouse'] });
+      expect(declared.agent?.keys).toContain(REPORT.name);
+      /** Saved on the agent, and not allowed in this run. */
+      expect(declared.agent?.keys).not.toContain('drop_mcp_warehouse');
+    });
   });
 
   it('leaves a tool of the same name to its owner', async () => {

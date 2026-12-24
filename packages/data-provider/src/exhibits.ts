@@ -28,6 +28,8 @@ export type ArtifactResult = {
   title: string;
   /** How many problems were found when the version was displayed to the person. */
   problems?: number;
+  /** The tools that the page of this version may call: server and tool. */
+  live?: [server: string, tool: string][];
 };
 
 /** One version of an artifact. */
@@ -55,7 +57,7 @@ const COPY_NOTE =
 
 /** The start of a result, which is all that a shortened output is sure to hold. */
 const RESULT =
-  /^\{(?:(?:"shared":true,)?"artifact_id":"([\w-]+)"|"shared":false),"version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
+  /^\{(?:(?:"shared":true,)?"artifact_id":"([\w-]+)"|"shared":false),"version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:"(?:,"problems":(\d+))?(?:,"live":(\[(?:\["(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*"\],?)+\]))?)?/;
 
 const isKind = (value: string): value is TArtifactKind =>
   value === 'html' || value === 'react' || value === 'document' || value === 'diagram';
@@ -69,9 +71,19 @@ function unquote(text: string): string {
   }
 }
 
+/** The pattern has let only pairs of texts through. */
+function readTools(text: string): ArtifactResult['live'] {
+  try {
+    const pairs: ArtifactResult['live'] = JSON.parse(text);
+    return pairs;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The artifact that an output says was published or read, or nothing when there is none. */
 export function parseArtifactResult(output: string | null | undefined): ArtifactResult | undefined {
-  const [, artifactId, version, kind, title, problems] = output?.match(RESULT) ?? [];
+  const [, artifactId, version, kind, title, problems, live] = output?.match(RESULT) ?? [];
   if (version === undefined || !isKind(kind)) {
     return undefined;
   }
@@ -81,6 +93,7 @@ export function parseArtifactResult(output: string | null | undefined): Artifact
     kind,
     title: unquote(title),
     ...(problems !== undefined && { problems: Number(problems) }),
+    ...(live !== undefined && { live: readTools(live) }),
   };
 }
 
