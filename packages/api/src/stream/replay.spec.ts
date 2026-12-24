@@ -248,6 +248,71 @@ describe('stream replay helpers', () => {
     expect(blockedSynced).not.toHaveBeenCalled();
   });
 
+  /** Another tab's list of running generations can bring its `resume=true` request in first. */
+  test('the original connection gets the whole reply when a resuming reader attached before it @scenario:original-stream-behind-a-resume', async () => {
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    const job = await manager.createJob('stream-1', 'user-1', 'stream-1');
+    const reply = { type: 'text' as const, text: '' };
+    manager.setContentParts('stream-1', [reply]);
+    const say = async (text: string) => {
+      reply.text += text;
+      await manager.emitChunk('stream-1', {
+        event: 'on_message_delta',
+        data: { id: 'step-1', delta: { content: [{ type: 'text', text }] } },
+      });
+    };
+    const attach = async (isResume: boolean) => {
+      const frames: unknown[] = [];
+      const subscription = await attachReplayStream({
+        jobs: manager,
+        streamId: 'stream-1',
+        isResume,
+        res: { writableEnded: false },
+        signal: new AbortController().signal,
+        expectedCreatedAt: job.createdAt,
+        writeEvent: (frame) => frames.push(frame) > 0,
+        onDone: () => undefined,
+        onError: () => undefined,
+      });
+      return { frames, subscription };
+    };
+
+    await manager.emitChunk('stream-1', {
+      created: true,
+      streamId: 'stream-1',
+      message: { messageId: 'user-1', sender: 'User', isCreatedByUser: true },
+    });
+    await manager.emitChunk('stream-1', {
+      event: 'on_run_step',
+      data: { id: 'step-1', runId: 'run-1', index: 0, stepDetails: { type: 'message_creation' } },
+    });
+    await say('Hello ');
+
+    const other = await attach(true);
+    const original = await attach(false);
+    await say('world');
+
+    expect(original.frames).toMatchObject([
+      { created: true, message: { messageId: 'user-1' } },
+      {
+        sync: true,
+        resumeState: { runSteps: [{ id: 'step-1' }], aggregatedContent: [{ text: 'Hello ' }] },
+      },
+      { event: 'on_message_delta', data: { delta: { content: [{ text: 'world' }] } } },
+    ]);
+    expect(other.frames).toHaveLength(2);
+
+    other.subscription?.unsubscribe();
+    original.subscription?.unsubscribe();
+    await manager.destroy();
+  });
+
   test('attachReplayStream passes onInitialReplay for initial attachments and activates inline replay', async () => {
     const activate = jest.fn();
     const unsubscribe = jest.fn();
