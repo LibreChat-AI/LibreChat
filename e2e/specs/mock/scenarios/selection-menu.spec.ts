@@ -1,5 +1,13 @@
 import type { Page } from '@playwright/test';
-import { replyText, messagesView, sendMessageAndWaitForCompletion } from '../helpers';
+import {
+  replyText,
+  sendMessage,
+  messagesView,
+  NEW_CHAT_PATH,
+  MOCK_ENDPOINTS,
+  selectMockEndpoint,
+  sendMessageAndWaitForCompletion,
+} from '../helpers';
 import en from '../../../../client/src/locales/en/translation.json';
 import { startChat, uniqueLabel } from './side-chat.helpers';
 import { expect, test } from '../fixtures';
@@ -29,7 +37,7 @@ async function selectWord(page: Page, text: string) {
 
 const isFork = (url: string) => new URL(url).pathname === '/api/convos/fork';
 
-test('a passage is asked about in a side chat that knows the chat up to it @scenario:selection-asked-in-side-chat', async ({
+test('a passage is asked about in a side chat that knows the whole chat @scenario:selection-asked-in-side-chat', async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -48,23 +56,76 @@ test('a passage is asked about in a side chat that knows the chat up to it @scen
   await menuButton(page, en.com_ui_side_chat_ask).click();
   const beside = sideChat(page);
   await expect(beside).toContainText(replyText(first), { timeout: 30_000 });
-  await expect(beside).not.toContainText(replyText(second));
+  await expect(beside).toContainText(replyText(second));
   await expect(beside.getByTestId('composer-chip-quote')).toHaveCount(1);
   await expect(beside.getByTestId('composer-chip-quote')).toContainText(word);
   await expect(beside.getByRole('textbox', { name: 'Message input' })).toBeFocused();
   await expect(page.getByTestId('selection-menu').first()).toBeHidden();
 
-  /** The same message again goes to the side chat already open for it. */
+  /** Another passage goes to the side chat already open. */
   const reply = messagesView(page).getByText(replyText(first)).first();
   await reply.click({ clickCount: 3 });
   await menuButton(page, en.com_ui_side_chat_ask).click();
   await expect(beside.getByTestId('composer-chip-quote')).toHaveCount(2);
   expect(forks).toBe(1);
 
+  /** A turn later than the side chat's copy takes a new one, which knows it. */
+  const third = uniqueLabel('ask-third');
+  await mainForm(page).getByRole('textbox', { name: 'Message input' }).fill(`E2E_REPLY:${third}`);
+  await page.keyboard.press('Enter');
+  await expect(messagesView(page).getByText(replyText(third))).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+  await selectWord(page, replyText(third));
+  await menuButton(page, en.com_ui_side_chat_ask).click();
+  await expect(beside).toContainText(replyText(third), { timeout: 30_000 });
+  await expect(beside.getByTestId('composer-chip-quote')).toHaveCount(1);
+  expect(forks).toBe(2);
+
   /** The chat on screen is as it was. */
   expect(page.url()).toBe(url);
   await expect(messagesView(page).getByText(replyText(second))).toBeVisible();
   await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(0);
+});
+
+test('a passage of an answer still being written is asked about with the turns before it @scenario:selection-asked-while-writing', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const label = uniqueLabel('ask-writing');
+  await startChat(page, label);
+  await sendMessage(page, `E2E_SLOW_REPLY:${label}`);
+  await expect(messagesView(page).getByText('chunk-010')).toBeVisible({ timeout: 30_000 });
+  await selectWord(page, `E2E slow reply ${label}`);
+  await menuButton(page, en.com_ui_side_chat_ask).click();
+  await expect(sideChat(page)).toContainText(replyText(label), { timeout: 30_000 });
+  await expect(sideChat(page)).not.toContainText('chunk-010');
+  await expect(sideChat(page).getByTestId('composer-chip-quote')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Stop generating' }).first().click();
+});
+
+test('a side chat of a temporary chat is temporary too, and in no list @scenario:selection-asked-in-temporary-chat', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const label = uniqueLabel('ask-temporary');
+  await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
+  await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+  await page.getByRole('button', { name: en.com_ui_temporary }).click();
+  await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
+  await expect(messagesView(page).getByText(replyText(label))).toBeVisible();
+
+  const forked = page.waitForResponse((response) => isFork(response.url()));
+  await selectWord(page, replyText(label));
+  await menuButton(page, en.com_ui_side_chat_ask).click();
+  await expect(sideChat(page)).toContainText(replyText(label), { timeout: 30_000 });
+  const { conversation } = await (await forked).json();
+  expect(conversation.isTemporary).toBe(true);
+
+  const id = conversation.conversationId;
+  await expect(page.locator(`[data-testid="convo-item"][href*="${id}"]`)).toHaveCount(0);
+  const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/convos');
+  await page.reload();
+  expect(JSON.stringify(await (await listed).json())).not.toContain(id);
 });
 
 test('a side chat that cannot be opened says so and can be asked for again @scenario:selection-side-chat-failure', async ({

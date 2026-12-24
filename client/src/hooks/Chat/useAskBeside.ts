@@ -7,32 +7,44 @@ import { MAX_QUOTE_COUNT, composerTextareaId } from '@librechat/chat';
 import {
   sideChatAtom,
   SIDE_CHAT_PANE,
-  sideChatBesideAtom,
-  sideChatRequestAtom,
+  requestSideChat,
   sideChatAvailableAtom,
   pendingQuotesByConvoId,
 } from '@librechat/chat/react';
 import type { Excerpt } from '@librechat/chat/components';
 import type { TMessage } from 'librechat-data-provider';
+import { useGetLatestMessage } from '../Messages/useLatestMessage';
 import { applyDraftApproval } from '~/utils/draftApproval';
 import { isTouchFirst } from '~/components/Chat/welcome';
 import { useForkConvoMutation } from '~/data-provider';
 import { getResponseStatus } from '~/utils/errors';
 import useLocalize from '../useLocalize';
 
-/** The message and everything before it on its branch: what a side chat about it is given. */
-function branchTo(messages: TMessage[], messageId: string): Set<string> {
+/**
+ * The messages on screen that the server has in full, newest first. While an answer is being
+ * written it and its question are left out: the server has no copy of the answer yet.
+ */
+function finishedBranch(
+  messages: TMessage[],
+  latestId: string | undefined,
+  isSubmitting: boolean,
+): string[] {
   const byId = new Map(messages.map((message) => [message.messageId, message]));
-  const branch = new Set<string>();
-  let at = byId.get(messageId);
-  while (at && !branch.has(at.messageId)) {
-    branch.add(at.messageId);
-    at = at.parentMessageId ? byId.get(at.parentMessageId) : undefined;
+  const parentOf = (message?: TMessage) => byId.get(message?.parentMessageId ?? '');
+  let at = byId.get(latestId ?? '');
+  if (isSubmitting) {
+    at = at?.isCreatedByUser === true ? at : parentOf(at);
+    at = parentOf(at);
   }
-  return branch;
+  const branch = new Set<string>();
+  for (; at && !branch.has(at.messageId); at = parentOf(at)) {
+    branch.add(at.messageId);
+  }
+  return [...branch];
 }
 
 type AskBesideOptions = {
+  index: number;
   conversationId: string;
   /** Whether a side chat can be made from this conversation at all. */
   enabled: boolean;
@@ -40,12 +52,13 @@ type AskBesideOptions = {
 };
 
 /**
- * Asks about a passage in a side chat: a fork of this conversation up to the passage's message,
- * opened beside it with the passage as its quote. A side chat opened this way that already
- * holds the message takes the next passage too, so asking about a second one makes no other
- * fork. Undefined while the page cannot show a side chat.
+ * Asks about a passage in a side chat: a fork of the branch on screen up to its last finished
+ * message, opened beside it with the passage as its quote. A side chat opened this way takes the
+ * next passage too, unless the chat has gone on since and the passage is from what the fork
+ * lacks. Undefined while the page cannot show a side chat.
  */
 export default function useAskBeside({
+  index,
   conversationId,
   enabled,
   isSubmitting,
@@ -59,19 +72,23 @@ export default function useAskBeside({
   const { mutateAsync: fork } = useForkConvoMutation();
   const submitting = useRef(isSubmitting);
   submitting.current = isSubmitting;
+  const getLatestMessage = useGetLatestMessage(index);
   /** The fork last opened from here, and the messages of this conversation it holds. */
-  const opened = useRef<{ id: string; branch: Set<string> } | null>(null);
+  const opened = useRef<{ id: string; branch: string[] } | null>(null);
 
   const ask = useCallback(
     async ({ text, messageId }: Excerpt): Promise<boolean> => {
-      const beside = store.get(sideChatBesideAtom);
-      if (beside == null) {
-        return false;
-      }
+      const messages =
+        queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversationId]) ?? [];
+      const branch = finishedBranch(messages, getLatestMessage()?.messageId, submitting.current);
 
       const last = opened.current;
       const shown = store.get(sideChatAtom)?.conversation.conversationId;
-      if (last && last.id === shown && last.branch.has(messageId)) {
+      if (
+        last &&
+        last.id === shown &&
+        (last.branch.includes(messageId) || last.branch[0] === branch[0])
+      ) {
         const quotes = store.get(pendingQuotesByConvoId(last.id));
         if (!quotes.includes(text)) {
           if (quotes.length >= MAX_QUOTE_COUNT) {
@@ -89,35 +106,30 @@ export default function useAskBeside({
         return true;
       }
 
-      const messages =
-        queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversationId]) ?? [];
-      /** The server has no copy yet of the answer it is still writing. */
-      if (submitting.current && messages[messages.length - 1]?.messageId === messageId) {
+      if (branch.length === 0) {
         showToast({ message: localize('com_ui_side_chat_ask_wait'), status: 'info' });
         return false;
       }
-
-      /** The reader's newest ask: another way of opening a side chat, or leaving, replaces it. */
-      const request = {};
-      store.set(sideChatRequestAtom, request);
-      const wanted = () =>
-        store.get(sideChatRequestAtom) === request && store.get(sideChatBesideAtom) === beside;
+      const request = requestSideChat(store);
+      if (request == null) {
+        return false;
+      }
       try {
         const { conversation } = await fork({
-          messageId,
           conversationId,
+          messageId: branch[0],
           option: ForkOptions.DIRECT_PATH,
         });
         const id = conversation.conversationId;
-        if (!id || !wanted()) {
+        if (!id || !request.wanted()) {
           return false;
         }
-        opened.current = { id, branch: branchTo(messages, messageId) };
+        opened.current = { id, branch };
         store.set(pendingQuotesByConvoId(id), [text]);
         setSideChat({ conversation: applyDraftApproval(queryClient, conversation) });
         return true;
       } catch (error) {
-        if (wanted()) {
+        if (request.wanted()) {
           showToast({
             message: localize(
               getResponseStatus(error) === 429
@@ -129,12 +141,10 @@ export default function useAskBeside({
         }
         return false;
       } finally {
-        if (store.get(sideChatRequestAtom) === request) {
-          store.set(sideChatRequestAtom, null);
-        }
+        request.settle();
       }
     },
-    [conversationId, fork, localize, queryClient, setSideChat, showToast, store],
+    [conversationId, fork, getLatestMessage, localize, queryClient, setSideChat, showToast, store],
   );
 
   return enabled && available ? ask : undefined;

@@ -2,6 +2,7 @@ import { memo, useRef, useCallback } from 'react';
 import { useToastContext } from '@librechat/client';
 import { SelectionMenu } from '@librechat/chat/components';
 import type { Dictation } from '~/hooks/Input/useDictation';
+import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
 import useAskBeside from '~/hooks/Chat/useAskBeside';
 
 type SelectionProps = {
@@ -31,7 +32,13 @@ function Selection({
   onFocusComposer,
 }: SelectionProps) {
   const { showToast } = useToastContext();
-  const askBeside = useAskBeside({ conversationId, isSubmitting, enabled: canAskBeside });
+  const askBeside = useAskBeside({
+    index,
+    conversationId,
+    isSubmitting,
+    enabled: canAskBeside,
+  });
+  const shortcut = useShortcutAriaKey('focusSelection');
   const latest = useRef(dictation);
   latest.current = dictation;
 
@@ -48,6 +55,7 @@ function Selection({
     <SelectionMenu
       index={index}
       conversationId={conversationId}
+      shortcut={shortcut ?? ''}
       onFocusComposer={onFocusComposer}
       onAskBeside={askBeside}
       onDictate={canDictate ? dictate : undefined}

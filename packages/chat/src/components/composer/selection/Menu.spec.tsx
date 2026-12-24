@@ -480,15 +480,18 @@ describe('SelectionMenu actions', () => {
     const content = (body: React.ReactNode) => (
       <JotaiRoot>
         <ToastContext.Provider value={{ showToast }}>
-          {PASSAGES.map((text, i) => (
-            <div key={text} id={`message-${i}`} className="message-render">
-              <h2 style={{ userSelect: 'none' }}>Author</h2>
-              <p>{text}</p>
+          <div data-chat-pane={0}>
+            {PASSAGES.map((text, i) => (
+              <div key={text} id={`message-${i}`} className="message-render">
+                <h2 style={{ userSelect: 'none' }}>Author</h2>
+                <p>{text}</p>
+              </div>
+            ))}
+            <div id="answer" className="message-render">
+              {body}
             </div>
-          ))}
-          <div id="answer" className="message-render">
-            {body}
           </div>
+          <div className="message-render">Thread</div>
           <div data-chat-pane={SIDE_CHAT_PANE}>
             <div className="message-render">Beside</div>
           </div>
@@ -610,6 +613,40 @@ describe('SelectionMenu actions', () => {
     setup();
     expect(screen.queryByRole('button', { name: 'Ask in side chat', hidden: true })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Dictate a reply', hidden: true })).toBeNull();
+  });
+
+  it('asks only about messages of its own conversation, and quotes any', () => {
+    const { menu, quotes } = setup({ onAskBeside: jest.fn() });
+    const ask = action('Ask in side chat');
+    select(screen.getByText('Thread'));
+    expect(menu).toBeVisible();
+    expect(ask).not.toBeVisible();
+    fireEvent.keyDown(document, { key: 'F10', altKey: true });
+    expect(action('Quote')).toHaveFocus();
+    fireEvent.click(action('Quote'));
+    expect(quotes()).toEqual(['Thread']);
+
+    select(passage(0));
+    expect(ask).toBeVisible();
+    expect(ask).toHaveAttribute('tabindex', '0');
+    expect(action('Quote')).toHaveAttribute('tabindex', '-1');
+  });
+
+  it.each([
+    ['Control+Shift+Y', { key: 'Y', ctrlKey: true, shiftKey: true }],
+    ['', null],
+  ])('is entered by the chord the host gives it: "%s"', (shortcut, chord) => {
+    const { menu } = setup({ shortcut });
+    select(passage(0));
+    fireEvent.keyDown(document, { key: 'F10', altKey: true });
+    expect(action('Quote')).not.toHaveFocus();
+    if (chord) {
+      expect(menu).toHaveAttribute('aria-keyshortcuts', shortcut);
+      fireEvent.keyDown(document, chord);
+      expect(action('Quote')).toHaveFocus();
+    } else {
+      expect(menu).not.toHaveAttribute('aria-keyshortcuts');
+    }
   });
 
   it('quotes the passage and starts dictation, also when it is quoted already', () => {

@@ -5,6 +5,7 @@ import { Mic, TextQuote, MessagesSquare } from 'lucide-react';
 import { cn, Spinner, useLocalize, useToastContext, usePortalContainer } from '@librechat/client';
 import type { MouseEvent, PointerEvent, KeyboardEvent, NamedExoticComponent } from 'react';
 import type { Anchor, Reading } from './range';
+import { bindingFromEvent, bindingHash, parseBinding } from '../../../core/shortcuts';
 import { measure, liveRange, sameRange, reselect, readSelection } from './range';
 import { pendingQuotesByConvoId } from '../../../react/composer';
 import { MAX_QUOTE_COUNT } from '../../../core/steer/steer';
@@ -34,6 +35,9 @@ export type SelectionMenuProps = {
   index?: number;
   /** Puts the caret in the composer the quotes land in. */
   onFocusComposer?: () => void;
+  /** The chord that moves the keyboard focus into the menu, as `aria-keyshortcuts` writes it.
+   *  Empty for none. */
+  shortcut?: string;
   /** Opens a side chat about the passage and resolves to whether it did. Without it the menu
    *  does not offer one. */
   onAskBeside?: (excerpt: Excerpt) => Promise<boolean>;
@@ -49,6 +53,10 @@ const isField = (element: Element | null): boolean =>
 
 const actionButton = (target: EventTarget): HTMLElement | null =>
   target instanceof Element ? target.closest<HTMLElement>('[data-action]') : null;
+
+const actionButtons = (menu: HTMLElement): HTMLElement[] => [
+  ...menu.querySelectorAll<HTMLElement>('[data-action]:not([hidden])'),
+];
 
 /** Place the menu on the preferred side, falling back to the other side and finally clamping
  *  into the viewport. */
@@ -71,7 +79,7 @@ const resolveTop = (anchor: Anchor, height: number, touch: boolean): number => {
 
 /** With comfortable tap targets when the selection came from a finger. */
 const itemClassName =
-  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-border-xheavy inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
+  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-border-xheavy inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
 
 /**
  * The floating menu for text selected inside chat messages: quote it, ask about it in a side
@@ -91,6 +99,7 @@ function SelectionMenu({
   conversationId,
   index = 0,
   onFocusComposer = focusMainComposer,
+  shortcut = 'Alt+F10',
   onAskBeside,
   onDictate,
 }: SelectionMenuProps): React.ReactPortal | null {
@@ -112,6 +121,8 @@ function SelectionMenu({
   /** What had the focus when the keyboard entered the menu. */
   const originRef = useRef<HTMLElement | null>(null);
   const touchRef = useRef(false);
+  /** Whether the selected message is one of this conversation's. */
+  const ownRef = useRef(true);
   /** Whether the menu itself was last pressed by touch. */
   const tappedRef = useRef(false);
 
@@ -155,6 +166,22 @@ function SelectionMenu({
     menu.hidden = true;
   }, []);
 
+  /**
+   * Shows the action about this conversation only for its own messages: another list on the page,
+   * such as a subagent's thread, can be quoted from too, but a side chat made from this
+   * conversation would not hold what was selected there.
+   */
+  const offer = useCallback(() => {
+    sizeRef.current = null;
+    const buttons = menuRef.current?.querySelectorAll<HTMLElement>('[data-action]') ?? [];
+    let first = true;
+    for (const button of buttons) {
+      button.hidden = button.dataset.action === 'beside' && !ownRef.current;
+      button.tabIndex = first && !button.hidden ? 0 : -1;
+      first = first && button.hidden;
+    }
+  }, []);
+
   const hide = useCallback(() => {
     clearTimeout(timerRef.current);
     drop();
@@ -176,8 +203,8 @@ function SelectionMenu({
       const known = readingRef.current;
       const reading = live && known && sameRange(known.range, live) ? known : readSelection();
       const pane = reading && getChatPane(reading.message)?.dataset.chatPane;
-      const beside = pane === String(SIDE_CHAT_PANE);
-      if (!reading || beside !== (index === SIDE_CHAT_PANE)) {
+      const own = pane === String(index);
+      if (!reading || (!own && (index === SIDE_CHAT_PANE || pane === String(SIDE_CHAT_PANE)))) {
         hide();
         return;
       }
@@ -186,6 +213,10 @@ function SelectionMenu({
       if (menu && menu.dataset.touch !== String(touch)) {
         menu.dataset.touch = String(touch);
         sizeRef.current = null;
+      }
+      if (ownRef.current !== own) {
+        ownRef.current = own;
+        offer();
       }
       place();
     };
@@ -220,14 +251,19 @@ function SelectionMenu({
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       touchRef.current = false;
       const menu = menuRef.current;
-      if (event.key !== 'F10' || !event.altKey || !menu || menu.hidden) {
+      if (!menu || menu.hidden) {
+        return;
+      }
+      const chord = parseBinding(shortcut);
+      const pressed = bindingFromEvent(event);
+      if (!chord || !pressed || bindingHash(chord) !== bindingHash(pressed)) {
         return;
       }
       event.preventDefault();
       if (!menu.contains(document.activeElement)) {
         const origin = document.activeElement;
         originRef.current = origin instanceof HTMLElement ? origin : null;
-        menu.querySelector<HTMLElement>('[data-action]')?.focus({ preventScroll: true });
+        actionButtons(menu)[0]?.focus({ preventScroll: true });
       }
     };
 
@@ -299,11 +335,11 @@ function SelectionMenu({
       document.removeEventListener('scroll', schedule, { capture: true });
       window.removeEventListener('resize', schedule);
     };
-  }, [index, place, drop, hide]);
+  }, [index, shortcut, place, offer, drop, hide]);
 
   /** A render of its own (another language, another set of actions) can change the menu's size. */
   useLayoutEffect(() => {
-    sizeRef.current = null;
+    offer();
     if (readingRef.current) {
       place();
     }
@@ -453,7 +489,7 @@ function SelectionMenu({
       hide();
       return;
     }
-    const buttons = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-action]')];
+    const buttons = actionButtons(event.currentTarget);
     const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
     const at = buttons.findIndex((button) => button === document.activeElement);
     const targets: Partial<Record<string, number>> = {
@@ -476,7 +512,7 @@ function SelectionMenu({
         ref={menuRef}
         hidden
         aria-label={localize('com_ui_selection_menu')}
-        aria-keyshortcuts="Alt+F10"
+        aria-keyshortcuts={shortcut || undefined}
         data-testid="selection-menu"
         onClick={handleClick}
         onKeyDown={handleKeyDown}
@@ -498,19 +534,13 @@ function SelectionMenu({
             <span className="truncate">{localize('com_ui_side_chat_ask')}</span>
           </button>
         )}
-        <button
-          type="button"
-          data-action="quote"
-          tabIndex={onAskBeside ? -1 : 0}
-          className={itemClassName}
-        >
+        <button type="button" data-action="quote" className={itemClassName}>
           <TextQuote className="size-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{localize('com_ui_quote')}</span>
         </button>
         {onDictate && (
           <button
             type="button"
-            tabIndex={-1}
             data-action="dictate"
             className={cn(itemClassName, 'shrink-0')}
             aria-label={localize('com_ui_dictate_reply')}

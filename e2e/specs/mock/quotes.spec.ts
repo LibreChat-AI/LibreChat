@@ -123,6 +123,39 @@ function resolveSelection(page: Page, target: SelectionTarget) {
   }, target);
 }
 
+/** A word of the last reply under the message navigation and left of its marks, brought level
+ *  with it, or null when no line wraps that way. */
+function wordBesideMarks(page: Page) {
+  return page.evaluate(() => {
+    const column = document.querySelector('[data-message-nav-column]');
+    const reply = [...document.querySelectorAll('.message-render')].pop();
+    if (!column || !reply) {
+      return null;
+    }
+    const { left, right } = column.getBoundingClientRect();
+    const walker = document.createTreeWalker(reply, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of (node.nodeValue ?? '').matchAll(/[a-z0-9]{3,}/gi)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const at = range.getBoundingClientRect();
+        const x = at.x + at.width / 2;
+        if (at.height === 0 || x < left + 4 || x > right - 28) {
+          continue;
+        }
+        node.parentElement?.scrollIntoView({ block: 'center' });
+        const now = range.getBoundingClientRect();
+        const rail = column.getBoundingClientRect();
+        if (now.top > rail.top && now.bottom < rail.bottom) {
+          return { x, y: now.y + now.height / 2, text: match[0] };
+        }
+      }
+    }
+    return null;
+  });
+}
+
 /**
  * Place a real DOM Selection over `needle` inside the most recent
  * `.message-render` that contains it, then dispatch `mouseup` so the
@@ -494,6 +527,60 @@ test.describe('quote references', () => {
     await expect(quoteButton(page)).toBeHidden();
     await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.5);
     await expect(quoteButton(page)).toBeVisible();
+  });
+
+  test('leaves the reader where they are when a passage is quoted', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 900, height: 500 });
+    await seedParagraphReply(page);
+    await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.5);
+    await selectMessageText(page, OPENING_PARAGRAPH);
+    await expect(quoteButton(page)).toBeVisible();
+    const before = await measureNeedle(page, OPENING_PARAGRAPH);
+    await quoteButton(page).click();
+    await expect(pendingChips(page)).toHaveCount(1);
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeFocused();
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    const after = await measureNeedle(page, OPENING_PARAGRAPH);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+  });
+
+  test('selects a word that lies beside the marks of the message navigation', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await seedParagraphReply(page);
+    await sendMessage(page, PARAGRAPHS_PROMPT);
+    await waitForReplyToSettle(page);
+    const rail = page.getByRole('navigation', { name: 'Message navigation' });
+    await expect(rail).toBeVisible();
+
+    // The rail lies over the end of the lines. Find a width that wraps a word to where the rail
+    // is and its marks, which take the last 24 px of it, are not.
+    let word: { x: number; y: number; text: string } | null = null;
+    for (let width = 1000; width > 780 && !word; width -= 12) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForTimeout(150);
+      word = await wordBesideMarks(page);
+    }
+    expect(word, 'some width must put a word under the rail').not.toBeNull();
+    if (!word) {
+      return;
+    }
+    await page.mouse.dblclick(word.x, word.y);
+    await expect(quoteButton(page)).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(word.text);
+
+    // The marks still answer the pointer.
+    await quoteButton(page).click();
+    await expect(quoteButton(page)).toBeHidden();
+    const top = await messagesView(page).getByText(PARAGRAPHS_PROMPT).first().boundingBox();
+    await rail.locator('[data-msg-id]').nth(1).click();
+    await expect
+      .poll(async () => {
+        const box = await messagesView(page).getByText(PARAGRAPHS_PROMPT).first().boundingBox();
+        return Math.round(box?.y ?? 0) - Math.round(top?.y ?? 0);
+      })
+      .not.toBe(0);
   });
 
   test('is entered and left by keyboard with the text still selected', async ({ page }) => {

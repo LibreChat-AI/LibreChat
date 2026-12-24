@@ -182,6 +182,8 @@ export {
   sideChatRequestAtom,
   sideChatAvailableAtom,
 } from './react/side/state';
+export { requestSideChat } from './react/side/request';
+export type { SideChatRequest } from './react/side/request';
 export type { SideChatBeside } from './react/side/state';
 export type { SideChat } from './react/side/state';
 export { useSideChatHost, SideChatHostProvider } from './react/side/host';

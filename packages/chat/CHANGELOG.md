@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- `SelectionMenu` takes the place of `QuoteButton`, the button shown at selected text in messages. Beside quoting, it offers to ask about the passage in a side chat (`onAskBeside`) and to dictate a reply (`onDictate`), each only when the host passes the handler. `QuoteButton` is still exported and is the same component. The label on it is now "Quote", its test id is `selection-menu`, and Alt+F10 moves the keyboard focus to it.
+- `SelectionMenu` takes the place of `QuoteButton`, the button shown at selected text in messages. Beside quoting, it offers to ask about the passage in a side chat (`onAskBeside`) and to dictate a reply (`onDictate`), each only when the host passes the handler. `QuoteButton` is still exported and is the same component. The label on it is now "Quote", its test id is `selection-menu`. Alt+F10 moves the keyboard focus to it, or the chord a host passes as `shortcut`.
 - The button for selected text stays when the last paragraph of a message is triple-clicked, when the selected answer finishes being written, and comes back when the selection is scrolled out of view and in again. On a touch screen a quote no longer opens the keyboard. A repeated quote, and one more than a message can hold, are explained instead of ignored.
+- The message navigation takes the pointer only where its marks are. It covered the last 60 px of the lines beside it, so a word there could not be selected.
+- `requestSideChat` begins an ask for a side chat that has to wait on something first, and tells whether the reader still wants it when that has arrived.
 - The fork panel opened with the keyboard keeps its options in reach when `@ariakit/react` 0.4.45 is installed. Its info box opened by itself and covered them.
 - `@ariakit/react` is pinned to 0.4.45, the version the package is tested with.
 - `ChatPanel` and `ChatPanelRoot` take `notificationPosition`, the edge or corner of the panel its notifications appear at. At the bottom they sit above the message box. Without it they stay at the top center.
