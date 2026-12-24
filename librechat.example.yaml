@@ -543,6 +543,8 @@ interface:
   #   # Maximum occurrences concurrently passing readiness admission per replica (1-100).
   #   admissionConcurrency: 20
   #   fireConcurrency: 5
+  #   # How many minutes late a schedule may start while it waits for a free place; then it is missed (5-1440).
+  #   startWithinMinutes: 60
   #   # Maximum MCP readiness connections opened at once by one schedule admission (1-10).
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).

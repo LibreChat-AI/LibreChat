@@ -898,6 +898,7 @@ describe('getCapacityOccupancy', () => {
     await expect(methods.getCapacityOccupancy()).resolves.toEqual({
       takenSlots: [2],
       unslotted: 1,
+      owners: [String(legacy.user), String(slotted.user)],
     });
   });
 
@@ -918,6 +919,7 @@ describe('getCapacityOccupancy', () => {
     await expect(methods.getCapacityOccupancy()).resolves.toEqual({
       takenSlots: [0],
       unslotted: 0,
+      owners: [String(schedule.user)],
     });
     await expect(methods.countActiveRuns()).resolves.toBe(1);
   });

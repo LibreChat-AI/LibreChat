@@ -500,7 +500,7 @@ export async function fireSchedule(
     // would POST at a refusing socket — a definite connect failure that terminalizes
     // as `error` and walks a healthy schedule toward auto-disable for nothing more
     // than a restart. Nothing is reserved yet, so stepping aside leaves the
-    // occurrence due for the restarted process (within the misfire grace).
+    // occurrence due for the restarted process (until its latest start).
     if (deps.isShuttingDown?.() === true) {
       logger.info(`[schedules] shutdown in progress; releasing claim on ${schedule.id}`);
       return stepAsideSuperseded();
@@ -794,7 +794,7 @@ export async function fireSchedule(
     // capacity allocation, and claim revalidation all run after it and can overlap
     // SIGTERM, leaving the listener closing by the time the POST goes out. Roll the
     // reservation back (status-fenced) and step aside without advancing: the
-    // occurrence stays due for the restarted process within the misfire grace.
+    // occurrence stays due for the restarted process until its latest start.
     if (deps.isShuttingDown?.() === true) {
       logger.info(
         `[schedules] shutdown in progress; rolling back reserved dispatch of ${schedule.id}`,

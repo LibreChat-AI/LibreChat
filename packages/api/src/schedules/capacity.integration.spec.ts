@@ -75,18 +75,25 @@ describe('schedule places while event runs are going', () => {
     return startScheduleEngine(service.engineDeps);
   }
 
-  const due = (id: string) =>
+  const MINUTE = 60_000;
+  const due = (id: string, { late = 0, owner = user, hourly = false } = {}) =>
     methods.createSchedule({
       id,
-      user,
+      user: owner,
       agent_id: 'agent',
       name: id,
       prompt: 'Report',
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: hourly
+        ? {
+            frequency: 'hourly',
+            hour: 0,
+            minute: new Date(Date.now() - late * MINUTE).getUTCMinutes(),
+          }
+        : { frequency: 'daily', hour: 8, minute: 0 },
       timezone: 'UTC',
       target: 'new',
       enabled: true,
-      nextRunAt: new Date(Date.now() - 1000),
+      nextRunAt: new Date(Date.now() - late * MINUTE - 1000),
     });
 
   const started = () =>
@@ -119,5 +126,83 @@ describe('schedule places while event runs are going', () => {
 
     const places = (await started()).map((run) => run.capacitySlot).sort();
     expect(places).toEqual(Array.from({ length: CAP }, (_, n) => n));
+  });
+
+  const names = async () => (await started()).map((run) => run.scheduleId);
+  const end = (scheduleId: string) =>
+    database.models.ScheduleRun.updateOne(
+      { scheduleId, status: 'started' },
+      { $set: { status: 'success', settledAt: new Date() }, $unset: { capacitySlot: 1 } },
+    );
+
+  it('starts a schedule that waited longer than a quarter of an hour once a place frees', async () => {
+    await Promise.all(Array.from({ length: CAP }, (_, n) => due(`going-${n}`)));
+    const engine = server();
+    try {
+      await engine.runTick();
+      await due('waiting', { late: 20 });
+      await engine.runTick();
+      expect(await names()).not.toContain('waiting');
+
+      await end('going-0');
+      engine.wake();
+      await engine.runTick();
+    } finally {
+      engine.stop();
+    }
+
+    expect(await names()).toContain('waiting');
+  });
+
+  it('gives a free place to the owner who has none before the one with many waiting', async () => {
+    const other = new database.Types.ObjectId();
+    await Promise.all(Array.from({ length: 2 * CAP }, (_, n) => due(`many-${n}`, { late: 9 })));
+    await due('single', { late: 1, owner: other });
+    const engine = server();
+    try {
+      await engine.runTick();
+    } finally {
+      engine.stop();
+    }
+
+    expect(await names()).toHaveLength(CAP);
+    expect(await names()).toContain('single');
+  });
+
+  it('gives up an occurrence that waited too long, and still runs the newer one', async () => {
+    await due('hourly', { late: 65, hourly: true });
+    const engine = server();
+    try {
+      await engine.runTick();
+    } finally {
+      engine.stop();
+    }
+
+    const rows = await database.models.ScheduleRun.find({ scheduleId: 'hourly' })
+      .sort({ scheduledFor: 1 })
+      .lean<Array<{ status: string }>>();
+    expect(rows.map((row) => row.status)).toEqual(['missed', 'started']);
+  });
+
+  it('puts the occurrence that fell due while an earlier one waited on record as skipped', async () => {
+    await due('hourly', { late: 58, hourly: true });
+    await database.models.Schedule.updateOne(
+      { id: 'hourly' },
+      { $set: { 'cadence.minute': new Date(Date.now() - 4 * MINUTE).getUTCMinutes() } },
+    );
+    const engine = server();
+    try {
+      await engine.runTick();
+    } finally {
+      engine.stop();
+    }
+
+    const rows = await database.models.ScheduleRun.find({ scheduleId: 'hourly' })
+      .sort({ scheduledFor: 1 })
+      .lean<Array<{ status: string; error?: string }>>();
+    expect(rows.map(({ status, error }) => [status, error])).toEqual([
+      ['started', undefined],
+      ['skipped_overlap', 'previous_waiting'],
+    ]);
   });
 });
