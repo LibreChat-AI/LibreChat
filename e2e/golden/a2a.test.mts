@@ -8,9 +8,10 @@ import { Gate } from './timeline.mts';
 
 /**
  * A client of an agent over A2A reaches whichever server answers. Here each task starts on one
- * server and goes on, for its client, on the other.
+ * server and goes on, for its client, on the other. The delay leaves time between a stored question
+ * and the end of the run that asked it, in which an answer would be refused.
  */
-const { harness, second } = pair({ replicated: true, redis: true });
+const { harness, second } = pair({ replicated: true, redis: true, drainMs: 500 });
 const here = new A2A(harness);
 const there = new A2A(harness, second);
 

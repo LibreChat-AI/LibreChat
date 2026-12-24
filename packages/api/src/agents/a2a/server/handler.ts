@@ -25,7 +25,7 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ResponseRequest } from '~/agents/responses/types';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ListCall, SendCall, Call } from './request';
-import type { TaskReader } from './stream';
+import type { TaskJob, TaskReader } from './stream';
 import type { TaskDetails } from './task';
 import type { ServedAgent } from './card';
 import {
@@ -46,8 +46,8 @@ import {
   storedStatuses,
   readPendingAction,
 } from './task';
+import { followTask, diffTask, isAnswerable, StreamSlots } from './stream';
 import { getRemoteAgentPermissions } from '~/apiKeys/service';
-import { followTask, diffTask, StreamSlots } from './stream';
 import { readCall, readRpcId, writeCursor } from './request';
 import { responseTenantId } from '~/agents/responses/scope';
 import { createAgentRunEnvelope } from '~/agents/envelope';
@@ -206,11 +206,37 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       }
     };
 
+  /** Reads the job of a task, only when it is that task's own. */
+  async function readJob(
+    owner: ResponseTaskOwner,
+    record: StoredResponseRecord,
+  ): Promise<TaskJob | undefined> {
+    const job = await deps.jobs.getJobStore().getJob(record.responseId);
+    const own =
+      job != null &&
+      job.createdAt === record.generationCreatedAt &&
+      job.userId === owner.userId &&
+      responseTenantId(job.tenantId) === owner.tenantId;
+    return own ? job : undefined;
+  }
+
+  /** The ids of the tasks that wait for an answer or a decision which can be given now. */
+  async function findAnswerable(
+    owner: ResponseTaskOwner,
+    records: readonly StoredResponseRecord[],
+  ): Promise<Set<string>> {
+    const paused = records.filter(({ status }) => status === 'requires_action');
+    const jobs = await Promise.all(paused.map((record) => readJob(owner, record)));
+    const answerable = paused.filter((record, index) => isAnswerable(record, jobs[index]));
+    return new Set(answerable.map(({ responseId }) => responseId));
+  }
+
   /** Shows tasks with the files that their answers came with, which a record does not hold. */
   async function showTasks(
     owner: ResponseTaskOwner,
     records: readonly StoredResponseRecord[],
     details: TaskDetails = {},
+    answerable?: ReadonlySet<string>,
   ): Promise<Task[]> {
     const ended = details.artifacts === false ? [] : records.filter(isEnded);
     const files = await deps.tasks.files(
@@ -220,6 +246,7 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     return records.map((record) =>
       toTask(record, {
         ...details,
+        ...(answerable && { answerable: answerable.has(record.responseId) }),
         files: files.get(record.responseId),
         chatURL: `${appOrigin}/c/${encodeURIComponent(record.conversationId)}`,
       }),
@@ -233,23 +260,15 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       deps.tasks.find(owner, { responseId });
     return {
       readRecord,
-      async readJob(record) {
-        const job = await deps.jobs.getJobStore().getJob(record.responseId);
-        const own =
-          job != null &&
-          job.createdAt === record.generationCreatedAt &&
-          job.userId === owner.userId &&
-          responseTenantId(job.tenantId) === owner.tenantId;
-        return own ? job : undefined;
-      },
+      readJob: (record) => readJob(owner, record),
       async refresh(record) {
         const result = await service.lookup(owner, record.responseId);
         // The sign-in is recent for the first check only. Later ones ask who the owner is by then.
         service = deps.responses.service();
         return result?.ok ? readRecord(record) : null;
       },
-      toTask: async (record, text) =>
-        (await showTasks(owner, [record], { text, historyLength }))[0],
+      toTask: async (record, details) =>
+        (await showTasks(owner, [record], { ...details, historyLength }))[0],
     };
   }
 
@@ -269,7 +288,8 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     const current = await reader.refresh(record);
     if (!current) throw notFound();
     const job = isEnded(current) ? undefined : await reader.readJob(current);
-    return reader.toTask(current, job?.preview);
+    const answerable = isAnswerable(current, job);
+    return reader.toTask(current, { text: job?.preview, answerable });
   }
 
   /** Holds a place for a call that stays open, until its answer is sent or its client leaves. */
@@ -364,10 +384,11 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       deps.tasks.list(owner, filter, { limit, after }),
       deps.tasks.count(owner, filter),
     ]);
-    // Two states share one stored status, so the task itself decides which one it is in.
-    const tasks = (await showTasks(owner, records, { historyLength, artifacts })).filter(
-      (task) => state == null || task.status?.state === state,
-    );
+    const answerable = await findAnswerable(owner, records);
+    // States share a stored status, so the task itself decides which one it is in.
+    const tasks = (
+      await showTasks(owner, records, { historyLength, artifacts }, answerable)
+    ).filter((task) => state == null || task.status?.state === state);
     const nextPageToken = next ? writeCursor(next) : '';
     const list = { tasks, totalSize, nextPageToken, pageSize: tasks.length };
     // The codec leaves out what is empty or zero, but the protocol requires these four.

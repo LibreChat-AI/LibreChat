@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Role, TaskState, SendMessageRequest } from '@a2a-js/sdk';
+import { Role, TaskState, ListTasksRequest, SendMessageRequest } from '@a2a-js/sdk';
 import type { StreamResponse, Task } from '@a2a-js/sdk';
 import type { IUser } from '@librechat/data-schemas';
 import type { Client } from '@a2a-js/sdk/client';
@@ -371,6 +371,54 @@ describe('a pause', () => {
     expect(again.id).toBe(id);
     expect(decisions).toHaveLength(1);
     expect(state.runs).toHaveLength(1);
+  });
+
+  it('is shown everywhere only once an answer to it is accepted', async () => {
+    const { connect, state, decisions, readRecords } = await serve({ streamIntervalMs: 1000 });
+    const client = await connect(key.key);
+    const letGo = Promise.withResolvers<void>();
+    const drain = GenerationJobManager.markProviderExecutionDrained.bind(GenerationJobManager);
+    const spy = jest
+      .spyOn(GenerationJobManager, 'markProviderExecutionDrained')
+      .mockImplementation(async (...args) => {
+        await letGo.promise;
+        return drain(...args);
+      });
+    try {
+      state.generate = ({ pause }) => pause(QUESTION);
+      const { id, contextId } = await send(client, 'Paint it', { now: true });
+      const stream = collect(client.resubscribeTask({ id, tenant: '' }));
+      const settled = send(client, 'Paint it too');
+      await until(async () => {
+        const records = await readRecords();
+        return records.filter(({ status }) => status === 'requires_action').length === 2;
+      });
+
+      const list = async (status?: TaskState) => {
+        const { tasks } = await client.listTasks(
+          ListTasksRequest.fromJSON({ contextId, ...(status && { status }) }),
+        );
+        return tasks.map((task) => task.status?.state);
+      };
+      expect((await read(client, id)).status?.state).toBe(WORKING);
+      expect(await list()).toEqual([WORKING]);
+      expect(await list(WORKING)).toEqual([WORKING]);
+      expect(await list(INPUT_REQUIRED)).toEqual([]);
+
+      letGo.resolve();
+      expect((await settled).status?.state).toBe(INPUT_REQUIRED);
+      const last = (await stream).pop()?.payload;
+      expect(last?.$case === 'statusUpdate' && last.value.status?.state).toBe(INPUT_REQUIRED);
+      expect(await list()).toEqual([INPUT_REQUIRED]);
+      expect(await list(INPUT_REQUIRED)).toEqual([INPUT_REQUIRED]);
+      expect(await list(WORKING)).toEqual([]);
+      const answered = await send(client, 'red', { taskId: id, now: true });
+      expect(answered.status?.state).toBe(WORKING);
+      expect(decisions).toHaveLength(1);
+    } finally {
+      letGo.resolve();
+      spy.mockRestore();
+    }
   });
 
   it('for an approval cannot be decided by a caller, and says nothing of the tool', async () => {

@@ -1,11 +1,14 @@
 import { TaskState } from '@a2a-js/sdk';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { StreamResponse, Task } from '@a2a-js/sdk';
+import type { TaskDetails } from './task';
 import { ANSWER_ARTIFACT, isEnded } from './task';
 import { notFound } from './errors';
 
 /** The longest a stream goes on without asking again whether its key may still read the task. */
 const MAX_RECHECK_MS = 15_000;
+/** The first wait for a run that has asked something to let go, which takes it a moment. */
+const FIRST_WAIT_MS = 25;
 
 /** Bounds the calls that are held open, in this process and for each key. */
 export class StreamSlots {
@@ -41,6 +44,33 @@ export interface TaskJob {
   preview?: string;
   /** The question or approval it waits for. */
   pendingActionId?: string;
+  providerExecutionId?: string;
+  /** The run has let go of the task. */
+  providerDrained?: boolean;
+  terminalPersistencePending?: boolean;
+}
+
+/**
+ * Whether an answer to what a run asked is accepted now, by the rules of
+ * `createResponseDecisionSubmission`: only once the paused run has let go, and only in time.
+ */
+export function isAnswerable(
+  { status, review, resume, cancellationRequestedAt, pendingTerminal }: StoredResponseRecord,
+  job: TaskJob | undefined,
+): boolean {
+  return (
+    status === 'requires_action' &&
+    review != null &&
+    review.expiresAt > Date.now() &&
+    !resume &&
+    !pendingTerminal &&
+    cancellationRequestedAt == null &&
+    job?.status === 'requires_action' &&
+    job.pendingActionId === review.actionId &&
+    job.providerExecutionId === review.providerExecutionId &&
+    job.providerDrained === true &&
+    job.terminalPersistencePending !== true
+  );
 }
 
 export interface TaskReader {
@@ -50,7 +80,10 @@ export interface TaskReader {
   readRecord: (record: StoredResponseRecord) => Promise<StoredResponseRecord | null>;
   /** Checks the right to read the task and brings its record up to date. */
   refresh: (record: StoredResponseRecord) => Promise<StoredResponseRecord | null>;
-  toTask: (record: StoredResponseRecord, text?: string) => Promise<Task>;
+  toTask: (
+    record: StoredResponseRecord,
+    details: Pick<TaskDetails, 'text' | 'answerable'>,
+  ) => Promise<Task>;
 }
 
 export interface FollowOptions {
@@ -80,7 +113,8 @@ const STEADY = new Set(['queued', 'in_progress', 'running', 'requires_action']);
 /**
  * Follows a task from any server until it ends, it asks its caller something or the time is over.
  * Once the key may no longer read it, it is not found, and what was read before is not to be sent.
- * Between changes it reads the run's job alone, once per interval.
+ * Between changes it reads the run's job alone, once per interval, and sooner while a run that has
+ * asked something has not let go yet.
  */
 export async function* followTask(
   reader: TaskReader,
@@ -92,6 +126,8 @@ export async function* followTask(
   let seen: string | undefined;
   let text: string | undefined;
   let checkedAt = -Infinity;
+  let answerable = false;
+  let wait = FIRST_WAIT_MS;
   while (!signal.aborted) {
     const job = await reader.readJob(record);
     let state = job?.status;
@@ -107,7 +143,8 @@ export async function* followTask(
       state === 'requires_action' &&
       (record.status !== state ||
         (job?.pendingActionId != null && job.pendingActionId !== record.review?.actionId));
-    const refresh = due || early || state !== seen || !STEADY.has(state);
+    const opened = isAnswerable(record, job) !== answerable;
+    const refresh = due || early || opened || state !== seen || !STEADY.has(state);
     const preview = job?.preview ?? text;
     if (refresh) {
       const current = await reader.refresh(record);
@@ -119,14 +156,17 @@ export async function* followTask(
     if (refresh || preview !== text) {
       seen = state;
       text = preview;
-      const task = await reader.toTask(record, text);
+      answerable = isAnswerable(record, job);
+      const task = await reader.toTask(record, { text, answerable });
       if (signal.aborted) return;
       yield task;
       if (isEnded(record) || task.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED) return;
     }
     const left = until - Date.now();
     if (left <= 0) return;
-    await sleep(Math.min(intervalMs, left), signal);
+    const settling = state === 'requires_action' && !answerable;
+    await sleep(Math.min(settling ? wait : intervalMs, intervalMs, left), signal);
+    wait = settling ? wait * 2 : FIRST_WAIT_MS;
   }
 }
 

@@ -2,7 +2,7 @@ import { TaskState } from '@a2a-js/sdk';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { Task } from '@a2a-js/sdk';
 import type { TaskJob } from './stream';
-import { diffTask, followTask, StreamSlots } from './stream';
+import { diffTask, followTask, isAnswerable, StreamSlots } from './stream';
 import { answerArtifact } from './task';
 
 const task = (state: TaskState, text?: string): Task => ({
@@ -62,24 +62,32 @@ it('counts the open calls of a process and of each key, and gives a place back o
   expect(slots.take('a', limits)).toBeUndefined();
 });
 
+const paused = (actionId: string): StoredResponseRecord => ({
+  userId: 'owner',
+  agentId: 'agent',
+  fingerprint: 'f',
+  responseId: 'resp',
+  requestJSON: '{}',
+  revision: 1,
+  requestKey: 'a2a:1',
+  createdAt: new Date(),
+  updatedAt: new Date(),
+  status: 'requires_action',
+  conversationId: 'context',
+  parentMessageId: 'parent',
+  review: { ...REVIEW, actionId },
+});
+const waiting: TaskJob = {
+  createdAt: 1,
+  providerDrained: true,
+  status: 'requires_action',
+  pendingActionId: 'first',
+  providerExecutionId: 'run',
+};
+
 it('shows the next question at once, although the run waits as it did before', async () => {
-  const paused = (actionId: string): StoredResponseRecord => ({
-    userId: 'owner',
-    agentId: 'agent',
-    fingerprint: 'f',
-    responseId: 'resp',
-    requestJSON: '{}',
-    revision: 1,
-    requestKey: 'a2a:1',
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    status: 'requires_action',
-    conversationId: 'context',
-    parentMessageId: 'parent',
-    review: { ...REVIEW, actionId },
-  });
   let record = paused('first');
-  const job: TaskJob = { status: 'requires_action', createdAt: 1, pendingActionId: 'first' };
+  const job: TaskJob = { ...waiting };
   const shown: string[] = [];
   const updates = followTask(
     {
@@ -100,4 +108,54 @@ it('shows the next question at once, although the run waits as it did before', a
   const next = await updates.next();
   expect(next.value?.status?.state).toBe(INPUT_REQUIRED);
   expect(shown).toEqual(['first', 'second']);
+});
+
+it('shows a question once the run has let go, without waiting for the next interval', async () => {
+  const record = paused('first');
+  const job: TaskJob = { ...waiting, providerDrained: false };
+  let reads = 0;
+  const updates = followTask(
+    {
+      readJob: async () => {
+        if (++reads === 4) job.providerDrained = true;
+        return { ...job };
+      },
+      readRecord: async () => record,
+      refresh: async () => record,
+      toTask: async (_record, { answerable }) => task(answerable ? INPUT_REQUIRED : WORKING),
+    },
+    record,
+    {
+      intervalMs: 600_000,
+      recheckMs: 600_000,
+      durationMs: 600_000,
+      signal: new AbortController().signal,
+    },
+  );
+  const states: Array<TaskState | undefined> = [];
+  for await (const { status } of updates) states.push(status?.state);
+  expect(states).toEqual([WORKING, INPUT_REQUIRED]);
+  expect(reads).toBe(4);
+});
+
+it('takes an answer only for the action of this run, in time and once', () => {
+  const record = paused('first');
+  const { review } = record;
+  expect(isAnswerable(record, waiting)).toBe(true);
+  const jobs: Array<TaskJob | undefined> = [
+    undefined,
+    { ...waiting, status: 'running' },
+    { ...waiting, providerDrained: undefined },
+    { ...waiting, pendingActionId: 'second' },
+    { ...waiting, providerExecutionId: 'another' },
+    { ...waiting, terminalPersistencePending: true },
+  ];
+  expect(jobs.filter((job) => isAnswerable(record, job))).toEqual([]);
+  const records: StoredResponseRecord[] = [
+    { ...record, status: 'in_progress' },
+    { ...record, review: undefined },
+    { ...record, review: { ...review!, expiresAt: Date.now() - 1 } },
+    { ...record, cancellationRequestedAt: Date.now() },
+  ];
+  expect(records.filter((value) => isAnswerable(value, waiting))).toEqual([]);
 });
