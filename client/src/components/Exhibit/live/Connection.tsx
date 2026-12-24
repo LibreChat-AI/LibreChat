@@ -13,7 +13,7 @@ export default function Connection({ server, onClose }: { server: string; onClos
         className="max-w-md"
         title={localize('com_ui_exhibit_live_connect_title', { 0: server })}
         description={localize('com_ui_exhibit_live_connect_about')}
-        main={<Connect serverName={server} />}
+        main={<Connect serverName={server} onConnected={onClose} />}
       />
     </OGDialog>
   );

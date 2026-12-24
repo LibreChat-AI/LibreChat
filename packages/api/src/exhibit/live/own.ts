@@ -40,15 +40,20 @@ export function findOwnTools(
   ]);
 }
 
+/** Some models write a tool with this in front, which is how their own instructions list it. */
+const NAMESPACE = 'functions.';
+
 /**
  * The server and tool behind a name under which an agent calls a tool. The registry of the run
  * knows the server; a name that it does not have is taken apart. Undefined for a tool of no server.
  */
 export function placeTool(
-  key: string,
-  { serverNames }: MCPAgentTools,
+  name: string,
+  { keys, serverNames }: MCPAgentTools,
   registry?: LCToolRegistry,
 ): { server: string; tool: string } | undefined {
+  const isGiven = registry?.has(name) || keys.includes(name);
+  const key = !isGiven && name.startsWith(NAMESPACE) ? name.slice(NAMESPACE.length) : name;
   const known = registry?.get(key)?.serverName;
   const aliases = buildServerNameAliases(serverNames);
   const names = known ? [normalizeServerName(known), known] : [...aliases.keys(), ...serverNames];

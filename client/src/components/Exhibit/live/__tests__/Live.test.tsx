@@ -27,7 +27,9 @@ let mockBrowser: BrowserAnswer;
 jest.mock('../browser', () => ({ checkBrowser: async () => mockBrowser }));
 jest.mock('~/components/Marketplace/Connect', () => ({
   __esModule: true,
-  default: ({ serverName }: { serverName: string }) => <p>{`Sign in to ${serverName}`}</p>,
+  default: ({ serverName, onConnected }: { serverName: string; onConnected: () => void }) => (
+    <button onClick={onConnected}>{`Sign in to ${serverName}`}</button>
+  ),
 }));
 
 const getQuestion = jest.mocked(dataService.getArtifactQuestion);
@@ -136,14 +138,18 @@ it.each<[TLiveCode, string]>([
   expect(onReload).toHaveBeenCalledTimes(1);
 });
 
-it('has the way to sign in, and loads the page again after it', async () => {
+it.each([
+  ['after it', () => userEvent.click(button('Sign in to warehouse'))],
+  ['when the dialog is closed', () => userEvent.keyboard('{Escape}')],
+])('has the way to sign in, and loads the page again %s', async (_when, leave) => {
   codes = { sales: 'needs_connection' };
   show();
   await ask('sales');
   await userEvent.click(await screen.findByRole('button', { name: 'Connect' }));
   expect(await screen.findByText('Sign in to warehouse')).toBeInTheDocument();
-  await userEvent.keyboard('{Escape}');
+  await leave();
   await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText('Sign in to warehouse')).not.toBeInTheDocument();
 });
 
 it('says that a person cannot use a server, without what the author calls it', async () => {

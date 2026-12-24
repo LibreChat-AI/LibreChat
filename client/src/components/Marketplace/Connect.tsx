@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { KeyRound } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
@@ -19,7 +19,7 @@ import Retry from './Retry';
  * reports, never by title, so a same-titled server of the user's own is not shown instead.
  * The live server can still be on an older version after an activation failure.
  */
-function Server({ serverName }: { serverName?: string }) {
+function Server({ serverName, onConnected }: { serverName?: string; onConnected?: () => void }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
   const { isError, isFetching, refetch } = useMCPServersQuery();
@@ -28,12 +28,21 @@ function Server({ serverName }: { serverName?: string }) {
   const queryClient = useQueryClient();
   const titles = useMCPTitleMap();
   const server = availableMCPServers.find((item) => item.serverName === serverName);
-  const connected =
-    server != null &&
+  const state =
+    server &&
     getMCPControlState(
       manager.connectionStatus?.[server.serverName],
       manager.connectionViews?.[server.serverName],
-    ) === 'connected';
+    );
+  const connected = state === 'connected';
+  const before = useRef(state);
+  /** Not for a server that was connected already: its controls are what the user came for. */
+  useEffect(() => {
+    if (connected && before.current && before.current !== 'connected') {
+      onConnected?.();
+    }
+    before.current = state;
+  }, [state, connected, onConnected]);
   /** The install status follows the connection, so `needs_auth` settles without a reload. */
   useEffect(() => {
     if (connected) {
@@ -87,11 +96,15 @@ function Server({ serverName }: { serverName?: string }) {
 export default function Connect({
   serverName,
   agentSetup,
-}: Pick<TListingInstall, 'serverName' | 'agentSetup'>) {
+  onConnected,
+}: Pick<TListingInstall, 'serverName' | 'agentSetup'> & {
+  /** The user has just connected the server of `serverName` here. */
+  onConnected?: () => void;
+}) {
   const localize = useLocalize();
   if (!agentSetup) {
     return serverName ? (
-      <Server serverName={serverName} />
+      <Server serverName={serverName} onConnected={onConnected} />
     ) : (
       <Alert variant="warning">{localize('com_marketplace_needs_auth')}</Alert>
     );

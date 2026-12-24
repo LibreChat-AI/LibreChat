@@ -413,6 +413,16 @@ describe('live data', () => {
     expect(await read(run(), { artifact_id: created.artifact_id })).not.toHaveProperty('live');
   });
 
+  it.each([
+    ['as some models write it', 'run_report_mcp_warehouse', 'run_report'],
+    ['when that is its name', 'functions.run_report_mcp_warehouse', 'functions.run_report'],
+  ])('finds a tool with "functions." in front, %s', async (_when, key, tool) => {
+    const live = [{ ...SALES, tool: 'functions.run_report_mcp_warehouse' }];
+    expect(await createLive(own(newUser(), key), { live })).toMatchObject({
+      live: [['warehouse', tool]],
+    });
+  });
+
   it('is refused with every fault, and nothing is saved', async () => {
     const run = () => own(newUser(), 'run_report_mcp_warehouse');
     const faultsOf = async (live: object[]) => (await createLive(run(), { live })).error;

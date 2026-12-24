@@ -170,6 +170,17 @@ export default function ServerInitializationSection({
           </Button>
         </Revoke>
       )}
+      {/* A sign-in begun elsewhere, whose address is not known here, keeps a new one from starting. */}
+      {hasPendingOAuth && (
+        <Button
+          variant="outline"
+          onClick={() => cancelOAuthFlow(serverName)}
+          size={sidePanel ? 'sm' : 'default'}
+          className="min-w-0 flex-1"
+        >
+          {localize('com_ui_cancel')}
+        </Button>
+      )}
       {(shouldShowReinit || shouldShowInit) && (
         <Button
           variant={buttonVariant}

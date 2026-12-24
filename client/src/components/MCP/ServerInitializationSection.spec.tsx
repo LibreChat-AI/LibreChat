@@ -5,6 +5,7 @@ import type { MCPServerStatus } from 'librechat-data-provider';
 import ServerInitializationSection from './ServerInitializationSection';
 
 const mockInitializeServer = jest.fn();
+const mockCancel = jest.fn();
 const mockConnectionStatus = jest.fn((): MCPServerStatus | undefined => undefined);
 
 const mockMCPRefresh = jest.fn();
@@ -24,7 +25,7 @@ jest.mock('~/hooks', () => ({
     getOAuthUrl: mockGetOAuthUrl,
     isCancellable: () => false,
     isInitializing: () => false,
-    cancelOAuthFlow: jest.fn(),
+    cancelOAuthFlow: mockCancel,
     initializeServer: mockInitializeServer,
     availableMCPServers: [{ serverName: 'server' }],
     availableMCPServersMap: mockServersMap,
@@ -106,6 +107,15 @@ describe('ServerInitializationSection', () => {
     expect(anchor).toHaveAttribute('href', 'https://auth.example/authorize?x=1');
     expect(anchor).toHaveAttribute('target', '_blank');
     expect(anchor).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('can cancel a sign-in that was begun elsewhere, beside revoking', () => {
+    mockServersMap = { server: {} };
+    mockConnectionStatus.mockReturnValue({ connectionState: 'connecting', requiresOAuth: true });
+    render(<ServerInitializationSection serverName="server" requiresOAuth={true} />);
+    expect(screen.getByRole('button', { name: 'com_ui_revoke' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    expect(mockCancel).toHaveBeenCalledWith('server');
   });
 
   it('names the server on the initial OAuth sign-in button and falls back to the key', () => {
