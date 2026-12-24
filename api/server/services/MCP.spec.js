@@ -1088,7 +1088,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         allowedAddresses: null,
         useSSRFProtection: false,
       });
-      mockIsMCPDomainAllowed.mockResolvedValue(false);
 
       const result = await getServerConnectionStatus(
         mockUserId,
@@ -1110,11 +1109,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         userId: mockUserId,
         role: 'user',
       });
-      expect(mockIsMCPDomainAllowed).toHaveBeenCalledWith(
-        expect.objectContaining({ url: 'https://blocked.example.com/' }),
-        ['allowed.example.com'],
-        null,
-      );
       expect(findToken).not.toHaveBeenCalled();
     });
 
@@ -1233,7 +1227,51 @@ describe('tests for the new helper functions used by the MCP connection status e
         'federated-access-token',
         'https://graph.microsoft.com/.default',
         true,
+        undefined,
       );
+    });
+
+    it('should ask for no sign-in while there is no Graph token for the runtime URL', async () => {
+      const { findToken } = require('~/models');
+      const { getGraphApiToken } = require('./GraphTokenService');
+      getGraphApiToken.mockRejectedValueOnce(
+        Object.assign(new Error('Service unavailable'), { status: 503 }),
+      );
+      mockGetOAuthReconnectionManager.mockReturnValue({ isReconnecting: jest.fn(() => false) });
+      mockGetFlowStateManager.mockReturnValue({ getFlowState: jest.fn(() => null) });
+      mockGetLogStores.mockReturnValue({});
+      findToken.mockClear();
+
+      const result = await getServerConnectionStatus(
+        mockUserId,
+        mockServerName,
+        {
+          ...mockConfig,
+          source: 'yaml',
+          url: 'https://mcp.example.com/{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}/mcp',
+        },
+        new Map(),
+        new Map(),
+        new Set([mockServerName]),
+        {
+          user: {
+            id: mockUserId,
+            provider: 'openid',
+            openidId: 'openid-user',
+            federatedTokens: {
+              access_token: 'federated-access-token',
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        },
+      );
+
+      expect(result).toEqual({
+        requiresOAuth: true,
+        connectionState: 'error',
+        connectionStateSource: 'unavailable',
+      });
+      expect(findToken).not.toHaveBeenCalled();
     });
 
     it('should not report durable readiness while required custom user variables are missing', async () => {

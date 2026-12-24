@@ -1,0 +1,66 @@
+import type { IUser } from '@librechat/data-schemas';
+import type { DurableAuthorizationDeps } from './durable';
+import type { ParsedServerConfig } from '~/mcp/types';
+import { hasDurableMCPAuthorization } from './durable';
+
+const token = '{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
+const user = {
+  id: 'person',
+  role: 'USER',
+  provider: 'openid',
+  openidId: 'subject',
+  federatedTokens: { access_token: 'sign-in', expires_at: 4102444800 },
+} as unknown as IUser;
+
+describe('hasDurableMCPAuthorization', () => {
+  const deps = {
+    findToken: jest.fn<
+      ReturnType<DurableAuthorizationDeps['findToken']>,
+      Parameters<DurableAuthorizationDeps['findToken']>
+    >(async () => null),
+    graphTokenResolver: jest.fn(() =>
+      Promise.reject(Object.assign(new Error('Service unavailable'), { status: 503 })),
+    ),
+    resolveAllowlists: jest.fn(async () => ({ allowedDomains: ['mcp.example.com'] })),
+  };
+  const ask = (config: object, options = {}) =>
+    hasDurableMCPAuthorization(
+      user.id,
+      'files',
+      {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'yaml',
+        requiresOAuth: true,
+        ...config,
+      } as ParsedServerConfig,
+      { user, ...options },
+      deps,
+    );
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('cannot tell without a Graph token for the address', async () => {
+    expect(await ask({ url: `https://mcp.example.com/${token}/mcp` })).toBeUndefined();
+    expect(deps.findToken).not.toHaveBeenCalled();
+  });
+
+  it('needs no Graph token for what a stored sign-in is not bound to', async () => {
+    expect(await ask({ headers: { graph: token }, oauth_headers: { graph: token } })).toBe(false);
+    expect(deps.graphTokenResolver).not.toHaveBeenCalled();
+    expect(deps.findToken).toHaveBeenCalled();
+  });
+
+  it('reads no sign-in for an address that the policy refuses', async () => {
+    expect(await ask({ url: 'https://other.example.com/mcp' })).toBe(false);
+    expect(deps.resolveAllowlists).toHaveBeenCalledWith({ userId: user.id, role: 'USER' });
+    expect(deps.findToken).not.toHaveBeenCalled();
+  });
+
+  it('takes what the caller has loaded', async () => {
+    const loadMCPAllowlists = jest.fn(async () => ({ allowedDomains: ['mcp.example.com'] }));
+    expect(await ask({}, { loadMCPAllowlists })).toBe(false);
+    expect(loadMCPAllowlists).toHaveBeenCalledTimes(1);
+    expect(deps.resolveAllowlists).not.toHaveBeenCalled();
+  });
+});
