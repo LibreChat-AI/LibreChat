@@ -51,10 +51,17 @@ export async function ensureTicketIndexes(mongoose: typeof import('mongoose')): 
   let ready = indexes.get(database);
   if (!ready) {
     const tickets = () => responseTickets(mongoose);
-    ready = createOptionalIndexGate(() => [
-      collectionIndex('chatpublicationrepairs.recheckAt', tickets, { recheckAt: 1 }),
-      collectionIndex('chatpublicationrepairs.user', tickets, { user: 1, conversationId: 1 }),
-    ]);
+    const gates = [
+      createOptionalIndexGate(() =>
+        collectionIndex('chatpublicationrepairs.recheckAt', tickets, { recheckAt: 1 }),
+      ),
+      createOptionalIndexGate(() =>
+        collectionIndex('chatpublicationrepairs.user', tickets, { user: 1, conversationId: 1 }),
+      ),
+    ];
+    ready = async () => {
+      await Promise.all(gates.map((gate) => gate()));
+    };
     indexes.set(database, ready);
   }
   await ready();

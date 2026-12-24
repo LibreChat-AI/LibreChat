@@ -260,7 +260,7 @@ const rawCallers: Array<[string, RawCaller]> = [
     'repairChatPublications',
     {
       collection: 'chatpublicationrepairs',
-      indexes: ['checkAfter_1', 'recheckAt_1'],
+      indexes: ['checkAfter_1', 'recheckAt_1', 'user_1_conversationId_1'],
       arrange: abandonPublication,
       create: () => {
         const methods = createChatPublicationMethods(mongoose);
@@ -391,6 +391,17 @@ describe('index build wait', () => {
       expect(build).toHaveBeenCalled();
     },
   );
+
+  it('@scenario:index-wait builds a ticket index when the other one cannot be built', async () => {
+    /** A connection of its own, since readiness is kept per database handle. */
+    const own = await new mongoose.Mongoose().connect(mongoServer.getUri());
+    await publications().createIndex({ recheckAt: 1 }, { name: 'conflict' });
+
+    await createChatPublicationMethods(own).repairChatPublications(1);
+    await own.disconnect();
+
+    expect(await indexNames('chatpublicationrepairs')).toContain('user_1_conversationId_1');
+  });
 
   it('builds each raw collection index once on a cold start', async () => {
     const methods = createChatPublicationMethods(mongoose);

@@ -105,18 +105,18 @@ export function createIndexGate(
 }
 
 /**
- * For work that is only slower without its indexes, never wrong: waits as `createIndexGate` does,
- * then logs and goes on. A later call retries the build. Never use it for a unique index.
+ * For work that is only slower without an index, never wrong: waits as `createIndexGate` does,
+ * then logs and goes on. A later call retries the build. It takes one index, so that one which
+ * cannot be built never holds back another. Never use it for a unique index.
  */
-export function createOptionalIndexGate(models: () => Indexed | Indexed[]): () => Promise<void> {
-  const ready = createIndexGate(models);
+export function createOptionalIndexGate(model: () => Indexed): () => Promise<void> {
+  const ready = createIndexGate(model);
   return async () => {
     try {
       await ready();
     } catch (error) {
-      const names = [models()].flat().map((target) => target.modelName);
       logger.warn(
-        `[createOptionalIndexGate] Going on without ${names.join(', ')}: ${(error as Error).message}`,
+        `[createOptionalIndexGate] Going on without ${model().modelName}: ${(error as Error).message}`,
       );
     }
   };
