@@ -182,6 +182,56 @@ describe('Content Credentials on generated images', () => {
     });
   });
 
+  it.each([
+    ['that carries its own record', 'flux'],
+    ['without a record', undefined],
+  ])('names the source of an area edit as the parent, one %s', async (_name, madeBy) => {
+    const source = madeBy
+      ? (await prepare(original, madeBy, settings({}, false))).buffer
+      : original;
+    const result = await sharp(original).negate().png().toBuffer();
+
+    const image = await prepareGeneratedImage(result, {
+      setting: settings({}, false),
+      configuredSetting: settings({}, false),
+      toolName: 'image_edit_oai',
+      parent: source,
+      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+    });
+
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({
+      state: 'Valid',
+      actions: ['c2pa.opened', 'c2pa.edited'],
+      sourceType: EDITED,
+      records: madeBy ? 2 : 1,
+      ingredients: ['parentOf', 'componentOf'],
+    });
+  });
+
+  it.each([
+    ['carries the records of both', 50, 3, ['parentOf', 'componentOf']],
+    ['names only the source, over the size limit,', 0.001, 1, ['parentOf']],
+  ])('%s for an area edit', async (_name, maxSizeMB, records, ingredients) => {
+    const source = (await prepare(original, 'flux', settings({}, false))).buffer;
+    const service = await sharp(original).negate().png().toBuffer();
+    const result = (await prepare(service, 'flux', settings({}, false))).buffer;
+    const setting = settings({ maxSizeMB }, false);
+
+    const image = await prepareGeneratedImage(result, {
+      setting,
+      configuredSetting: setting,
+      toolName: 'image_edit_oai',
+      parent: source,
+      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+    });
+
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({
+      state: 'Valid',
+      records,
+      ingredients,
+    });
+  });
+
   it('signs without the original when it is over the limit, and claims nothing about it', async () => {
     const noise = { type: 'gaussian' as const, mean: 128, sigma: 60 };
     const large = await sharp({

@@ -153,10 +153,14 @@ interface AreaForm {
 }
 
 /** Records on a tool's artifact what its images were edited from. */
-export type AttachArea = <T extends object>(artifact: T) => T;
+export type AttachArea = <T extends object>(
+  artifact: T,
+  context: Parameters<typeof attachEditSource>[2],
+) => T;
 
-function attachArea({ edit }: AreaCall): AttachArea {
-  return (artifact) => attachEditSource(artifact, { file_id: edit.file_id });
+function attachArea({ edit }: AreaCall, image: Buffer): AttachArea {
+  return (artifact, context) =>
+    attachEditSource(artifact, { file_id: edit.file_id, image }, context);
 }
 
 /**
@@ -176,7 +180,7 @@ export async function appendAreaParts(
   if (mask) {
     form.append('mask', mask.buffer, { filename: mask.filename, contentType: mask.type });
   }
-  return { note: note ? `\n\n${note}` : '', attach: attachArea(call) };
+  return { note: note ? `\n\n${note}` : '', attach: attachArea(call, source) };
 }
 
 interface InlinePart {
@@ -205,6 +209,6 @@ export async function loadAreaParts(
   return {
     parts: [...parts, ...(await load(otherIds))],
     note: `\n\n${note}`,
-    attach: attachArea(call),
+    attach: attachArea(call, source),
   };
 }
