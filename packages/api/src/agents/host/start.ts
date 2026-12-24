@@ -16,6 +16,7 @@ import {
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
 import { createAzureReplacer } from '~/cdn/response';
+import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
@@ -107,6 +108,8 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
  */
 export async function startRunHost(deps: RunHostDependencies): Promise<Server> {
   registerShutdownTask('artifact checker', deps.close, { phase: 'pre-drain' });
+  /* The leader's work, such as removing expired files, is started by web processes only. */
+  abstainFromLeadership();
   try {
     return await serve(deps);
   } catch (error) {

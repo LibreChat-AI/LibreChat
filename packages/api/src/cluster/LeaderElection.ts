@@ -36,6 +36,7 @@ export class LeaderElection {
 
   readonly UUID: string = crypto.randomUUID();
   private refreshTimer: NodeJS.Timeout | undefined = undefined;
+  private candidate = true;
 
   // DO NOT create new instances of this class directly.
   // Use the exported isLeader() function which uses a singleton instance.
@@ -59,7 +60,7 @@ export class LeaderElection {
    * Always returns true in non-Redis mode (single-instance deployment).
    */
   public async isLeader(): Promise<boolean> {
-    if (isShutdownInProgress()) return false;
+    if (!this.candidate || isShutdownInProgress()) return false;
     if (!cache.USE_REDIS) return true;
 
     try {
@@ -79,6 +80,15 @@ export class LeaderElection {
       logger.error('Failed to check leadership status:', error);
       return false;
     }
+  }
+
+  /** Never becomes the leader: for a process that does not start the work only a leader does. */
+  public abstain(): void {
+    this.candidate = false;
+  }
+
+  public isCandidate(): boolean {
+    return this.candidate;
   }
 
   /**
@@ -210,3 +220,5 @@ export class LeaderElection {
 
 const defaultElection = new LeaderElection();
 export const isLeader = (): Promise<boolean> => defaultElection.isLeader();
+export const abstainFromLeadership = (): void => defaultElection.abstain();
+export const isLeaderCandidate = (): boolean => defaultElection.isCandidate();
