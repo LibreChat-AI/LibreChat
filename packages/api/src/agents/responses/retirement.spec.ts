@@ -667,6 +667,57 @@ describe('a refused delivery', () => {
     }),
   );
 
+  describe('of a run whose process is gone, when the server that ends it dies too', () => {
+    /** The lost run's job is still running, and its old owner can no longer write. */
+    async function lostRun() {
+      const f = await fixture();
+      const getJob = jobs.getJob.bind(jobs);
+      jest.spyOn(jobs, 'getJob').mockImplementation(async (id) => {
+        const job = await getJob(id);
+        return job && { ...job, metadata: { ...job.metadata, providerDrained: true } };
+      });
+      const end = async () => {
+        const record = (await storage.read(owner, f.responseId))!;
+        return f.retire(owner, f.responseId, undefined, { record, error, lost: true });
+      };
+      return { ...f, end };
+    }
+    const died = new Error('This server died');
+
+    it('has saved the end before the job ends, so that the next server finishes both', () =>
+      scoped(async () => {
+        const f = await lostRun();
+        const abort = jobs.abortJob;
+        jobs.abortJob = jest.fn().mockRejectedValueOnce(died);
+        await expect(f.end()).rejects.toThrow(died);
+        expect((await jobs.getJob(f.responseId))?.status).toBe('running');
+        expect((await storage.read(owner, f.responseId))?.pendingTerminal?.status).toBe('failed');
+
+        jobs.abortJob = abort;
+        expect(await f.end()).toBe('stopped');
+        const ended = (await storage.read(owner, f.responseId))!;
+        expect(JSON.parse(ended.responseJSON!)).toMatchObject({ status: 'failed', error });
+        expect(await jobs.getJob(f.responseId)).toBeUndefined();
+      }));
+
+    it('leaves an end that waits when it dies right after the job ended', () =>
+      scoped(async () => {
+        const f = await lostRun();
+        const abort = jobs.abortJob;
+        /** Everything the abort calls back is left out, and nothing after it runs. */
+        jobs.abortJob = async (id, options) => {
+          await abort(id, { ...options, beforePublish: undefined });
+          throw died;
+        };
+        await expect(f.end()).rejects.toThrow(died);
+        expect((await jobs.getJob(f.responseId))?.status).toBe('aborted');
+        const waiting = (await storage.read(owner, f.responseId))!;
+        expect(waiting.pendingTerminal?.status).toBe('failed');
+        const ended = await f.completion.finish(waiting);
+        expect(JSON.parse(ended.responseJSON!)).toMatchObject({ status: 'failed', error });
+      }));
+  });
+
   it('leaves a run alone that enrolled after the delivery was given up', () =>
     scoped(async () => {
       const f = await fixture();
