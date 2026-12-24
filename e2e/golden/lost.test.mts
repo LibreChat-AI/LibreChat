@@ -103,7 +103,8 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
 
   await browser.ended;
   const seen = received(browser);
-  assert.ok(Date.now() - died < LIMIT_MS, 'the browser was told within a minute');
+  const told = Date.now() - died;
+  assert.ok(told < LIMIT_MS, `the browser was told within a minute, not after ${told} ms`);
   assert.match(JSON.stringify(seen), /run_process_lost/);
 
   const ended = await until(
@@ -117,7 +118,8 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
     (body) => !['queued', 'in_progress'].includes(text(body, 'status')),
   );
   assert.equal(at(response, 'status'), 'failed');
-  assert.ok(Date.now() - died < LIMIT_MS, 'every run was ended within a minute');
+  const took = Date.now() - died;
+  assert.ok(took < LIMIT_MS, `every run was ended within a minute, not after ${took} ms`);
 
   /* The chat and the scheduled chat keep the part that arrived, and say that they failed. */
   const rows = (await jobs()).filter((row) => row.isCreatedByUser === false);

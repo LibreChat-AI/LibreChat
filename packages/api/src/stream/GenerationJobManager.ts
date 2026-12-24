@@ -9776,7 +9776,7 @@ class GenerationJobManagerClass {
       )
         return false;
     }
-    /* Drained as read above. Another mark would be refused for a run that was taken over. */
+    /* Drained as read above. The mark that repeats it is refused for a run that was taken over. */
     if (
       await this.recordProviderExecutionDrain(
         streamId,
@@ -9784,7 +9784,7 @@ class GenerationJobManagerClass {
         providerExecutionId,
         undefined,
         undefined,
-        true,
+        job.providerLeaseRevoked === providerExecutionId,
       )
     )
       return true;

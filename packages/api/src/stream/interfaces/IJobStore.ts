@@ -325,6 +325,8 @@ export interface SerializableJobData {
    * Unlike `providerDrained`, this identity survives terminal drain so host
    * compensation can distinguish a projected-but-never-started resume. */
   providerExecutionStartedId?: string;
+  /** The execution whose owner may no longer mark or renew anything, because another took over. */
+  providerLeaseRevoked?: string;
   /** Winning start attempt within a provider segment; written only by the start CAS. */
   providerExecutionOwnerId?: string;
   /** False while the identified provider segment can still mutate user data;

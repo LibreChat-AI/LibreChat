@@ -6545,6 +6545,7 @@ export class RedisJobStore implements IJobStoreV2 {
           ? true
           : undefined,
       providerExecutionStartedId: data.providerExecutionStartedId || undefined,
+      providerLeaseRevoked: data.providerLeaseRevoked || undefined,
       providerExecutionOwnerId: data.providerExecutionOwnerId || undefined,
       providerOwnerLossExecutionId: data.providerOwnerLossExecutionId || undefined,
       providerDrained: data.providerDrained != null ? data.providerDrained === '1' : undefined,

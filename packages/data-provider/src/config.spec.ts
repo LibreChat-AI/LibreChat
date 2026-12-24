@@ -318,10 +318,12 @@ describe('Redis generation lease', () => {
     expect(agentsEndpointSchema.parse({}).redisGenerationLease).toEqual({
       ttlMs: 10000,
       graceMs: 2000,
+      recoverAfterMs: 30000,
     });
     expect(
-      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000 } }).redisGenerationLease,
-    ).toEqual({ ttlMs: 5000, graceMs: 2000 });
+      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000, recoverAfterMs: 60000 } })
+        .redisGenerationLease,
+    ).toEqual({ ttlMs: 5000, graceMs: 2000, recoverAfterMs: 60000 });
     expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
       false,
     );
