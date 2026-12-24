@@ -5370,10 +5370,9 @@ export async function createRun({
     /** A spread, so that the option can be passed to an SDK whose types do not list it yet. */
     ...{
       onSubagentExecutionFailure: createSubagentExecutionFailureReporter({
-        protectionEnabled: hasModelBoundContentProtection(
-          appConfig?.filters,
-          appConfig?.messageFilter?.pii,
-        ),
+        protectionEnabled:
+          hasModelBoundContentProtection(appConfig?.filters) ||
+          hasActivePiiPatterns(appConfig?.messageFilter?.pii),
       }),
     },
     ...(a2aChildren.size > 0

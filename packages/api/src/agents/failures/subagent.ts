@@ -297,7 +297,9 @@ export function createSubagentExecutionFailureReporter({
     /** A child the run stopped on purpose has not failed. */
     if (detail.aborted) return undefined;
     const status = detail.status ?? getProviderStatus(error);
-    logger.warn('[subagents] Subagent run failed', {
+    /** The default console prints the message alone, so it carries the cause itself. */
+    const code = status != null ? `, status ${status}` : '';
+    logger.warn(`[subagents] Subagent run failed (${detail.cause}${code})`, {
       subagentType: detail.subagentType,
       cause: detail.cause,
       ...(status != null ? { status } : {}),
@@ -309,7 +311,8 @@ export function createSubagentExecutionFailureReporter({
     });
     if (!protectionEnabled) {
       const text = redactMessage(getSafeErrorText(error)).slice(0, MAX_LOGGED_ERROR_CHARS);
-      logger.debug(`[subagents] Subagent run ${detail.childRunId ?? ''} failed: ${text}`);
+      /** The text leads: a child's run id is long enough to push it out of a shortened line. */
+      logger.debug(`[subagents] Subagent run failed: ${text}`, { childRunId: detail.childRunId });
     }
     return getSubagentFailureMessage(error, status);
   };

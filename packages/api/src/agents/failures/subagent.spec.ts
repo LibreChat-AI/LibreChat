@@ -360,7 +360,8 @@ describe('createSubagentExecutionFailureReporter', () => {
     const warn = jest.spyOn(logger, 'warn');
 
     createSubagentExecutionFailureReporter({ protectionEnabled: false })(detail, failed(500));
-    expect(debug).toHaveBeenLastCalledWith(expect.stringContaining('upstream detail text'));
+    expect(debug.mock.calls.join(' ')).toContain('upstream detail text');
+    expect(warn.mock.calls.map(([message]) => message).join(' ')).toContain('status 500');
 
     debug.mockClear();
     createSubagentExecutionFailureReporter({ protectionEnabled: true })(detail, failed(500));
