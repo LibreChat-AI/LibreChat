@@ -14,6 +14,7 @@ export interface ApiKeyHandlerDependencies {
     name: string;
     expiresAt?: Date | null;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   }) => Promise<{
     id: string;
     name: string;
@@ -22,6 +23,7 @@ export interface ApiKeyHandlerDependencies {
     createdAt: Date;
     expiresAt?: Date;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   }>;
   listAgentApiKeys: (userId: string | Types.ObjectId) => Promise<
     Array<{
@@ -33,6 +35,7 @@ export interface ApiKeyHandlerDependencies {
       createdAt: Date;
       bound?: boolean;
       mcpStrict?: boolean;
+      ownChatsOnly?: boolean;
     }>
   >;
   deleteAgentApiKey: (
@@ -86,7 +89,7 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
     res: Response,
   ): Promise<Response | undefined> {
     try {
-      const { name, expiresAt, mcpStrict } = req.body;
+      const { name, expiresAt, mcpStrict, ownChatsOnly } = req.body;
 
       if (!name || typeof name !== 'string' || name.trim() === '') {
         return res.status(400).json({
@@ -104,12 +107,16 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
       if (mcpStrict != null && typeof mcpStrict !== 'boolean') {
         return res.status(400).json({ error: 'mcpStrict must be a boolean' });
       }
+      if (ownChatsOnly != null && typeof ownChatsOnly !== 'boolean') {
+        return res.status(400).json({ error: 'ownChatsOnly must be a boolean' });
+      }
 
       const result = await deps.createAgentApiKey({
         userId: req.user?.id || '',
         name: name.trim(),
         expiresAt: expiresAt ? new Date(expiresAt) : null,
         ...(mcpStrict != null && { mcpStrict }),
+        ...(ownChatsOnly && { ownChatsOnly }),
       });
 
       res.status(201).json({
@@ -120,6 +127,7 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
         createdAt: result.createdAt,
         expiresAt: result.expiresAt,
         ...(result.mcpStrict != null && { mcpStrict: result.mcpStrict }),
+        ...(result.ownChatsOnly && { ownChatsOnly: true }),
       });
     } catch (error) {
       logger.error('[createApiKey] Error creating API key:', error);

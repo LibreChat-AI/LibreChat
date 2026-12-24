@@ -229,12 +229,17 @@ async function resolveStoredContinuation(
   return { conversationId: previousResponseId, parentMessageId: rootParent };
 }
 
-/** Follow the selected reply's ancestry so continuation cannot replay a later sibling turn. */
+/**
+ * Follow the selected reply's ancestry so continuation cannot replay a later sibling turn.
+ * `ownBranch` follows an answer of any kind; without it only a response ID names a branch.
+ */
 export function selectResponseHistory<T extends StoredResponseMessage>(
   messages: T[],
   previousResponseId?: string,
+  ownBranch?: boolean,
 ): T[] {
-  if (!previousResponseId || !previousResponseId.startsWith('resp_')) return messages;
+  if (!previousResponseId || (!ownBranch && !previousResponseId.startsWith('resp_')))
+    return messages;
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   const anchor = byId.get(previousResponseId);
   if (!anchor || anchor.isCreatedByUser || anchor.isUserSubmitted) return [];

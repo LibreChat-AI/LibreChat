@@ -197,6 +197,7 @@ describe('remote Agent API key authentication', () => {
 
     expect(req.user?.id).toBe(userId.toString());
     expect(req.apiKeyMCPStrict).toBeUndefined();
+    expect(req).not.toHaveProperty('apiKeyOwnChatsOnly');
     expect(next).toHaveBeenCalledWith();
   });
 
@@ -217,13 +218,14 @@ describe('remote Agent API key authentication', () => {
     expect(req.user?.idOnTheSource).toBe(expected);
   });
 
-  it("carries the key's MCP strictness onto the request", async () => {
+  it("carries the key's MCP strictness and its reach onto the request", async () => {
     const userId = new Types.ObjectId();
     const middleware = createRequireApiKeyAuth({
       validateAgentApiKey: jest.fn().mockResolvedValue({
         userId,
         keyId: new Types.ObjectId(),
         mcpStrict: true,
+        ownChatsOnly: true,
       }),
       findUser: jest.fn().mockResolvedValue({ _id: userId }),
       isPrincipalActive: jest.fn().mockResolvedValue(true),
@@ -232,6 +234,7 @@ describe('remote Agent API key authentication', () => {
     const { res } = createResponse();
     await middleware(req, res, jest.fn() as NextFunction);
     expect(req.apiKeyMCPStrict).toBe(true);
+    expect(req.apiKeyOwnChatsOnly).toBe(true);
   });
 
   describe('under required two-factor enforcement', () => {

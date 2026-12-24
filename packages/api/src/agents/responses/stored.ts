@@ -3,6 +3,7 @@ import { ContentTypes } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { Response, ResponseAccounting, OutputItem, FunctionCallItem } from './types';
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
+import type { FindKeyAnswer } from '~/apiKeys/chats';
 import {
   createResponseContext,
   buildAggregatedResponse,
@@ -13,6 +14,7 @@ import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
+import { getLimitedKeyId } from '~/apiKeys/chats';
 
 const count = z.number().int().nonnegative().safe();
 const totals = z.object({ input_tokens: count, output_tokens: count, total_tokens: count });
@@ -166,6 +168,8 @@ function isBackgroundMessage(message: SavedMessage): boolean {
   return backgroundReceiptSchema.safeParse(message.metadata?.responseReceipt).success;
 }
 export interface StoredForegroundResponseDependencies {
+  /** Read for a key that reaches only its own chats. */
+  findKeyAnswer?: FindKeyAnswer;
   getMessage: (query: { user: string; messageId: string }) => Promise<SavedMessage | null>;
   getConvo: (userId: string, conversationId: string) => Promise<SavedConversation | null>;
   getMessages: (query: { user: string; conversationId: string }) => Promise<SavedMessage[] | null>;
@@ -335,7 +339,7 @@ export function createStoredForegroundResponseReader(
   deps: StoredForegroundResponseDependencies,
 ): RequestHandler {
   return async (req, res) => {
-    const responseId = req.params.id;
+    const { id } = req.params;
     const userId =
       req.user && 'id' in req.user && typeof req.user.id === 'string' ? req.user.id : undefined;
     const missing = () =>
@@ -346,11 +350,16 @@ export function createStoredForegroundResponseReader(
         'not_found',
         'response_not_found',
       );
-    if (!responseId || !userId) return missing();
+    if (!id || !userId) return missing();
     try {
-      const selected = responseId.startsWith('resp_')
-        ? await deps.getMessage({ user: userId, messageId: responseId })
-        : undefined;
+      const keyId = getLimitedKeyId(req);
+      const received = keyId && (await deps.findKeyAnswer?.({ user: userId, keyId, id }));
+      if (keyId && !received) return missing();
+      const responseId = received ? received.messageId : id;
+      const selected =
+        received || responseId.startsWith('resp_')
+          ? await deps.getMessage({ user: userId, messageId: responseId })
+          : undefined;
       if (
         selected &&
         (selected.isCreatedByUser ||

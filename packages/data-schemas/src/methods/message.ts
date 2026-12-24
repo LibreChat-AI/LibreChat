@@ -1173,6 +1173,15 @@ export interface MessageMethods {
     from?: Date;
     to?: Date;
   }): Promise<Pick<IMessage, 'text' | 'content'> | null>;
+  /**
+   * An answer that an API key received: the one with this message id, or the key's latest in the
+   * conversation with this id. `null` when the key received none there.
+   */
+  findKeyAnswer(params: {
+    user: string;
+    keyId: string;
+    id: string;
+  }): Promise<Pick<IMessage, 'messageId' | 'conversationId'> | null>;
   getBranchLinks(
     params: { user: string; conversationId: string },
     options?: PublicationRead,
@@ -5157,6 +5166,33 @@ export function createMessageMethods(
       .lean<Pick<IMessage, 'text' | 'content'>>();
   }
 
+  async function findKeyAnswer({
+    user,
+    keyId,
+    id,
+  }: {
+    user: string;
+    keyId: string;
+    id: string;
+  }): Promise<Pick<IMessage, 'messageId' | 'conversationId'> | null> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const received = [
+      { 'metadata.responseReceipt.keyId': keyId },
+      { 'chatCompletionReceipt.keyId': keyId },
+    ];
+    return Message.findOne(
+      {
+        $or: [
+          { messageId: id, user, isCreatedByUser: false, $or: received },
+          { conversationId: id, user, isCreatedByUser: false, $or: received },
+        ],
+      },
+      { _id: 0, messageId: 1, conversationId: 1 },
+    )
+      .sort({ createdAt: -1, _id: -1 })
+      .lean<Pick<IMessage, 'messageId' | 'conversationId'>>();
+  }
+
   /** Promote immediate children and revoke only the grants belonging to this message. */
   async function deleteMessage(
     input: { user: string; conversationId: string; messageId: string },
@@ -5745,6 +5781,7 @@ export function createMessageMethods(
         ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
         : getMessage(identity),
     getRunAnswer,
+    findKeyAnswer,
     getBranchLinks: (scope, options) =>
       readHistory(scope, (witness) => getBranchLinks(scope, witness), options),
     getMessagesByCursor: (filter, options) =>

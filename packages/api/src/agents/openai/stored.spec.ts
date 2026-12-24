@@ -5,7 +5,12 @@ import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { ChatCompletionResponse, ChatMessage } from './types';
-import { ChatStorageError, createStoredChatReader, saveStoredChatCompletion } from './stored';
+import {
+  ChatStorageError,
+  createStoredChatReader,
+  saveStoredChatCompletion,
+  createChatContinuationCheck,
+} from './stored';
 
 const user = '507f1f77bcf86cd799439011';
 const stranger = '507f1f77bcf86cd799439012';
@@ -1068,4 +1073,36 @@ describe('stored Chat publication racing an ordinary conversation save', () => {
       });
     },
   );
+});
+
+describe('a completion that names a conversation', () => {
+  async function check(key: object, received: { conversationId: string } | null) {
+    const findKeyAnswer = jest.fn(async () => received && { messageId: 'chatcmpl-1', ...received });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: { id: 'owner' }, apiKeyId: 'key-1', ...key });
+      next();
+    });
+    app.post('/', createChatContinuationCheck({ findKeyAnswer }), (_req, res) => {
+      res.json({});
+    });
+    const { status } = await request(app).post('/').send({ conversation_id: 'chat-1' });
+    return { status, findKeyAnswer };
+  }
+  const limited = { apiKeyOwnChatsOnly: true };
+
+  it.each([
+    ['an answer there', { conversationId: 'chat-1' }, 200],
+    ['an answer elsewhere', { conversationId: 'chat-2' }, 404],
+    ['no answer', null, 404],
+  ])('is checked for a limited key with %s', async (_name, received, expected) => {
+    expect((await check(limited, received)).status).toBe(expected);
+  });
+
+  it('is not looked up for any other key', async () => {
+    const { status, findKeyAnswer } = await check({}, null);
+    expect(status).toBe(200);
+    expect(findKeyAnswer).not.toHaveBeenCalled();
+  });
 });

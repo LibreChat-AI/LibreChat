@@ -19,6 +19,8 @@ export interface IAgentApiKey extends Document {
    * rather than going on without it. Unset follows `endpoints.agents.remoteApi.mcpStrict`.
    */
   mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
   /** A bound key that is stored, and not yet compared with the deletion of its account. */
   unchecked?: boolean;
 }
@@ -74,6 +76,10 @@ const agentApiKeySchema: Schema<IAgentApiKey> = new Schema(
     },
     mcpStrict: {
       type: Boolean,
+    },
+    ownChatsOnly: {
+      type: Boolean,
+      immutable: true,
     },
     unchecked: {
       type: Boolean,

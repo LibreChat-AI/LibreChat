@@ -44,19 +44,21 @@ function dependencies() {
       conversationId: PARENT_ID,
       user: USER_ID,
     })),
+    findKeyAnswer: jest.fn<Promise<unknown>, [Record<string, unknown>]>(async () => null),
     deleteConvos: jest.fn(async () => ({ deletedCount: 1 })),
     reserveThread,
   };
 }
 
-function app(deps = dependencies()) {
+function app(deps = dependencies(), key: { apiKeyOwnChatsOnly?: boolean } = {}) {
   const handlers = createAgentEventBindingHandlers(deps as never);
   const server = express();
   server.use(express.json());
   server.use((req, _res, next) => {
     Object.assign(req, {
       user: { id: USER_ID, tenantId: 'tenant-1' },
-      apiKeyId: { toString: () => SOURCE_KEY_ID },
+      apiKeyId: SOURCE_KEY_ID,
+      ...key,
     });
     next();
   });
@@ -87,6 +89,7 @@ describe('agent event bindings', () => {
       agentId: CHILD_AGENT_ID,
       threadId: expect.any(String),
     });
+    expect(deps.findKeyAnswer).not.toHaveBeenCalled();
     expect(deps.reserveThread).toHaveBeenCalledWith(
       expect.objectContaining({
         user: USER_ID,
@@ -104,6 +107,32 @@ describe('agent event bindings', () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    ['received the parent message', { messageId: PARENT_MESSAGE_ID }, 201],
+    ['received only a later answer', { messageId: 'another-message' }, 404],
+    ['received nothing there', null, 404],
+  ])('binds a limited key that %s: %#', async (_name, received, status) => {
+    const deps = dependencies();
+    deps.findKeyAnswer.mockResolvedValue(received && { ...received, conversationId: PARENT_ID });
+    const response = await request(app(deps, { apiKeyOwnChatsOnly: true }).server)
+      .post('/bindings')
+      .set('Idempotency-Key', 'limited')
+      .send({
+        actorId: 'player-a',
+        parentConversationId: PARENT_ID,
+        parentMessageId: PARENT_MESSAGE_ID,
+        target: { agentId: CHILD_AGENT_ID },
+      });
+    expect(response.status).toBe(status);
+    expect(deps.findKeyAnswer).toHaveBeenCalledWith({
+      user: USER_ID,
+      keyId: SOURCE_KEY_ID,
+      id: PARENT_MESSAGE_ID,
+    });
+    expect(deps.reserveThread).toHaveBeenCalledTimes(status === 201 ? 1 : 0);
+    expect(deps.deleteConvos).not.toHaveBeenCalled();
   });
 
   it('rejects a target that is not a configured direct child', async () => {

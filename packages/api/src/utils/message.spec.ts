@@ -1199,4 +1199,18 @@ describe('provider items and signed reasoning wire/history helpers', () => {
     expect(forkClean).not.toHaveProperty('privateText');
     expect(forkClean.content).toEqual([{ type: 'think', think: 'plan' }]);
   });
+
+  it('keeps the key that received an answer out of a copy, and changes nothing else', () => {
+    const message = {
+      messageId: 'f1',
+      metadata: { mode: 'x', responseReceipt: { keyId: 'key-1', createdAt: 1 } },
+    };
+    expect(withoutForkPrivateFields(message).metadata).toEqual({
+      mode: 'x',
+      responseReceipt: { createdAt: 1 },
+    });
+    expect(message.metadata.responseReceipt.keyId).toBe('key-1');
+    expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
+    expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
+  });
 });

@@ -58,14 +58,17 @@ describe('listApiKeys', () => {
 
 describe('createApiKey', () => {
   function create(body: Record<string, unknown>) {
-    const createAgentApiKey = jest.fn(async (data: { name: string; mcpStrict?: boolean }) => ({
-      id: 'key-1',
-      name: data.name,
-      key: 'sk-secret',
-      keyPrefix: 'sk-sec',
-      createdAt: new Date(0),
-      ...(data.mcpStrict != null && { mcpStrict: data.mcpStrict }),
-    }));
+    const createAgentApiKey = jest.fn(
+      async (data: { name: string; mcpStrict?: boolean; ownChatsOnly?: boolean }) => ({
+        id: 'key-1',
+        name: data.name,
+        key: 'sk-secret',
+        keyPrefix: 'sk-sec',
+        createdAt: new Date(0),
+        ...(data.mcpStrict != null && { mcpStrict: data.mcpStrict }),
+        ...(data.ownChatsOnly && { ownChatsOnly: true }),
+      }),
+    );
     const handlers = createApiKeyHandlers({
       createAgentApiKey,
       listAgentApiKeys: jest.fn(),
@@ -101,6 +104,30 @@ describe('createApiKey', () => {
     ['an expiry of the wrong type', { name: 'CI', expiresAt: true }],
   ])('refuses %s', async (_label, body) => {
     const { done, res, createAgentApiKey } = create(body);
+    await done;
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(createAgentApiKey).not.toHaveBeenCalled();
+  });
+
+  it('creates a key that reaches only its own chats, and says so', async () => {
+    const { done, res, createAgentApiKey } = create({ name: 'Own', ownChatsOnly: true });
+    await done;
+    expect(createAgentApiKey).toHaveBeenCalledWith(expect.objectContaining({ ownChatsOnly: true }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ownChatsOnly: true }));
+  });
+
+  it.each([{ name: 'Plain' }, { name: 'Plain', ownChatsOnly: false }])(
+    'creates a key that reaches every chat of its owner: %j',
+    async (body) => {
+      const { done, res, createAgentApiKey } = create(body);
+      await done;
+      expect(createAgentApiKey.mock.calls[0][0]).not.toHaveProperty('ownChatsOnly');
+      expect(res.json.mock.calls[0][0]).not.toHaveProperty('ownChatsOnly');
+    },
+  );
+
+  it('refuses a reach that is not a boolean', async () => {
+    const { done, res, createAgentApiKey } = create({ name: 'Odd', ownChatsOnly: 'yes' });
     await done;
     expect(res.status).toHaveBeenCalledWith(400);
     expect(createAgentApiKey).not.toHaveBeenCalled();

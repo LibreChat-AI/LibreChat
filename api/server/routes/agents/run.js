@@ -36,7 +36,11 @@ const admitRun = createRunAdmission({
   restoreSchemas: restoreResponseToolSchemas,
   concurrency: agentRunConcurrency,
   admitBalance: agentRunBalance.admitBackground,
-  continueTools: createStoredToolContinuation({ getMessage: db.getMessage, logger }),
+  continueTools: createStoredToolContinuation({
+    getMessage: db.getMessage,
+    findKeyAnswer: db.findKeyAnswer,
+    logger,
+  }),
 });
 
 module.exports = { admitRun, callerAccess };

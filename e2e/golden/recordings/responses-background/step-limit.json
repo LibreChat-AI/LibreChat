@@ -532,6 +532,7 @@
             "incompleteDetails": {
               "reason": "max_tool_calls"
             },
+            "keyId": "<object:2>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",

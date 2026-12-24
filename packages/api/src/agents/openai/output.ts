@@ -48,6 +48,8 @@ export function createChatCompletionOutput(input: {
   streaming: boolean;
   signal: AbortSignal;
   storage: StorageArgs[4];
+  /** The API key that receives the answer, kept with a stored one. */
+  keyId?: string;
 }): CompletionOutput {
   const { request, writer, context, signal } = input;
   const options = {
@@ -106,6 +108,7 @@ export function createChatCompletionOutput(input: {
           completion,
           input.storage,
           signal,
+          input.keyId,
         );
       }
       return completion;

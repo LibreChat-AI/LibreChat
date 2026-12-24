@@ -365,7 +365,10 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   executionError(error: unknown, message: string): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
-    options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer' | 'storage'>,
+    options: Omit<
+      Parameters<typeof createChatCompletionOutput>[0],
+      'req' | 'writer' | 'storage' | 'keyId'
+    >,
   ): ReturnType<typeof createChatCompletionOutput>;
 }
 
