@@ -178,7 +178,62 @@ export function createMCPServerMethods(
   deleteMCPAudiencePages: (jobId: string, options?: { after?: number }) => Promise<void>;
 } {
   /** Name reservations rely on the unique index, which `init()` skips with auto-indexing off. */
-  const ensureNameIndex = createIndexGate(() => mongoose.models.MCPName);
+  const nameIndex = createIndexGate(() => mongoose.models.MCPName);
+
+  /**
+   * Removes the extra rows of reservations made without the unique index, which hold a name and a
+   * tenant only. The oldest of each stays, so servers doing this at once never free a name.
+   */
+  function removeDuplicateNames(): Promise<number> {
+    return runAsSystem(async () => {
+      const rows = await mongoose.models.MCPName.find({})
+        .select('name tenantId')
+        .sort({ _id: 1 })
+        .lean<Array<{ _id: Types.ObjectId; name: string; tenantId?: string | null }>>();
+      const kept = new Set<string>();
+      const extra: Types.ObjectId[] = [];
+      for (const { _id, name, tenantId } of rows) {
+        const key = JSON.stringify([tenantId ?? null, name]);
+        if (kept.has(key)) {
+          extra.push(_id);
+        }
+        kept.add(key);
+      }
+      if (extra.length > 0) {
+        await mongoose.models.MCPName.deleteMany({ _id: { $in: extra } });
+      }
+      return extra.length;
+    });
+  }
+
+  /** Resolves once the unique name index exists, removing duplicates that stop it, once. */
+  async function ensureNameIndex(): Promise<void> {
+    try {
+      await nameIndex();
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) {
+        throw error;
+      }
+      logger.warn(
+        `[ensureNameIndex] Removing duplicate rows of mcpnames to build its unique index: ${(error as Error).message}`,
+      );
+      const removed = await removeDuplicateNames();
+      logger.warn(`[ensureNameIndex] Removed ${removed} duplicate rows of mcpnames`);
+      await nameIndex();
+    }
+  }
+
+  /** A deletion must not fail for want of the index, so it then reserves the name without it. */
+  async function tryNameIndex(): Promise<void> {
+    try {
+      await ensureNameIndex();
+    } catch (error) {
+      logger.error(
+        `[tryNameIndex] Reserving in mcpnames without its unique index: ${(error as Error).message}`,
+      );
+    }
+  }
+
   const { detachListingSources } = createListingMethods(mongoose);
   /**
    * Finds the next available server name by checking DB and reserved-name collisions.
@@ -513,7 +568,7 @@ export function createMCPServerMethods(
    */
   async function deleteMCPServer(serverName: string): Promise<MCPServerDocument | null> {
     const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
-    await ensureNameIndex();
+    await tryNameIndex();
     await mongoose.models.MCPName.updateOne(
       { name: serverName },
       { $setOnInsert: { name: serverName } },
@@ -851,7 +906,7 @@ export function createMCPServerMethods(
     const servers = await MCPServer.find({ _id: { $in: objectIds } })
       .select('serverName tenantId')
       .lean<Array<{ _id: Types.ObjectId; serverName: string; tenantId?: string }>>();
-    await ensureNameIndex();
+    await tryNameIndex();
     await Promise.all(
       servers.map(({ serverName }) =>
         mongoose.models.MCPName.updateOne(

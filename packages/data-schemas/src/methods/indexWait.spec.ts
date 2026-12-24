@@ -6,6 +6,7 @@ import { createCodeEnvironmentMethods } from './codeEnvironment';
 import { createExhibitConsentMethods } from './exhibit/consent';
 import { createChannelIndexGate } from './channelIndexes';
 import { createChatProjectMethods } from './chatProject';
+import { tenantStorage } from '~/config/tenantContext';
 import { createMCPServerMethods } from './mcpServer';
 import { createAclEntryMethods } from './aclEntry';
 import { createResponseStorage } from './response';
@@ -15,6 +16,7 @@ import { createPasskeyMethods } from './passkey';
 import { createIndexGate } from '~/utils/gate';
 import { createTokenMethods } from './token';
 import { createModels } from '~/models';
+import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -39,6 +41,27 @@ const mcpServers = () =>
   createMCPServerMethods(mongoose, {
     getSoleOwnedResourceIds: createAclEntryMethods(mongoose).getSoleOwnedResourceIds,
   });
+const storedServer = () =>
+  mongoose.models.MCPServer.create({
+    serverName: 'search',
+    normalizedServerName: 'search',
+    config,
+    author: userId,
+  });
+/** Reservations as a database without the unique index can hold them. */
+const reserve = (...rows: Array<{ name: string; tenantId?: string | null }>) =>
+  mongoose.models.MCPName.collection.insertMany(rows.map((row) => ({ ...row })));
+const reservations = async () =>
+  (await mongoose.models.MCPName.collection.find().toArray())
+    .map(({ name, tenantId }) => `${tenantId ?? '-'}/${name}`)
+    .sort();
+const missingIndexes = async () => (await mongoose.models.MCPName.diffIndexes()).toCreate;
+
+/** An account deletion removes its servers with `deleteMCPServersWithAcl`. */
+const deletions: Array<[string, (id: string) => Promise<unknown>]> = [
+  ['a server deletion', () => mcpServers().deleteMCPServer('search')],
+  ['an account deletion', (id) => mcpServers().deleteMCPServersWithAcl([id])],
+];
 
 type Call = () => Promise<unknown>;
 
@@ -176,28 +199,6 @@ const callers: Array<[string, string, () => Call | Promise<Call>]> = [
     },
   ],
   [
-    'deleteMCPServer',
-    'MCPName',
-    () => {
-      const methods = mcpServers();
-      return () => methods.deleteMCPServer('search');
-    },
-  ],
-  [
-    'deleteMCPServersWithAcl',
-    'MCPName',
-    async () => {
-      const methods = mcpServers();
-      const server = await mongoose.models.MCPServer.create({
-        serverName: 'search',
-        normalizedServerName: 'search',
-        config,
-        author: userId,
-      });
-      return () => methods.deleteMCPServersWithAcl([server._id.toString()]);
-    },
-  ],
-  [
     'saveArtifactConsent',
     'ArtifactConsent',
     () => {
@@ -268,6 +269,79 @@ describe('index build wait', () => {
     await mcpServers().createMCPServer({ config, author: userId });
 
     expect((await mongoose.models.MCPName.diffIndexes()).toCreate).toEqual([]);
+  });
+
+  it.each(deletions)(
+    '%s goes ahead and reserves the name when its index is not ready in time',
+    async (_name, remove) => {
+      const server = await storedServer();
+      const init = jest
+        .spyOn(mongoose.models.MCPName, 'init')
+        .mockReturnValue(new Promise<never>(() => undefined));
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      /** The deletion goes on after the wait, on a driver that needs real timers again. */
+      await Promise.all([
+        remove(server._id.toString()),
+        expireWait(init).then(() => jest.useRealTimers()),
+      ]);
+
+      expect(await mongoose.models.MCPServer.countDocuments()).toBe(0);
+      expect(await reservations()).toEqual(['-/search']);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/mcpnames.*not ready/));
+    },
+  );
+
+  it.each(deletions)(
+    '%s goes ahead and reserves the name when its index cannot be built',
+    async (_name, remove) => {
+      const server = await storedServer();
+      await mongoose.models.MCPName.collection.createIndex({ name: 1, tenantId: 1 });
+
+      await remove(server._id.toString());
+
+      expect(await mongoose.models.MCPServer.countDocuments()).toBe(0);
+      expect(await reservations()).toEqual(['-/search']);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/mcpnames.*index/));
+    },
+  );
+
+  it.each(deletions)('%s goes ahead over duplicate reservations', async (_name, remove) => {
+    const server = await storedServer();
+    await reserve({ name: 'search' }, { name: 'search' });
+
+    await remove(server._id.toString());
+
+    expect(await mongoose.models.MCPServer.countDocuments()).toBe(0);
+    expect(await reservations()).toEqual(['-/search']);
+    expect(await missingIndexes()).toEqual([]);
+  });
+
+  it('removes duplicate reservations of every tenant once, then creates, on two servers at once', async () => {
+    await reserve(
+      { name: 'search' },
+      { name: 'search', tenantId: null },
+      { name: 'search', tenantId: 'other' },
+      { name: 'search', tenantId: 'other' },
+    );
+    const create = () => mcpServers().createMCPServer({ config, author: userId });
+
+    const created = await tenantStorage.run({ tenantId: 'own' }, () =>
+      Promise.all([create(), create()]),
+    );
+
+    expect(new Set(created.map((server) => server.serverName)).size).toBe(2);
+    expect(await reservations()).toEqual(
+      ['-/search', 'other/search', ...created.map((server) => `own/${server.serverName}`)].sort(),
+    );
+    expect(await missingIndexes()).toEqual([]);
+  });
+
+  it('refuses a new server while the name index cannot be built', async () => {
+    await mongoose.models.MCPName.collection.createIndex({ name: 1, tenantId: 1 });
+
+    await expect(mcpServers().createMCPServer({ config, author: userId })).rejects.toThrow('index');
+
+    expect(await mongoose.models.MCPServer.countDocuments()).toBe(0);
   });
 
   it('shares one build between the callers of a cold start', async () => {
