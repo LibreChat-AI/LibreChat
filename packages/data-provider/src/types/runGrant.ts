@@ -363,6 +363,25 @@ export const scheduleOfferRequestSchema = z
   })
   .strict();
 
+/**
+ * Sent with an edit whose Save renews the grant the subject already holds. It chooses nothing:
+ * it names the offer and the grant the owner was shown, and the server renews what that grant
+ * allows and is still on offer.
+ */
+export const renewRunGrantSchema = consentChoice
+  .pick({ offerDigest: true, workspaceDigest: true })
+  .extend({ expectedRevision: identifier })
+  .strict();
+export type RenewRunGrant = z.infer<typeof renewRunGrantSchema>;
+
+/** What a Save would renew: never more than the stored grant allows, or for longer. */
+export interface RunGrantRenewal {
+  lifetimeHours: number;
+  everything: boolean;
+  /** As `tools.allowed`. Empty for the whole agent. */
+  tools: string[];
+}
+
 export const revokeRunGrantSchema = z.object({ expectedRevision: identifier }).strict();
 
 export interface RunGrantView {
@@ -406,5 +425,7 @@ export interface RunGrantView {
     everything?: true;
     workspaceDigest?: string;
   } | null;
+  /** What saving the subject renews. Absent where a Save renews nothing. */
+  renewal?: RunGrantRenewal;
   codeWorkspaces?: import('../code/workspace').CodeWorkspaceSelection[] | null;
 }

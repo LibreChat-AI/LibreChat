@@ -4,6 +4,7 @@ import {
   ACCOUNT,
   stage,
   review,
+  grantOf,
   deliver,
   subscribe,
   openEvents,
@@ -166,12 +167,15 @@ test.describe('agent events', () => {
         name: 'Let the agent follow pull requests it works on from its conversation',
       })
       .check();
+    await expect(editor.getByText(/^Saving allows the whole agent until/)).toBeVisible();
     await editor.getByRole('button', { name: 'Save' }).click();
     await expect
       .poll(async () => (await stored())[0])
       .toMatchObject({ watch: true, window: { ms: 6000 } });
-    /** A changed window is a changed subscription: the tools allowed before no longer apply. */
-    await expect(editor.getByText('Changed: allow tools again')).toBeVisible();
+    /** The owner's save renewed the access the form named, for the subscription as it now is. */
+    const [{ id }] = await stored();
+    await expect.poll(async () => (await grantOf(request, token, id)).state).toBe('active');
+    await expect(editor.getByText('Changed: allow tools again')).toBeHidden();
 
     /** Off, from the editor's Active switch. */
     await editor.getByRole('switch', { name: 'Active' }).click();

@@ -3,7 +3,11 @@ import {
   runGrantFailureReasonSchema,
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
-import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  ScheduleRunStatus,
+} from 'librechat-data-provider';
 import type { Model, QueryFilter, QueryOptions } from 'mongoose';
 import type {
   TriggerRun,
@@ -184,6 +188,7 @@ const columns: Record<Field, string> = {
   chatProjectId: 'chatProjectId',
   mcp: 'mcp',
   error: 'error',
+  withheld: 'withheld',
   firedAt: 'firedAt',
   settledAt: 'settledAt',
   revision: 'configRevision',
@@ -218,6 +223,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   chatProjectId: (row) => row.chatProjectId,
   mcp: (row) => row.mcp,
   error: (row) => row.error,
+  withheld: (row) => row.withheld,
   firedAt: (row) => row.firedAt,
   settledAt: (row) => row.settledAt,
   revision: (row) => row.configRevision,
@@ -383,6 +389,8 @@ export type TriggerRuns = {
   ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
+  /** Records why a run goes without tools its agent has. The first reason is kept. */
+  withhold: (ref: TriggerRunRef, reason: RunGrantFailureReason) => Promise<void>;
   /**
    * Records that an abort was requested, without freeing the run's capacity: the run keeps
    * its place until its owner writes a terminal outcome. `false` when no active run is on
@@ -550,6 +558,7 @@ type RecentField =
   | 'status'
   | 'firedAt'
   | 'error'
+  | 'withheld'
   | 'conversationId'
   | 'reply'
   | 'manualAdmitted';
@@ -558,6 +567,7 @@ const RECENT: readonly RecentField[] = [
   'status',
   'firedAt',
   'error',
+  'withheld',
   'conversationId',
   'manualAdmitted',
   'reply',
@@ -867,6 +877,16 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         },
         ...(details.mcp?.length ? { $addToSet: { mcp: { $each: details.mcp } } } : {}),
       },
+    );
+  }
+
+  async function withhold(ref: TriggerRunRef, reason: RunGrantFailureReason): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, withheld: { $exists: false } },
+      { $set: { withheld: reason } },
+      { runValidators: true },
     );
   }
 
@@ -1716,6 +1736,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     confirmManualAdmission,
     declineAdmission,
     detail,
+    withhold,
     abort,
     abortSaved,
     claim,

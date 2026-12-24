@@ -25,7 +25,7 @@ import {
   EventTypeField,
 } from './EventFields';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantLabels } from '~/components/SidePanel/Agents/Events/labels';
+import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
@@ -35,12 +35,12 @@ import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
 import { Section } from '~/components/Workspace/Page/Section';
 import Status from '~/components/Workspace/Page/Status';
-import { useEventGrant } from '~/data-provider/Events';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
 import { subscriptionTitle } from './items';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
+import EventAccess from './EventAccess';
 import RunNow from './RunNow';
 import '~/components/Workspace/Page/page.css';
 
@@ -202,12 +202,9 @@ function EventPageBody({
   });
 
   const current = f.current;
-  const grant = useEventGrant(current?.id ?? '', !isNew && current != null);
+  const { grant } = f;
   const grantState = grant.data?.state;
-  const grantWarningKey =
-    grantState != null && grantState in grantLabels
-      ? grantLabels[grantState as keyof typeof grantLabels]
-      : undefined;
+  const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
 
   useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
 
@@ -545,11 +542,7 @@ function EventPageBody({
                       />
                     )}
 
-                    {!readOnly && (
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_events_edit_note')}
-                      </p>
-                    )}
+                    <EventAccess f={f} readOnly={readOnly} />
 
                     <EventRecentRuns subscription={current} headingId={runsHeadingId} />
                   </div>

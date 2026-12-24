@@ -1,5 +1,6 @@
 import { DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import {
+  AgentCapabilities,
   Constants,
   Tools,
   grantLifetime,
@@ -12,6 +13,7 @@ import {
 import type {
   RunGrantIdentity,
   ScheduledMCPIdentity,
+  RunGrantFailureReason,
   CodeWorkspaceSelection,
 } from 'librechat-data-provider';
 import type { RunGrantSnapshot, RunGrantStorage } from '@librechat/data-schemas';
@@ -123,6 +125,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
     defaults?: CodeWorkspaceSelection[] | null;
     check: () => void;
   };
+  /** Tells the subject the run goes without its agents' skills, while the grant allows nothing. */
+  readonly withoutSkills: () => void;
   /** Whether the grant asks the owner about any tool, so this run may pause. */
   readonly mayAsk: boolean;
   /** Whether the owner approves each use of this tool, by the name the run calls it. */
@@ -219,6 +223,11 @@ export function narrowGrantedTools(
   if (!context) return toolKeys;
   const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
   return withoutServers(granted, omissions.get(context));
+}
+
+/** For an agent that has skills and is set up without them: `narrow` cannot tell whether it has any. */
+export function withholdSkills(req: object | undefined): void {
+  grantExecution(findMCPRequestContext(req))?.withoutSkills();
 }
 
 /**
@@ -326,7 +335,21 @@ export interface RunGrantExecutionOptions {
    * whether or not the subject holds a grant.
    */
   without?: Without;
+  /**
+   * Told when the run goes without a tool because its grant is missing, ended or refused, not
+   * because the owner left the tool out. May be told more than once.
+   */
+  withheld?: (reason: RunGrantFailureReason) => void;
 }
+
+/** Denials that say the grant itself did not hold, whichever tool was asked for. */
+const LAPSES: ReadonlySet<RunGrantFailureReason> = new Set([
+  'consent_missing',
+  'consent_expired',
+  'consent_revoked',
+  'binding_mismatch',
+  'rbac_denied',
+]);
 
 export interface RunGrantExecutionFactory<
   Identity extends RunGrantIdentity = ScheduledMCPIdentity,
@@ -360,7 +383,7 @@ export function requireCurrentGrant<Identity extends RunGrantIdentity>(
     throw new RunGrantPolicyError('binding_mismatch', '', agent);
   }
   const grant = snapshot.enrollment;
-  if (!grant) throw new RunGrantPolicyError('consent_missing', '', agent);
+  if (!grant) throw new RunGrantPolicyError(snapshot.lapsed ?? 'consent_missing', '', agent);
   if (grant.scheduleRevision !== revision)
     throw new RunGrantPolicyError('binding_mismatch', '', agent);
   const lifetime = grantLifetime(grant);
@@ -416,6 +439,17 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     const lifetime = snapshot.enrollment ? grantLifetime(snapshot.enrollment) : undefined;
     const liveUntil = lifetime && !lifetime.revoked ? lifetime.expiresAtMs : 0;
     const now = deps.now ?? Date.now;
+    /** Why this run's grant allows nothing now, or nothing while it holds. */
+    const ended = (): RunGrantFailureReason | undefined => {
+      if (!lifetime)
+        return deps.scoped === true ? (snapshot.lapsed ?? 'consent_missing') : undefined;
+      if (lifetime.revoked) return 'consent_revoked';
+      return now() >= liveUntil ? 'consent_expired' : undefined;
+    };
+    const withhold = (): void => {
+      const reason = ended();
+      if (reason) options.withheld?.(reason);
+    };
     /** The agents' tools that are not MCP tools, as the owner allowed them. */
     const others = new Map<string, ReadonlySet<string>>(
       deps.coversTools === true
@@ -603,11 +637,27 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
           lists(agentId, serverName, selectionName)
         );
       },
-      narrow: (agentId: string, toolKeys: readonly string[]) =>
-        enrolled || deps.scoped === true
+      narrow: (agentId: string, toolKeys: readonly string[]) => {
+        // Skills are asked about for every agent, whether or not it has any.
+        if (
+          toolKeys.some(
+            (key) =>
+              key !== AgentCapabilities.skills &&
+              (key.includes(Constants.mcp_delimiter) || isRunGrantToolItem(key)),
+          )
+        )
+          withhold();
+        return enrolled || deps.scoped === true
           ? toolKeys.filter((key) => loads(agentId, key))
-          : [...toolKeys],
-      grantsTool: allows,
+          : [...toolKeys];
+      },
+      withoutSkills: withhold,
+      grantsTool: (agentId: string, toolKey: string) => {
+        const allowed = allows(agentId, toolKey);
+        // Loaded while the grant held, called once it had ended.
+        if (!allowed && (whole || others.get(agentId)?.has(toolKey))) withhold();
+        return allowed;
+      },
       coversTools: deps.coversTools === true,
       ...(deps.wording && { wording: deps.wording }),
       ...(options.instructions != null && { instructions: options.instructions }),
@@ -645,6 +695,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
           }: Parameters<RunGrantInvocation<Identity>['authorize']>[0]): Promise<void> {
             signal?.throwIfAborted();
             const deny = (reason: ConstructorParameters<typeof RunGrantPolicyError>[0]): never => {
+              if (readiness !== true && LAPSES.has(reason)) options.withheld?.(reason);
               throw new RunGrantPolicyError(reason, serverName, agentId);
             };
             // The tenant is the principal's. The user a call names travels in the run's config

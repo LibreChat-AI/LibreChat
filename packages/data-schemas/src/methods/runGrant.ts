@@ -12,6 +12,7 @@ import type {
   CodeWorkspaceSelection,
   RunGrantIdentity,
   RunGrant,
+  RunGrantFailureReason,
   AgentKeyMCPIdentity,
   ScheduledMCPIdentity,
   SubscriptionIdentity,
@@ -27,6 +28,10 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   /** The owner edited this schedule without ever authorizing it. */
   required?: boolean;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
+  /** The grant may predate the workspaces the subject names now, so only its owner's own review renews it. */
+  review?: boolean;
+  /** Why `enrollment` is absent, where a stored grant is read as none. */
+  lapsed?: RunGrantFailureReason;
 }
 export type ScheduleConsentSnapshot = RunGrantSnapshot<ScheduledMCPIdentity>;
 
@@ -99,7 +104,7 @@ interface GrantHolder<Identity extends RunGrantIdentity> {
   sameIdentity: (stored: Identity, expected: Identity) => boolean;
   describe: (row: Row) => Pick<
     RunGrantSnapshot,
-    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces'
+    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces' | 'review'
   > & {
     agentId?: string;
   };
@@ -133,17 +138,20 @@ function untouchedSince(
 }
 
 /**
- * Matches a schedule whose stored grant is still `basis`, with no pin or mark added to it
+ * Matches a document whose stored grant is still `basis`, with no pin or mark added to it
  * since. A grant decided against `basis` may replace it only then: a revocation or another
  * confirmation moves the revision, and a run's pin or mark grows a list. `null` is a
- * schedule with no grant.
+ * document with no grant. `path` is where the document holds it, a schedule's by default.
  */
-export function unchangedRunGrant(basis: RunGrant<RunGrantIdentity> | null): Filter {
-  if (basis == null) return { mcpConsent: { $exists: false } };
+export function unchangedRunGrant(
+  basis: RunGrant<RunGrantIdentity> | null,
+  path = 'mcpConsent',
+): Filter {
+  if (basis == null) return { [path]: { $exists: false } };
   return {
-    'mcpConsent.version': basis.version,
-    'mcpConsent.revision': basis.revision,
-    ...untouchedSince('mcpConsent', basis),
+    [`${path}.version`]: basis.version,
+    [`${path}.revision`]: basis.revision,
+    ...untouchedSince(path, basis),
   };
 }
 
@@ -492,7 +500,7 @@ export function createSubscriptionGrantStorage(
       agentId: identity.agentId,
       ...(requireEnabled === true && { enabled: true }),
     }),
-    select: 'agentId enabled revision grant',
+    select: 'agentId enabled revision grant codeWorkspaces',
     parse: (value) => {
       const parsed = subscriptionEnrollmentSchema.safeParse(value);
       return parsed.success ? parsed.data : undefined;
@@ -506,6 +514,8 @@ export function createSubscriptionGrantStorage(
       agentId: row.agentId as string,
       enabled: row.enabled as boolean,
       configRevision: row.revision as number,
+      ...(row.codeWorkspaces != null &&
+        stored(row, 'grant.scheduleRevision') !== row.revision && { review: true }),
     }),
     runValidators: true,
   };

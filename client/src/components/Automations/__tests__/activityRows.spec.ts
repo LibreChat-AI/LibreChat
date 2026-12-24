@@ -177,3 +177,33 @@ describe('activityRows', () => {
     expect(filterActivityRows(rows, 'all', 'sub-1').map((r) => r.id)).toEqual(['event:evt-1']);
   });
 });
+
+describe('an event run that went without its tools', () => {
+  const rowFor = (run: EventActivity['run']) =>
+    buildActivityRows({
+      scheduleRuns: [],
+      schedulesById,
+      eventEntries: [{ ...eventEntries[0], run }],
+      nameOf: () => undefined,
+      localize,
+    })[0];
+
+  it('never reads as one that just ran, and says why', () => {
+    expect(rowFor({ status: 'success', withheld: 'consent_expired' })).toMatchObject({
+      statusLabel: 'com_ui_automations_result_without_tools',
+      extraNote: 'com_ui_events_grant_expired',
+      tone: 'warning',
+      bucket: 'success',
+    });
+    expect(rowFor({ status: 'success' })).toMatchObject({
+      statusLabel: 'com_ui_events_activity_run_success',
+      tone: 'success',
+    });
+  });
+
+  it('keeps the result of a run that failed, and no code it has no words for', () => {
+    const row = rowFor({ status: 'error', withheld: 'something_new' });
+    expect(row.statusLabel).toBe('com_ui_events_activity_run_error');
+    expect(row.extraNote).toBeUndefined();
+  });
+});
