@@ -1821,6 +1821,38 @@ describe('executeWorkspaceTool', () => {
     ).rejects.toMatchObject({ reason: 'invalid' });
   });
 
+  test.each([
+    [
+      'a folder before the file that shares its name',
+      ['src/actions/save.ts', 'src/actions.ts'],
+      true,
+    ],
+    ['a folder before a longer sibling name', ['src/app/main.ts', 'src/app-shell/main.ts'], true],
+    ['paths out of order', ['src/actions.ts', 'src/actions/save.ts'], false],
+    ['a repeated path', ['src/actions.ts', 'src/actions.ts'], false],
+  ])('checks the depth-first order of a listing: %s', async (_name, paths, accepted) => {
+    const listing = executeWorkspaceTool({
+      baseURL: 'https://code.example.com/v1',
+      authHeaders: { Authorization: 'Bearer jwt' },
+      request: { protocolVersion: 1, operation: 'list_files', workspaceId: 'primary', path: 'src' },
+      fetchImpl: jest.fn(async () =>
+        Response.json({
+          protocolVersion: 1,
+          operation: 'list_files',
+          workspaceId: 'primary',
+          paths,
+          truncated: false,
+        }),
+      ),
+    });
+
+    if (accepted) {
+      await expect(listing).resolves.toMatchObject({ paths });
+      return;
+    }
+    await expect(listing).rejects.toMatchObject({ reason: 'invalid' });
+  });
+
   test('rejects newline-delimited paths returned by an attached worker', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(
       Response.json({
