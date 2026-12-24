@@ -4,6 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TLiveCode, TLiveQuestion } from 'librechat-data-provider';
+import type { Member } from '../../embed/useMembers';
 import type { BrowserAnswer } from '../browser';
 import type { Desk } from '../desk';
 import { createDesk } from '../desk';
@@ -53,17 +54,25 @@ const open = new AbortController().signal;
 const ask = (name: string) =>
   act(() => desk.take({ name, params: {}, isFresh: false }, open).then(() => {}));
 
-function show(isOn = true, isHidden = false) {
+const memberOf = (change: Partial<Member> = {}): Member => ({
+  key: 'one:1',
+  desk,
+  live,
+  version: 1,
+  title: 'Sales',
+  artifactId: 'one',
+  isInside: false,
+  ...change,
+});
+
+function show(isOn = true, isHidden = false, members = [memberOf()]) {
   const client = new QueryClient();
-  const element = (
+  const page = (shown: Member[]) => (
     <RecoilRoot>
       <QueryClientProvider client={client}>
         <Live
-          desk={desk}
-          live={live}
-          version={1}
           title="Sales"
-          artifactId="one"
+          members={shown}
           isHidden={isHidden}
           onReload={onReload}
           origin="https://artifacts.example.com"
@@ -72,7 +81,8 @@ function show(isOn = true, isHidden = false) {
     </RecoilRoot>
   );
   mockStartup = isOn ? { exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } } : {};
-  return render(element);
+  const { rerender } = render(page(members));
+  return { add: (more: Member[]) => rerender(page([...members, ...more])) };
 }
 let mockStartup: object;
 jest.mock('~/data-provider', () => ({
@@ -182,4 +192,144 @@ it('says that live data is off, where what was allowed can still be taken back',
   await ask('sales');
   await says('Live data is switched off.');
   expect(button('Access')).toBeEnabled();
+});
+
+describe('with another live artifact inside the page', () => {
+  const offer = {
+    name: 'rows',
+    server: 'store',
+    tool: 'read',
+    arguments: {},
+    params: {},
+    kind: 'reads' as const,
+    owner: 'deployment' as const,
+    isShared: false,
+    isAllowed: false,
+  };
+  const asked: TLiveQuestion = { ...question, offers: [offer], missing: [], isAnswered: false };
+  let inner: Desk;
+  const inside = () =>
+    memberOf({
+      key: 'two:4',
+      desk: inner,
+      version: 4,
+      title: 'Stock',
+      artifactId: 'two',
+      isInside: true,
+    });
+  const askInside = () =>
+    act(() => {
+      void inner.take({ name: 'sales', params: {}, isFresh: false }, open).catch(() => {});
+    });
+  beforeEach(() => {
+    inner = createDesk();
+  });
+
+  it('keeps what the page has when it comes, and asks for it by its own number', async () => {
+    const { add } = show();
+    await ask('sales');
+    add([inside()]);
+    await act(() => inner.take({ name: 'sales', params: {}, isFresh: false }, open).then(() => {}));
+    expect(mockRun.mock.calls.map(([id, version]) => [id, version])).toEqual([
+      ['one', 1],
+      ['two', 4],
+    ]);
+    await says(/^Live data, read at /);
+  });
+
+  it('has one line, which names the artifact that has a problem', async () => {
+    show(true, false, [memberOf(), inside()]);
+    await ask('sales');
+    codes = { sales: 'failed' };
+    await askInside();
+    await says('Some data could not be loaded: Stock (sales)');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+  });
+
+  it('asks about one at a time, and says where it is', async () => {
+    getQuestion.mockResolvedValue(asked);
+    codes = { sales: 'declined' };
+    show(true, false, [memberOf(), inside()]);
+    act(() => {
+      void desk.take({ name: 'sales', params: {}, isFresh: false }, open).catch(() => {});
+    });
+    await askInside();
+    const first = await screen.findByRole('dialog');
+    expect(first).toHaveTextContent('Sales');
+    expect(first).not.toHaveTextContent('Shown inside');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Shown insideSales'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Stock');
+  });
+
+  it('keeps the dialog that a person is reading when the page asks meanwhile', async () => {
+    getQuestion.mockResolvedValue(asked);
+    codes = { sales: 'declined' };
+    show(true, false, [memberOf(), inside()]);
+    await askInside();
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Stock'));
+    const box = screen.getByRole('checkbox');
+    await userEvent.click(box);
+    const wasChecked = box.getAttribute('aria-checked');
+    act(() => {
+      void desk.take({ name: 'sales', params: {}, isFresh: false }, open).catch(() => {});
+    });
+    await waitFor(() => expect(getQuestion).toHaveBeenCalledTimes(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Stock');
+    expect(screen.getByRole('checkbox')).toHaveAttribute('aria-checked', wasChecked);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('dialog')).not.toHaveTextContent('Stock'));
+  });
+
+  it('opens three dialogs by itself at most, and one for all versions of an artifact', async () => {
+    getQuestion.mockResolvedValue(asked);
+    codes = { sales: 'declined' };
+    const many = ['a1', 'a2', 'b1', 'c1', 'd1'].map((key) =>
+      memberOf({
+        key,
+        desk: createDesk(),
+        isInside: true,
+        artifactId: key[0],
+        version: Number(key[1]),
+        title: `Title ${key}`,
+      }),
+    );
+    show(true, false, many);
+    const answers = many.map(async (member) => {
+      const { answer } = await member.desk.take(
+        { name: 'sales', params: {}, isFresh: false },
+        open,
+      );
+      return answer.ok || answer.code;
+    });
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const dialog = await screen.findByRole('dialog');
+      seen.push(/Title (\w)\d/.exec(dialog.textContent ?? '')?.[1] ?? '');
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    }
+    expect(await act(() => Promise.all(answers))).toEqual(many.map(() => 'declined'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(new Set(seen).size).toBe(3);
+
+    /** The person can still open each of them. */
+    await userEvent.click(button('Access'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Title d1' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Title d1');
+    /** The way back is to where it was opened. */
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Title d1' })).toHaveFocus());
+  });
+
+  it('lists them all where access is taken back', async () => {
+    show(true, false, [memberOf(), inside()]);
+    await userEvent.click(button('Access'));
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map(({ textContent }) => textContent)).toEqual(['Sales', 'Stock']);
+    await userEvent.click(items[1]);
+    await waitFor(() => expect(getQuestion).toHaveBeenLastCalledWith('two', 4));
+  });
 });

@@ -858,6 +858,10 @@ describe('the address a visitor loads an artifact from', () => {
       const handlers = createLinkHandlers({
         links: createPublicLinks({ db: methods, env, check, logger: { error: jest.fn() } }),
         openLink: openOn(methods),
+        findHidden: async (_caller, _id, number) => ({
+          ok: true,
+          value: [{ name: `version-${number ?? 'newest'}`, reason: 'no_link' }],
+        }),
         views: createViewLinks(keys),
         audit: () => audit,
         logger: { error: jest.fn() },
@@ -892,6 +896,7 @@ describe('the address a visitor loads an artifact from', () => {
           })().catch(next);
       app.get('/api/share/artifact/:linkId', withConfig, opens, refusals, as(handlers.open));
       app.get('/api/artifacts/:id/link', as(handlers.get, person));
+      app.get('/api/artifacts/:id/versions/:number/embeds', as(handlers.hidden, person));
       app.put('/api/artifacts/:id/link', as(handlers.save, person, changes));
       app.delete('/api/artifacts/:id/link', as(handlers.withdraw, person));
       return app;
@@ -919,6 +924,20 @@ describe('the address a visitor loads an artifact from', () => {
       const seen = [answer.text, JSON.stringify(answer.headers)].join('\n');
       for (const secret of [id, resource, owner.id, link.linkId, 'Internal notes']) {
         expect(seen).not.toContain(secret);
+      }
+    });
+
+    it('tells who may share a page what visitors will not see in a version', async () => {
+      const { owner, id } = await share();
+      const app = serve(db, owner);
+      const ask = (number: string) =>
+        request(app).get(`/api/artifacts/${id}/versions/${number}/embeds`);
+      const { body, headers } = await ask('2');
+      expect(body).toEqual({ places: [{ name: 'version-2', reason: 'no_link' }] });
+      expect(headers['cache-control']).toBe('no-store');
+      expect((await ask('live')).body.places[0].name).toBe('version-newest');
+      for (const number of ['0', '-1', '1.5', 'newest', '9'.repeat(12)]) {
+        expect((await ask(number)).status).toBe(404);
       }
     });
 

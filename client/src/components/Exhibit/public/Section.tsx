@@ -13,6 +13,7 @@ import { usePublicLinksOffered } from './offer';
 import useLocalize from '~/hooks/useLocalize';
 import { publicUrl } from '../links';
 import CopyLink from '../CopyLink';
+import Hidden from './Hidden';
 
 const NEWEST = 'newest';
 /** Leaves the end as it is, or gives a new link the deployment's default. */
@@ -204,6 +205,12 @@ export default function Section({
                 aria-label={localize('com_ui_exhibit_public_which')}
                 wrap
               />
+              {query.data.hasEmbeds && (
+                <Hidden
+                  artifactId={artifactId}
+                  version={choice === NEWEST ? 'live' : Number(choice)}
+                />
+              )}
               {choice === NEWEST && (
                 <p className="text-text-secondary text-xs">
                   {localize('com_ui_exhibit_public_newest_info')}

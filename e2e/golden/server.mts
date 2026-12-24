@@ -87,6 +87,8 @@ export interface Setup {
   hook?: string;
   /** Chats without a saved agent look into their files, in a stand-in (`search.mts`). */
   search?: boolean;
+  /** Model specs are enforced, and only one names an agent: `OFFERED` in `config.mts`. */
+  enforced?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */

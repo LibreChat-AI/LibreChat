@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [origin, panel, live, embed]
+        part: [origin, panel, live, embed, places]
     name: browsers (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 20

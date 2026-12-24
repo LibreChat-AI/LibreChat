@@ -108,9 +108,10 @@ beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   grants = createSubscriptionGrantStorage(mongoose, { now: () => NOW });
   Rows = mongoose.models.AgentEventSubscription as Model<SubscriptionRecord>;
-  /** A fresh model starts its own background index build; finish it before any test records
-   * the exact commands it sends. */
-  await Rows.init();
+  /** Every registered model builds its indexes in the background, the watch model that
+   * `createSubscriptions` registers included; finish them all before any test records the
+   * exact commands it sends. */
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   await runAsSystem(async () => Rows.deleteMany({}));
 });
 

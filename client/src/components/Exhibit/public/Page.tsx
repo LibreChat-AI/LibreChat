@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useParams } from 'react-router-dom';
 import { Maximize2, Minimize2 } from 'lucide-react';
+import { dataService } from 'librechat-data-provider';
 import { Button, PortalProvider, Spinner } from '@librechat/client';
 import { usePublicArtifactQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
@@ -73,6 +74,10 @@ export default function PublicPage() {
   const app = config?.appTitle || 'LibreChat';
   const { data, error, refetch } = shown;
   const renew = useCallback(async () => (await refetch()).data?.url, [refetch]);
+  const slots = useMemo(
+    () => ({ open: (ticket: string) => dataService.openPublicEmbed(linkId, ticket) }),
+    [linkId],
+  );
 
   if (shown.isLoading) {
     return (
@@ -132,6 +137,7 @@ export default function PublicPage() {
             expiresAt={Date.parse(data.expiresAt)}
             onRenew={renew}
             onFindings={ignore}
+            slots={slots}
           />
         </PortalProvider>
         <div ref={setLayer} />

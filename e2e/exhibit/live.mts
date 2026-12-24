@@ -23,7 +23,7 @@ export interface LiveCalls {
   refresh?: Record<string, number>;
 }
 
-const offer = (name: string, change: Partial<Offer> = {}): Offer => ({
+export const offer = (name: string, change: Partial<Offer> = {}): Offer => ({
   name,
   tool: name,
   params: {},
@@ -57,7 +57,7 @@ document.getElementById('fresh').addEventListener('click', () => {
 });`,
 });
 
-const live = (offers: Offer[], change: Partial<LiveCalls> = {}): Fixture => {
+export const live = (offers: Offer[], change: Partial<LiveCalls> = {}): Fixture => {
   const names = [...offers, ...(change.missing ?? [])].map(({ name }) => name);
   return {
     title: 'Sales by region',

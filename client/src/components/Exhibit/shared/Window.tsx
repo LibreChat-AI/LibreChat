@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import axios from 'axios';
+import { dataService } from 'librechat-data-provider';
 import {
   Button,
   Spinner,
@@ -21,6 +22,10 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
   const localize = useLocalize();
   const { data, error, refetch, isFetching } = useSharedArtifactQuery(shareId, artifactId, version);
   const renew = useCallback(async () => (await refetch()).data?.url, [refetch]);
+  const slots = useMemo(
+    () => ({ open: (ticket: string) => dataService.openSharedEmbed(shareId, ticket) }),
+    [shareId],
+  );
 
   if (data) {
     return (
@@ -30,6 +35,7 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
         expiresAt={Date.parse(data.expiresAt)}
         onRenew={renew}
         onFindings={ignore}
+        slots={slots}
       />
     );
   }

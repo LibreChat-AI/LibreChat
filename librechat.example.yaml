@@ -1408,11 +1408,11 @@ endpoints:
   #     # Per-description limit (1-1024, default 250), including any ellipsis.
   #     # The overall catalog budget can shorten or omit descriptions further.
   #     maxCatalogDescriptionChars: 250
-  #     # Which files of a skill are uploaded to the code environment when it is used. The default,
-  #     # nonReference, uploads all but those under references/, which the model reads with read_file.
-  #     # Set all to upload those too. A skill whose scripts open its references/ files can instead
-  #     # ask for them in its own SKILL.md frontmatter with `code-env-references: true`; that line,
-  #     # true or false, wins over this setting.
+  #     # Which files of a skill are uploaded to the code environment when it is used. When unset,
+  #     # files under references/ are uploaded only for a skill that has files under scripts/, since
+  #     # its scripts may open them; the model reads them with read_file either way. Set all to
+  #     # always upload them, or nonReference to never do so. `code-env-references: true` or `false`
+  #     # in a skill's own SKILL.md frontmatter wins over this setting.
   #     codeEnvFiles: nonReference
   #   # (optional) MCP tools added to an agent start with "Defer Loading" on; needs "deferred_tools".
   #   defaultDeferLoading: true

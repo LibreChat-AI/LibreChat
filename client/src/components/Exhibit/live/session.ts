@@ -43,6 +43,8 @@ export interface SessionDeps {
   memory: Memory;
   /** Loads the page again. */
   reload: () => void;
+  /** Whether a dialog may still open because the page asks for data. Else only the person opens it. */
+  mayAsk?: () => boolean;
 }
 
 export interface LiveSession {
@@ -100,6 +102,7 @@ export function createSession({
   settings,
   memory,
   reload,
+  mayAsk = () => true,
 }: SessionDeps): LiveSession {
   const { artifactId, version } = page;
   const listeners = new Set<() => void>();
@@ -225,7 +228,7 @@ export function createSession({
       return;
     }
     hasAsked = true;
-    if (question.isAnswered) {
+    if (question.isAnswered || !mayAsk()) {
       learn(question);
       await new Promise((resolve) =>
         setTimeout(resolve, question.offers.length === 0 ? NOTHING_TO_ASK_MS : 0),

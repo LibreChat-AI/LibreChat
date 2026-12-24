@@ -376,16 +376,18 @@ export async function serve(options: Partial<A2AServingConfig> = {}) {
       }),
     ) as RequestHandler,
   );
+  const configure: RequestHandler = (req, _res, next) => {
+    Object.assign(req, { config });
+    next();
+  };
+  router.use(configure);
   router.get('/:agentId/agent-card.json', run.access, run.card);
   router.post('/:agentId', run.access, run.read, refuse, run.start, run.reply);
   router.use(run.missing);
   app.use(express.json());
   app.use('/api/agents/a2a/v1', router);
   const worker = express.Router();
-  worker.use((req, _res, next) => {
-    Object.assign(req, { config });
-    next();
-  });
+  worker.use(configure);
   worker.post('/', host.authenticate(authenticate as RequestHandler), handlers.create);
   app.use(
     '/api/agents/v1/responses',

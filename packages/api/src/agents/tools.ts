@@ -1024,7 +1024,7 @@ Use for new files and full rewrites. Requires overwrite: true to replace existin
 
 Paths starting with "skills/" write skill files:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. Scripts cannot open them unless SKILL.md frontmatter has code-env-references: true.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. If scripts open them, set code-env-references: true in SKILL.md frontmatter.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
 - skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.
@@ -1085,7 +1085,7 @@ Only use this tool to author reusable LibreChat skills. Do NOT use it for genera
 
 Requires overwrite: true to replace existing files. Supported paths:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. Scripts cannot open them unless SKILL.md frontmatter has code-env-references: true.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. If scripts open them, set code-env-references: true in SKILL.md frontmatter.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
 - skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.

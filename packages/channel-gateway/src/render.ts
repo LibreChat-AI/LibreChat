@@ -1045,7 +1045,7 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   inbound_files_unreadable:
     'I couldn’t read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.',
   access_denied: `${notStarted} You don't have access to this agent in LibreChat. Ask its owner or your administrator for access.`,
-  model_not_found: `${notStarted} This agent no longer exists in LibreChat.`,
+  model_not_found: `${notStarted} This agent is not available to you in LibreChat. Ask your administrator, or use another agent.`,
   response_not_found: `${notStarted} The conversation of this thread is no longer in LibreChat. Start a new thread.`,
   insufficient_quota: `${notStarted} Your LibreChat balance is used up. Try again when it has been topped up.`,
   terms_not_accepted: `${notStarted} Open LibreChat, accept the terms of service, and ask again.`,

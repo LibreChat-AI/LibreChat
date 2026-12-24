@@ -2,8 +2,8 @@ import { Suspense, useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { CodeXml, ExternalLink, Eye, MessageSquarePlus } from 'lucide-react';
+import { PermissionBits, ResourceType, dataService } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind, TArtifactVersionRef } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ArtifactAddress } from './Viewer';
@@ -19,7 +19,7 @@ import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
-import { createDesk } from './live/desk';
+import useMembers from './embed/useMembers';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -144,13 +144,18 @@ export default function Panel({
   }, [isPruned, findNewest, onShow, refetch]);
 
   const { findings, take } = useFindings(artifactId, data?.version);
-  /** Only a version with calls has these, and only for it the rest is loaded. */
-  const live = data?.version.live;
-  const number = data?.version.number;
-  const desk = useMemo(
-    () => (live && number !== undefined ? createDesk() : undefined),
-    [live, number],
-  );
+  /** Only for a page that reads live data the rest is loaded. */
+  const {
+    members,
+    take: answer,
+    serve,
+  } = useMembers({
+    artifactId,
+    live: data?.version.live,
+    title: known?.title ?? title,
+    version: data?.version.number,
+  });
+  const slots = useMemo(() => ({ open: dataService.openArtifactEmbed, serve }), [serve]);
   const [round, setRound] = useState(0);
   const reload = useCallback(() => setRound((count) => count + 1), []);
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
@@ -195,21 +200,19 @@ export default function Panel({
         absent={absent}
         onRenew={load}
         onFindings={take}
-        onCall={desk?.take}
+        onCall={answer}
+        slots={slots}
         round={round}
         footer={
           address.status === 'ready' && (
             <>
               {findings && <Problems findings={findings} onFix={ask} />}
-              {data && live && desk && (
+              {data && members.length > 0 && (
                 <Suspense fallback={null}>
                   <Live
                     key={`${artifactId}:${data.version.number}`}
-                    desk={desk}
+                    members={members}
                     isHidden={isCode}
-                    live={live}
-                    artifactId={artifactId}
-                    version={data.version.number}
                     title={known?.title ?? title}
                     origin={new URL(data.url).origin}
                     onReload={reload}

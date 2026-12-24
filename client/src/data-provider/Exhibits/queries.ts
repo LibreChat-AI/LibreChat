@@ -6,6 +6,7 @@ import type {
   TChatArtifacts,
   TArtifactAddress,
   TArtifactLinkState,
+  TArtifactHiddenPlaces,
   TArtifactList,
   TArtifactLive,
   TArtifactView,
@@ -24,6 +25,14 @@ export const useArtifactLinkQuery = (id: string, enabled: boolean) =>
     [QueryKeys.artifactLink, id],
     () => dataService.getArtifactLink(id),
     { enabled, retry: false, refetchOnWindowFocus: false },
+  );
+
+/** What visitors would not see in a version. Asked anew each time: links and rights change. */
+export const useArtifactHiddenQuery = (id: string, version: TArtifactVersionRef) =>
+  useQuery<TArtifactHiddenPlaces>(
+    [QueryKeys.artifactLink, id, 'hidden', version],
+    () => dataService.getArtifactHidden(id, version),
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
   );
 
 /**

@@ -944,9 +944,11 @@ export function createTxMethods(
     /** A partial override only prices the models it lists; a wildcard (`*`)
      *  supplies fallback rates for unlisted models. Otherwise fall through
      *  to the standard tables so billing matches the advertised token config
-     *  instead of charging defaultRate. */
-    if (modelConfig) {
-      return modelConfig[tokenType as string] ?? defaultRate;
+     *  instead of charging defaultRate. A price the entry itself lacks is
+     *  resolved the same way. */
+    const listed = modelConfig?.[tokenType as string];
+    if (listed != null) {
+      return listed;
     }
 
     if (valueKey && tokenType) {
@@ -1016,7 +1018,9 @@ export function createTxMethods(
   }): number | null {
     if (cacheType === 'write12h') {
       const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
-      if (override != null) return override.write12h ?? null;
+      if (override != null && (override.write12h != null || override.prompt != null)) {
+        return override.write12h ?? null;
+      }
       const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
       if (!key) return null;
       const premium = getPremiumCacheRate(key, cacheType, inputTokenCount);
@@ -1044,8 +1048,9 @@ export function createTxMethods(
 
     const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model);
     /** Models absent from a partial override fall through to standard cache
-     *  rates unless a wildcard (`*`) supplies fallback rates. */
-    if (modelConfig) {
+     *  rates unless a wildcard (`*`) supplies fallback rates. So does an entry
+     *  with neither this cache price nor an input price. */
+    if (modelConfig && (modelConfig[cacheType as string] != null || modelConfig.prompt != null)) {
       return modelConfig[cacheType as string] ?? null;
     }
 

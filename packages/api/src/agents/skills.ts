@@ -19,6 +19,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CodeFileLocation } from '~/files/code/priming';
+import type { StoredReferences } from '~/skills/codeEnv';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
@@ -1171,18 +1172,23 @@ function buildSkillLearningFooter(name: string): string {
 /**
  * A skill's body for the model. When the files under `references/` stay in skill storage it opens
  * by saying so, once: SKILL.md names them by path, and that path is not on the machine code runs on.
+ * For `scriptless` the skill's file list is not known here, so the note holds with and without scripts.
  */
 export function skillPrimeBody({
   name,
   body,
   storedReferences,
 }: Pick<ResolvedSkillPrime, 'name' | 'body' | 'storedReferences'>): string {
-  if (storedReferences !== true) {
+  if (!storedReferences) {
     return body;
   }
+  const path = `"${SKILL_FILE_PREFIX}${name}/references/{file}"`;
   const note =
-    `Files under references/ are not in the code environment, so commands and scripts cannot open ` +
-    `them. Read them with \`read_file\` at "${SKILL_FILE_PREFIX}${name}/references/{file}".\n\n`;
+    storedReferences === 'scriptless'
+      ? `Read files under references/ with \`read_file\` at ${path}. Commands and scripts can open ` +
+        `them only if this skill has files under scripts/.\n\n`
+      : `Files under references/ are not in the code environment, so commands and scripts cannot open ` +
+        `them. Read them with \`read_file\` at ${path}.\n\n`;
   return body.startsWith(note) ? body : `${note}${body}`;
 }
 
@@ -1395,9 +1401,9 @@ export interface ResolvedSkillPrime {
   learning?: SkillLearningMode;
   /** Set where the prime is resolved (`shouldGuideSkill`): its body ends with the learning footer. */
   guidance?: boolean;
-  /** Set where the prime is resolved (`keepsSkillReferences`): the model is told that the files
-   *  under `references/` are not in the code environment. */
-  storedReferences?: boolean;
+  /** Set where the prime is resolved (`keepsSkillReferences`): the model is told whether, or when,
+   *  the files under `references/` are missing from the code environment. */
+  storedReferences?: StoredReferences;
   /** Runtime code-file root selected for the agent's active execution route. */
   codeFileLocation?: CodeFileLocation;
 }

@@ -40,6 +40,8 @@ const renewed = jest.fn();
 const closed = jest.fn();
 const found = jest.fn();
 
+const slots = { open: jest.fn() };
+
 function Host({
   first,
   then = [],
@@ -54,6 +56,7 @@ function Host({
   const [address, setAddress] = useState(first);
   return (
     <Viewer
+      slots={slots}
       artifactId="one"
       version={2}
       title="Sales report"
@@ -379,6 +382,7 @@ describe('the focus', () => {
       <input aria-label="Elsewhere" />
       {isOpen && (
         <Viewer
+          slots={slots}
           artifactId="one"
           onFindings={found}
           version={1}
