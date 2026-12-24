@@ -37,7 +37,8 @@ describe('MCP connections through a configured proxy', () => {
     port = (proxy.address() as AddressInfo).port;
     const lookup = jest.spyOn(dns, 'lookup') as unknown as jest.Mock;
     lookup.mockImplementation((host: string, _options: object, callback: LookupCallback) => {
-      if (host === 'proxy-only.example.com') {
+      /** As real DNS answers an IPv6 address that still has its brackets. */
+      if (host === 'proxy-only.example.com' || host.startsWith('[')) {
         const error = Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), {
           code: 'ENOTFOUND',
         });
@@ -145,7 +146,8 @@ describe('MCP connections through a configured proxy', () => {
             });
           });
         });
-        socks.listen(0, '127.0.0.1');
+        /** Both loopback addresses. */
+        socks.listen(0);
         await once(socks, 'listening');
         port = (socks.address() as AddressInfo).port;
       });
@@ -174,6 +176,31 @@ describe('MCP connections through a configured proxy', () => {
         async (host) => {
           await connect(type, host, true, [], TARGET, scheme);
           expect(greeted).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['127.0.0.1', '[::1]'])(
+        'logs in to the proxy of librechat.yaml at %s with the decoded password',
+        async (host) => {
+          await connect(type, host, false, [], TARGET, scheme);
+          expect(asked).toHaveBeenCalledWith(TARGET, 'agent:p@ss');
+        },
+      );
+
+      it('keeps a percent sign that starts no escape', async () => {
+        await connect(type, '127.0.0.1', false, [], TARGET, 'socks5://agent:p@ss%@');
+        expect(asked).toHaveBeenCalledWith(TARGET, 'agent:p@ss%');
+      });
+
+      it.each(['[::1]', '[::ffff:127.0.0.1]'])(
+        'reaches a stored proxy at %s only when the operator exempts it',
+        async (host) => {
+          await connect(type, host, true, [], TARGET, scheme);
+          expect(greeted).not.toHaveBeenCalled();
+
+          await connection?.disconnect().catch(() => undefined);
+          await connect(type, host, true, [`${host}:${port}`], TARGET, scheme);
+          expect(asked).toHaveBeenCalledWith(TARGET, 'agent:p@ss');
         },
       );
     });
