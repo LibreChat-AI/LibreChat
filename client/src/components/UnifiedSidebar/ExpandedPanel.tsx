@@ -96,6 +96,7 @@ const NewChatButton = memo(function NewChatButton({
 const NavIconButton = memo(function NavIconButton({
   link,
   isActive,
+  isCurrent,
   expanded,
   setActive,
   onExpand,
@@ -105,7 +106,10 @@ const NavIconButton = memo(function NavIconButton({
   showLabels,
 }: {
   link: NavLink;
+  /** Its panel is the open one, so a click folds it away. */
   isActive: boolean;
+  /** It is the entry marked in the rail. */
+  isCurrent: boolean;
   expanded: boolean;
   setActive: (id: string) => void;
   onExpand?: () => void;
@@ -161,7 +165,7 @@ const NavIconButton = memo(function NavIconButton({
       size={showLabels ? 'nav-row' : 'icon'}
       variant="nav"
       aria-label={localize(link.title)}
-      aria-pressed={isActive}
+      aria-pressed={isCurrent}
       disabled={link.disabled}
       data-testid={`nav-panel-${link.id}`}
       className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 max-w-full shrink-0'}
@@ -249,7 +253,12 @@ function ExpandedPanel({
     return cutoff === links.length ? links : links.slice(0, cutoff);
   }, [coreReady, parametersReady, mcpReady, links]);
 
-  const selectedPanel = workspace ? workspacePanel(location.pathname) : effectiveActive;
+  const routePanel = workspacePanel(location.pathname);
+  const selectedPanel = workspace ? routePanel : effectiveActive;
+  /** Artifacts has a page and no panel, so its entry is current there while the panel beside it
+   *  stays open. Without the entry, the open panel's keeps the mark. */
+  const isArtifactsRoute =
+    routePanel === 'artifacts' && visibleLinks.some((link) => link.id === routePanel);
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
@@ -322,26 +331,28 @@ function ExpandedPanel({
               the rail's padding to leave room for their focus rings without moving them. */}
           <div className="-mx-2 -my-1.5 flex min-h-0 flex-1 scroll-py-1.5 flex-col gap-1 overflow-x-hidden overflow-y-auto px-2 py-1.5">
             <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
-            {visibleLinks.map((link) => (
-              <NavIconButton
-                key={link.id}
-                link={link}
-                /* On the Insights page its row is the active one, and on a marketplace page none
-                   is; elsewhere the open panel's row is, the Insights panel included. */
-                isActive={
-                  isInsightsRoute
-                    ? link.id === 'insights'
-                    : !isMarketplaceRoute && link.id === selectedPanel
-                }
-                expanded={expanded ?? true}
-                setActive={setActive}
-                onExpand={onExpand}
-                onCollapse={onCollapse}
-                onNavigate={onNavigate}
-                onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
-                showLabels={showLabels}
-              />
-            ))}
+            {visibleLinks.map((link) => {
+              /* On the Insights page its row is the active one, and on a marketplace page none
+                 is; elsewhere the open panel's row is, the Insights panel included. */
+              const isActive = isInsightsRoute
+                ? link.id === 'insights'
+                : !isMarketplaceRoute && link.id === selectedPanel;
+              return (
+                <NavIconButton
+                  key={link.id}
+                  link={link}
+                  isActive={isActive}
+                  isCurrent={isArtifactsRoute ? link.id === routePanel : isActive}
+                  expanded={expanded ?? true}
+                  setActive={setActive}
+                  onExpand={onExpand}
+                  onCollapse={onCollapse}
+                  onNavigate={onNavigate}
+                  onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
+                  showLabels={showLabels}
+                />
+              );
+            })}
           </div>
         </>
       ) : (
