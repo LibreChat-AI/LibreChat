@@ -17,3 +17,4 @@ export * from './attachments';
 export * from './targets';
 export * from './agent';
 export { createCodeSetupRouter } from './setup/router';
+export * from './operator';

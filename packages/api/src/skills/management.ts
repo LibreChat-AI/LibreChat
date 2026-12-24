@@ -136,6 +136,7 @@ export const skillDeleteResponseSchema: z.ZodType<TDeleteSkillResponse> = z.obje
   id: idSchema,
   deleted: z.literal(true),
   cleanupComplete: z.boolean(),
+  cleanupDeferred: z.literal(true).optional(),
 });
 const listSchema = agentManagementListSchema;
 

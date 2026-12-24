@@ -160,7 +160,11 @@ export async function startExhibitServer({
     res.json({ id: 'ana', name: 'Ana' });
   });
   app.get('/api/config', (_req, res) => {
-    res.json({ exhibitsEnabled: true, exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } });
+    res.json({
+      exhibitsEnabled: true,
+      openidLoginEnabled: true,
+      exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 },
+    });
   });
   const failed = new Set<string>();
   app.post('/api/artifacts/embeds', express.json(), async ({ body }, res) => {

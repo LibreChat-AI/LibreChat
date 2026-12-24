@@ -3,8 +3,8 @@ import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
+import { sideChatAtom, requestSideChat } from '@librechat/chat/react';
 import { QueryKeys, isRetiredEndpoint } from 'librechat-data-provider';
-import { sideChatAtom, sideChatBesideAtom, sideChatRequestAtom } from '@librechat/chat/react';
 import type { TConversation } from 'librechat-data-provider';
 import type { MouseEvent, MutableRefObject } from 'react';
 import {
@@ -227,33 +227,20 @@ function ConvoMenuController({
     if (!convoId) {
       return;
     }
-    /** The chat this was asked beside; another by the time the record is in means the reader left. */
-    const beside = store.get(sideChatBesideAtom);
-    if (beside == null) {
+    const request = requestSideChat(store);
+    if (request == null) {
       return;
     }
+    const { beside, settle } = request;
     setIsPopoverActive(false);
-    /** The reader's newest ask: one made after it, or a side chat opened meanwhile, replaces it. */
-    const request = {};
-    store.set(sideChatRequestAtom, request);
     const refuse = (message: string) =>
       showToast({ message, severity: NotificationSeverity.ERROR, showIcon: true });
     /**
      * Whether this is still what the reader wants, asked at every step that waits: after the
-     * record is read, and again after the sidebar has got out of the way. It is while no newer
-     * ask or other panel has taken its token, and the chat on screen is the one it was asked
-     * beside and not the conversation itself.
+     * record is read, and again after the sidebar has got out of the way. A conversation is not
+     * opened beside itself.
      */
-    const wanted = (): boolean =>
-      store.get(sideChatRequestAtom) === request &&
-      store.get(sideChatBesideAtom) === beside &&
-      beside.conversationId !== convoId;
-    /** Ends this request, leaving alone a newer one that has taken its place. */
-    const settle = (): void => {
-      if (store.get(sideChatRequestAtom) === request) {
-        store.set(sideChatRequestAtom, null);
-      }
-    };
+    const wanted = (): boolean => request.wanted() && beside.conversationId !== convoId;
     const key = [QueryKeys.conversation, convoId];
     queryClient
       .fetchQuery(key, (request) => fetchConversationRecord(queryClient, convoId, request))
@@ -299,11 +286,9 @@ function ConvoMenuController({
           leaveSidebar.current(open);
         },
         () => {
-          if (store.get(sideChatRequestAtom) !== request) {
-            return;
+          if (settle()) {
+            refuse(localize('com_ui_side_chat_load_error'));
           }
-          settle();
-          refuse(localize('com_ui_side_chat_load_error'));
         },
       );
   }, [conversationId, queryClient, setIsPopoverActive, setSideChat, showToast, localize, store]);

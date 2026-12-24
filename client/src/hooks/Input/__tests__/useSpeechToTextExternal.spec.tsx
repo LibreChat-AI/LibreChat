@@ -251,6 +251,28 @@ describe('useSpeechToTextExternal', () => {
     expect(FakeMediaRecorder.instances[0].state).toBe('recording');
   });
 
+  it('records for one field at a time, and frees the microphone however a take ends', async () => {
+    const first = setup();
+    const second = setup();
+    await start(first.result.current.externalStartRecording);
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    expect(toastsShown()).toEqual([{ message: textOf('com_ui_speech_in_use'), status: 'warning' }]);
+
+    act(() => first.result.current.externalAbortRecording());
+    mockGetUserMedia.mockRejectedValueOnce(new Error('denied'));
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+
+    await start(first.result.current.externalStartRecording);
+    expect(first.result.current.isListening).toBe(true);
+    first.unmount();
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(true);
+    second.unmount();
+  });
+
   /* A webview can expose `getUserMedia` without `MediaRecorder`. Asking for the
      microphone first left a live capture behind a UI with no Stop control,
      because construction throws before `isListening` ever turns on. */

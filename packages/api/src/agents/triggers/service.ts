@@ -40,19 +40,22 @@ import type {
 import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from './delivery';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
+import type { FollowRefusal } from './unstarted';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
 import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
+import { AgentTriggerExecutionError, createAgentTriggerExecutionHost } from './host';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
 import { withDetachedTelemetry } from '~/protection/detached';
+import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { AGENT_QUEUED_TURN_SOURCE } from '../chat/origin';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
-import { createAgentTriggerExecutionHost } from './host';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { WAITING_RETRY_CAP_MS } from './backoff';
+import { unrecorded } from './unstarted';
 
 /** Internal sources whose deliveries wait on a result or on their parent generation. */
 const COMPLETION_WAKEUP_SOURCES = [BACKGROUND_TOOL_COMPLETION_SOURCE, SUBAGENT_COMPLETION_SOURCE];
@@ -124,6 +127,10 @@ export interface AgentTriggerServiceDeps {
   reclaimCheckpointDeletions?: (limit: number, activity?: { found: boolean }) => Promise<number>;
   supportsDetachedActionCompletion?: () => boolean;
   settleSourceBeforeDeadLetter?: AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter'];
+  /** Puts an event on record that will never get a run. Repeatable; a failure is tried again. */
+  settleGivenUp?: (envelope: unknown, code: FollowRefusal) => Promise<void>;
+  /** Reads an API key. An event is checked against its key when its run starts. */
+  getApiKey?: (keyId: string, userId: string) => Promise<{ expiresAt?: Date } | null>;
   /** Subscribes to generations reaching a terminal state; returns an unsubscribe. */
   subscribeGenerationSettled?: (
     listener: (event: AgentTriggerGenerationSettledEvent) => void,
@@ -522,6 +529,21 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     }
   };
 
+  /** An event is checked against its API key when its run starts. */
+  const requireApiKey = async ({ mode, event, principal }: AgentTriggerEnvelope) => {
+    const { getApiKey } = deps;
+    if (getApiKey == null || event.source.type !== 'remote_api_key') return;
+    const key = await runAsSystem(async () => getApiKey(event.source.id, principal.userId));
+    if (key != null && (key.expiresAt == null || key.expiresAt.getTime() > Date.now())) return;
+    throw new AgentTriggerExecutionError('The API key of this event no longer exists.', {
+      mode,
+      certainty: 'definite',
+      retryable: false,
+      code: 'API_KEY_GONE',
+      status: 401,
+    });
+  };
+
   const dispatchForActivePrincipal = async (
     envelope: unknown,
     options?: {
@@ -537,6 +559,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const parsed = parseAgentTriggerEnvelope(envelope);
     await requireActivePrincipal(parsed.principal.userId);
     await deps.authorizeSource?.(parsed);
+    await requireApiKey(parsed);
     if (
       options?.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
     ) {
@@ -564,6 +587,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const source = parsed && deps.sourceDispatchers?.get(parsed.event.source.type);
     if (parsed && source?.settleBeforeDeadLetter)
       return source.settleBeforeDeadLetter(parsed, failure);
+    if (parsed?.event.source.type === SUBSCRIPTION_SOURCE && unrecorded(failure.code)) {
+      await deps.settleGivenUp?.(parsed, failure.code);
+    }
     await deps.settleSourceBeforeDeadLetter?.(envelope, failure);
   };
 

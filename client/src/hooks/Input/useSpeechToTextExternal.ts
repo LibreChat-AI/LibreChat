@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { isSilent, END_SILENCE_MS, START_SILENCE_MS } from './silence';
+import { claimMicrophone, releaseMicrophone } from './microphone';
 import { useSpeechToTextMutation } from '~/data-provider';
 import { decibelValueAtom } from '~/store/speech';
 import useLocalize from '../useLocalize';
@@ -76,6 +77,7 @@ const useSpeechToTextExternal = (
   /** Whether the latest start still stands. An abort clears it and a start sets it, so
    *  a request that outlives its take is released when it lands instead of recorded. */
   const wantedRef = useRef(false);
+  const self = useRef({}).current;
   const [isListening, setIsListening] = useState(false);
   const [isRequestBeingMade, setIsRequestBeingMade] = useState(false);
 
@@ -111,6 +113,7 @@ const useSpeechToTextExternal = (
    * leave behind a piece the others remember. Safe to call more than once.
    */
   const releaseCapture = useCallback(() => {
+    releaseMicrophone(self);
     audioStream.current?.getTracks().forEach((track) => track.stop());
     audioStream.current = null;
 
@@ -124,7 +127,7 @@ const useSpeechToTextExternal = (
     if (context != null && context.state !== 'closed') {
       void context.close().catch(() => undefined);
     }
-  }, []);
+  }, [self]);
 
   const getMicrophonePermission = async () => {
     try {
@@ -294,6 +297,12 @@ const useSpeechToTextExternal = (
       return;
     }
 
+    /** Another field is recording. Its take is not this one's to share or to end. */
+    if (!claimMicrophone(self)) {
+      showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
+      return;
+    }
+
     /* The browser can take seconds to answer (a permission prompt, a headset
        switching profile) and nothing is listening yet for a Stop to reach, so a
        second start would open a second capture whose recorder overwrote the
@@ -348,6 +357,7 @@ const useSpeechToTextExternal = (
         showToast({ message: localize('com_ui_speech_recording_start_error'), status: 'error' });
       }
     } else {
+      releaseMicrophone(self);
       showToast({ message: localize('com_ui_microphone_unavailable'), status: 'error' });
     }
   };

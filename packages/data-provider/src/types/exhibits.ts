@@ -115,6 +115,8 @@ export type TLiveCode =
   | 'declined'
   /** The person has to sign in to the server, or to give it a value. */
   | 'needs_connection'
+  /** They have to sign in to LibreChat with the company account. A page gets `needs_connection`. */
+  | 'sign_in'
   /** Too many calls. Trying again later helps. */
   | 'busy'
   | 'timeout'
@@ -131,7 +133,10 @@ export type TLiveResult = {
 /** Calls of one page that are sent together. */
 export type TLiveRequest = { calls: { name: string; params?: Record<string, unknown> }[] };
 
-export type TLiveAnswer = { ok: true; result: TLiveResult } | { ok: false; code: TLiveCode };
+export type TLiveAnswer =
+  | { ok: true; result: TLiveResult }
+  /** `isFinal`: asking again brings the same until something has changed. A page is not told. */
+  | { ok: false; code: TLiveCode; isFinal?: true };
 
 /**
  * The answer to a `TLiveRequest`, one JSON text in each line: first whose data it is, then the

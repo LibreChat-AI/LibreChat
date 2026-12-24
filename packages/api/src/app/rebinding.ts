@@ -150,6 +150,26 @@ export function isDestinationOption(key: string): boolean {
   return DESTINATION_OPTION.test(key) && !REQUEST_OPTIONS.has(key);
 }
 
+const CREDENTIAL_OPTION = /(?:(?:api|access)_?key(?:_?id)?|token|secret|password|authorization)$/i;
+
+/** The options that hold more than text: a client or factory of one, its settings, sign-in, headers. */
+const OBJECT_OPTION = /(?:client|clientOptions|authOptions|credentials|configuration|headers)$/i;
+
+/** Whether a client option is of no use as text. */
+export function isObjectOption(key: string): boolean {
+  return OBJECT_OPTION.test(key);
+}
+
+/** Whether a client option decides where requests go or what they authenticate with. */
+export function isTransportOption(key: string): boolean {
+  return (
+    key === 'profile' ||
+    isObjectOption(key) ||
+    isDestinationOption(key) ||
+    CREDENTIAL_OPTION.test(key)
+  );
+}
+
 function getSummarizationProvider(config: AppConfig): string | undefined {
   const provider = config.summarization?.provider;
   return isKeyString(provider) ? provider : undefined;
@@ -1079,8 +1099,6 @@ function getFallbackReference(step: ConfigMergeStep, binding: DestinationBinding
 }
 
 const SUMMARY_PARAMETERS: readonly string[] = ['summarization', 'parameters'];
-
-const CREDENTIAL_OPTION = /(?:(?:api|access)_?key(?:_?id)?|token|secret|password|authorization)$/i;
 
 /** A credential `summarization.parameters` holds, as written, by its location there. */
 export interface SummaryCredential {

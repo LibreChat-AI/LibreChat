@@ -1171,6 +1171,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         id,
         deleted: true,
         cleanupComplete: progress.cleanupComplete,
+        ...(progress.cleanupDeferred && { cleanupDeferred: true }),
       };
       return res.status(200).json(response);
     } catch (error) {

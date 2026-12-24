@@ -885,7 +885,7 @@ describe('createAgentTriggerDeliveryEngine', () => {
     expect(deliveryFailure).toEqual(sourceFailure);
   });
 
-  it('releases the delivery when source terminalization fails before dead-lettering', async () => {
+  it('tells the source again, with the reason kept, when it could not take note of a failure', async () => {
     const store = storeWith();
     const settleSourceBeforeDeadLetter = jest.fn(async () => {
       throw new Error('source write unavailable');
@@ -904,12 +904,12 @@ describe('createAgentTriggerDeliveryEngine', () => {
     await engine.runTick();
 
     expect(store.dead).not.toHaveBeenCalled();
-    expect(store.release).toHaveBeenCalledWith({
-      id: 'delivery-row-1',
-      workerId: 'worker-1',
-      claimToken: 'claim-1',
-      availableAt: START,
-    });
+    expect(store.retry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: expect.objectContaining({ retryable: false }),
+        availableAt: new Date(START.getTime() + 30_000),
+      }),
+    );
   });
 
   it('dead-letters an exhausted row without dispatching again', async () => {
@@ -1022,7 +1022,7 @@ describe('createAgentTriggerDeliveryEngine', () => {
       id: 'delivery-row-1',
       workerId: 'worker-1',
       claimToken: 'claim-1',
-      availableAt: START,
+      availableAt: new Date(START.getTime() + 30_000),
     });
   });
 

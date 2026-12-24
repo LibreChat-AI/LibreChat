@@ -18,6 +18,8 @@ const ORDERING_RECHECK_MS = 250;
 const ACTIVE_HANDLING_RECHECK_MS = 5_000;
 const DEFAULT_DEFER_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
+/** How long before a source that could not take note of a failed delivery is told again. */
+const SETTLE_RETRY_MS = 30_000;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
@@ -488,7 +490,7 @@ export function createAgentTriggerDeliveryEngine(
           id: delivery.id,
           workerId,
           claimToken: delivery.claimToken,
-          availableAt: now(),
+          availableAt: new Date(now().getTime() + SETTLE_RETRY_MS),
         });
         return;
       }
@@ -633,11 +635,14 @@ export function createAgentTriggerDeliveryEngine(
                   ? settlementError.message
                   : String(settlementError),
             });
-            await deps.store.release({
+            // Kept with why it failed, which is what the source is told once no attempt is left.
+            await deps.store.retry({
               id: delivery.id,
               workerId,
               claimToken: delivery.claimToken,
-              availableAt: attemptedAt,
+              attempt,
+              error: recorded,
+              availableAt: new Date(attemptedAt.getTime() + SETTLE_RETRY_MS),
             });
             return;
           }

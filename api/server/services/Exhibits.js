@@ -37,6 +37,8 @@ const { getCodeBaseURL } = require('@librechat/agents');
 const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const mcpSession = require('~/server/services/MCPSession');
+const { exchangeOboToken } = require('~/server/services/OboTokenService');
+const { createOboTrustChecker } = require('~/server/services/OboPolicyService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -87,7 +89,12 @@ const liveService = createLiveService({
   check,
   logger,
   approveTool,
-  openServers: createLiveServers({ ...mcpSession, db }),
+  openServers: createLiveServers({
+    ...mcpSession,
+    db,
+    oboTokenResolver: exchangeOboToken,
+    oboTrustChecker: createOboTrustChecker(),
+  }),
   countCall: createCallCounter({ limiterCache }),
 });
 

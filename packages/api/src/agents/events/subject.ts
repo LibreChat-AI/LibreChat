@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
   Permissions,
   grantLifetime,
@@ -37,9 +37,11 @@ import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflig
 import type { CreateGenerationJobOptions } from '~/stream/GenerationJobManager';
 import type { AgentTriggerExecutionHostDeps } from '~/agents/triggers/host';
 import type { EventProjectDeps, EventProjectRequest } from './project';
+import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
+import type { FollowRefusal } from '~/agents/triggers/unstarted';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { createManualCapSettlement } from './manual';
 import type { AgentAccess } from '~/schedules/access';
@@ -51,6 +53,10 @@ import {
   grantExecution,
   requireCurrentGrant,
 } from '~/agents/authority/execution';
+import {
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from '~/agents/triggers/envelope';
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createRunGrantService, RunGrantError } from '~/agents/authority/service';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
@@ -156,6 +162,13 @@ export type SubscriptionPreflight = (
   principal: { readonly id: string; readonly tenantId?: string },
   options: Omit<PreflightOptions<SubscriptionIdentity>, 'identity'> & { subscriptionId: string },
 ) => Promise<ScheduleMCPOutcome[]>;
+
+/** What the row says of an event whose followed conversation could not take it. */
+const GIVEN_UP = {
+  WATCH_GONE: { status: 'refused', error: 'binding_mismatch' },
+  WATCH_STALE: { status: 'refused', error: 'binding_mismatch' },
+  WATCH_NOT_ALLOWED: { status: 'refused', error: 'binding_mismatch' },
+} as const satisfies Record<FollowRefusal, { status: 'refused'; error: RunGrantFailureReason }>;
 
 /** The grant failure each refusal by the run record reads as to the run host. */
 const RECORD = {
@@ -331,6 +344,11 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
   ) => Promise<GenerationFence | undefined>;
   checkManualGrant: (subscription: Subscription) => Promise<void>;
   skipForBalance: NonNullable<AgentTriggerExecutionHostDeps['skipForBalance']>;
+  /**
+   * Puts an event on record that will never get a run. Nothing is written for a delivery that
+   * has a run on record. A write that fails is thrown, and may be tried again.
+   */
+  giveUp: (envelope: unknown, code: FollowRefusal) => Promise<void>;
   restoreEventProject: (
     job: Parameters<typeof restoreEventProject>[0],
   ) => ReturnType<typeof restoreEventProject>;
@@ -770,6 +788,10 @@ export function createSubscriptionHost(deps: {
         ? (manualRevision(metadata) ?? 0) !== subscription.revision
         : !matchesWatchRevision(eventDetail(req), subscription.revision))
     ) {
+      const own =
+        subscription?.user === user.id &&
+        (subscription.tenantId ?? null) === (user.tenantId ?? null);
+      if (own) await decline(ref, subscription, 'binding_mismatch', req);
       throw refusal('binding_mismatch', identity);
     }
     const scope = { id: subscription.connection, tenantId: subscription.tenantId };
@@ -841,11 +863,10 @@ export function createSubscriptionHost(deps: {
    */
   async function awaited(
     subscription: Subscription,
-    req: SubscriptionInput['req'],
+    detail: unknown,
   ): Promise<{ item: string; thread?: string } | null> {
     if (deps.reply == null) return null;
-    const body = req.body as { agentTrigger?: { detail?: unknown } };
-    const target = replyTarget(body?.agentTrigger?.detail);
+    const target = replyTarget(detail);
     if (target == null) return null;
     const connection = await deps.getConnection(subscription.connection);
     const source = connection == null ? null : await deps.reply.source(connection);
@@ -853,16 +874,20 @@ export function createSubscriptionHost(deps: {
   }
 
   /**
-   * Posts an ended run's answer back, after its outcome landed. Not awaited by the turn that
-   * settled it: the chat route's cleanup runs on, and the post is claimed on the row first.
+   * Posts an ended run's answer back, after its outcome landed. Resolves once the post is claimed
+   * on the row, so the row may be marked settled; the post itself runs on, as the chat route's
+   * cleanup does. Rejects when it could not be claimed: the row then still owes it to the sweep.
    */
-  function answer(ref: RunRef, owner: string, status: string): void {
+  async function answer(ref: RunRef, owner: string, status: string): Promise<void> {
     const reply = deps.reply;
     if (reply == null) return;
+    const claimed = await deps.runs.answering(ref);
+    if (claimed == null) return;
     void deliverReply(
       { ...reply, runs: deps.runs },
       {
         ref,
+        claimed,
         key: ref.delivery.key,
         owner,
         status,
@@ -943,7 +968,10 @@ export function createSubscriptionHost(deps: {
         (waiting === true ||
           (await deps.reply?.source(connection))?.reply?.awaits?.(reply) === true);
       const ended = await deps.runs.declineAdmission(ref, status, { generation, keepReply });
-      if (ended && (capped || keepReply)) answer(ref, owner.id, status);
+      if (ended && (capped || keepReply))
+        void answer(ref, owner.id, status).catch((error: unknown) =>
+          logger.warn('[events] an answer is left to the sweep', getSafeErrorMetadata(error)),
+        );
       throw refusal(capped ? 'capped' : 'binding_mismatch', identityOf(subscription));
     }
     return reply;
@@ -1030,26 +1058,60 @@ export function createSubscriptionHost(deps: {
     manual = false,
   ): Promise<void> {
     try {
-      const waiting = manual ? null : await awaited(subscription, req);
-      const written = await deps.runs.skip(ref, {
-        user: subscription.user as never,
-        ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
-        configRevision: subscription.revision,
+      await recordUnrun(ref, subscription, manual ? undefined : eventDetail(req), {
         status: 'refused',
         error: reason,
-        ...(waiting != null && { reply: waiting }),
       });
-      // Nothing of the subscription's own is owed for it, so no sweep has to come back.
-      if (written != null && !('conflict' in written)) await deps.runs.settled(ref);
-      // An item that waits on an answer, such as a Linear session told an agent took it up, is
-      // told no run will come.
-      if (waiting != null) answer(ref, subscription.user, 'refused');
     } catch (error) {
       logger.warn(
         '[events] a refused delivery could not be put on record',
         getSafeErrorMetadata(error),
       );
     }
+  }
+
+  /**
+   * The one step that puts an event no run will come for on record, and tells an item that waits
+   * on an answer, such as a Linear session told an agent took it up. The row owes that answer
+   * until the post is claimed, so the sweep posts one a crash left out. A delivery that already
+   * has a row keeps it.
+   */
+  async function recordUnrun(
+    ref: RunRef,
+    subscription: Subscription,
+    detail: unknown,
+    outcome: { status: 'refused'; error: RunRefusalCode },
+  ): Promise<void> {
+    const waiting = await awaited(subscription, detail);
+    const written = await deps.runs.skip(ref, {
+      user: subscription.user as never,
+      ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
+      configRevision: subscription.revision,
+      ...outcome,
+      ...(waiting != null && { reply: waiting }),
+    });
+    if (written == null) return;
+    if ('conflict' in written) throw new Error('The event cannot be put on record yet');
+    if (waiting != null) await answer(ref, subscription.user, outcome.status);
+    await deps.runs.settled(ref);
+  }
+
+  const giveUp: SubscriptionHost['giveUp'] = (value, code) => {
+    const envelope = parseAgentTriggerEnvelope(value);
+    const { userId, tenantId } = envelope.principal;
+    return tenantStorage.run({ userId, tenantId }, () => recordGivenUp(envelope, code));
+  };
+
+  async function recordGivenUp(envelope: AgentTriggerEnvelope, code: FollowRefusal): Promise<void> {
+    const { source, occurredAt, payload } = envelope.event;
+    if (source.type !== SUBSCRIPTION_SOURCE || envelope.mode === 'steer') return;
+    const subscription = await deps.getSubscription(source.id, envelope.principal.userId);
+    if (subscription == null) return;
+    const ref: RunRef = {
+      subject: { kind: 'subscription', id: source.id },
+      delivery: { key: getAgentTriggerIdempotencyKey(envelope), event: { occurredAt } },
+    };
+    await recordUnrun(ref, subscription, payload, GIVEN_UP[code]);
   }
 
   /**
@@ -1139,7 +1201,7 @@ export function createSubscriptionHost(deps: {
    * sweep. The post is claimed on the row, so a path taken twice posts once.
    */
   async function account(ref: RunRef, owner: string, status: string, revision?: number) {
-    answer(ref, owner, status);
+    await answer(ref, owner, status);
     const count = counted(status);
     // The row records that its run was counted, by the one writer that marks it, so a replay
     // counts nothing however many runs were counted since. Marked first: a crash before the
@@ -1371,6 +1433,7 @@ export function createSubscriptionHost(deps: {
     checkManualGrant,
     fenceGeneration,
     skipForBalance,
+    giveUp,
     restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     grantStates,
@@ -1447,7 +1510,7 @@ export function createSubscriptionHost(deps: {
           typeof event === 'object' &&
           !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
         )
-          return refuse('binding_mismatch');
+          return refuse('binding_mismatch', subscription);
         const fire = req.body?.agentTrigger;
         const metadata =
           fire != null && typeof fire === 'object' && 'metadata' in fire
@@ -1463,7 +1526,7 @@ export function createSubscriptionHost(deps: {
           metadata.watchRecovery === true &&
           manualRevision(metadata) !== subscription.revision
         )
-          throw refusal('binding_mismatch', identity);
+          return refuse('binding_mismatch', subscription);
         if (freshManual) {
           if (
             !source.manual ||

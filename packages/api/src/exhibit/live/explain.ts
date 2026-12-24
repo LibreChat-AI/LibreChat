@@ -38,6 +38,8 @@ function reasonOf({ server, tool }: TLiveCall, refusal: Refusal, isAgent: boolea
       return `"${tool}" needs an approval at each call, which a page cannot get.`;
     case 'needs_connection':
       return `the person has to connect to "${server}" first. Ask them to do that.`;
+    case 'sign_in':
+      return `"${server}" needs the company sign-in of the person, and there is none here. They have to sign in to LibreChat with their company account.`;
     case 'busy':
     case 'failed':
     case 'timeout':

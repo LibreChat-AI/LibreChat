@@ -1,23 +1,32 @@
 import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useStore, useAtomValue } from 'jotai';
 import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
-import { PastedTextDialog, QuoteButton, composerHintId } from '@librechat/chat/components';
-import { Constants, Permissions, PermissionTypes, isAgentsEndpoint } from 'librechat-data-provider';
+import { PastedTextDialog, composerHintId } from '@librechat/chat/components';
 import {
-  useSteering,
-  useComposerItems,
-  showStopButtonByIndex,
-  useComposerRestoreHost,
-} from '@librechat/chat/react';
+  Constants,
+  Permissions,
+  PermissionTypes,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
 import {
   submitFromComposer,
   composerClearance,
   ComposerFrame,
   ComposerFieldPlaceholder,
 } from '@librechat/chat/components';
+import {
+  useSteering,
+  SIDE_CHAT_PANE,
+  useComposerItems,
+  replyTargetByConvoId,
+  showStopButtonByIndex,
+  useComposerRestoreHost,
+  pendingRepliesByConvoId,
+} from '@librechat/chat/react';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
 import type { SetterOrUpdater } from 'recoil';
@@ -78,6 +87,7 @@ import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
+import Selection from './Composer/Selection';
 import AutoPlayAudio from './AutoPlayAudio';
 import Actions from './Composer/Actions';
 import Queue from './Composer/Queue';
@@ -211,6 +221,7 @@ const ChatForm = memo(function ChatForm({
   const routed = index === 0;
   useFocusChatEffect(textAreaRef, routed);
   const localize = useLocalize();
+  const atoms = useStore();
 
   const [, setIsScrollable] = useState(false);
   const [isTextAreaFocused, setIsTextAreaFocused] = useState(false);
@@ -522,6 +533,11 @@ const ChatForm = memo(function ChatForm({
    *  values and cannot consume files, so an empty draft must stay unsubmittable
    *  there rather than enabling a button whose submit is silently dropped. */
   const submittableFileCount = composerReserved ? 0 : files.size;
+  /** Replies to quoted passages are text of the message, so they can go out with nothing else. */
+  const replies = useAtomValue(pendingRepliesByConvoId(conversationId));
+  const hasReplies = !composerReserved && replies.length > 0;
+  /** One menu for the main chat, so split-view doesn't double it, and one for the side chat. */
+  const servesSelection = routed || index === SIDE_CHAT_PANE;
   const hasInlinePaste = useMemo(() => {
     if (composerReserved || filesLoading) return false;
     for (const file of files.values()) if (isInlineablePastedText(file)) return true;
@@ -529,7 +545,7 @@ const ChatForm = memo(function ChatForm({
   }, [composerReserved, filesLoading, files]);
 
   const { ref, ...registerProps } = methods.register('text', {
-    required: submittableFileCount === 0,
+    required: submittableFileCount === 0 && !hasReplies,
     onChange: useCallback(
       (e: React.ChangeEvent<HTMLTextAreaElement>) =>
         methods.setValue('text', e.target.value, { shouldValidate: true }),
@@ -537,7 +553,7 @@ const ChatForm = memo(function ChatForm({
     ),
   });
 
-  const composerItems = useComposerItems(conversationId, true);
+  const composerItems = useComposerItems(conversationId, true, servesSelection);
   const attachTarget = useAttachTarget(conversation, disableInputs);
   const hasPromptsAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -599,7 +615,12 @@ const ChatForm = memo(function ChatForm({
     dictation,
     conversationId,
     answering: dictationAnswerModeActive,
-    getDraft: () => methods.getValues('text') ?? '',
+    /** A reply being written, or waiting to be sent, is a draft too. */
+    getDraft: () =>
+      atoms.get(replyTargetByConvoId(conversationId))?.quote ??
+      replies[0]?.quote ??
+      methods.getValues('text') ??
+      '',
   });
   const uploadingCount = useMemo(() => {
     let count = 0;
@@ -632,6 +653,7 @@ const ChatForm = memo(function ChatForm({
         enterToSend={enterToSend}
         fileCount={submittableFileCount}
         hasInlinePaste={hasInlinePaste}
+        hasReplies={hasReplies}
         sendDisabled={
           draftBlocked || filesBusy || !target.ready || routePending || !codeWorkspace.canSubmit
         }
@@ -654,6 +676,7 @@ const ChatForm = memo(function ChatForm({
       enterToSend,
       submittableFileCount,
       hasInlinePaste,
+      hasReplies,
       filesBusy,
       isPreparingFromUrl,
       draftBlocked,
@@ -744,8 +767,24 @@ const ChatForm = memo(function ChatForm({
       isTemporary={isTemporary}
       surfaceRef={composerBoxRef}
       onFocusDraft={focusTextArea}
-      /* Primary composer owns the selection popup so split-view doesn't double it. */
-      quote={index === 0 && <QuoteButton conversationId={conversationId} />}
+      quote={
+        servesSelection && (
+          <Selection
+            index={index}
+            conversationId={conversationId}
+            canSpeak={speechToText && !speechDisabled}
+            canDictate={!dictation.active && !dictation.startDisabled}
+            canAskBeside={
+              routed &&
+              !isNewConversation &&
+              !isRetiredEndpoint(conversation?.endpoint) &&
+              !isRetiredEndpoint(conversation?.endpointType)
+            }
+            isSubmitting={isSubmitting}
+            onFocusComposer={focusTextArea}
+          />
+        )
+      }
       queue={
         <Queue
           steering={steering}
@@ -847,6 +886,7 @@ const ChatForm = memo(function ChatForm({
       hints={
         <DraftHints
           control={methods.control}
+          hasReplies={hasReplies}
           index={index}
           enterToSend={enterToSend}
           isSubmitting={isSubmitting}

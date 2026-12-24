@@ -131,6 +131,8 @@ service = createAgentTriggerService({
     record: createEventLogs(mongoose).recordManual,
   }),
   skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),
+  settleGivenUp: (...args) => require('../Events/subject').giveUp(...args),
+  getApiKey: methods.getAgentApiKeyById,
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),

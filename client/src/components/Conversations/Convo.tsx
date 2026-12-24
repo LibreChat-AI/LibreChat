@@ -421,9 +421,10 @@ function Conversation({
         workspace && 'h-11 md:h-11',
         workspace &&
           (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
+        /* The bar takes a layer of its own: the link after it is positioned and has its own fill. */
         !workspace &&
           (isActiveConvo || isPopoverActive
-            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
+            ? 'bg-surface-nav-selected before:bg-text-primary before:pointer-events-none before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:z-10 before:w-0.5 before:rounded-full'
             : 'hover:bg-surface-nav-hover'),
       )}
       onPointerEnter={(event) => {

@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  escapeRegExp,
   validateSkillBody,
   validateSkillFrontmatter,
   validateSkillDescription,
@@ -1700,10 +1701,12 @@ function splitSkillFrontmatter(content: string):
   | {
       block: string;
       body: string;
+      /** Each fence stands alone on its line, so every reader finds the same block. */
+      isFenced: boolean;
     }
   | { error: string }
   | null {
-  const trimmed = content.trim();
+  const trimmed = content.trimStart();
   if (!trimmed.startsWith('---')) {
     return null;
   }
@@ -1715,18 +1718,58 @@ function splitSkillFrontmatter(content: string):
   const afterClosing = afterOpening.slice(closingIdx + '\n---'.length);
   return {
     block: afterOpening.slice(0, closingIdx),
-    body: afterClosing.startsWith('\n') ? afterClosing.slice(1) : afterClosing,
+    body: afterClosing.replace(/^[ \t]*\r?\n/, ''),
+    isFenced: /^[ \t]*\r?\n/.test(afterOpening) && /^[ \t]*(?:\r?\n|\r?$)/.test(afterClosing),
   };
+}
+
+/**
+ * `content` with the front matter text of `stored`, fences included. An automatic edit passes when
+ * both blocks read the same as data, which comments and formatting do not show, so the edited text
+ * of the block is never stored. A stored block with a malformed fence cannot be kept either: it is
+ * written again from its values.
+ */
+function keepStoredFrontmatter(stored: string, content: string): string {
+  const before = splitSkillFrontmatter(stored);
+  const after = splitSkillFrontmatter(content);
+  if (before == null || after == null || 'error' in before || 'error' in after) {
+    return content;
+  }
+  if (!before.isFenced) {
+    const { frontmatter } = parseStructuredSkillFrontmatter(content);
+    return frontmatter ? buildSkillMdContent(frontmatter, after.body) : content;
+  }
+  const head = stored.slice(0, stored.length - before.body.length);
+  const gap = after.body === '' || head.endsWith('\n') ? '' : '\n';
+  return `${head}${gap}${after.body}`;
 }
 
 function buildSkillMdContent(frontmatter: Record<string, unknown>, body: string): string {
   const dumped = yaml.dump(frontmatter, { lineWidth: -1 }).trimEnd();
-  const normalizedBody = body.trimStart();
-  return `---\n${dumped}\n---\n${normalizedBody}`;
+  return `---\n${dumped}\n---\n${body}`;
 }
 
 function skillNameMismatchError(frontmatterName: string, skillName: string): string {
   return `${SKILL_MD} frontmatter name "${frontmatterName}" must match path skill name "${skillName}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`;
+}
+
+/**
+ * Whether each boolean setting stands on a plain `key: true` line. Some readers look for the line
+ * instead of parsing the YAML, and miss a quoted key, a value on the next line or a `{ }` mapping.
+ */
+function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boolean {
+  return Object.entries(frontmatter).every(([key, value]) => {
+    const flag =
+      typeof value === 'boolean' || typeof value === 'string' ? `${value}`.toLowerCase() : '';
+    if (flag !== 'true' && flag !== 'false') {
+      return true;
+    }
+    const line = new RegExp(
+      `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
+      'i',
+    );
+    return block.split('\n').some((candidate) => line.test(candidate.trimEnd()));
+  });
 }
 
 function normalizeSkillMdContent(
@@ -1745,7 +1788,7 @@ function normalizeSkillMdContent(
         name: skillName,
         description: deriveSkillDescription(content, skillName),
       },
-      content,
+      content.trimStart(),
     );
   } else {
     const structured = parseStructuredSkillFrontmatter(content);
@@ -1762,14 +1805,25 @@ function normalizeSkillMdContent(
         error: skillNameMismatchError(frontmatterName, skillName),
       };
     }
-    frontmatter.name = skillName;
-    const frontmatterDescription =
-      typeof frontmatter.description === 'string'
-        ? frontmatter.description
-        : parsed.description || undefined;
-    frontmatter.description =
-      frontmatterDescription || deriveSkillDescription(split.body, skillName);
-    normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    /** A block that names and describes the skill, and that every reader can read, is kept as
+     *  written: writing it again from its parsed values would change quoting, comments and spacing
+     *  the edit never touched. */
+    const isComplete =
+      split.isFenced &&
+      typeof frontmatter.name === 'string' &&
+      typeof frontmatter.description === 'string' &&
+      frontmatter.description !== '' &&
+      hasPlainFlags(split.block, frontmatter);
+    if (!isComplete) {
+      frontmatter.name = skillName;
+      const frontmatterDescription =
+        typeof frontmatter.description === 'string'
+          ? frontmatter.description
+          : parsed.description || undefined;
+      frontmatter.description =
+        frontmatterDescription || deriveSkillDescription(split.body, skillName);
+      normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    }
   }
 
   const parsed = parseFrontmatter(normalizedContent);
@@ -3928,6 +3982,7 @@ async function writeSkillMd({
       suggested = allowed.reason;
     } else {
       parsedContent = stored;
+      content = keepStoredFrontmatter(skill.body, content);
     }
   }
   if (reviewed && revisions && userId && suggested != null) {
