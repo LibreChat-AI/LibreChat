@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { createHash } from 'node:crypto';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
 
 const audience = 'librechat-agent-run';
 
@@ -14,18 +16,38 @@ export interface RunTicketClaims {
   runId: string;
   userId: string;
   tenantId?: string;
+  /** How the person signed in, as `req.authStrategy` names it. */
+  authStrategy?: string;
+  /** The person's OpenID session. Sealed in the ticket, for whoever holds the signing secret. */
+  sessionId?: string;
 }
 
 const claimsSchema: z.ZodType<RunTicketClaims> = z.object({
   runId: z.string().min(1),
   userId: z.string().min(1),
   tenantId: z.string().min(1).optional(),
+  authStrategy: z.string().min(1).optional(),
+  sessionId: z.string().min(1).optional(),
 });
+
+/** The signing secret can have any form, and the cipher derives its own key from this one. */
+const cipher = (secret: string) =>
+  createPrivateTextCipher(createHash('sha256').update(secret).digest('hex'));
+
+/** A sealed session opens only on a ticket for the same run. */
+const binding = ({ runId, userId, tenantId }: RunTicketClaims) => [
+  'run-ticket-session',
+  runId,
+  userId,
+  tenantId ?? '',
+];
 
 /** Signs a ticket. The web process issues it with a run and checks it on the run's queued work. */
 export function mintRunTicket(claims: RunTicketClaims, secret: string): string {
   if (!secret) throw new Error('A run ticket needs a signing secret');
-  return jwt.sign(claimsSchema.parse(claims), secret, {
+  const { sessionId, ...rest } = claimsSchema.parse(claims);
+  const sealed = sessionId && cipher(secret).seal(sessionId, binding(claims));
+  return jwt.sign({ ...rest, ...(sealed && { sessionId: sealed }) }, secret, {
     algorithm: 'HS256',
     audience,
     expiresIn: lifetime,
@@ -38,7 +60,10 @@ export function readRunTicket(ticket: string, secret: string): RunTicketClaims |
     const parsed = claimsSchema.safeParse(
       jwt.verify(ticket, secret, { algorithms: ['HS256'], audience }),
     );
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success) return null;
+    const { sessionId, ...claims } = parsed.data;
+    if (!sessionId) return claims;
+    return { ...claims, sessionId: cipher(secret).open(sessionId, binding(claims)) };
   } catch {
     return null;
   }

@@ -4,6 +4,7 @@ import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunHostTarget } from './client';
 import { createRunHandover } from './handover';
+import { isTurn, readSignIn } from './turn';
 import { mintRunTicket } from './ticket';
 import { sendRun } from './client';
 
@@ -33,6 +34,8 @@ export function createRunIngress({ signingSecret }: RunIngressDependencies): Run
       target = value;
     },
     handOver: (protocol) => (req, res, next) => {
+      /** The chat route starts runs with POST only; it answers anything else itself. */
+      if (protocol === 'chat' && req.method !== 'POST') return next();
       /** A response asked for in the background is only stored and queued here. */
       if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
       try {
@@ -41,7 +44,12 @@ export function createRunIngress({ signingSecret }: RunIngressDependencies): Run
         const userId = request.user?.id ?? '';
         const tenantId = request.tenantId ?? request.user?.tenantId;
         const ticket = mintRunTicket(
-          { runId: requestId, userId, ...(tenantId ? { tenantId } : {}) },
+          {
+            runId: requestId,
+            userId,
+            ...(tenantId ? { tenantId } : {}),
+            ...(isTurn(protocol) ? readSignIn(request) : {}),
+          },
           signingSecret(),
         );
         const handover = createRunHandover(request, { protocol, requestId, ticket });

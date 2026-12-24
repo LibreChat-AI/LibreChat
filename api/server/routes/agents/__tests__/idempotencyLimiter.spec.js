@@ -99,6 +99,9 @@ jest.mock('~/server/middleware', () => {
   };
 });
 
+jest.mock('~/server/services/Agents/host', () => ({
+  handOver: () => (_req, _res, next) => next(),
+}));
 jest.mock('~/server/routes/agents/chat', () => {
   const router = require('express').Router();
   router.post('/', (_req, res) => res.status(201).json({ admitted: true }));

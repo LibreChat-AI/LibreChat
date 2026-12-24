@@ -45,6 +45,47 @@ interface Capture {
 
 const captures = new WeakMap<object, Capture>();
 
+function capture(
+  req: object,
+  protectedText: Pick<Capture, 'userId' | 'tenantId' | 'revision' | 'text' | 'envelope' | 'cipher'>,
+): void {
+  let resolveAdmission!: (allowed: boolean) => void;
+  let admissionResult: boolean | undefined;
+  const admission = new Promise<boolean>((resolve) => {
+    resolveAdmission = resolve;
+  });
+  captures.set(req, {
+    ...protectedText,
+    admission,
+    admit: (allowed) => {
+      if (admissionResult === undefined) {
+        admissionResult = allowed;
+        resolveAdmission(allowed);
+      }
+    },
+    skipModel: () => resolveAdmission(false),
+    admissionState: () => admissionResult,
+  });
+}
+
+/** What the process that runs a turn needs of its protected text: the original only sealed. */
+export type SealedPrivateText = Pick<
+  Capture,
+  'userId' | 'tenantId' | 'revision' | 'text' | 'envelope'
+>;
+
+export function readSealedPrivateText(req: object): SealedPrivateText | undefined {
+  const found = captures.get(req);
+  if (!found) return undefined;
+  const { userId, tenantId, revision, text, envelope } = found;
+  return { userId, tenantId, revision, text, envelope };
+}
+
+/** Goes on with text that the ingress of another process protected with the same key. */
+export function restorePrivateText(req: object, sealed: SealedPrivateText, key: string): void {
+  capture(req, { ...sealed, cipher: createPrivateTextCipher(key) });
+}
+
 const CONTROL_ROUTES = new Set([
   'abort',
   'steer',
@@ -250,29 +291,7 @@ export function createPrivateTextIngress(options: {
           body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
       );
       const envelope = cipher.seal(body.text, [userId, tenantId, revision]);
-      let resolveAdmission!: (allowed: boolean) => void;
-      let admissionResult: boolean | undefined;
-      const admission = new Promise<boolean>((resolve) => {
-        resolveAdmission = resolve;
-      });
-      const admit = (allowed: boolean) => {
-        if (admissionResult === undefined) {
-          admissionResult = allowed;
-          resolveAdmission(allowed);
-        }
-      };
-      captures.set(req, {
-        userId,
-        tenantId,
-        revision,
-        text,
-        envelope,
-        cipher,
-        admission,
-        admit,
-        skipModel: () => resolveAdmission(false),
-        admissionState: () => admissionResult,
-      });
+      capture(req, { userId, tenantId, revision, text, envelope, cipher });
       body.text = text;
       next();
     } catch {

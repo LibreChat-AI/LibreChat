@@ -87,7 +87,11 @@ describe('startRunHost', () => {
       server = await startRunHost(deps);
       expect(early[0].status).toBe(503);
       expect(early[0].headers.get('retry-after')).toBe('1');
-      expect(await early[0].json()).toMatchObject({ error: { code: RUN_HOST_UNAVAILABLE } });
+      expect(await early[0].json()).toMatchObject(
+        path === RUN_HANDOVER_PATHS.chat || path === RUN_HANDOVER_PATHS.handoff
+          ? { code: 'SERVER_NOT_READY' }
+          : { error: { code: RUN_HOST_UNAVAILABLE } },
+      );
       expect(ran).not.toHaveBeenCalled();
       expect((await send()).status).toBe(200);
     },

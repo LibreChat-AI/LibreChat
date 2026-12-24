@@ -3,16 +3,18 @@ import { connect } from 'node:net';
 import { test } from 'node:test';
 import { ask, received, Remote, ROUTES } from './remote.mts';
 import { Case, setup } from './harness.mts';
+import { Chat } from './chat.mts';
 import { Gate } from './timeline.mts';
 import { at } from './json.mts';
 
 /**
- * API runs in a process of their own. What such a run does is compared with the recordings by
+ * Runs in a process of their own. What such a run does is compared with the recordings by
  * `npm run e2e:golden:host`; these cases show that it does happen there, and what its caller is
  * told when that process is not.
  */
 const harness = setup({ redis: true, host: true });
 const remote = new Remote(harness);
+const chat = new Chat(harness);
 const PATHS = ['/api/agents/v1/chat/completions', '/api/agents/v1/responses'];
 
 for (const route of ROUTES) {
@@ -53,6 +55,28 @@ for (const route of ROUTES) {
     assert.equal((await remote.post(route, ask(route, agent, 'Hi'))).status, 200);
   });
 }
+
+test('a chat turn waits for that process and starts once, under the same request id', async () => {
+  harness.provider.clear();
+  await harness.server.killHost();
+  const run = new Case(harness);
+  const turn = chat.turn(await run.agent('main'), 'Hi');
+  const refused = await chat.start(turn);
+  assert.equal(refused.reply.status, 503);
+  /* The code after which the web client asks again. */
+  assert.equal(at(refused.reply.body, 'code'), 'SERVER_NOT_READY');
+  assert.equal(harness.provider.attempts.length, 0);
+
+  await harness.server.startHost();
+  run.script('main', { text: ['Back'] });
+  const { started, seen } = await chat.run(turn);
+  assert.equal(started.reply.status, 200);
+  assert.ok(JSON.stringify(seen).includes('Back'));
+  const again = await chat.start(turn);
+  assert.equal(again.reply.status, 200);
+  assert.equal(again.conversation, started.conversation);
+  assert.equal(harness.provider.attempts.length, 1);
+});
 
 /**
  * Playground edits are published by the web process while a run may be reading the same chat. The
@@ -111,7 +135,7 @@ test('a caller who leaves while being signed in starts no run', async () => {
 
 test('it answers nobody without the service token, a user with a valid key included', async () => {
   harness.provider.clear();
-  for (const path of PATHS) {
+  for (const path of [...PATHS, '/api/agents/chat']) {
     for (const authorization of ['', `Bearer ${harness.owner.key}`]) {
       const response = await fetch(`${harness.server.host}${path}`, {
         method: 'POST',

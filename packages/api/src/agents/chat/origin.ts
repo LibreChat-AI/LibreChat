@@ -168,6 +168,11 @@ export function captureChatTurnOrigin(req: object, facts: ChatTurnFacts): ChatTu
   return origin;
 }
 
+/** Puts back the origin another process of this server built, for a run it handed over. */
+export function restoreChatTurnOrigin(req: object, origin: ChatTurnOrigin): void {
+  Object.assign(req, { [ORIGIN]: Object.freeze({ ...origin }) });
+}
+
 /**
  * Adds what a later ingress step read from the saved run or the database. It never changes who
  * sent the request, nor whether the request takes a slot of the concurrency limit.

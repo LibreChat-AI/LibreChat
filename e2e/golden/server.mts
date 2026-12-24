@@ -52,6 +52,12 @@ const UNSET = new Set<string>([
   'field chatProjectFiles',
   'field chatProjectFilesPromise',
   'field chatProjectContextResourcesPromise',
+  'field chatProjectContextPromise',
+  'field turnContextUpdates',
+  'field resumeReplayed',
+  'field historyBranch',
+  'field resolvedAddedAgent',
+  'field _agentEventActionObserver',
   /* Kept for one request, and filled again on the other side. */
   'field __librechatRequestRoleCache',
   'field __librechatRequestPermissionCache',

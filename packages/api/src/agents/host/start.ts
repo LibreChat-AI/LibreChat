@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import type { Application } from 'express';
 import type { Server } from 'node:http';
 import type { RedisReadinessClients } from '~/app/readiness';
+import type { RunHandoverProtocol } from './handover';
 import type { RunHostSettings } from './settings';
 import {
   runFailureShutdown,
@@ -46,6 +47,12 @@ export interface RunHostDependencies {
   env: NodeJS.ProcessEnv;
 }
 
+function protocolOf(path: string): RunHandoverProtocol {
+  if (path === RUN_HANDOVER_PATHS.chat) return 'chat';
+  if (path === RUN_HANDOVER_PATHS.handoff) return 'handoff';
+  return path === RUN_HANDOVER_PATHS.responses ? 'responses' : 'chat.completions';
+}
+
 async function serve(deps: RunHostDependencies): Promise<Server> {
   await deps.connectCache();
   const { metricsMiddleware, metricsRouter } = createMetrics();
@@ -71,8 +78,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   /* The web process does not ask `/readyz` before it sends a run. */
   app.use((req, res, next) => {
     if (ready) return next();
-    const isResponse = req.path === RUN_HANDOVER_PATHS.responses;
-    refuseUnavailable(res, isResponse ? 'responses' : 'chat.completions');
+    refuseUnavailable(res, protocolOf(req.path));
   });
   deps.mount(app, config);
 
