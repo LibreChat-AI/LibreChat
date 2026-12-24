@@ -187,6 +187,8 @@ const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
  *  the same turn, `code` only runs bash_tool, for a turn after the image was generated. */
 const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
+/** `E2E_OAI_IMAGE:<generate|edit>:<url|foreign>:<label>` calls an OpenAI image tool. */
+const OAI_IMAGE_MARKER = 'E2E_OAI_IMAGE:';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
 /** `E2E_WATCH:<owner/repo#number>` calls the agent events `watch` tool on that pull request and
  *  `E2E_UNWATCH:<owner/repo#number>` calls `unwatch`. The reply says the tool was not offered
@@ -3303,6 +3305,36 @@ function fluxImageResponses(value, toolNames) {
   };
 }
 
+/**
+ * Calls the real `image_gen_oai` or `image_edit_oai` tool against the image endpoints of
+ * `e2e/setup/fake-flux-server.js`, which answer with a URL. An edit takes the image ID the
+ * conversation's generation returned, and the reply says whether the download failed.
+ */
+function oaiImageResponses(value, toolNames) {
+  const [action, mode, label] = value.split(':');
+  const name = action === 'edit' ? 'image_edit_oai' : 'image_gen_oai';
+  if (!toolNames.has(name)) {
+    return { responses: [`E2E image unavailable: ${name} was not advertised.`] };
+  }
+  const id = `call_e2e_oai_${action}_${label}`;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages) => {
+      const result = findLastToolMessage(messages, id);
+      if (result) {
+        const failed = getContentText(result.content).includes('could not be downloaded');
+        return { response: `E2E image ${action} ${failed ? 'refused' : 'done'} for ${label}.` };
+      }
+      const args = { prompt: `oai-e2e:${mode}:${label}` };
+      if (action === 'edit') {
+        const source = findLastToolMessageText(messages, 'generated_image_id');
+        args.image_ids = [/generated_image_id: \\?"([0-9a-f-]{36})/.exec(source)?.[1] ?? ''];
+      }
+      return { response: '', toolCalls: [{ id, name, args, type: 'tool_call' }] };
+    },
+  };
+}
+
 function approvalToolResponses(label, toolNames, review) {
   if (!toolNames.has(APPROVAL_TOOL_NAME)) {
     return {
@@ -4580,6 +4612,11 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
   const fluxImage = getMarkerValue(text, FLUX_IMAGE_MARKER);
   if (fluxImage) {
     return fluxImageResponses(fluxImage, toolNames);
+  }
+
+  const oaiImage = getMarkerValue(text, OAI_IMAGE_MARKER);
+  if (oaiImage) {
+    return oaiImageResponses(oaiImage, toolNames);
   }
 
   const approvalLabel = getMarkerValue(text, TOOL_APPROVAL_MARKER);
