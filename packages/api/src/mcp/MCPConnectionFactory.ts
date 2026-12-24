@@ -1754,6 +1754,17 @@ export class MCPConnectionFactory {
     return expiresAt > Date.now() ? expiresAt : undefined;
   }
 
+  /**
+   * Opens no flow that nobody waiting here could follow: it would stay pending, and everywhere
+   * else the person would see a sign-in under way in place of the button that starts one.
+   */
+  private assertAttended(): void {
+    const refusal = refuseUnattendedOAuth(this.oauthStart);
+    if (refusal) {
+      throw refusal;
+    }
+  }
+
   /** Keep URL publication fenced; authorization completion happens after releasing the lease. */
   private async beginOAuthStart(
     flowId: string,
@@ -2076,6 +2087,7 @@ export class MCPConnectionFactory {
             );
           }
 
+          this.assertAttended();
           const {
             authorizationUrl,
             flowId: newFlowId,
@@ -2571,6 +2583,7 @@ export class MCPConnectionFactory {
         throw new Error('OAuth attempt changed before it could be joined');
       }
 
+      this.assertAttended();
       logger.debug(`${this.logPrefix} Initiating new OAuth flow`);
       const {
         authorizationUrl,
