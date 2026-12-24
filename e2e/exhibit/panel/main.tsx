@@ -2,7 +2,17 @@ import '~/polyfills/regeneratorRuntime';
 import { useCallback, useEffect, useState } from 'react';
 import { createStore, Provider } from 'jotai';
 import { RecoilRoot } from 'recoil';
-import { Toaster, ToastProvider } from '@librechat/client';
+import {
+  Input,
+  Label,
+  Button,
+  Toaster,
+  OGDialog,
+  SecretInput,
+  ToastProvider,
+  OGDialogTitle,
+  OGDialogContent,
+} from '@librechat/client';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
@@ -16,6 +26,7 @@ import {
 } from '~/components/Exhibit/state';
 import ArtifactPanel from '~/components/Exhibit/Panel';
 import Viewer from '~/components/Exhibit/Viewer';
+import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import Draft from '~/components/Exhibit/Draft';
 import { initializeI18n } from '~/locales/i18n';
 import { opened, states } from './states.mts';
@@ -127,6 +138,41 @@ function Written({ name, onClose }: { name: string; onClose: () => void }) {
   return <Draft onClose={onClose} />;
 }
 
+/** What a person can type into beside an artifact. */
+function Fields({ onDone }: { onDone: () => void }) {
+  const [key, setKey] = useState('');
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor="key">Key</Label>
+      <SecretInput id="key" value={key} onChange={({ target }) => setKey(target.value)} showCopy />
+      <Label htmlFor="password">Password</Label>
+      <Input id="password" type="password" />
+      <Button onClick={onDone}>Done</Button>
+    </div>
+  );
+}
+
+/** The same, below the artifact in the list or in a dialog over it. */
+function Settings() {
+  const [place, setPlace] = useState<'list' | 'dialog' | null>(null);
+  const close = () => setPlace(null);
+  return (
+    <>
+      <Button onClick={() => setPlace('list')}>Settings</Button>
+      <Button onClick={() => setPlace('dialog')}>Settings in a dialog</Button>
+      {place === 'list' && <Fields onDone={close} />}
+      <OGDialog open={place === 'dialog'} onOpenChange={close}>
+        <OGDialogContent aria-describedby={undefined}>
+          <OGDialogTitle>Settings</OGDialogTitle>
+          <Label htmlFor="name">Name</Label>
+          <Input id="name" />
+          <Fields onDone={close} />
+        </OGDialogContent>
+      </OGDialog>
+    </>
+  );
+}
+
 function App({ cases }: { cases: Case[] }) {
   const [name, setName] = useState(query.get('state'));
   const [isDark, setDark] = useState(query.get('theme') === 'dark');
@@ -155,6 +201,7 @@ function App({ cases }: { cases: Case[] }) {
             {label}
           </button>
         ))}
+        {query.has('settings') && <Settings />}
         <button
           type="button"
           onClick={() => setDark(!isDark)}
@@ -183,7 +230,9 @@ if (root) {
       <QueryClientProvider client={new QueryClient()}>
         <Provider store={store}>
           <ToastProvider>
-            <App cases={cases} />
+            <LiveAnnouncer>
+              <App cases={cases} />
+            </LiveAnnouncer>
             <Toaster />
           </ToastProvider>
         </Provider>
