@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EModelEndpoint } from 'librechat-data-provider';
 import { Role, TaskState, ListTasksRequest, SendMessageRequest } from '@a2a-js/sdk';
 import type { StreamResponse, Task } from '@a2a-js/sdk';
 import type { IUser } from '@librechat/data-schemas';
@@ -147,6 +148,23 @@ it('says 401 without a valid key, and the same 404 for an agent that is not open
   );
   expect(new Set(closed.map(({ status }) => status))).toEqual(new Set([404]));
   expect(new Set(closed.map(({ text }) => text)).size).toBe(1);
+});
+
+it('says that 404 for the card and a task of an agent that enforced model specs do not name', async () => {
+  const { config, call, address } = await serve();
+  const headers = { authorization: `Bearer ${key.key}` };
+  const card = async () => (await fetch(`${address()}/agent-card.json`, { headers })).status;
+  const preset = { endpoint: EModelEndpoint.agents, agent_id: 'agent' };
+  config.modelSpecs = { enforce: true, prioritize: true, list: [] };
+  expect(await card()).toBe(200);
+  config.modelSpecs.list = [
+    { name: 'other', label: 'Other', preset: { ...preset, agent_id: 'x' } },
+  ];
+  expect(await card()).toBe(404);
+  const [refused, missing] = await Promise.all([call(key.key, {}), call(key.key, {}, 'missing')]);
+  expect(refused).toEqual(missing);
+  config.modelSpecs.list = [{ name: 'agent', label: 'Agent', preset }];
+  expect(await card()).toBe(200);
 });
 
 it('shows a card that holds nothing of how the agent is made', async () => {

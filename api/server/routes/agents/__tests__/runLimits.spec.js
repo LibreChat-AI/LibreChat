@@ -71,7 +71,8 @@ jest.mock('~/server/middleware', () => {
     jest.requireActual('@librechat/api');
   return {
     checkBan: (_req, _res, next) => next(),
-    configMiddleware: (_req, _res, next) => next(),
+    strictConfigMiddleware: (req, _res, next) =>
+      next(req.get('x-test-no-config') ? new Error('override lookup failed') : undefined),
     requireTermsAcceptance: (_req, _res, next) => next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
     agentRunLimiters: createAgentRunRateLimiters({
@@ -222,6 +223,22 @@ describe('agent run route limits', () => {
       await post(path, { 'x-test-user': user }).expect(200);
 
       expect(mockOrder.at(-1)).toBe(run);
+    },
+  );
+
+  it.each([
+    ['post', paths.completion],
+    ['post', paths.response],
+    ['post', '/api/agents/v1/events'],
+    ['get', '/api/agents/v1/models'],
+    ['get', '/api/agents/v1/responses/models'],
+    ['post', '/api/agents/a2a/v1/agent'],
+  ])(
+    "%s %s does nothing while the caller's own configuration is unavailable",
+    async (method, path) => {
+      const headers = { 'x-test-user': fresh('user'), 'x-test-no-config': '1' };
+      await request(app)[method](path).set(headers).send().expect(500);
+      expect(mockOrder).toEqual([]);
     },
   );
 

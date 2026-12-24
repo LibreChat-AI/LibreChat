@@ -14,6 +14,9 @@ export const BLOCKED = 'BLOCKED';
 /** The same for a word that only memories are filtered for. */
 export const UNWANTED = 'UNWANTED';
 
+/** The model spec and the agent it names, where a setup enforces model specs. */
+export const OFFERED = { spec: 'golden-offered', agent: 'agent_golden_offered' };
+
 /** Turns are scripted per model, so each role in a case has a model of its own. */
 export const MODELS = {
   main: 'golden-main',
@@ -52,6 +55,7 @@ export function createConfig(
     code,
     hook,
     stable,
+    enforced,
   }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
@@ -66,6 +70,18 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     ...(counted && COUNTED.config),
+    ...(enforced && {
+      modelSpecs: {
+        enforce: true,
+        list: [
+          {
+            name: OFFERED.spec,
+            label: 'Golden',
+            preset: { endpoint: 'agents', agent_id: OFFERED.agent },
+          },
+        ],
+      },
+    }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {

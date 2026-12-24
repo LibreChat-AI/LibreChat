@@ -1442,7 +1442,7 @@ describe('several runs at once', () => {
       [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
       [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
       [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
-      [404, { error: { code: 'model_not_found' } }, 'no longer exists'],
+      [404, { error: { code: 'model_not_found' } }, 'Ask your administrator, or use another agent'],
       [404, { error: { code: 'response_not_found' } }, 'Start a new thread'],
       [429, { error: { code: 'insufficient_quota' } }, 'balance'],
       [400, { error: { code: 'content_policy_violation' } }, 'moderation'],
