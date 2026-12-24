@@ -164,14 +164,14 @@ Setup:
    db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: [{ role: "readWrite", db: "LibreChat" }] })
    ```
 
-3. Create the two Secrets. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), the four values above, the provider keys agents use, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
+3. Create the two Secrets. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), the four values above, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers, tools or event sources, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
 
    ```
    kubectl create secret generic librechat-agent-host --from-env-file=run.env
    openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic librechat-agent-host-token --from-file=token=/dev/stdin
    ```
 
-4. Set the values. The chart names the address of each process when the block in `librechat.yaml` is missing:
+4. Set the values. If `DOMAIN_CLIENT`, `DOMAIN_SERVER` or another setting that runs use comes from `global.librechat.env` or the web process's Secret instead of `librechat.configEnv`, add it to `agentHost.configEnv`. The chart names the address of each process when the block in `librechat.yaml` is missing:
 
    ```yaml
    agentHost:

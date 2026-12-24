@@ -57,6 +57,9 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: '3081'
+      # The public addresses of the web process, for links and sign-ins that a run starts.
+      DOMAIN_CLIENT: ${DOMAIN_CLIENT:-http://localhost:3080}
+      DOMAIN_SERVER: ${DOMAIN_SERVER:-http://localhost:3080}
       MONGO_URI: mongodb://agent-host:${MONGO_AGENT_HOST_PASSWORD:?Set MONGO_AGENT_HOST_PASSWORD in .env}@mongodb:27017/LibreChat?authSource=admin
       USE_REDIS: 'true'
       USE_REDIS_STREAMS: 'true'

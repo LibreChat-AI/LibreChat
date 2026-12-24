@@ -24,6 +24,8 @@ const settings = {
   GID: '1000',
   LIBRECHAT_IMAGE_TAG: 'v1.2.3',
   AGENT_HOST_TOKEN: 'fixture-token',
+  DOMAIN_CLIENT: 'https://chat.example.com',
+  DOMAIN_SERVER: 'https://api.example.com',
   ...own,
   ...logins,
 };
@@ -70,6 +72,9 @@ const uri = (user, password) =>
 assert.equal(api.environment.MONGO_URI, uri('librechat', logins.MONGO_APP_PASSWORD));
 assert.equal(host.environment.MONGO_URI, uri('agent-host', logins.MONGO_AGENT_HOST_PASSWORD));
 assert.equal(host.environment.WEB_ONLY, undefined);
+for (const name of ['DOMAIN_CLIENT', 'DOMAIN_SERVER']) {
+  assert.equal(host.environment[name], settings[name]);
+}
 for (const name of ['MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'AGENT_HOST_TOKEN']) {
   assert.equal(host.environment[name], undefined);
 }
