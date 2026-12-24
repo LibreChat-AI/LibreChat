@@ -390,8 +390,11 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
-  /** The first ownership grant needs the lock index before its two-second deadline. */
-  await mongoose.models.ResourceLock.createIndexes();
+  /**
+   * Every index is built before the first test: a unique index still building lets duplicate
+   * fixtures through, and the builds slow the first requests enough to fail them on a busy disk.
+   */
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   methods = createMethods(mongoose);
   await methods.seedDefaultRoles();
   const use = { [Permissions.USE]: true, [Permissions.CREATE]: true };
