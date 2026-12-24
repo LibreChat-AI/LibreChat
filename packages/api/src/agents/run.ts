@@ -1598,6 +1598,10 @@ function resolveAzureSummarization(
 /** Where the OpenAI client sends its requests when no address is set for it. */
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
+function isSameAddress(left: string, right: string | undefined): boolean {
+  return left.replace(/\/+$/, '') === right?.replace(/\/+$/, '');
+}
+
 /** Why nothing is sent to an address the parameters name without a key that may go there. */
 const NO_SUMMARY_KEY =
   'the address in "summarization.parameters" needs an API key set with it, or one the server sets for that endpoint.';
@@ -1674,9 +1678,14 @@ function resolveSummarizationProvider(
       ? customEndpointConfig.provider !== EModelEndpoint.anthropic
       : overrideProvider === Providers.OPENAI;
     const named = summarizationTransportOverrides(parameters).baseURL;
-    /** The address the parameters name, which takes the place of the endpoint's. */
+    /** The address the parameters name, unless it repeats the custom endpoint's own. */
     const own =
-      readsBaseURL && target.enabled !== false && isNonEmptyString(named) ? named : undefined;
+      readsBaseURL &&
+      target.enabled !== false &&
+      isNonEmptyString(named) &&
+      !isSameAddress(named, extractEnvVariable(customEndpointConfig?.baseURL ?? ''))
+        ? named
+        : undefined;
     /**
      * Mirrors the SDK's own condition: when the summarization provider matches the
      * agent's, `buildSummarizationClientConfig` spreads the agent's resolved client
@@ -1976,7 +1985,7 @@ function namesOtherAddress(
   const current =
     summarizationTransportOverrides(inherited).baseURL ??
     (agentEndpoint === EModelEndpoint.openAI ? OPENAI_BASE_URL : undefined);
-  return extractEnvVariable(baseURL).replace(/\/+$/, '') !== current?.replace(/\/+$/, '');
+  return !isSameAddress(extractEnvVariable(baseURL), current);
 }
 
 /** Shapes a SummarizationConfig into the format expected by AgentInputs. */

@@ -4516,6 +4516,13 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(requests[0].headers.get('authorization')).toBe('Bearer agent-key');
     });
 
+    it('keeps the headers of a custom endpoint when it is the address of that endpoint', async () => {
+      const { requests } = await send('openAI', 'Gateway', { baseURL: `${GATEWAY}/v1/` });
+      expect(requests.map(({ origin }) => origin)).toEqual([GATEWAY]);
+      expect(requests[0].headers.get('authorization')).toBe('Bearer endpoint-key');
+      expect(requests[0].headers.get('x-team')).toBe('shared');
+    });
+
     it('makes no summary when the address is unusable', async () => {
       for (const endpoint of ['openAI', 'Gateway']) {
         const { input, requests } = await send(endpoint, undefined, { baseURL: 'no-url' });
