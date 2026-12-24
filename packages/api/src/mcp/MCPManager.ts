@@ -93,12 +93,12 @@ import { getMCPAppToolsPublicationGeneration, getMCPToolsChangedGeneration } fro
 import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~/utils/graph';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { getToolUiResourceUri, isToolHiddenFromApp, isToolHiddenFromModel } from './apps';
-import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
-import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
+import { getServerToken, OboNotTrustedError } from './oauth/exchange';
+import { createLazyOboUpstreamTokenProvider } from '~/mcp/oauth/obo';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
 import { createMCPAppScope, isToolInAppScope } from './apps/scope';
 import { MCPServerInspector } from './registry/MCPServerInspector';
@@ -110,6 +110,7 @@ import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
+import { OboTokenResolutionError } from '~/mcp/oauth';
 import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPAgentConnectionKey } from './utils';
 import { isOwnedAbortError } from '~/utils/errors';
@@ -2095,49 +2096,29 @@ export class MCPManager extends UserConnectionManager {
               { mcpServer: serverName, scopes: oboConfig.scopes },
             );
           }
-          if (!oboUpstreamTokenProvider) {
-            const missing = new OboTokenResolutionError(
-              'missing_upstream_provider',
-              'No upstream credential provider is configured for this OBO MCP tool.',
-            );
-            throw Object.assign(
-              new McpError(
-                ErrorCode.InternalError,
-                createOboToolCallErrorMessage(logPrefix, toolName, missing),
-              ),
-              { cause: missing },
-            );
-          }
-          const oboTrusted = oboTrustChecker
-            ? await oboTrustChecker({
-                source: rawConfig.source,
-                author: rawConfig.author,
-                dbId: rawConfig.dbId,
-              })
-            : true;
-          if (!oboTrusted) {
-            logger.warn(
-              `${logPrefix} OBO config not trusted (author lacks ${PermissionTypes.MCP_SERVERS}.${Permissions.CONFIGURE_OBO}); refusing to mint a downstream token`,
-            );
-            throw new McpError(
-              ErrorCode.InternalError,
-              `${logPrefix} OBO is not permitted for server "${serverName}". The user who configured it no longer has permission to use OBO.`,
-            );
-          }
           let oboTokens: MCPOAuthTokens;
           try {
-            oboTokens = await awaitOboOperation(
-              resolveOboToken(
-                user,
-                oboConfig,
-                oboTokenResolver,
-                oboUpstreamTokenProvider,
-                oboIdentityContext,
-                forceRefresh,
-              ),
-              options?.signal,
-            );
+            oboTokens = await getServerToken({
+              user,
+              forceRefresh,
+              server: rawConfig,
+              scopes: oboConfig.scopes,
+              resolver: oboTokenResolver,
+              trustChecker: oboTrustChecker,
+              identityContext: oboIdentityContext,
+              upstreamTokenProvider: oboUpstreamTokenProvider,
+              signal: options?.signal,
+            });
           } catch (error) {
+            if (error instanceof OboNotTrustedError) {
+              logger.warn(
+                `${logPrefix} OBO config not trusted (author lacks ${PermissionTypes.MCP_SERVERS}.${Permissions.CONFIGURE_OBO}); refusing to mint a downstream token`,
+              );
+              throw new McpError(
+                ErrorCode.InternalError,
+                `${logPrefix} OBO is not permitted for server "${serverName}". The user who configured it no longer has permission to use OBO.`,
+              );
+            }
             if (error instanceof OboTokenResolutionError) {
               const failure = new McpError(
                 ErrorCode.InternalError,

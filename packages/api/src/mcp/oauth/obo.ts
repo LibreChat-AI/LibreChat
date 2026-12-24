@@ -402,7 +402,8 @@ export async function resolveOboToken(
       );
     }
 
-    logger.error('[OBO] Failed to exchange token:', error);
+    /** A provider may repeat the request in its answer, and with it the token of the sign-in. */
+    logger.error('[OBO] Failed to exchange token:', getSafeErrorMetadata(error));
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'exchange_failed',
