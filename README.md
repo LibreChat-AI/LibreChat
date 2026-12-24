@@ -52,7 +52,7 @@
 ## 🚀 What's New in v0.9.0-rc1
 
 - Unified Automations workspace, with opt-in schedules that continue an existing chat
-- Agent Channels (beta) adds live Slack replies, Slack file reading, a workspace routing table, and Discord slash commands
+- Agent Channels (beta) adds live Slack replies, Slack file reading, Slack requests that follow a chat's approval mode, a workspace routing table, and Discord slash commands
 - Run an agent on a remote agent that speaks the A2A protocol, use one as a subagent, or opt in to offering your own agents to A2A clients
 - Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
 - Opt-in Artifact Library with editing, saved versions, and optional public links, React artifacts, and live data from MCP servers (Chrome 152 or later and current Edge)
