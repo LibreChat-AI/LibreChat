@@ -328,7 +328,17 @@ export {
 export { default as AttachmentImage } from './components/composer/files/Image';
 export { default as ImagePreview } from './components/composer/files/ImagePreview';
 export { default as SendButton } from './components/composer/SendButton';
-export { default as QuoteButton } from './components/composer/QuoteButton';
+export {
+  default as SelectionMenu,
+  /** The menu's name while quoting was all it did. */
+  default as QuoteButton,
+} from './components/composer/selection/Menu';
+export type { Excerpt, SelectionMenuProps } from './components/composer/selection/Menu';
+export type {
+  ReplyField,
+  ReplyDictation,
+  UseReplyDictation,
+} from './components/composer/selection/Reply';
 export { default as ComposerHints } from './components/composer/bar/Hints';
 export { default as ComposerWaveform } from './components/composer/bar/Waveform';
 export {

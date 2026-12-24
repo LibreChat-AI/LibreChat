@@ -15,7 +15,7 @@ type IconButtonVariantProps = {
     | 'destructive'
     | 'submit'
     | null;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'theme' | null;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'theme' | 'touch' | null;
   shape?: 'round' | 'square' | 'control' | 'control-inset' | 'theme' | 'composer' | 'inset' | null;
 };
 
@@ -52,6 +52,8 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
         md: 'size-theme-control',
         lg: 'size-theme-button',
         theme: 'size-theme-control',
+        /** The theme's control size, which grows to a comfortable target under a finger. */
+        touch: 'size-theme-control touch:size-theme-control-touch',
       },
       shape: {
         round: 'rounded-full',

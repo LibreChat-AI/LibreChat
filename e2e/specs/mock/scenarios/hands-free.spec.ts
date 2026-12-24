@@ -245,3 +245,20 @@ test('the microphone stays off after a spoken message while the switch is off @s
   await page.waitForTimeout(SETTLE_MS);
   await expect(chat.microphone).toBeVisible();
 });
+
+test('the microphone stays off while a passage is being replied to @scenario:hands-free-reply', async ({
+  page,
+}) => {
+  const chat = await openChat(page, 'browser');
+  await chat.microphone.click();
+  await chat.speak();
+  const line = messagesView(page).getByText('E2E reply').last();
+  await line.click({ clickCount: 3 });
+  await page.getByRole('button', { name: en.com_ui_quote, exact: true }).click();
+  const field = page.getByRole('textbox', { name: en.com_ui_quote_reply_placeholder });
+  await field.fill('about this');
+  await chat.hearReply();
+  await page.waitForTimeout(SETTLE_MS);
+  await expect(chat.microphone).toBeVisible();
+  await expect(field).toHaveValue('about this');
+});

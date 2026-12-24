@@ -19,6 +19,7 @@ import type { ExtendedFile } from '../../../core';
 import {
   getReasoningStateKey,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '../../composer';
@@ -222,6 +223,28 @@ describe('useTurns', () => {
     expect(chat.services.releaseFiles).toHaveBeenCalled();
     expect(chat.services.clearFilesToDelete).toHaveBeenCalled();
     stopObserving();
+  });
+
+  it('sends replies to quoted passages as text, alone or with a message, once', () => {
+    const chat = setup();
+    const repliesAtom = pendingRepliesByConvoId(conversationId);
+    chat.store.set(repliesAtom, [{ quote: 'passage', reply: 'reply' }]);
+    chat.store.set(pendingQuotesByConvoId(conversationId), ['bare']);
+
+    /** An edited message that is sent again is not theirs to go out with. */
+    chat.turns.ask({ text: 'edited' }, { overrideFiles: [], overrideQuotes: [] });
+    expect(chat.submission()?.userMessage?.text).toBe('edited');
+    expect(chat.store.get(repliesAtom)).toHaveLength(1);
+
+    const next = setup();
+    next.store.set(repliesAtom, [{ quote: 'passage', reply: 'reply' }]);
+    next.store.set(pendingQuotesByConvoId(conversationId), ['bare']);
+    expect(next.turns.ask({ text: '' })).toBeUndefined();
+    expect(next.submission()?.userMessage).toMatchObject({
+      text: '> passage\n\nreply',
+      quotes: ['bare'],
+    });
+    expect(next.store.get(repliesAtom)).toEqual([]);
   });
 
   it('refuses a second send inside the same task', () => {

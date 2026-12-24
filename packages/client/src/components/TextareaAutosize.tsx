@@ -30,6 +30,10 @@ const fieldFilled = `${fieldBase} bg-surface-secondary`;
 const composer =
   'composer-text m-0 w-full resize-none overflow-y-auto bg-transparent px-5 py-3.25 md:py-3.5 placeholder:text-text-tertiary scrollbar-hover focus:outline-hidden focus:ring-0 focus:ring-offset-0 transition-[max-height] duration-200 motion-reduce:transition-none disabled:cursor-not-allowed data-listening:caret-transparent data-listening:placeholder:text-transparent data-locked:select-none';
 
+/** A short text typed in a floating card, which draws the frame. The type is large enough on a
+ *  phone that focusing it does not zoom the page. */
+const note = `${FIELD_OWN_FOCUS} ${fieldFlush} resize-none px-1 py-2 text-base text-text-primary placeholder:text-text-tertiary md:text-sm`;
+
 /** A message being edited in place: the message's own type (`message-editor-text`, from the prose
  *  stylesheet) in a rounded box on the tertiary surface. */
 const message = `message-editor-text rounded-lg border border-border-medium bg-surface-tertiary-alt px-3 py-2 text-text-primary disabled:opacity-50 ${disabledFillClasses}`;
@@ -39,8 +43,8 @@ const message = `message-editor-text rounded-lg border border-border-medium bg-s
  *  the secondary surface, as `Textarea` draws it by default, and `field-tray` is `field` set on a
  *  tray's secondary fill. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
- *  `embedded` fills a list or popover row edge to edge, `message` is a message edited in place, and
- *  `composer` is the chat draft. */
+ *  `note` is a short text in a floating card, `embedded` fills a list or popover row edge to edge,
+ *  `message` is a message edited in place, and `composer` is the chat draft. */
 const AUTOSIZE_VARIANTS: Record<
   | 'default'
   | 'field'
@@ -49,6 +53,7 @@ const AUTOSIZE_VARIANTS: Record<
   | 'framed'
   | 'filled'
   | 'flush'
+  | 'note'
   | 'embedded'
   | 'message'
   | 'composer',
@@ -63,6 +68,7 @@ const AUTOSIZE_VARIANTS: Record<
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,
+  note,
   embedded: fieldEmbedded,
   message,
   composer,

@@ -71,6 +71,22 @@ describe('ComposerActions', () => {
     expect(spacer).toHaveClass('size-theme-control', 'touch:size-theme-control-touch');
   });
 
+  it('offers send for replies to quoted passages alone, also during a run', () => {
+    const { unmount } = renderActions();
+    expect(sendButton()).toBeDisabled();
+    unmount();
+    const idle = renderActions({ hasReplies: true });
+    expect(sendButton()).toBeEnabled();
+    idle.unmount();
+    renderActions({
+      hasReplies: true,
+      isSubmitting: true,
+      showStopButton: true,
+      steering: steering({ duringRunActive: true }),
+    });
+    expect(screen.getByTestId('during-run-send-button')).toBeEnabled();
+  });
+
   it('shows Stop while a run goes and the draft is empty', () => {
     renderActions({
       isSubmitting: true,

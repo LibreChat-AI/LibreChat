@@ -382,6 +382,18 @@
   transition-duration: 120ms, 140ms;
 }
 
+/**
+ * The passage a reply is being written to in the chat. The field takes the page's selection along
+ * with the focus, and no utility class reaches a range of text that is not an element.
+ */
+::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--surface-active-alt));
+}
+html.high-contrast ::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--text-primary));
+  color: rgb(var(--surface-primary));
+}
+
 /** Trigger glyphs that turn as their popover opens, on the same curve. */
 .animate-composer-icon {
   /* Tailwind v4's rotate-* utilities set `rotate`, not `transform`. */
