@@ -3,8 +3,11 @@ import { test } from 'node:test';
 import { MODELS, PROVIDER } from './config.mts';
 import { AUDIENCE, exchangedFor, EXCHANGE_SCOPES } from './idp.mts';
 import { ask, Remote, ROUTES } from './remote.mts';
+import type { ToolUse } from './provider.mts';
 import { Case, setup } from './harness.mts';
-import { at, text } from './json.mts';
+import { Gate } from './timeline.mts';
+import { HOSTED } from './server.mts';
+import { at, parse, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -13,7 +16,7 @@ import { Chat } from './chat.mts';
  * keys and schedules. `npm run e2e:golden:host` runs the same cases with the runs in a process
  * that has no setting of the sign-in and asks the web process.
  */
-const harness = setup({ signIn: true });
+const harness = setup({ signIn: true, exhibits: true, linked: HOSTED });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const TOOL = 'echo_mcp_exchanged';
@@ -54,7 +57,12 @@ let session = '';
 let key = '';
 
 /** Lets `send` start one run in which the agent calls the server, and says what happened there. */
-async function watch<T>(send: (agent: string) => Promise<T>) {
+async function watch<T>(
+  send: (agent: string) => Promise<T>,
+  tools = [TOOL],
+  call: ToolUse = { name: TOOL, args: { value: 'one' } },
+  hold?: Gate,
+) {
   harness.provider.clear();
   harness.mcp.clear();
   harness.identity.grants = [];
@@ -67,11 +75,11 @@ async function watch<T>(send: (agent: string) => Promise<T>) {
       provider: PROVIDER,
       model: MODELS.main,
       model_parameters: {},
-      tools: [TOOL],
+      tools,
     },
   });
   const agent = text(await made.json(), 'id');
-  own.script('main', { tools: [{ name: TOOL, args: { value: 'one' } }] }, { text: ['Done'] });
+  own.script('main', { tools: [call], hold }, { text: ['Done'] });
   const reply = await send(agent);
   return {
     reply,
@@ -147,21 +155,66 @@ test('a queued response uses it after it was answered', async () => {
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
 });
 
-test('a chat uses the token of the browser session it was sent from', async () => {
-  const { reply, tools, bearers } = await watch(async (agent) => {
-    const sent = await browser.open('/api/agents/chat/agents', {
-      token: session,
-      body: chat.turn(agent, 'Hi'),
-      headers: { 'X-LibreChat-Generation-Protocol': '2' },
-    });
-    const answer: unknown = await sent.json();
-    if (sent.ok)
-      await wait('/api/agents/chat/active', (body) => at(body, 'activeJobIds', 0) === undefined);
-    return { status: sent.status, answer };
+/** Sends a chat message from the browser and waits until its run has ended. */
+async function say(agent: string) {
+  const sent = await browser.open('/api/agents/chat/agents', {
+    token: session,
+    body: chat.turn(agent, 'Hi'),
+    headers: { 'X-LibreChat-Generation-Protocol': '2' },
   });
+  const answer: unknown = await sent.json();
+  if (sent.ok)
+    await wait('/api/agents/chat/active', (body) => at(body, 'activeJobIds', 0) === undefined);
+  return { status: sent.status, answer };
+}
+
+test('a chat uses the token of the browser session it was sent from', async () => {
+  const { reply, tools, bearers } = await watch(say);
   assert.equal(reply.status, 200, JSON.stringify(reply.answer));
   assert.deepEqual(tools, ['echo']);
   assert.equal(bearers.length, 1);
+  assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
+});
+
+test('a chat keeps it when the answer that says it has begun is lost', async (t) => {
+  if (!HOSTED) return t.skip('one process answers the browser itself');
+  const hold = new Gate();
+  const { reply, tools, bearers } = await watch(
+    async (agent) => {
+      const lost = harness.server.link?.loseAnswer();
+      const sent = await browser.open('/api/agents/chat/agents', {
+        token: session,
+        body: chat.turn(agent, 'Hi'),
+        headers: { 'X-LibreChat-Generation-Protocol': '2' },
+      });
+      await lost;
+      /* The web process knows nothing of the run now, and it has yet to ask for its token. */
+      hold.open();
+      await wait('/api/agents/chat/active', (body) => at(body, 'activeJobIds', 0) === undefined);
+      return sent;
+    },
+    [TOOL],
+    undefined,
+    hold,
+  );
+  assert.equal(reply.status, 503);
+  assert.deepEqual(tools, ['echo']);
+  assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
+});
+
+test('an artifact with live data is published, whose server needs the sign-in', async () => {
+  const { reply, bearers } = await watch(say, [TOOL, 'artifact_tools'], {
+    name: 'create_artifact',
+    args: {
+      title: 'Sales',
+      kind: 'html',
+      files: [{ path: 'index.html', content: '<h1>Sales</h1>' }],
+      live: [{ name: 'sales', tool: TOOL, arguments: { value: 'one' } }],
+    },
+  });
+  assert.equal(reply.status, 200, JSON.stringify(reply.answer));
+  const answer = at(harness.provider.attempts[1]?.messages, 2, 'content');
+  assert.deepEqual(at(parse(String(answer)), 'live'), [['exchanged', 'echo']], String(answer));
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
 });
 

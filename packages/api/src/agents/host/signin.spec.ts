@@ -6,6 +6,7 @@ import type { AllMethods, AppConfig, IUser, ResponseStorage } from '@librechat/d
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { PersonSignIn, RunTicketClaims } from './ticket';
+import type { LimitedExchange } from '~/mcp/oauth/exchange';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignInDependencies } from './signin';
 import type { RunHostSettings } from './settings';
@@ -13,6 +14,7 @@ import type { TurnGeneration } from './ledger';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { createRunSignInClient, createRunSignInSwitch, RunSignInError } from './signin';
 import { nameRunTurn, withRunTicket } from './context';
+import { limitExchanges } from '~/mcp/oauth/exchange';
 import { digestToken, mintRunTicket } from './ticket';
 import { createRunQueueRouter } from './queue';
 
@@ -48,15 +50,17 @@ const serverOf = (
 });
 
 const ended = new Map<string, number | TurnGeneration>();
+const exchangeHere = jest.fn<
+  ReturnType<RunSignInDependencies['exchange']>,
+  Parameters<RunSignInDependencies['exchange']>
+>();
 const deps = {
   issue: jest.fn<
     ReturnType<RunSignInDependencies['issue']>,
     Parameters<RunSignInDependencies['issue']>
   >(),
-  exchange: jest.fn<
-    ReturnType<RunSignInDependencies['exchange']>,
-    Parameters<RunSignInDependencies['exchange']>
-  >(),
+  exchange: exchangeHere,
+  limited: limitExchanges(exchangeHere),
   db: {
     findUser: jest.fn<ReturnType<AllMethods['findUser']>, [unknown]>(),
     isAgentTriggerPrincipalActive: jest.fn<Promise<boolean>, [string]>(),
@@ -257,6 +261,48 @@ describe('which run gets a token of its user', () => {
     });
     await expect(run(() => stranger.token({}))).rejects.toBeInstanceOf(RunSignInError);
     expect(deps.db.findUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('an exchange for a live artifact', () => {
+  /** What the artifact tools of a run process use, where nothing may be asked of the provider. */
+  const local: LimitedExchange = () => async () => {
+    throw new Error('This process has no login client');
+  };
+
+  it('is not asked for again soon after a refusal, by whichever run', async () => {
+    const signIn = createRunSignInSwitch();
+    signIn.use(client);
+    const exchange = signIn.limitedVia(local)(1);
+    const publish = () =>
+      run(() => exchange(account, 'stored-token', 'not read', true, undefined, 'warehouse'));
+
+    await expect(publish()).resolves.toEqual(
+      expect.objectContaining({ access_token: 'server-token' }),
+    );
+    expect(deps.exchange.mock.calls[0].slice(1, 3)).toEqual([
+      'stored-token',
+      'api://warehouse/.default',
+    ]);
+
+    const refusal = Object.assign(new Error('quotes the token'), { status: 400 });
+    deps.exchange.mockClear();
+    deps.exchange.mockRejectedValue(refusal);
+    const refused = { retryable: false, message: expect.not.stringContaining('quotes') };
+    await expect(publish()).rejects.toMatchObject(refused);
+    await expect(publish()).rejects.toMatchObject(refused);
+    expect(deps.exchange).toHaveBeenCalledTimes(1);
+
+    /** A chat asks as before. */
+    await expect(run(() => client.exchange({ server: 'warehouse' }))).rejects.toThrow();
+    expect(deps.exchange).toHaveBeenCalledTimes(2);
+  });
+
+  it('is made here where runs execute in this process', async () => {
+    const asked = jest.fn(async () => exchanged);
+    const exchange = createRunSignInSwitch().limitedVia(() => asked)(60);
+    await expect(exchange(account, 'a', 'b')).resolves.toEqual(exchanged);
+    expect(asked).toHaveBeenCalledWith(account, 'a', 'b', true, undefined, undefined);
   });
 });
 

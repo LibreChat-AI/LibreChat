@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { exhibitsConfigSchema } from 'librechat-data-provider';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import type {
   AllMethods,
@@ -14,6 +15,7 @@ import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { BackgroundSignInTokens } from '~/auth/background/service';
 import type { RemoteTokenSource } from '~/auth/background/http';
 import type { TicketLedger, TurnGeneration } from './ledger';
+import type { LimitedExchange } from '~/mcp/oauth/exchange';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignIn, RunTicket } from './ticket';
 import type { createPersonTokens } from './person';
@@ -64,6 +66,8 @@ const exchangeRequest = runQuestion.extend({
   /** The MCP server the token is for; Microsoft Graph without one. */
   server: z.string().min(1).optional(),
   fresh: z.boolean().optional(),
+  /** For an artifact, which leaves a refused exchange alone for as long as a page of it does. */
+  limited: z.boolean().optional(),
   /** The token an API caller sent. For every other run the web process has its own. */
   assertion: z.string().optional(),
 });
@@ -118,6 +122,7 @@ export interface RunSignInClient {
   exchange: (input: {
     server?: string;
     fresh?: boolean;
+    limited?: boolean;
     assertion?: string;
   }) => Promise<ExchangedToken>;
   /** The tokens of one run, for its requests to keep: it knows which token the run got last. */
@@ -182,6 +187,8 @@ export interface RunSignInSwitch {
   client: () => RunSignInClient | undefined;
   /** The same exchange, asked of the web process where this process has no login client. */
   exchangeVia: (local: OboTokenResolver) => OboTokenResolver;
+  /** For live artifacts. What was refused is remembered where the provider is asked. */
+  limitedVia: (local: LimitedExchange) => LimitedExchange;
 }
 
 /** Which process answers for the tokens of signed-in people: this one, or the web process. */
@@ -198,6 +205,13 @@ export function createRunSignInSwitch(): RunSignInSwitch {
         remote
           ? remote.exchange({ assertion, server, fresh: !fromCache })
           : local(user, assertion, scopes, fromCache, identityContext, server),
+    limitedVia: (local) => (retrySeconds) => {
+      const exchange = local(retrySeconds);
+      return (user, assertion, scopes, fromCache = true, identityContext, server) =>
+        remote
+          ? remote.exchange({ assertion, server, fresh: !fromCache, limited: true })
+          : exchange(user, assertion, scopes, fromCache, identityContext, server);
+    },
   };
 }
 
@@ -211,7 +225,7 @@ export interface RunSignInDependencies {
   /** The current tokens of the person who sent a chat turn. */
   readPerson: ReturnType<typeof createPersonTokens>;
   /** What this user's runs are configured with. */
-  getConfig: (user: IUser) => Promise<Pick<AppConfig, 'endpoints'>>;
+  getConfig: (user: IUser) => Promise<Pick<AppConfig, 'endpoints' | 'exhibits'>>;
   /** The stored sign-in of a run that is allowed to carry it, else `null`. */
   issue: (
     signIn: Exclude<RunSignIn, { kind: 'caller' | 'person' }>,
@@ -219,6 +233,8 @@ export interface RunSignInDependencies {
     options: { issued?: string; renew?: boolean },
   ) => Promise<BackgroundSignInTokens | null>;
   exchange: OboTokenResolver;
+  /** The one that pages use here, so that both know what was refused a moment ago. */
+  limited: LimitedExchange;
   /** The servers this user reaches, from the deployment's and the user's own settings. */
   resolveServers: (userId: string, user: IUser) => Promise<Record<string, ParsedServerConfig>>;
   isTrusted: OboTrustChecker;
@@ -344,14 +360,22 @@ export function addRunSignInCalls(
     return (await deps.isTrusted({ source, author, dbId })) ? server.obo.scopes : undefined;
   }
 
+  /** How long a refusal counts is this deployment's setting for the user, as for their pages. */
+  async function limitedFor(user: IUser): Promise<OboTokenResolver> {
+    const { exhibits } = await deps.getConfig(user);
+    const { mcp } = exhibitsConfigSchema.shape.live.parse(exhibits?.live);
+    return deps.limited(mcp.exchangeRetrySeconds);
+  }
+
   async function exchange(
     { run, user }: Admitted,
-    { server, fresh, assertion }: z.infer<typeof exchangeRequest>,
+    { server, fresh, limited, assertion }: z.infer<typeof exchangeRequest>,
   ): Promise<object> {
     const { signIn, runId, userId, tenantId } = run;
     const isCallers =
       signIn?.kind === 'caller' && assertion != null && digestToken(assertion) === signIn.digest;
-    const [scopes, tokens] = await Promise.all([
+    const [resolve, scopes, tokens] = await Promise.all([
+      limited ? limitedFor(user) : deps.exchange,
       scopesOf(user, server),
       isCallers ? { access_token: assertion } : issue(run, user, { issued: assertion }),
     ]);
@@ -359,7 +383,7 @@ export function addRunSignInCalls(
     if (!tokens) throw new RunSignInRefusal('no_sign_in', runId);
     logger.info("[agent host] A run exchanges its user's token", { runId, userId, server });
     const context = createAuthIdentityContext({ user, requestUser: user, tenantId });
-    return deps.exchange(user, tokens.access_token, scopes, !fresh, context, server);
+    return resolve(user, tokens.access_token, scopes, !fresh, context, server);
   }
 
   const refuse = (

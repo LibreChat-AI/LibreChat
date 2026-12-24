@@ -7,6 +7,7 @@ const {
   getSafeErrorMetadata,
   getSkewedTokenCacheTtlMs,
   getUserLogId,
+  limitExchanges,
   getTokenExpiresAtMs,
   hasUsableTokenExpiry,
   normalizeExpiresIn,
@@ -246,6 +247,7 @@ async function exchangeOboToken(user, accessToken, scopes, fromCache = true, ide
 module.exports = {
   /** A process that only executes runs has no login client and asks the web process. */
   exchangeOboToken: runSignIn.exchangeVia(exchangeOboToken),
+  exchangeForPages: runSignIn.limitedVia(limitExchanges(exchangeOboToken)),
   __internals: {
     buildOboCacheKey,
   },

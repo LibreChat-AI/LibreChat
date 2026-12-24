@@ -35,6 +35,7 @@ import { registryStatusCache } from '~/mcp/registry/cache/RegistryStatusCache';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLiveHandlers, createLiveLimiter } from './handlers';
 import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
+import { limitExchanges } from '~/mcp/oauth/exchange';
 import { FlowStateManager } from '~/flow/manager';
 import { createArtifactAccess } from '../access';
 import { createLiveService } from './service';
@@ -233,7 +234,7 @@ async function start(): Promise<void> {
       },
       isAppServerConfig: (...args) => registry.isAppServerConfig(...args),
       oboTrustChecker: async () => true,
-      oboTokenResolver: exchange,
+      exchange: exchange && limitExchanges(exchange),
     }),
   });
   const handlers = createLiveHandlers({

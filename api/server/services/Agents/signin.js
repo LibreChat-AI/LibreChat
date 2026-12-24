@@ -5,7 +5,7 @@ const { createPersonTokens, GenerationJobManager } = require('@librechat/api');
 const { createResponseStorage } = require('@librechat/data-schemas');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { createOboTrustChecker } = require('~/server/services/OboPolicyService');
-const { exchangeOboToken } = require('~/server/services/OboTokenService');
+const { exchangeForPages, exchangeOboToken } = require('~/server/services/OboTokenService');
 const { resolveAllMcpConfigs } = require('~/server/services/MCP');
 const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const { getAppConfig } = require('~/server/services/Config');
@@ -19,6 +19,7 @@ module.exports = {
     getSessions: () => getLogStores(CacheKeys.OPENID_SESSION),
   }),
   exchange: exchangeOboToken,
+  limited: exchangeForPages,
   isTrusted: createOboTrustChecker(),
   db,
   responses: createResponseStorage(mongoose),

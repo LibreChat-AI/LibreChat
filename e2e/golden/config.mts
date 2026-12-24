@@ -51,6 +51,7 @@ export function createConfig(
     filtered,
     delegated,
     exhibits,
+    signIn,
     shown,
     counted,
     code,
@@ -92,6 +93,7 @@ export function createConfig(
       exhibits: {
         enabled: true,
         origin: { url: 'http://artifacts.localhost' },
+        ...(signIn && { live: { enabled: true } }),
         /* Every run of a measurement saves more than a hundred, all for one person. */
         ...(shown && { maxPerUser: 1_000_000 }),
       },
