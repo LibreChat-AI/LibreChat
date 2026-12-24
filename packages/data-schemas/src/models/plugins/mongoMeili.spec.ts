@@ -63,12 +63,16 @@ const createDynamicMeiliModel = (modelName: string, plugin = mongoMeili): Dynami
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** `waitForMeiliTask` spends its budget by `Date.now`, so a stopped clock keeps each chunk exact. */
+const stopClock = () => jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+
+/** Deadline on `performance.now`, which still advances under `stopClock`. */
 const waitForCondition = async (
   condition: () => boolean | Promise<boolean>,
   timeoutMs = 2000,
 ): Promise<void> => {
-  const start = Date.now();
-  while (!(await condition()) && Date.now() - start <= timeoutMs) {
+  const start = performance.now();
+  while (!(await condition()) && performance.now() - start <= timeoutMs) {
     await wait(10);
   }
 };
@@ -1631,6 +1635,7 @@ describe('Meilisearch Mongoose plugin', () => {
           mongoose,
         ) as unknown as SchemaWithMeiliMethods;
         const errorSpy = jest.spyOn(meiliLogger, 'error').mockImplementation(() => meiliLogger);
+        stopClock();
         try {
           await conversationModel.deleteMany({});
           mockAddDocuments.mockResolvedValue({ taskUid: 91 });
@@ -1681,6 +1686,7 @@ describe('Meilisearch Mongoose plugin', () => {
         });
         mockDeleteDocuments.mockResolvedValueOnce({ taskUid: 123 });
         mockWaitForTask.mockRejectedValue(new MeiliSearchTimeOutError('expired delete timed out'));
+        stopClock();
 
         await expect(Model.cleanupExpiredMeiliIndex(10, async () => true)).rejects.toThrow(
           MeiliSearchTimeOutError,
