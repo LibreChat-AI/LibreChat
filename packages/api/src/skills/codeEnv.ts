@@ -23,32 +23,45 @@ function declaredReferences({ body, frontmatter }: SkillDefinition): boolean | u
 }
 
 /**
- * Whether the files a skill keeps under `references/` are uploaded to the code environment with
- * its other files. They are text for the model, which `read_file` serves from skill storage, so
- * only SKILL.md or `endpoints.agents.skills.codeEnvFiles: all` sends them there.
+ * Whether the files a skill keeps under `references/` stay in skill storage, out of the code
+ * environment. `scriptless` means only if the skill has no file under `scripts/`, which takes its
+ * file list to tell.
  */
-export function uploadsSkillReferences(
+export type StoredReferences = boolean | 'scriptless';
+
+/**
+ * SKILL.md decides, then `endpoints.agents.skills.codeEnvFiles`. With neither, references are
+ * uploaded for a skill with scripts, which may open them, and otherwise left to `read_file`.
+ */
+export function storesSkillReferences(
   skill: SkillDefinition,
   config: AppConfig | undefined,
-): boolean {
-  return declaredReferences(skill) ?? config?.endpoints?.agents?.skills?.codeEnvFiles === 'all';
+): StoredReferences {
+  const declared = declaredReferences(skill);
+  if (declared !== undefined) {
+    return !declared;
+  }
+  const setting = config?.endpoints?.agents?.skills?.codeEnvFiles;
+  return setting ? setting === 'nonReference' : 'scriptless';
 }
 
-/** Whether the skill has files and those under `references/` stay in skill storage. */
+/** What to tell the model about a skill's references: nothing (`false`) for one without files. */
 export function keepsSkillReferences(
   skill: SkillDefinition & { fileCount?: number },
   config: AppConfig | undefined,
-): boolean {
-  return (skill.fileCount ?? 0) > 0 && !uploadsSkillReferences(skill, config);
+): StoredReferences {
+  return (skill.fileCount ?? 0) > 0 && storesSkillReferences(skill, config);
 }
 
-/** The files of a skill that belong in the code environment. */
+/** The files of a skill that belong in the code environment, given all of its files. */
 export function selectCodeEnvSkillFiles<T extends { relativePath: string }>(
   skill: SkillDefinition,
   files: T[],
   config: AppConfig | undefined,
 ): T[] {
-  return uploadsSkillReferences(skill, config)
-    ? files
-    : files.filter((file) => inferSkillFileCategory(file.relativePath) !== 'reference');
+  const stored = storesSkillReferences(skill, config);
+  const category = (file: T) => inferSkillFileCategory(file.relativePath);
+  const uploaded =
+    stored === 'scriptless' ? files.some((file) => category(file) === 'script') : !stored;
+  return uploaded ? files : files.filter((file) => category(file) !== 'reference');
 }

@@ -2710,20 +2710,55 @@ describe('createToolExecuteHandler', () => {
       expect(result.artifact).toBeUndefined();
       expect(result.content).not.toContain('could not be loaded');
       expect(result.injectedMessages?.[0].content).toContain(
-        'Read them with `read_file` at "skills/kb-skill/references/{file}"',
+        'Read files under references/ with `read_file` at "skills/kb-skill/references/{file}"',
       );
     });
 
-    describe('read_file on a reference that only skill storage has', () => {
+    it('uploads the references of a skill that has scripts', async () => {
+      const sent: string[] = [];
+      const batchUploadCodeEnvFiles = jest.fn(
+        async ({ files }: { files: { filename: string }[] }) => {
+          const names = files.map(({ filename }) => filename);
+          sent.push(...names);
+          return {
+            storage_session_id: 'session-1',
+            files: names.map((filename) => ({ fileId: filename, filename })),
+          };
+        },
+      );
+      const handler = createPrimingSkillHandler('tool-skill', batchUploadCodeEnvFiles, undefined, [
+        'references/data.json',
+        'scripts/run.py',
+      ]);
+
+      const [result] = await invokeHandler(handler, [
+        { id: 'call_tool', name: Constants.SKILL_TOOL, args: { skillName: 'tool-skill' } },
+      ]);
+
+      expect(sent).toContain('skills/tool-skill/references/data.json');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'Commands and scripts can open them only if this skill has files under scripts/.',
+      );
+    });
+
+    describe('read_file on a reference that skill storage may be alone to have', () => {
       const line = 'reference text\n';
-      const read = async (file: object, args: object = {}, lines = 20_000) => {
+      const read = async (
+        file: object,
+        args: object = {},
+        lines = 20_000,
+        codeEnvFiles?: 'nonReference',
+      ) => {
         const handler = createToolExecuteHandler({
           loadTools: jest.fn(async () => ({
             loadedTools: [],
             configurable: {
               accessibleSkillIds: skillsInScope(),
               codeEnvAvailable: true,
-              req: { user: { id: 'user-1' } },
+              req: {
+                user: { id: 'user-1' },
+                config: { endpoints: { agents: { skills: { codeEnvFiles } } } },
+              },
             },
           })),
           getSkillByName: jest.fn(async () => ({
@@ -2773,12 +2808,20 @@ describe('createToolExecuteHandler', () => {
         expect(await read({ bytes }, range, lines)).toContain(`${lines} | reference text`);
 
         const refused = await read({ bytes: 10 * 1024 * 1024 + 1 }, range);
-        expect(refused).toContain('not in the code environment');
+        expect(refused).toContain('only if the skill has files under scripts/');
         expect(refused).not.toContain('Call read_file again');
       });
 
-      it('does not send the model to bash for a binary one', async () => {
+      it('names the sandbox path of a binary one only with the condition for it', async () => {
         const content = await read({ isBinary: true, mimeType: 'application/pdf' });
+        expect(content).toContain(
+          'in the code environment only if the skill has files under scripts/. If it has, invoke the skill first, then use bash to process: /mnt/data/skills/kb-skill/references/big.md',
+        );
+      });
+
+      it('does not send the model to bash when the setting keeps references out', async () => {
+        const pdf = { isBinary: true, mimeType: 'application/pdf' };
+        const content = await read(pdf, {}, undefined, 'nonReference');
         expect(content).toContain('not in the code environment');
         expect(content).not.toContain('/mnt/data');
       });

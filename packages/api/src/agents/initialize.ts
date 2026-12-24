@@ -3383,9 +3383,10 @@ export async function initializeAgent(
   const tagStoredReferences = <T extends ResolvedSkillPrime>(
     primes: T[] | undefined,
   ): T[] | undefined =>
-    primes?.map((prime) =>
-      keepsSkillReferences(prime, appConfig) ? { ...prime, storedReferences: true } : prime,
-    );
+    primes?.map((prime) => {
+      const storedReferences = keepsSkillReferences(prime, appConfig);
+      return storedReferences ? { ...prime, storedReferences } : prime;
+    });
   /** Only the primary agent's primes reach the model, so only those can carry the learning footer. */
   const guided = (prime: ResolvedSkillPrime): boolean =>
     shouldGuideSkill({ req: params.req, skill: prime, authoring: skillAuthoringAvailable });

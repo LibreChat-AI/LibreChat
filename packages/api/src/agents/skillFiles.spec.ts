@@ -73,7 +73,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
     expect(result.skills?.get('brand-guidelines')).toBe(
       buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'sandbox', {
-        storedReferences: true,
+        storedReferences: 'scriptless',
       }).content,
     );
     expect(result.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
@@ -784,8 +784,11 @@ describe('primeInvokedSkills: files under references/', () => {
     mockExtract.mockReturnValue(new Set(['brand-guidelines']));
   });
 
-  it('stay in skill storage by default, and the model is told where to read them', async () => {
-    const { deps, sent } = setup();
+  it.each([
+    ['the setting is nonReference', { codeEnvFiles: 'nonReference' as const }],
+    ['SKILL.md refuses them', { body: '---\ncode-env-references: false\n---\nskill body' }],
+  ])('stay in skill storage when %s, and the model is told so', async (_name, options) => {
+    const { deps, sent } = setup(options);
 
     const { skills, initialSessions } = await primeInvokedSkills(deps);
 
@@ -796,20 +799,46 @@ describe('primeInvokedSkills: files under references/', () => {
       'skills/brand-guidelines/scripts/run.py',
     ]);
     expect(skills?.get('brand-guidelines')).toContain(
-      'Read them with `read_file` at "skills/brand-guidelines/references/{file}"',
+      'not in the code environment, so commands and scripts cannot open them. Read them with `read_file` at "skills/brand-guidelines/references/{file}"',
     );
   });
 
+  it('follow the scripts of the skill by default, under one text that holds either way', async () => {
+    const scripted = setup();
+    const scriptless = setup({ files: [file('references/style.md'), file('assets/logo.svg')] });
+
+    const [withScripts, without] = await Promise.all([
+      primeInvokedSkills(scripted.deps),
+      primeInvokedSkills(scriptless.deps),
+    ]);
+
+    expect(scripted.sent.flat()).toContain('skills/brand-guidelines/references/style.md');
+    expect(scriptless.sent).toEqual([
+      ['skills/brand-guidelines/SKILL.md', 'skills/brand-guidelines/assets/logo.svg'],
+    ]);
+    const text = withScripts.skills?.get('brand-guidelines');
+    expect(text).toContain(
+      'Read files under references/ with `read_file` at "skills/brand-guidelines/references/{file}". Commands and scripts can open them only if this skill has files under scripts/.',
+    );
+    expect(without.skills?.get('brand-guidelines')).toBe(text);
+  });
+
   it.each([
-    ['the setting is all', { codeEnvFiles: 'all' as const }],
-    ['SKILL.md asks for them', { body: '---\ncode-env-references: true\n---\nskill body' }],
-  ])('are uploaded with the rest when %s', async (_name, options) => {
+    ['the setting is all', { codeEnvFiles: 'all' as const, files: [file('references/style.md')] }],
+    [
+      'SKILL.md asks for them',
+      {
+        body: '---\ncode-env-references: true\n---\nskill body',
+        files: [file('references/style.md')],
+      },
+    ],
+  ])('are uploaded without any script when %s', async (_name, options) => {
     const { deps, sent } = setup(options);
 
     const { skills } = await primeInvokedSkills(deps);
 
     expect(sent.flat()).toContain('skills/brand-guidelines/references/style.md');
-    expect(skills?.get('brand-guidelines')).not.toContain('not in the code environment');
+    expect(skills?.get('brand-guidelines')).not.toContain('read_file');
   });
 
   it('cause no upload at all when the skill has nothing else', async () => {
@@ -826,7 +855,7 @@ describe('primeInvokedSkills: files under references/', () => {
     const { deps, sent } = setup({
       files: [
         file('references/style.md'),
-        file('scripts/run.py', {
+        file('assets/logo.svg', {
           kind: 'skill',
           id: SKILL_ID.toString(),
           storage_session_id: 'session-active',
@@ -1123,7 +1152,7 @@ describe('primeInvokedSkillsForProfiles', () => {
 
     expect(result.skills?.get('brand-guidelines')).toBe(
       buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'programmatic', {
-        storedReferences: true,
+        storedReferences: 'scriptless',
       }).content,
     );
     expect(result.skills?.get('brand-guidelines')).toContain(
@@ -1173,7 +1202,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     const expected = buildSkillPrimeMessage(
       { name: 'brand-guidelines', body: 'skill body' },
       'mixed',
-      { storedReferences: true },
+      { storedReferences: 'scriptless' },
     ).content;
     expect(attachedFirst.skills?.get('brand-guidelines')).toBe(expected);
     expect(sandboxFirst.skills?.get('brand-guidelines')).toBe(expected);
