@@ -5,6 +5,9 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** How often the servers look for runs whose process died; one of them does it each time. */
 export const LOST_PROVIDER_SWEEP_MS = 15_000;
+/** For how long the look of one server counts for all. Shorter than the time between two looks, or a
+ * server would find its own last one still counting and skip every other look. */
+const LOST_PROVIDER_LOOK_MS = 10_000;
 /** How long a server has to end a run it took over before another one may. */
 export const LOST_PROVIDER_CLAIM_MS = 60_000;
 
@@ -98,7 +101,7 @@ export async function endLostProviders({
   afterMs: number;
   end: (lost: LostProvider) => Promise<void>;
 }): Promise<void> {
-  const found = await store.findLostProviders(afterMs, LOST_PROVIDER_SWEEP_MS);
+  const found = await store.findLostProviders(afterMs, LOST_PROVIDER_LOOK_MS);
   for (const lost of found) {
     try {
       if (!(await store.claimLostProvider(lost, afterMs, LOST_PROVIDER_CLAIM_MS))) continue;
