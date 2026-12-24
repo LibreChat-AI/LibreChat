@@ -72,7 +72,10 @@ export function scheduleItem(
   } else if (rowState.tone === 'warning') {
     attention = {
       tone: 'warning',
-      label: localize('com_ui_automations_state_attention'),
+      label:
+        rowState.result === true && rowState.label != null
+          ? rowState.label
+          : localize('com_ui_automations_state_attention'),
       detail: rowState.label ?? localize('com_ui_automations_state_attention'),
     };
   }

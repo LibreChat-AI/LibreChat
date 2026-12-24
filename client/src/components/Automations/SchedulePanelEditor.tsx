@@ -56,6 +56,7 @@ import Status from '~/components/Workspace/Page/Status';
 import Leave from '~/components/Workspace/Page/Leave';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn, getMessageTimestamp } from '~/utils';
+import { missedReasonLabels } from './results';
 import { PanelFooter } from '~/components/ui';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
@@ -270,6 +271,7 @@ function SchedulePanelBody({
         firedAt: current.lastRun.firedAt,
         status: current.lastRun.status,
         conversationId: current.lastRun.conversationId,
+        reason: current.lastRun.reason,
       },
     ];
   }, [isNew, current, history.data?.pages]);
@@ -971,6 +973,11 @@ function SchedulePanelBody({
                           <span className="text-text-primary truncate">
                             {localize(activityRunLabels[run.status])}
                           </span>
+                          {run.reason != null && (
+                            <span className="text-text-secondary truncate">
+                              {localize(missedReasonLabels[run.reason])}
+                            </span>
+                          )}
                           {run.conversationId != null && CHAT_RUNS.has(run.status) && (
                             <Button
                               type="button"

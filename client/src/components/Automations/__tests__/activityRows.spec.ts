@@ -207,3 +207,35 @@ describe('an event run that went without its tools', () => {
     expect(row.extraNote).toBeUndefined();
   });
 });
+
+describe('a missed schedule run', () => {
+  const rows = buildActivityRows({
+    scheduleRuns: [
+      {
+        id: 'run-9',
+        scheduleId: 'sched-1',
+        scheduledFor: '2026-12-02T08:00:00Z',
+        firedAt: '2026-12-02T08:00:00Z',
+        status: 'missed',
+        reason: 'no_capacity',
+      },
+    ],
+    schedulesById,
+    eventEntries: [],
+    nameOf: () => undefined,
+    localize,
+  });
+
+  it('reads as missed, with why, at the time it was due', () => {
+    expect(rows[0]).toMatchObject({
+      statusLabel: 'com_ui_automations_result_missed',
+      extraNote: 'com_ui_automations_missed_no_capacity',
+      at: '2026-12-02T08:00:00Z',
+    });
+  });
+
+  it('is found among what did not run, not among failures', () => {
+    expect(filterActivityRows(rows, 'skipped', 'all')).toHaveLength(1);
+    expect(filterActivityRows(rows, 'failed', 'all')).toHaveLength(0);
+  });
+});

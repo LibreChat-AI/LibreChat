@@ -102,6 +102,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
         'skipped_balance',
         'skipped_cap',
         'refused',
+        'missed',
       ],
       required: true,
     },

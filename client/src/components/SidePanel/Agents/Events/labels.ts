@@ -14,6 +14,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
+import { resultWords } from '~/components/Automations/results';
 
 /**
  * The words for one grouping on one provider: what an option reads as, the sentence that says
@@ -210,6 +211,7 @@ export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   skipped_balance: 'com_ui_events_run_skipped_balance',
   skipped_cap: 'com_ui_events_run_skipped_cap',
   refused: 'com_ui_events_run_refused',
+  missed: resultWords.missed,
 };
 
 /** How one event's run went, as its subscription's activity names it, entry by entry. */
@@ -223,6 +225,7 @@ export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   skipped_balance: 'com_ui_events_activity_run_skipped_balance',
   skipped_cap: 'com_ui_events_activity_run_skipped_cap',
   refused: 'com_ui_events_activity_run_refused',
+  missed: resultWords.missed,
 };
 
 /**
@@ -303,8 +306,7 @@ export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
 export const runLabel = (
   run: RanRun,
   words: Record<ScheduleRunStatus, TranslationKeys>,
-): TranslationKeys =>
-  ranWithoutTools(run) ? 'com_ui_automations_result_without_tools' : words[run.status];
+): TranslationKeys => (ranWithoutTools(run) ? resultWords.withoutTools : words[run.status]);
 
 /** Why a run ended as it did, or went without tools, where the server's code has words. */
 export const runReason = ({ reason, withheld }: RanRun): TranslationKeys | undefined =>

@@ -4,6 +4,7 @@ import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ScheduleRowState } from './state';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
+import { missedReasonLabels } from '~/components/Automations/results';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { activityHref } from '~/components/Workspace/paths';
@@ -42,6 +43,7 @@ export default function Overview({
   };
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
   const conversationId = schedule.lastRun?.conversationId;
+  const missed = schedule.lastRun?.reason;
   return (
     <Section title={localize('com_ui_schedule_state')}>
       {toggleError != null && (
@@ -71,6 +73,11 @@ export default function Overview({
         )}
         {schedule.lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
+            {missed != null && rowState.result === true && (
+              <span className="text-text-secondary text-end text-sm">
+                {localize(missedReasonLabels[missed])}
+              </span>
+            )}
             {rowState.label != null && rowState.tone !== 'paused' && (
               <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{rowState.label}</Chip>
             )}

@@ -53,6 +53,9 @@ function makeMethods(schedule: FireableSchedule) {
     advanceSchedule: jest.fn(
       async (_id: string, _next: Date | null, _from?: Date, _token?: string) => true,
     ),
+    markCapacityFull: jest.fn(async () => undefined),
+    recordPendingMissed: jest.fn(async () => undefined),
+    getSchedulesWithPendingMissed: jest.fn(async (): Promise<string[]> => []),
     releaseLeaseByHolder: jest.fn(async () => undefined),
     disableSchedule: jest.fn(async (_id: string, _reason: string, _token?: string) => undefined),
     releaseLease: jest.fn(async () => true),
@@ -162,6 +165,56 @@ describe('runTick misfire skip-forward', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('gives up a late occurrence as missed, in the write that moves the schedule on', async () => {
+    const schedule = makeClaimedSchedule({ nextRunAt: staleAt(), configRevision: 3 });
+    const methods = makeMethods(schedule);
+    await tickOnce(makeDeps(methods));
+
+    expect(methods.advanceSchedule.mock.calls[0][4]).toEqual({
+      scheduledFor: schedule.nextRunAt,
+      reason: 'not_started',
+      revision: 3,
+    });
+    expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-1');
+  });
+
+  it.each([
+    ['seen full since it fell due', 30_000, 'no_capacity'],
+    ['last seen full before a long silence', 12 * 60_000, 'not_started'],
+    ['seen full only before it fell due', 25 * 60_000, 'not_started'],
+  ])('says why when the deployment was %s', async (_case, ago, reason) => {
+    const methods = makeMethods(
+      makeClaimedSchedule({ nextRunAt: staleAt(), capacityFullAt: new Date(Date.now() - ago) }),
+    );
+    await tickOnce(makeDeps(methods));
+
+    expect(methods.advanceSchedule.mock.calls[0][4]).toEqual(expect.objectContaining({ reason }));
+  });
+
+  it('records nothing for an occurrence another claim has already moved', async () => {
+    const methods = makeMethods(makeClaimedSchedule({ nextRunAt: staleAt() }));
+    methods.advanceSchedule.mockResolvedValueOnce(false);
+    await tickOnce(makeDeps(methods));
+
+    expect(methods.recordPendingMissed).not.toHaveBeenCalled();
+  });
+
+  it('still moves the schedule on when the missed run cannot be written yet', async () => {
+    const methods = makeMethods(makeClaimedSchedule({ nextRunAt: staleAt() }));
+    methods.recordPendingMissed.mockRejectedValue(new Error('mongo unavailable') as never);
+    await tickOnce(makeDeps(methods));
+
+    expect(methods.advanceSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes the missed runs left over from an earlier pass', async () => {
+    const methods = makeMethods(makeClaimedSchedule());
+    methods.getSchedulesWithPendingMissed.mockResolvedValue(['sched-9']);
+    await reconcileOnce(makeDeps(methods));
+
+    expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-9');
+  });
+
   it('releases its old holder when an owner edit fences the misfire advance', async () => {
     const schedule = makeClaimedSchedule({ nextRunAt: staleAt() });
     const methods = makeMethods(schedule);
@@ -184,6 +237,7 @@ describe('runTick misfire skip-forward', () => {
       null,
       schedule.nextRunAt,
       'ct-1',
+      expect.objectContaining({ scheduledFor: schedule.nextRunAt }),
     );
   });
 
@@ -1006,5 +1060,31 @@ describe('reconciliation preserves the intended outcome', () => {
     expect(methods.recordRunOutcome).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'success' }),
     );
+  });
+});
+
+describe('runTick at capacity', () => {
+  const held = () => ({
+    ...makeMethods(makeClaimedSchedule()),
+    revalidateClaim: jest.fn(async () => true),
+  });
+  const full: Partial<ScheduleEngineDeps> = {
+    withGlobalCapacitySlot: (async () => 'capacity') as never,
+  };
+
+  it('notes that every due schedule found the deployment full', async () => {
+    const methods = held();
+    await tickOnce(makeDeps(methods, full));
+
+    expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), undefined);
+  });
+
+  it("notes only the schedule held back by its owner's lower limit", async () => {
+    const methods = held();
+    const getLimits = async (user?: ScheduleUserContext) =>
+      user ? { ...LIMITS, fireConcurrency: 1 } : LIMITS;
+    await tickOnce(makeDeps(methods, { ...full, getLimits }));
+
+    expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), ['sched-1']);
   });
 });

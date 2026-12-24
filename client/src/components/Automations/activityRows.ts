@@ -19,6 +19,7 @@ import {
   runReason,
   skipLabels,
 } from '~/components/SidePanel/Agents/Events/labels';
+import { missedReasonLabels } from './results';
 
 export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
@@ -60,7 +61,12 @@ function classifyRunStatus(status: ScheduleRunStatus): {
   if (status === 'error' || status === 'interrupted' || status === 'refused') {
     return { tone: 'error', bucket: 'failed' };
   }
-  if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
+  if (
+    status === 'skipped_overlap' ||
+    status === 'skipped_balance' ||
+    status === 'skipped_cap' ||
+    status === 'missed'
+  ) {
     return { tone: 'warning', bucket: 'skipped' };
   }
   return { tone: 'neutral', bucket: 'other' };
@@ -147,6 +153,7 @@ export function buildActivityRows({
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
       statusLabel: localize(activityRunLabels[run.status]),
+      extraNote: run.reason != null ? localize(missedReasonLabels[run.reason]) : undefined,
       tone,
       bucket,
       at,

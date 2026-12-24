@@ -4,6 +4,7 @@ import {
   createSchedulePayloadSchema,
   updateSchedulePayloadSchema,
   isCronCadence,
+  runMissedReasons,
 } from 'librechat-data-provider';
 import type {
   TScheduleCadence,
@@ -14,6 +15,7 @@ import type {
   ScheduleAuthorization,
   ScheduledMCPEnrollment,
   ConfirmRunGrant,
+  RunMissedReason,
 } from 'librechat-data-provider';
 import type { ScheduleMethods, ISchedule, IScheduleRun } from '@librechat/data-schemas';
 import type { Response } from 'express';
@@ -288,7 +290,6 @@ export type WireSchedule = Pick<
   | 'mcpStrict'
   | 'disabledReason'
   | 'nextRunAt'
-  | 'lastRun'
   | 'runCount'
   | 'failureCount'
   | 'configRevision'
@@ -296,6 +297,7 @@ export type WireSchedule = Pick<
   | 'updatedAt'
 > &
   Pick<TSchedule, 'hasMCPConsent'> & {
+    lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
   };
@@ -332,6 +334,18 @@ function inFlightBySchedule(runs: readonly IScheduleRun[]): Map<string, ISchedul
   return grouped;
 }
 
+/** The reason code of a missed run. Its row and card keep it where a failed run keeps
+ *  text, so it is sent only when it is one of the known codes. */
+function missedReasonOf(status: string, error?: string): RunMissedReason | undefined {
+  if (status !== 'missed') return undefined;
+  return runMissedReasons.find((reason) => reason === error);
+}
+
+function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
+  const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
+  return reason ? { ...lastRun!, reason } : lastRun;
+}
+
 /**
  * Public projection. `limits` is optional only for callers that have none to hand;
  * pass it wherever one is available so the card shows the destination a fire would
@@ -364,7 +378,7 @@ export function toWireSchedule(
     ...(schedule.mcpStrict === true && { mcpStrict: true }),
     disabledReason: schedule.disabledReason,
     nextRunAt: schedule.nextRunAt,
-    lastRun: schedule.lastRun,
+    lastRun: toWireLastRun(schedule.lastRun),
     runCount: schedule.runCount,
     failureCount: schedule.failureCount,
     configRevision: schedule.configRevision,
@@ -1533,8 +1547,12 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
           scheduledFor: new Date(run.scheduledFor).toISOString(),
           ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
           // A run's stored `error` can hold exception text from a failed enqueue or preflight,
-          // so it is never sent: the status is the code the list shows.
+          // so it is never sent: the status is the code the list shows, with the reason code
+          // of a missed run.
           status: run.status,
+          ...(missedReasonOf(run.status, run.error) && {
+            reason: missedReasonOf(run.status, run.error),
+          }),
           ...(run.conversationId != null && { conversationId: run.conversationId }),
           ...(run.durationMs != null && { durationMs: run.durationMs }),
         })),
