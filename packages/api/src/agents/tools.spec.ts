@@ -1493,6 +1493,9 @@ describe('registerFileAuthoringTools', () => {
     expect(toolRegistry.get('create_file')?.description).toContain('trigger-friendly');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/template.html');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/{file}');
+    expect(toolRegistry.get('create_file')?.description).toContain(
+      'If scripts open them, set code-env-references: true',
+    );
     expect(toolRegistry.get('edit_file')?.description).toContain('edit_file cannot rename skills');
     for (const tool of result.toolDefinitions) {
       expect(tool.parameters?.required).toContain('title');

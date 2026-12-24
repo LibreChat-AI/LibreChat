@@ -3849,7 +3849,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       fileCount: 3,
       author: { toString: () => req.user?.id },
     });
-    const marked = async (codeEnvFiles?: 'all') => {
+    const marked = async (codeEnvFiles?: 'all' | 'nonReference') => {
       req.config = {
         endpoints: { [EModelEndpoint.agents]: { skills: { codeEnvFiles } } },
       } as unknown as ServerRequest['config'];
@@ -3870,7 +3870,8 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       return result.manualSkillPrimes?.[0]?.storedReferences;
     };
 
-    expect(await marked()).toBe(true);
+    expect(await marked()).toBe('scriptless');
+    expect(await marked('nonReference')).toBe(true);
     expect(await marked('all')).toBeUndefined();
   });
 

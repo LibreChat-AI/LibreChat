@@ -304,7 +304,7 @@
             "langfuseSampled": true,
             "messageId": "<id:4>",
             "metadata": {
-              "summaryUsedTokens": 2317,
+              "summaryUsedTokens": 2319,
               "usage": {
                 "cacheRead": 0,
                 "cacheWrite": 0,
@@ -827,7 +827,7 @@
         "langfuseSampled": true,
         "messageId": "<id:4>",
         "metadata": {
-          "summaryUsedTokens": 2317,
+          "summaryUsedTokens": 2319,
           "usage": {
             "cacheRead": 0,
             "cacheWrite": 0,

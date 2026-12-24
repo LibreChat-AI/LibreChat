@@ -6,6 +6,7 @@ import {
   validateSkillBody,
   validateSkillFrontmatter,
   validateSkillDescription,
+  inferSkillFileCategory,
   normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
@@ -181,13 +182,17 @@ import {
   stripIntentLabelsFromToolDefinitions,
   INTENT_ARG,
 } from './intent';
+import {
+  keepsSkillReferences,
+  storesSkillReferences,
+  selectCodeEnvSkillFiles,
+} from '~/skills/codeEnv';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
-import { keepsSkillReferences, selectCodeEnvSkillFiles } from '~/skills/codeEnv';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
@@ -5351,14 +5356,19 @@ async function handleReadFileCall(
    * model addressed the file with or without the explicit prefix. Use this
    * canonical path in the bash-fallback hints below so they never echo a
    * prefix-less `args.path` that points nowhere on disk. A file that stays in
-   * skill storage has no such path, so its hints name none. */
+   * skill storage has no such path, so its hints name none, or name it with the
+   * condition when only the skill's file list, not loaded here, could tell. */
   const sandboxFilePath = `/mnt/data/${SKILL_FILE_PREFIX}${skillName}/${relativePath}`;
-  const stored = selectCodeEnvSkillFiles(skill, [{ relativePath }], req?.config).length === 0;
+  const stored =
+    inferSkillFileCategory(relativePath) === 'reference' &&
+    storesSkillReferences(skill, req?.config);
   const storedNote =
-    'Files under references/ are not in the code environment, so bash cannot open it either.';
+    stored === 'scriptless'
+      ? `Files under references/ are in the code environment only if the skill has files under scripts/. If it has, invoke the skill first, then use bash to process: ${sandboxFilePath}`
+      : 'Files under references/ are not in the code environment, so bash cannot open it either.';
   const { start_line, max_lines } = tc.args as ReadFileRangeArguments;
-  /** A stored file has no bash route for its size, so it can be read in parts instead. */
-  const paged = stored && (start_line !== undefined || max_lines !== undefined);
+  /** A stored file may have no bash route for its size, so it can be read in parts instead. */
+  const paged = stored !== false && (start_line !== undefined || max_lines !== undefined);
   const pagingHint = `Call read_file again with start_line and max_lines to read it in parts.`;
 
   if (!getSkillFileByPath) {
