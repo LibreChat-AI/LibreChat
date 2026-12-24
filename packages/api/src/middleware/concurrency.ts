@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { CacheKeys, Time, ViolationTypes } from 'librechat-data-provider';
+import type { RunSlotResult, RunSlots } from '~/agents/limits/slots';
 import type { RunTrigger } from '~/agents/authority/trigger';
-import type { RunSlots } from '~/agents/limits/slots';
 import { cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
 import { MANUAL_SUBSCRIPTION_EVENT } from '~/agents/authority/context';
 import { getSafeErrorMetadata, isEnabled, math } from '~/utils';
@@ -107,10 +107,17 @@ function startedByEvent(req: PendingRequest, resumed?: RunTrigger): boolean {
   return fromOutside(named ? named.event : agentEvent);
 }
 
-async function take(req: PendingRequest, { owner, limit }: Pool): Promise<PendingRequestResult> {
+/** @param admitted the run had a place before, so it gets one whatever the limit says */
+async function take(
+  req: PendingRequest,
+  { owner, limit }: Pool,
+  admitted = false,
+): Promise<PendingRequestResult> {
   const id = randomUUID();
   const holder = randomUUID();
-  const result = await getSlots().acquire(owner, id, holder, limit, LEASE_MS);
+  let result: RunSlotResult = { ok: true, held: limit };
+  if (admitted) await getSlots().adopt(owner, id, holder, LEASE_MS);
+  else result = await getSlots().acquire(owner, id, holder, limit, LEASE_MS);
   if (!result.ok) {
     /** With Redis the reported count includes the refused request. */
     const pendingRequests = USE_REDIS && ioredisClient ? result.held + 1 : result.held;
@@ -143,8 +150,16 @@ async function giveBack(req: PendingRequest): Promise<boolean> {
   return freed.includes(true);
 }
 
-/** Takes a place for an event's run, of its owner's and of the deployment's, or neither. */
-async function takeEventPlace(req: PendingRequest, userId: string): Promise<PendingRequestResult> {
+/**
+ * Takes a place for an event's run, of its owner's and of the deployment's, or neither. A run its
+ * owner lets go on after a pause is never refused: the events that wait took its place meanwhile,
+ * and the owner would have to wait until none is left. Its place counts, so the next event waits.
+ */
+async function takeEventPlace(
+  req: PendingRequest,
+  userId: string,
+  resumed: boolean,
+): Promise<PendingRequestResult> {
   const {
     concurrentPerUser: perUser = EVENT_RUNS_PER_USER_DEFAULT,
     concurrent = EVENT_RUNS_DEFAULT,
@@ -157,11 +172,11 @@ async function takeEventPlace(req: PendingRequest, userId: string): Promise<Pend
   for (const pool of pools) {
     if (pool.limit <= 0) continue;
     try {
-      result = await take(req, pool);
+      result = await take(req, pool, resumed);
     } catch (error) {
       // The event's run waits and is tried again, so an outage never lets them all run at once.
       onError(error);
-      result = { allowed: false, pendingRequests: 0, limit: pool.limit };
+      result = { allowed: resumed, pendingRequests: 0, limit: pool.limit };
     }
     if (!result.allowed) {
       // No place freed for anyone: telling so would wake this same run again at once.
@@ -191,7 +206,7 @@ export async function checkAndIncrementPendingRequest(
   const unlimited = { allowed: true, pendingRequests: 0, limit };
   const userId = req.user?.id;
   if (userId && startedByEvent(req, resumed)) {
-    return takeEventPlace(req, userId);
+    return takeEventPlace(req, userId, resumed != null);
   }
 
   if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {

@@ -109,10 +109,32 @@ describe('concurrent message limit', () => {
       await take(request());
       expect(await take(request(), { subject, delivery })).toBe(true);
       expect(await take(await event())).toBe(true);
-      expect(await take(request(), { subject, delivery })).toBe(false);
+      expect(await take(await event())).toBe(false);
       expect(await take(request(), { subject: { kind: 'schedule', id: 's' }, delivery })).toBe(
         false,
       );
+    });
+
+    it('lets an approved run go on past the limits, and the next event waits for both', async () => {
+      const resumed: RunTrigger = {
+        subject: { kind: 'subscription', id: 'sub' },
+        delivery: { event: { id: 'evt', type: 'issue.opened', occurredAt: 1 } },
+      };
+      const limited = <T extends object>(req: T) => ({
+        ...req,
+        config: {
+          endpoints: { agents: { events: { runs: { concurrentPerUser: 1, concurrent: 1 } } } },
+        },
+      });
+      const next = async () => limited(await event());
+      const [going, approved] = [await next(), limited(request())];
+      expect(await take(going)).toBe(true);
+      expect(await take(approved, resumed)).toBe(true);
+
+      await limiter.decrementPendingRequest(going);
+      expect(await take(await next())).toBe(false);
+      await limiter.decrementPendingRequest(approved);
+      expect(await take(await next())).toBe(true);
     });
 
     it('stops at the deployment’s limit and gives back the person’s place', async () => {

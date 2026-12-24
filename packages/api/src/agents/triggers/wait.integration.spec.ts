@@ -84,7 +84,7 @@ const row = async (key: string) => {
 
 /** One server; `answer` says how the chat route answers the start of an event's run. */
 function server(
-  answer: (id: string) => Failure | undefined,
+  answer: (id: string) => Failure | undefined | Promise<Failure | undefined>,
   settle?: AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter'],
 ) {
   const tried: string[] = [];
@@ -108,7 +108,7 @@ function server(
       dispatch: async (envelope) => {
         const { id } = (envelope as { event: { id: string } }).event;
         tried.push(id);
-        const failure = answer(id);
+        const failure = await answer(id);
         if (failure == null) {
           return { mode: 'fire', status: 'started', conversationId: `chat-${id}` };
         }
@@ -484,5 +484,69 @@ describe('an event run that waits for a free place', () => {
     await pass(10_000);
 
     expect(await row(key)).toMatchObject({ status: 'succeeded', requeueCount: 1 });
+  });
+
+  it('leaves its owner their own messages and approvals, however many events wait', async () => {
+    const { env } = process;
+    process.env = {
+      ...env,
+      USE_REDIS: 'false',
+      LIMIT_CONCURRENT_MESSAGES: 'true',
+      CONCURRENT_MESSAGE_MAX: '1',
+    };
+    jest.resetModules();
+    const { captureChatTurnOrigin } = await import('~/agents/chat/origin');
+    const places = await import('~/middleware/concurrency');
+    process.env = env;
+    const config = { endpoints: { agents: { events: { runs: { concurrentPerUser: 1 } } } } };
+    const request = () => ({ user: { id: owner }, config });
+    const going: Array<ReturnType<typeof request>> = [];
+    const { tick, tried } = server(async (id) => {
+      const req = request();
+      const event = { id, type: 'issue.opened', source: { type: 'subscription', id: 'sub_1' } };
+      captureChatTurnOrigin(req, { triggered: true, body: { agentTrigger: { event } } });
+      const { allowed } = await places.checkAndIncrementPendingRequest(req);
+      if (!allowed) return refused;
+      going.push(req);
+      return undefined;
+    });
+    await Promise.all(Array.from({ length: 200 }, (_, i) => queue(`event-${i}`)));
+    await tick();
+    const by = new Date(clock + 60 * MINUTE);
+    await mongoose.models.AgentTriggerDelivery.updateMany(
+      { status: 'pending' },
+      { $set: { availableAt: by, 'wait.refusedAt': new Date(clock), 'wait.parkedUntil': by } },
+    );
+    /** What the service does with a freed place, before anything else can ask for it. */
+    const end = async (req: ReturnType<typeof request>) => {
+      await places.decrementPendingRequest(req);
+      clock += 1_000;
+      await runAsSystem(async () =>
+        methods.wakeParkedAgentTriggerDeliveries({ now: new Date(clock), limit: 1, user: owner }),
+      );
+      await tick();
+    };
+    const resumed = {
+      subject: { kind: 'subscription', id: 'sub_1' },
+      delivery: { event: { id: 'event-0', type: 'issue.opened', occurredAt: NOON } },
+    } as const;
+
+    expect(going).toHaveLength(1);
+    // The first run pauses for an approval, and the next event has its place at once.
+    await end(going[0]);
+    expect(going).toHaveLength(2);
+    const [message, approved] = [request(), request()];
+    expect((await places.checkAndIncrementPendingRequest(message)).allowed).toBe(true);
+    expect((await places.checkAndIncrementPendingRequest(approved, resumed)).allowed).toBe(true);
+
+    // The approved run counts, so no event starts until both are done.
+    const before = tried.length;
+    await end(going[1]);
+    expect(tried.length).toBe(before + 1);
+    expect(going).toHaveLength(2);
+    await end(approved);
+    expect(going).toHaveLength(3);
+    await places.decrementPendingRequest(going[2]);
+    await places.decrementPendingRequest(message);
   });
 });
