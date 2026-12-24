@@ -294,9 +294,6 @@ function buildFilter(chainKey: string, filters: AuditLogFilters): QueryFilter<IA
   return query;
 }
 
-/** Longest a build waits for a peer's index build before it gives up. */
-const AUDIT_INDEX_BUILD_DEADLINE_MS = 10_000;
-
 export interface AuditLogMethodOptions {
   /** Overrides for the append index build; tests shorten its polling and deadline. */
   indexBuild?: IndexBuildOptions;
@@ -369,10 +366,7 @@ export function createAuditLogMethods(
    * wait is bounded, because this runs on the request path: past the deadline
    * the append fails open below instead of holding the request.
    */
-  const ensureIndexes = createIndexGate(model, {
-    peerBuildDeadlineMs: AUDIT_INDEX_BUILD_DEADLINE_MS,
-    ...options.indexBuild,
-  });
+  const ensureIndexes = createIndexGate(model, options.indexBuild);
 
   async function recordAuditEntry(
     input: RecordAuditEntryInput,

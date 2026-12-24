@@ -166,4 +166,18 @@ describe('index build wait', () => {
 
     expect(builds).toBe(1);
   });
+
+  it('stops polling for a peer build once its window ends', async () => {
+    jest.useFakeTimers();
+    const ready = createIndexGate(() => ({
+      modelName: 'Busy',
+      createIndexes: async () => {
+        throw Object.assign(new Error('index build in progress'), { code: 40333 });
+      },
+    }));
+
+    await Promise.all([expect(ready()).rejects.toThrow(), jest.advanceTimersByTimeAsync(15_000)]);
+
+    expect(jest.getTimerCount()).toBe(0);
+  });
 });

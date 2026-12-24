@@ -49,10 +49,10 @@ export function createIndexGate(
     if (replaced) {
       replacements += 1;
     }
-    const stuckMs = (buildWaitMs ?? waitMs) * 2 ** replacements;
-    stuckAt = Date.now() + Math.min(stuckMs, MAX_STUCK_BUILD_MS);
-    const settings =
-      buildWaitMs == null ? options : { ...options, peerBuildDeadlineMs: buildWaitMs };
+    const stuckMs = Math.min((buildWaitMs ?? waitMs) * 2 ** replacements, MAX_STUCK_BUILD_MS);
+    stuckAt = Date.now() + stuckMs;
+    /** A replaced build must stop polling for a peer's build, or the loops would pile up. */
+    const settings = { peerBuildDeadlineMs: buildWaitMs ?? stuckMs, ...options };
     let running: Promise<void>;
     /** Mongoose memoizes `init()`, so once a build has stalled, waiting for it would hang again. */
     if (replacements === 0) {
