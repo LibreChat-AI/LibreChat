@@ -12,21 +12,19 @@ jest.mock('~/data-provider', () => ({
 
 jest.mock('../MCPCardActions', () => () => <div data-testid="actions" />);
 jest.mock('../MCPServerDialog', () => () => null);
-jest.mock('~/components/MCP/McpOAuthDialog', () => () => null);
+jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
       com_ui_mcp_contact: 'Contact',
       com_ui_mcp_no_contact_available: 'No contact available',
-      com_nav_mcp_status_unknown: 'Unknown',
     };
     return translations[key] ?? key;
   },
   useMCPServerManager: () => ({
     initializeServer: jest.fn(),
     disconnectServer: jest.fn(),
-    getOAuthUrl: jest.fn(() => undefined),
   }),
 }));
 

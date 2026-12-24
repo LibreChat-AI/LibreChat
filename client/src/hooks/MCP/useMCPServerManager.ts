@@ -29,7 +29,6 @@ import type {
 } from 'librechat-data-provider';
 import type { MCPServerInitState, MCPConnectResult, MCPFailure } from '~/store/mcp';
 import type { MCPConnectionView } from './connection';
-import type { ConfigFieldDetail } from '~/common';
 import {
   getMCPOAuthTimeout,
   getMCPOAuthPollingOutcome,
@@ -153,7 +152,7 @@ export function useMCPServerManager({
   });
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
-  const [selectedToolForConfig, setSelectedToolForConfig] = useState<TPlugin | null>(null);
+  const [configServer, setConfigServer] = useState<string | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const availableMCPServers: MCPServerDefinition[] = useMemo<MCPServerDefinition[]>(() => {
@@ -1088,24 +1087,7 @@ export function useMCPServerManager({
 
         previousFocusRef.current = document.activeElement as HTMLElement;
 
-        /** Minimal TPlugin object for the config dialog */
-        const configTool: TPlugin = {
-          name: serverName,
-          pluginKey: `${Constants.mcp_prefix}${serverName}`,
-          authConfig:
-            serverData?.authConfig ||
-            (serverConfig?.customUserVars
-              ? Object.entries(serverConfig.customUserVars).map(([key, config]) => ({
-                  authField: key,
-                  label: config.title,
-                  description: config.description,
-                  sensitive: config.sensitive,
-                  optional: config.optional,
-                }))
-              : []),
-          authenticated: serverData?.authenticated ?? false,
-        };
-        setSelectedToolForConfig(configTool);
+        setConfigServer(serverName);
         setIsConfigModalOpen(true);
       };
 
@@ -1151,52 +1133,17 @@ export function useMCPServerManager({
     ],
   );
 
-  const getConfigDialogProps = useCallback(() => {
-    if (!selectedToolForConfig) return null;
-
-    const fieldsSchema: Record<string, ConfigFieldDetail> = {};
-    if (selectedToolForConfig?.authConfig) {
-      selectedToolForConfig.authConfig.forEach((field) => {
-        fieldsSchema[field.authField] = {
-          title: field.label || field.authField,
-          description: field.description,
-          sensitive: field.sensitive,
-          optional: field.optional,
-        };
-      });
-    }
-
-    const initialValues: Record<string, string> = {};
-    if (selectedToolForConfig?.authConfig) {
-      selectedToolForConfig.authConfig.forEach((field) => {
-        initialValues[field.authField] = '';
-      });
-    }
-
-    const { name } = selectedToolForConfig;
-    return {
-      serverName: name,
-      serverStatus: connectionStatus?.[name],
-      view: connectionViews[name],
-      isOpen: isConfigModalOpen,
-      onOpenChange: handleDialogOpenChange,
-      fieldsSchema,
-      initialValues,
-      onSave: (auth: Record<string, string | null>) => void connectServer(name, auth),
-      onRevoke: () => void disconnectServer(name),
-      isSubmitting: isInitializing(name) || isRemoving(name),
-    };
-  }, [
-    selectedToolForConfig,
-    connectionStatus,
-    connectionViews,
-    isConfigModalOpen,
-    handleDialogOpenChange,
-    connectServer,
-    disconnectServer,
-    isInitializing,
-    isRemoving,
-  ]);
+  const getConfigDialogProps = useCallback(
+    () =>
+      configServer == null
+        ? null
+        : {
+            serverName: configServer,
+            isOpen: isConfigModalOpen,
+            onOpenChange: handleDialogOpenChange,
+          },
+    [configServer, isConfigModalOpen, handleDialogOpenChange],
+  );
 
   /* Memoized because `BadgeRowProvider` carries this straight into its context
      value: a fresh object here changed that value on every keystroke in the

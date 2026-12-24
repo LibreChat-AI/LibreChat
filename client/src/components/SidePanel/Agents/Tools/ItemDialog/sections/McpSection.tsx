@@ -34,10 +34,8 @@ import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
 import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
-import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import ApprovalOption from '../../../ApprovalOption';
 import { useAgentPanelContext } from '~/Providers';
-import { getIconForItem } from '../../items/icons';
 import OptionToggle from '../../../OptionToggle';
 import MCPToolItem from '../../../MCPToolItem';
 import { Collapse } from '~/components/ui';
@@ -68,17 +66,18 @@ function getStatusDisplay(
   serverStatus: MCPServerStatus | undefined,
   isInitializing: boolean,
   isConfigured: boolean,
-  view?: MCPConnectionView,
+  view: MCPConnectionView | undefined,
+  waiting: boolean,
 ): StatusDisplay | undefined {
   if (!serverStatus && !isInitializing && !isConfigured) {
     return { labelKey: 'com_ui_tools_mcp_status_unconfigured', dotClass: 'bg-status-neutral' };
   }
-  const labelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  const labelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view, waiting);
   if (!labelKey) return;
   return {
     labelKey,
     dotClass: cn(
-      getMCPStatusColor(getMCPDisplayStatus(serverStatus, view), isInitializing),
+      getMCPStatusColor(getMCPDisplayStatus(serverStatus, view), isInitializing, waiting),
       (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
     ),
   };
@@ -97,10 +96,8 @@ export default function McpSection({ item }: Props) {
     initializeServer,
     isConnectionDeferred,
     resetConnectionDeferred,
-    getOAuthUrl,
   } = useMCPServerManager();
   const [oauthOpen, setOauthOpen] = useState(false);
-  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
   const [prevReadyForAgent, setPrevReadyForAgent] = useState(false);
   const [autoSelectPending, setAutoSelectPending] = useState(false);
   const { mcpServersMap, mcpToolsLoading } = useAgentPanelContext();
@@ -393,6 +390,7 @@ export default function McpSection({ item }: Props) {
     isInitializing,
     liveServer.isConfigured,
     statusIconProps?.view,
+    statusIconProps?.canCancel === true,
   );
   /** A connected server's tools arrive with the (cold-cache) MCP tools fetch, and
    * the server is also briefly toolless while initializing — show a skeleton in
@@ -414,7 +412,6 @@ export default function McpSection({ item }: Props) {
     setPrevReadyForAgent(isReadyForAgent);
     if (isReadyForAgent) {
       setOauthOpen(false);
-      setOauthUrl(null);
     }
   }
 
@@ -462,7 +459,7 @@ export default function McpSection({ item }: Props) {
 
   /** Connect inline from this first dialog. Servers with custom user variables are
    * routed to the config dialog (which sets the vars and initializes); others
-   * connect directly. `autoOpenOAuth=false` surfaces the URL in our OAuth dialog
+   * connect directly. `autoOpenOAuth=false` shows the link in the server's dialog
    * (continue / copy / QR) instead of the browser silently opening a tab. */
   const handleConnect = async (e: MouseEvent) => {
     setAutoSelectPending(true);
@@ -482,7 +479,6 @@ export default function McpSection({ item }: Props) {
         return;
       }
       if (res.oauthRequired && res.oauthUrl) {
-        setOauthUrl(res.oauthUrl);
         setOauthOpen(true);
       }
     } catch {
@@ -493,7 +489,6 @@ export default function McpSection({ item }: Props) {
   const handleCancel = (e: MouseEvent) => {
     setAutoSelectPending(false);
     setOauthOpen(false);
-    setOauthUrl(null);
     statusIconProps?.onCancel(e);
   };
 
@@ -524,7 +519,7 @@ export default function McpSection({ item }: Props) {
                   aria-hidden="true"
                 />
                 <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey, { 0: displayName })}
+                  {localize(statusDisplay.labelKey)}
                 </span>
               </div>
             )}
@@ -721,13 +716,14 @@ export default function McpSection({ item }: Props) {
       </div>
 
       {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
-      <McpOAuthDialog
-        open={oauthOpen && !isReadyForAgent}
-        onOpenChange={setOauthOpen}
+      <MCPConfigDialog
         serverName={serverName}
-        displayName={displayName}
-        oauthUrl={oauthUrl ?? getOAuthUrl(serverName) ?? ''}
-        iconUrl={getIconForItem(item).iconUrl}
+        isOpen={oauthOpen && !isReadyForAgent}
+        onOpenChange={setOauthOpen}
+        onCancel={() => {
+          setAutoSelectPending(false);
+          setOauthOpen(false);
+        }}
       />
     </div>
   );

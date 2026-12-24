@@ -117,7 +117,15 @@ export function getStatusColor(
   );
 }
 
-export function getMCPStatusColor(status?: MCPServerStatus, isInitializing?: boolean): string {
+export function getMCPStatusColor(
+  status?: MCPServerStatus,
+  isInitializing?: boolean,
+  waiting = false,
+): string {
+  if (waiting) {
+    return 'bg-status-warning';
+  }
+
   if (isInitializing) {
     return 'bg-status-info';
   }
@@ -160,23 +168,25 @@ export function getMCPStatusColor(status?: MCPServerStatus, isInitializing?: boo
   return 'bg-status-neutral';
 }
 
+/** One word per state, wherever a server's status is named. */
 export function getMCPStatusLabelKey(
   status?: MCPServerStatus,
   isInitializing?: boolean,
   view?: MCPConnectionView,
+  /** The user still has to sign in with the provider. */
+  waiting = false,
 ) {
-  if (isInitializing) return 'com_nav_mcp_status_initializing';
+  if (waiting) return 'com_ui_mcp_status_waiting';
+  if (isInitializing) return 'com_ui_connecting';
   const displayStatus = getMCPDisplayStatus(status, view);
   if (!displayStatus) return;
 
-  const { connectionState, requiresOAuth, requestScoped } = displayStatus;
-  if (connectionState === 'connecting') return 'com_nav_mcp_status_connecting';
-  if (requestScoped) return 'com_nav_mcp_status_on_demand';
+  const { connectionState, requestScoped } = displayStatus;
+  if (connectionState === 'connecting') return 'com_ui_connecting';
+  if (requestScoped) return 'com_ui_mcp_status_on_demand';
   if (connectionState === 'connected') return 'com_nav_mcp_status_connected';
-  if (connectionState === 'error') return 'com_nav_mcp_status_error';
-  if (connectionState === 'disconnected') {
-    return requiresOAuth ? 'com_nav_mcp_status_needs_auth' : 'com_nav_mcp_status_disconnected';
-  }
+  if (connectionState === 'error') return 'com_ui_mcp_status_failed';
+  if (connectionState === 'disconnected') return 'com_ui_mcp_status_not_connected';
 }
 
 /**

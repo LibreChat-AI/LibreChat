@@ -25,9 +25,7 @@ const mockCapabilities = {
   backgroundToolsEnabled: false,
   toolIntentsEnabled: false,
 };
-const mockLocalize = jest.fn((key: string, values?: Record<number, string>) =>
-  key === 'com_nav_mcp_status_connecting' ? `${values?.[0]} - Connecting` : key,
-);
+const mockLocalize = jest.fn((key: string) => key);
 
 const mockMCPRefresh = jest.fn();
 
@@ -77,7 +75,6 @@ jest.mock('~/hooks', () => ({
     initializeServer: mockInitializeServer,
     isConnectionDeferred: mockIsConnectionDeferred,
     resetConnectionDeferred: jest.fn(),
-    getOAuthUrl: () => undefined,
     isCancellable: () => false,
     cancelOAuthFlow: jest.fn(),
   }),
@@ -131,28 +128,12 @@ jest.mock('../../../MCPToolItem', () => ({
 
 jest.mock('~/components/MCP/MCPConfigDialog', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ isOpen, serverName }: { isOpen: boolean; serverName: string }) =>
+    isOpen ? <div data-testid="sign-in-dialog">{serverName}</div> : null,
 }));
 jest.mock('~/components/MCP/MCPServerStatusIcon', () => ({
   __esModule: true,
   default: () => null,
-}));
-jest.mock('~/components/MCP/McpOAuthDialog', () => ({
-  __esModule: true,
-  default: ({
-    open,
-    oauthUrl,
-    displayName,
-  }: {
-    open: boolean;
-    oauthUrl: string;
-    displayName?: string;
-  }) =>
-    open ? (
-      <div data-testid="oauth-dialog" data-display-name={displayName}>
-        {oauthUrl}
-      </div>
-    ) : null,
 }));
 
 jest.mock('@librechat/client', () => {
@@ -345,13 +326,7 @@ describe('McpSection', () => {
     expect(screen.getAllByText('com_ui_mcp_contact:')).toHaveLength(1);
   });
 
-  test.each([
-    ['titled', 'Support Desk'],
-    ['untitled', 'srv'],
-  ])('names a %s server in the connecting status', (_case, name) => {
-    mockMcpServersMap.mockReturnValueOnce(
-      new Map([['srv', { ...item.server, metadata: { name, pluginKey: 'srv' } }]]),
-    );
+  test('names the state when another manager reports a connecting server', () => {
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: {
         connectionState: 'connecting',
@@ -362,7 +337,7 @@ describe('McpSection', () => {
 
     render(<McpSection item={item} />);
 
-    expect(screen.getByText(`${name} - Connecting`)).toBeInTheDocument();
+    expect(screen.getByText('com_ui_connecting')).toBeInTheDocument();
   });
 
   test('toggling a tool writes its id plus the server token into agent.tools', () => {
@@ -476,7 +451,7 @@ describe('McpSection', () => {
     });
     rerender(<McpSection item={item} />);
 
-    expect(screen.queryByText('com_nav_mcp_status_unknown')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_mcp_status_not_connected')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'com_nav_mcp_connect_server' }),
     ).not.toBeInTheDocument();
@@ -489,7 +464,7 @@ describe('McpSection', () => {
     );
   });
 
-  test('opens the OAuth dialog only when initialize reports oauthRequired', async () => {
+  test('opens the sign-in step only when initialize reports oauthRequired', async () => {
     mockInitializeServer.mockResolvedValue({
       success: true,
       oauthRequired: true,
@@ -502,9 +477,8 @@ describe('McpSection', () => {
     };
     render(<McpSection item={titledItem} />);
     fireEvent.click(screen.getByText('com_nav_mcp_connect_server'));
-    const dialog = await screen.findByTestId('oauth-dialog');
-    expect(dialog).toHaveTextContent('https://oauth.example/authorize?x=1');
-    expect(dialog).toHaveAttribute('data-display-name', 'GitHub');
+    const dialog = await screen.findByTestId('sign-in-dialog');
+    expect(dialog).toHaveTextContent('srv');
   });
 
   test.each([true, false])(
@@ -550,7 +524,7 @@ describe('McpSection', () => {
     });
     const { rerender } = render(<McpSection item={item} />);
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-    expect(await screen.findByTestId('oauth-dialog')).toBeInTheDocument();
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
 
     mockGetServerStatusIconProps.mockReturnValue({
       isInitializing: true,
@@ -560,7 +534,7 @@ describe('McpSection', () => {
     rerender(<McpSection item={item} />);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
 
-    expect(screen.queryByTestId('oauth-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-dialog')).not.toBeInTheDocument();
     expect(mockCancelOAuth).toHaveBeenCalledTimes(1);
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: { connectionState: 'connected' },
@@ -579,9 +553,7 @@ describe('McpSection', () => {
     });
     const { rerender } = render(<McpSection item={item} />);
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-    expect(await screen.findByTestId('oauth-dialog')).toHaveTextContent(
-      'https://oauth.example/first',
-    );
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
 
     mockGetServerStatusIconProps.mockReturnValue({
       isInitializing: true,
@@ -599,9 +571,7 @@ describe('McpSection', () => {
     });
     rerender(<McpSection item={item} />);
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-    expect(await screen.findByTestId('oauth-dialog')).toHaveTextContent(
-      'https://oauth.example/second',
-    );
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
     expect(mockInitializeServer).toHaveBeenCalledTimes(2);
   });
 
@@ -711,7 +681,7 @@ describe('McpSection', () => {
     });
     const { rerender } = render(<McpSection item={empty} />);
     fireEvent.click(screen.getByText('com_nav_mcp_connect_server'));
-    expect(await screen.findByTestId('oauth-dialog')).toBeInTheDocument();
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
     expect(mockSetValue).not.toHaveBeenCalled();
 
     mockMcpServersMap.mockReturnValue(
@@ -728,7 +698,7 @@ describe('McpSection', () => {
     );
     mockMcpToolsLoading = true;
     rerender(<McpSection item={empty} />);
-    expect(screen.queryByTestId('oauth-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-dialog')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_tools_mcp_select_all')).not.toBeInTheDocument();
     expect(mockSetValue).not.toHaveBeenCalled();
 

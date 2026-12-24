@@ -41,8 +41,8 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks', () => ({
   useMCPServerManager: () => ({
     availableMCPServers: [{ serverName: 'live', config: { customUserVars: { key: {} } } }],
-    getConfigDialogProps: () => null,
-    getServerStatusIconProps: () => ({ hasCustomUserVars: true }),
+    isInitializing: () => false,
+    getOAuthUrl: () => null,
   }),
   useDebounce: (value: unknown) => value,
   usePageTitle: jest.fn(),
@@ -77,7 +77,6 @@ jest.mock('~/components/Agents/AgentGrid', () => ({
   __esModule: true,
   default: ({ category }: { category: string }) => <p>{`v1 agents in ${category}`}</p>,
 }));
-jest.mock('~/components/MCP/ServerInitializationSection', () => () => null);
 jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
@@ -357,7 +356,7 @@ describe('Listing detail', () => {
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByRole('button', { name: 'Configure live' })).toBeVisible();
+      expect(await screen.findByRole('button', { name: 'Connect live' })).toBeVisible();
       if (kind === 'agent') {
         expect(screen.getByRole('link', { name: 'Open agent settings' })).toHaveAttribute(
           'href',

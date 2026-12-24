@@ -9,6 +9,12 @@ const mockTitles = new Map<string, string>();
 jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
   useMCPTitleMap: () => mockTitles,
 }));
+jest.mock('~/data-provider', () => ({
+  useMCPServersQuery: () => ({ data: undefined }),
+}));
+jest.mock('~/data-provider/Tools/queries', () => ({
+  useMCPAuthValuesQuery: () => ({ data: undefined }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<number, string>) =>
@@ -21,7 +27,7 @@ const connectedOAuthStatus = {
 } as MCPServerStatus;
 
 describe('MCPCardActions', () => {
-  test('requires confirmation when revoking from the server menu', async () => {
+  test('asks before it disconnects from the server menu', async () => {
     const revoke = jest.fn();
     render(
       <MCPCardActions
@@ -40,7 +46,7 @@ describe('MCPCardActions', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_more_options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_revoke' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_disconnect' }));
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
     expect(revoke).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
