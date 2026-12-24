@@ -53,18 +53,20 @@
 
 - Unified Automations workspace, with opt-in schedules that continue an existing chat
 - Agent Channels (beta) adds live Slack replies, Slack file reading, a workspace routing table, and Discord slash commands
-- Run an agent on a remote agent that speaks the A2A protocol, or use one as a subagent
+- Run an agent on a remote agent that speaks the A2A protocol, use one as a subagent, or opt in to offering your own agents to A2A clients
 - Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
-- Opt-in Artifact Library with editing, saved versions, and optional public links and React artifacts
-- Install skills from public GitHub repositories, or opt in to skills that agents improve under review
+- Opt-in Artifact Library with editing, saved versions, and optional public links, React artifacts, and live data from MCP servers (Chrome 152 or later and current Edge)
+- Install skills from public GitHub repositories, or opt in to skills that agents improve under review; skills an agent's creator selected are on for everyone who may use them
+- Choose for each agent what it does with a person's memories
+- New MCP server dialog that saves your values and connects in one step
 - Projects open beside chat, with opt-in sharing of projects and read-only chats; My Files adds Trash and restore
 - Conversation imports accept ZIP exports, show a preview, and run in the background
 - Conversation Playground edits chat history without calling a model
 - Session rail for Subagents and background work, grouped approval cards, and opt-in session handoffs
-- Redesigned Insights with opt-in item usage, full-page prompt editors, and an Integrations tab
+- Redesigned Insights with opt-in item usage, full-page prompt editors, an Integrations tab, and a choice of where notifications appear
 - Opt-in Content Credentials (C2PA) and visible watermarks for generated images
 - Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, plus Claude Fable on Bedrock and Vertex AI
-- Agent API adds file inputs, downloads of generated files, stored completions, and background Responses on standalone MongoDB
+- Agent API adds file inputs, downloads of generated files, stored completions, the caller's time zone, YouTube videos for Gemini agents, and background Responses on standalone MongoDB
 - Experimental SDK Agents gain host model and file adapters; highly experimental BYOM adds linked worktree tools
 - Embeddable React chat panel, transcript recovery, and tool rendering in `@librechat/chat`
 
