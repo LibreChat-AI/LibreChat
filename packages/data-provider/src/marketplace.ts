@@ -29,6 +29,13 @@ export type ListingState = (typeof LISTING_STATES)[number];
 export const LISTING_VISIBILITIES = ['private', 'shared', 'tenant'] as const;
 export type ListingVisibility = (typeof LISTING_VISIBILITIES)[number];
 
+/**
+ * Who an author may ask a version to be shared with: only themselves, or everyone in the tenant.
+ * People, groups and roles are picked once the listing is published, so they are not a choice here.
+ */
+export const LISTING_AUDIENCES = ['private', 'tenant'] as const;
+export type ListingAudience = (typeof LISTING_AUDIENCES)[number];
+
 /** Review state of one listing version. A version is immutable once it leaves `pending`. */
 export const LISTING_REVIEW_STATES = ['pending', 'approved', 'rejected'] as const;
 export type ListingReviewState = (typeof LISTING_REVIEW_STATES)[number];
@@ -411,12 +418,16 @@ const cardInputSchema = z
 
 const changelogSchema = z.string().max(4000).optional();
 
+/** Stored with the version and applied by the server when it is approved; left out, nothing is shared. */
+const audienceSchema = z.enum(LISTING_AUDIENCES).optional();
+
 /** `POST /api/marketplace/listings`: the first publish of a source. */
 export const publishListingRequestSchema = z
   .object({
     source: z.object({ type: z.string().min(1).max(64), id: z.string().min(1).max(64) }).strict(),
     card: cardInputSchema.optional(),
     changelog: changelogSchema,
+    audience: audienceSchema,
     /** Confirms the scan warnings the previous attempt listed. */
     acknowledgeWarnings: z.boolean().optional(),
     /** The digest of the preview the author reviewed; required with `acknowledgeWarnings`. */
@@ -431,6 +442,7 @@ export const publishVersionRequestSchema = z
   .object({
     card: cardInputSchema.optional(),
     changelog: changelogSchema,
+    audience: audienceSchema,
     acknowledgeWarnings: z.boolean().optional(),
     previewDigest: z.string().max(64).optional(),
     /** See `publishListingRequestSchema`. */
@@ -459,11 +471,15 @@ export interface TPublishListingResponse {
   warnings: TListingScanFinding[];
   /** Set when the version was approved but its MCP server still runs the previous config; a queued job applies it. */
   activation?: 'pending';
+  /** Whether the listing is now shared with all users; set when an approved version asked for that. */
+  shared?: boolean;
 }
 
 /** The answer to a dry run: what would be published, nothing stored. */
 export interface TPublishPreview {
   dryRun: true;
+  /** Whether the listing already has an approved version; until then the author chooses its audience. */
+  published: boolean;
   /** Binds a publish to this preview: the server rejects it when anything the digest covers changed. */
   digest: string;
   /** The card the version would carry: the author's fields over the stored or derived ones. */

@@ -107,6 +107,7 @@ beforeEach(async () => {
   fileText = new Map();
   config = { moderation: { autoApprove: ['prompt', 'skill'] } };
   service = createPublishService({
+    applyAudience: async () => false,
     db,
     kinds: createKindRegistry([
       createPromptKind({
@@ -397,6 +398,7 @@ describe('publishing a skill', () => {
   it('queues a first version whose kind reports a cross-domain OAuth host, even under autoApprove', async () => {
     const prompt = createPromptKind({ getPromptGroup: (filter) => db.getPromptGroup(filter) });
     const flagged = createPublishService({
+      applyAudience: async () => false,
       db,
       kinds: createKindRegistry([
         { ...prompt, capabilities: () => ['oauthMismatch:login.evil.example.org'] },
@@ -417,6 +419,7 @@ describe('publishing a skill', () => {
   it('queues a version whose inspection reveals a cross-domain OAuth host, and keeps what it found', async () => {
     const revealed = ['oauthMismatch:login.other.example.org'];
     const checked = createPublishService({
+      applyAudience: async () => false,
       db,
       kinds: createKindRegistry([
         createPromptKind({ getPromptGroup: (filter) => db.getPromptGroup(filter) }),
