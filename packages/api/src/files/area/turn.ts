@@ -50,9 +50,13 @@ export function getImageArea(req?: object | null): ImageArea | undefined {
 }
 
 /** What the turn's user message stores, so a retry edits the same area. */
-export function imageAreaMessageFields(req?: object | null): { imageEdit?: TImageEdit } {
+export function imageAreaMessageFields(
+  req?: object | null,
+  turn?: { isEdited?: boolean; isCompaction?: boolean },
+): { imageEdit?: TImageEdit } {
   const area = getImageArea(req);
-  return area?.ok ? { imageEdit: area.edit } : {};
+  /* An edited or compaction turn saves no new request of the person's. */
+  return area?.ok && !turn?.isEdited && !turn?.isCompaction ? { imageEdit: area.edit } : {};
 }
 
 /** Whether `value` selects an area of an image that belongs to `user`. */

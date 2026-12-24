@@ -639,7 +639,7 @@ class BaseClient {
         isCompaction: opts.isCompaction,
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
-      !opts.isEdited && !opts.isCompaction ? imageAreaMessageFields(this.options.req) : undefined,
+      imageAreaMessageFields(this.options.req, opts),
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,

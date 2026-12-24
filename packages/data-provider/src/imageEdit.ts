@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-/** Limits of the area a message can select, checked on the server before anything is stored. */
+/**
+ * Limits of the area a message can select, checked on the server before anything is stored.
+ * Not configurable: they are part of the request contract clients build against, and bound the
+ * mask drawing and the size of the stored message.
+ */
 export const MAX_IMAGE_EDIT_SHAPES = 100;
 export const MAX_IMAGE_EDIT_STROKE_POINTS = 1000;
 export const MAX_IMAGE_EDIT_POINTS = 5000;
