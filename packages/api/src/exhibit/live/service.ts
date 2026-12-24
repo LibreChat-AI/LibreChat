@@ -448,7 +448,7 @@ export function createLiveService({
         missing.push({ name, server: call.server, code });
         continue;
       }
-      const { owner, authorId, isShared } = server;
+      const { owner, authorId, isShared, getsSignIn } = server;
       const isTheirs = owner !== 'other' || authorId === session.user.id;
       const ownerName = isTheirs || !authorId ? undefined : names.get(authorId);
       offered.push({ name, seen, call: digestCall(call) });
@@ -461,6 +461,7 @@ export function createLiveService({
         owner,
         ...(ownerName && { ownerName }),
         isShared,
+        ...(getsSignIn && { getsSignIn }),
         kind,
         isAllowed: known.find((given) => given.seen === seen)?.isAllowed === true,
       });

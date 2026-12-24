@@ -140,7 +140,7 @@ not saved in the artifact. Update every server before turning it on.
   that it has itself. The chat, the share dialog and the page's **Access** button show what was
   declared.
 - Before a page makes its first call, the person sees every call with its arguments and chooses
-  what to allow. They are asked again when a call changes, when somebody else changes the artifact,
+  what to allow, and which servers get their company sign-in. They are asked again when a call changes, when somebody else changes the artifact,
   and after `consentDays` (90). **Access** takes it back.
 - Only tools that say they only read can be used (`readOnlyHint`), and only if no approval rule of
   the deployment asks about them or denies them. When a server says nothing about any of its tools,

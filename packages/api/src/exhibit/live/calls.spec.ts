@@ -818,6 +818,24 @@ describe('consent', () => {
     });
   });
 
+  it('says which server gets the sign-in, by what its configuration does', async () => {
+    const { viewer, page } = await setUp();
+    const told = async (config: Partial<ParsedServerConfig>) => {
+      adjust = (_name, found) => Object.assign({}, found, config);
+      const { body }: { body: TLiveQuestion } = await ask(viewer, page).expect(200);
+      return body.offers.map(({ getsSignIn }) => getsSignIn);
+    };
+    const signIn = (token: string) => ({ headers: { 'x-key': '{{KEY}}', 'x-sign-in': token } });
+    expect(await told({})).toEqual([undefined]);
+    expect(await told(signIn('{{LIBRECHAT_USER_EMAIL}}'))).toEqual([undefined]);
+    for (const name of ['TOKEN', 'ACCESS_TOKEN', 'ID_TOKEN']) {
+      expect(await told(signIn(`Bearer {{LIBRECHAT_OPENID_${name}}}`))).toEqual([true]);
+    }
+    /** In a server that a user has added the same text is sent as it is. */
+    const own = { ...signIn('{{LIBRECHAT_OPENID_TOKEN}}'), source: 'user' as const };
+    expect(await told(own)).toEqual([undefined]);
+  });
+
   it('holds for the calls that were chosen, and is written to the audit log', async () => {
     const calls = { sales: report, stock: { ...report, tool: 'stock', params: {} } };
     const { server, author, viewer, page } = await setUp({ run_report: {}, stock: {} }, calls);

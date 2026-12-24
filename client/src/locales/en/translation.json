@@ -2816,6 +2816,7 @@
   "com_ui_exhibit_live_review_title": "What this page may read for you",
   "com_ui_exhibit_live_save_error": "That could not be saved. Try again.",
   "com_ui_exhibit_live_sees": "The servers see the values the page chooses.",
+  "com_ui_exhibit_live_sign_in": "This server gets your company sign-in and can act as you with it.",
   "com_ui_exhibit_live_sign_in_first": "needs your sign-in first",
   "com_ui_exhibit_live_silent": "LibreChat cannot tell whether this only reads or also changes something.",
   "com_ui_exhibit_live_unlisted": "Live data is switched off, so this cannot be shown. You can still take back what you have allowed.",
