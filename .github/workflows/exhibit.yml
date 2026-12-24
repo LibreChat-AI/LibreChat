@@ -25,8 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [origin, panel, live, embed, places]
-    name: browsers (${{ matrix.part }})
+        part: [origin, live, embed, places]
+        include:
+          # Playwright divides these tests by browser. The captures go with the smaller half.
+          - { part: panel, shard: 1/2 }
+          - { part: panel, shard: 2/2, captures: true }
+    name: browsers (${{ matrix.part }}${{ matrix.shard && format(' {0}', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,11 +42,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build:data-provider && npm run build:client-package && npm run build:chat
       - run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run e2e:exhibit -- ${{ matrix.part }}.spec
+      - run: npm run e2e:exhibit -- ${{ matrix.part }}.spec ${{ matrix.shard && format('--shard={0}', matrix.shard) }}
       - run: npm run e2e:exhibit:capture
-        if: matrix.part == 'panel'
+        if: matrix.captures
       - uses: actions/upload-artifact@v6
-        if: always() && matrix.part == 'panel'
+        if: always() && matrix.captures
         with:
           name: artifact-captures
           path: e2e/exhibit/.captures
