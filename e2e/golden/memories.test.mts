@@ -73,11 +73,7 @@ async function event(agent: string, asks = false): Promise<void> {
     const started = await delivery(id, (body) => at(body, 'result', 'conversationId') != null);
     const conversation = text(started, 'result', 'conversationId');
     const createdAt = Number(at(started, 'result', 'generationCreatedAt'));
-    const { body } = await chat.paused({
-      reply: { status: 200, body: {} },
-      conversation,
-      createdAt,
-    });
+    const { body } = await chat.paused({ conversation });
     const answer = await chat.resume({
       endpoint: 'agents',
       agent_id: agent,
