@@ -32,14 +32,7 @@ beforeAll(async () => {
   createModels(mongoose);
 }, DB_SETUP_TIMEOUT_MS);
 
-const { LIMIT_CONCURRENT_MESSAGES } = process.env;
-
-beforeEach(() => {
-  process.env.LIMIT_CONCURRENT_MESSAGES = 'true';
-});
-
 afterEach(async () => {
-  process.env.LIMIT_CONCURRENT_MESSAGES = LIMIT_CONCURRENT_MESSAGES ?? '';
   await service?.stop();
   service = undefined;
   __resetShutdownStateForTests();
@@ -368,7 +361,7 @@ describe('durable trigger delivery integration', () => {
       );
     };
 
-    const start = async (maxWaiting: number) => {
+    const start = async (maxWaiting: number, limits = {}) => {
       owner = new mongoose.Types.ObjectId().toString();
       const methods = createMethods(mongoose);
       service = createAgentTriggerService({
@@ -376,7 +369,7 @@ describe('durable trigger delivery integration', () => {
       });
       await service.initialize({
         address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
-        eventRuns: { maxWaiting },
+        eventRuns: { maxWaiting, ...limits },
       });
     };
 
@@ -389,8 +382,7 @@ describe('durable trigger delivery integration', () => {
     });
 
     it('turns none away where runs need no place', async () => {
-      process.env.LIMIT_CONCURRENT_MESSAGES = 'false';
-      await start(1);
+      await start(1, { concurrentPerUser: 0, concurrent: 0 });
 
       await expect(Promise.all([send('one'), send('two')])).resolves.toHaveLength(2);
     });

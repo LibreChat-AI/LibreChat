@@ -1,3 +1,4 @@
+import type { RunTrigger } from '~/agents/authority/trigger';
 import type * as Concurrency from './concurrency';
 
 const MINUTE = 60_000;
@@ -62,5 +63,101 @@ describe('concurrent message limit', () => {
     await limiter.decrementPendingRequest(second);
 
     expect(await Promise.all(taken)).toEqual([['user-1', true]]);
+  });
+
+  describe('for runs outside events start', () => {
+    const event = async (
+      id = 'user-1',
+      { type = 'issue.opened', source = 'subscription', field = 'agentTrigger' } = {},
+    ) => {
+      const { captureChatTurnOrigin } = await import('~/agents/chat/origin');
+      const req = { user: { id } };
+      const event = { id: 'evt', type, occurredAt: 1, source: { type: source, id: 'sub' } };
+      captureChatTurnOrigin(req, { triggered: true, body: { [field]: { event } } });
+      return req;
+    };
+    const take = async (req: Concurrency.PendingRequest, resumed?: RunTrigger) =>
+      (await limiter.checkAndIncrementPendingRequest(req, resumed)).allowed;
+
+    it('keeps them apart from chats, two for each person', async () => {
+      const first = await event();
+      expect(await take(first)).toBe(true);
+      expect(await take(await event('user-1', { source: 'remote_api_key' }))).toBe(true);
+      expect(await take(await event())).toBe(false);
+      expect(await take(await event('user-2'))).toBe(true);
+
+      expect(await take(request())).toBe(true);
+      expect(await take(request())).toBe(true);
+      expect(await take(request())).toBe(false);
+
+      await limiter.decrementPendingRequest(first);
+      expect(await take(await event('user-1', { field: 'agentEventDelivery' }))).toBe(true);
+    });
+
+    it('counts a run its owner asked for, and one the server made, as a chat', async () => {
+      const { MANUAL_SUBSCRIPTION_EVENT } = await import('~/agents/authority/context');
+      expect(await take(await event('user-1', { type: MANUAL_SUBSCRIPTION_EVENT }))).toBe(true);
+      expect(await take(await event('user-1', { source: 'internal' }))).toBe(true);
+      expect(await take(request())).toBe(false);
+      expect(await take(await event())).toBe(true);
+    });
+
+    it('gives a paused run a place of its own kind when a person resumes it', async () => {
+      const delivery = { event: { id: 'evt', type: 'issue.opened', occurredAt: 1 } };
+      const subject = { kind: 'subscription', id: 'sub' } as const;
+      await take(request());
+      await take(request());
+      expect(await take(request(), { subject, delivery })).toBe(true);
+      expect(await take(await event())).toBe(true);
+      expect(await take(request(), { subject, delivery })).toBe(false);
+      expect(await take(request(), { subject: { kind: 'schedule', id: 's' }, delivery })).toBe(
+        false,
+      );
+    });
+
+    it('stops at the deployment’s limit and gives back the person’s place', async () => {
+      const limited = async (id: string) => ({
+        ...(await event(id)),
+        config: { endpoints: { agents: { events: { runs: { concurrent: 1 } } } } },
+      });
+      const first = await limited('user-1');
+      const freed: string[] = [];
+      const unsubscribe = limiter.onPlaceFreed((userId) => void freed.push(userId));
+      expect(await take(first)).toBe(true);
+      expect(await take(await limited('user-2'))).toBe(false);
+      expect(await take(await limited('user-2'))).toBe(false);
+      expect(freed).toEqual([]);
+      await limiter.decrementPendingRequest(first);
+      unsubscribe();
+      expect(freed).toEqual(['user-1']);
+      expect(await take(await event('user-2'))).toBe(true);
+      expect(await take(await event('user-2'))).toBe(true);
+    });
+
+    it('holds with the limit on messages off, and 0 turns it off', async () => {
+      process.env.LIMIT_CONCURRENT_MESSAGES = 'false';
+      jest.resetModules();
+      limiter = await import('./concurrency');
+      const run = async (concurrentPerUser?: number) => ({
+        ...(await event()),
+        config: { endpoints: { agents: { events: { runs: { concurrentPerUser } } } } },
+      });
+      expect(await take(await run())).toBe(true);
+      expect(await take(await run())).toBe(true);
+      expect(await take(await run())).toBe(false);
+      expect(await take(request())).toBe(true);
+      expect(await take(await run(3))).toBe(true);
+      expect(await take(await run(0))).toBe(true);
+    });
+
+    it('starts none while the store of places fails, and still lets the person chat', async () => {
+      const slots = await import('~/agents/limits/slots');
+      jest.spyOn(slots, 'createRunSlots').mockReturnValue({
+        ...slots.createRunSlots(),
+        acquire: () => Promise.reject(new Error('down')),
+      });
+      expect(await take(await event())).toBe(false);
+      expect(await take(request())).toBe(true);
+    });
   });
 });

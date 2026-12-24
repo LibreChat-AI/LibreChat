@@ -68,7 +68,6 @@ import { selfOriginFromAddress } from '../../app/origin';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { WAITING_RETRY_CAP_MS } from './backoff';
-import { isEnabled } from '~/utils/common';
 
 /**
  * How long an event that cannot be put on record is tried again. After that it is dead without a
@@ -508,6 +507,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
   let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
+  let unlimited = false;
   let maxWaiting = MAX_WAITING_DEFAULT;
   let maxWaitingPerUser = MAX_WAITING_PER_USER_DEFAULT;
   let startWithinMs = START_WITHIN_MINUTES_DEFAULT * 60_000;
@@ -854,8 +854,8 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   );
 
   const hasRoom = async ({ envelope, user }: PreparedAgentTriggerDelivery): Promise<boolean> => {
-    // Without a limit on running answers nothing waits for a place; the queue only works through.
-    if (!isEnabled(process.env.LIMIT_CONCURRENT_MESSAGES)) return true;
+    // Without a limit on event runs nothing waits for a place; the queue only works through.
+    if (unlimited) return true;
     const waiting = await deps.methods?.countWaitingAgentTriggerDeliveries?.({
       user,
       sourceId: envelope.event.source.id,
@@ -963,6 +963,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
       startWithinMs =
         (options.eventRuns?.startWithinMinutes ?? START_WITHIN_MINUTES_DEFAULT) * 60_000;
+      unlimited = options.eventRuns?.concurrentPerUser === 0 && options.eventRuns.concurrent === 0;
       maxWaiting = options.eventRuns?.maxWaiting ?? MAX_WAITING_DEFAULT;
       maxWaitingPerUser = options.eventRuns?.maxWaitingPerUser ?? MAX_WAITING_PER_USER_DEFAULT;
       completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;

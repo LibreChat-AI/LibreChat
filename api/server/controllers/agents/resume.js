@@ -1244,7 +1244,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   // Count the resume against the concurrency limit. The original turn released its slot
   // when it paused, so resuming must re-acquire one — otherwise pausing several turns
   // and resuming them at once would bypass LIMIT_CONCURRENT_MESSAGES.
-  const { allowed } = await checkAndIncrementPendingRequest(req);
+  const { allowed } = await checkAndIncrementPendingRequest(req, job.metadata?.trigger);
   if (!allowed) {
     return sendGenerationJson(
       res,
