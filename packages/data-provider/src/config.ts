@@ -3739,6 +3739,9 @@ export const agentsEndpointSchema = baseEndpointSchema
             .min(1)
             .max(SKILL_DESCRIPTION_MAX_LENGTH)
             .optional(),
+          /** Which of a skill's files are uploaded to the code environment. `nonReference`, the
+           * behavior when unset, leaves those under `references/` to `read_file`. */
+          codeEnvFiles: z.enum(['nonReference', 'all']).optional(),
           learning: skillLearningConfigSchema.optional(),
         })
         .optional(),

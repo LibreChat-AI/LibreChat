@@ -3576,7 +3576,9 @@ Retrieved context: a document
       instructions: 'Translate the user input',
       additional_instructions: 'Child memory',
       model_parameters: { model: 'test-model', promptCache: true },
-      alwaysApplySkillPrimes: [{ name: 'translation', body: 'Use the glossary.' }],
+      alwaysApplySkillPrimes: [
+        { name: 'translation', body: 'Use the glossary.', storedReferences: true },
+      ],
     });
     const agents = await callAndCapture({
       agents: [
@@ -3587,8 +3589,8 @@ Retrieved context: a document
       ],
     });
     const configs = agents[0].subagentConfigs as SubagentConfig[];
-    expect(configs[0].agentInputs?.additional_instructions).toContain(
-      'Child memory\n\n# Always-apply skill: translation\nUse the glossary.\n</system_context>',
+    expect(configs[0].agentInputs?.additional_instructions).toMatch(
+      /Child memory\n\n# Always-apply skill: translation\nFiles under references\/ are not in the code environment.*\n\nUse the glossary\.\n<\/system_context>/,
     );
     expect(
       configs[0].agentInputs?.additional_instructions?.match(/<system_context>/g),

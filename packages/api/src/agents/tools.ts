@@ -1024,12 +1024,12 @@ Use for new files and full rewrites. Requires overwrite: true to replace existin
 
 Paths starting with "skills/" write skill files:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - long docs, schemas, examples, large templates, HTML/CSS/JS dashboards.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. Scripts cannot open them unless SKILL.md frontmatter has code-env-references: true.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
-- skills/{skillName}/templates/{file} - reusable output templates.
+- skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.
 
-For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename. Put large runnable artifacts in bundled files such as references/template.html, and have SKILL.md tell the agent when to read or reuse them.
+For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename. Put large runnable artifacts in files such as templates/template.html, and have SKILL.md say when to use them.
 
 Non-skills paths target the code-execution sandbox when enabled. Prefer /mnt/data/{file}.`;
 
@@ -1045,7 +1045,7 @@ const SKILL_EDIT_FILE_DESCRIPTION = `Apply targeted text replacements to an exis
 
 Use for small, precise changes. Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
 
-For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move large templates, HTML/CSS/JS dashboards, examples, schemas, and long docs into references/, scripts/, assets/, or templates/ files and point to them from SKILL.md.
+For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move docs, schemas, and examples into references/, and large templates, HTML/CSS/JS dashboards, and code into templates/, assets/, or scripts/ files, and point to them from SKILL.md.
 
 Paths starting with "skills/" target the skill file system. When code execution is enabled, non-skills paths target the code-execution sandbox.`;
 
@@ -1085,10 +1085,10 @@ Only use this tool to author reusable LibreChat skills. Do NOT use it for genera
 
 Requires overwrite: true to replace existing files. Supported paths:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - long docs, schemas, examples, large templates, HTML/CSS/JS dashboards.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. Scripts cannot open them unless SKILL.md frontmatter has code-env-references: true.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
-- skills/{skillName}/templates/{file} - reusable output templates.
+- skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.
 
 For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename.`;
 
@@ -1098,7 +1098,7 @@ Only use this tool to edit LibreChat skill files. Do NOT use it for general docu
 
 Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
 
-For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move large templates, HTML/CSS/JS dashboards, examples, schemas, and long docs into references/, scripts/, assets/, or templates/ files and point to them from SKILL.md.`;
+For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move docs, schemas, and examples into references/, and large templates, HTML/CSS/JS dashboards, and code into templates/, assets/, or scripts/ files, and point to them from SKILL.md.`;
 
 const SKILL_ONLY_CREATE_FILE_DEF: LCTool = Object.freeze({
   name: CREATE_FILE_TOOL_NAME,

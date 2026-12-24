@@ -177,6 +177,7 @@ const {
   formatTranscript,
   resolveTurnContext,
   applyTurnContextToAgents,
+  skillPrimeBody,
   buildAgentEventActorSkillMessages,
   isSkillPrimeMessage,
   collectFileIds,
@@ -1999,7 +2000,7 @@ class AgentClient extends BaseClient {
       ...(rootAgentContext?.alwaysApplySkillPrimes ?? []),
     ]) {
       if (typeof skill.name === 'string' && typeof skill.body === 'string') {
-        skillBodies.set(skill.name, skill.body);
+        skillBodies.set(skill.name, skillPrimeBody(skill));
       }
     }
     return {
