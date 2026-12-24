@@ -265,11 +265,13 @@ describe('durable trigger delivery integration', () => {
       { deliveryKey: first },
       { $set: { 'lastError.attemptedAt': new Date(now.getTime() - 16 * 60_000) } },
     );
-    await AgentTriggerDelivery.updateMany(
-      {},
-      { $set: { availableAt: now, claimAvailableAt: now } },
-    );
-    await until(async () => sent.length === 2);
+    await until(async () => {
+      await AgentTriggerDelivery.updateMany(
+        { status: 'pending' },
+        { $set: { availableAt: now, claimAvailableAt: now } },
+      );
+      return sent.length === 2;
+    });
     expect(await service.getDelivery(first)).toMatchObject({
       status: 'dead',
       lastError: { code: 'REFUSED' },

@@ -1810,6 +1810,10 @@ describe('an event that was queued and never gets a run', () => {
     http: () => Response.json(body, { status }),
   });
   const follow = (code: string) => ({ code });
+  const hang = ({ signal }: { signal?: AbortSignal | null } = {}) =>
+    new Promise<Response>((_resolve, reject) =>
+      signal?.addEventListener('abort', () => reject(new Error('Gone'))),
+    );
 
   it.each([
     ['its conversation was never started', follow('WATCH_GONE'), 'binding_mismatch'],
@@ -1821,6 +1825,8 @@ describe('an event that was queued and never gets a run', () => {
     ['its chat was deleted', answers(409, { code: 'PARENT_MISSING' }), 'not_started'],
     ['its conversation cannot be read', follow('WATCH_UNAVAILABLE'), undefined],
     ['its run may have started', { http: () => new Response('data: {}') }, undefined],
+    ['it ran out of attempts in an outage', answers(503, { error: 'Unavailable' }), undefined],
+    ['its server went away during the last attempt', { http: hang }, undefined],
   ])('is tried once and answered once when %s', async (_when, failure, error) => {
     const subscription = await made();
     const post = jest.fn(async () => ({ ok: true }) as const);
@@ -1837,7 +1843,7 @@ describe('an event that was queued and never gets a run', () => {
     const methods = createMethods(mongoose);
     const service = createAgentTriggerService({
       methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
-      // An outcome that is not known is tried again, so it has one attempt here.
+      // What is not final is tried again, so it has one attempt here.
       deliveryOptions: { tickMs: 5, maxIdleTickMs: 20, maxAttempts: error == null ? 1 : 3 },
       settleGivenUp: (...args) => host.giveUp(...args),
       mintToken: () => 'trigger-token',
@@ -1847,11 +1853,11 @@ describe('an event that was queued and never gets a run', () => {
         throw new AgentTriggerExecutionError('Refused', {
           mode: 'continue',
           certainty: 'definite',
-          retryable: false,
+          retryable: error == null,
           code: failure.code,
         });
       },
-      fetch: async () => ('http' in failure ? failure.http() : Response.json({})),
+      fetch: async (_url, init) => ('http' in failure ? failure.http(init) : Response.json({})),
     });
     const envelope = queued(subscription, `ends-${++deliveries}`);
     envelope.event.payload = { item: { key: 'linear:session:1' } };
@@ -1869,6 +1875,15 @@ describe('an event that was queued and never gets a run', () => {
         await until(async () => (await service.getDelivery(key))?.lastError != null);
         expect(await service.getDelivery(key)).toMatchObject({ status: 'pending' });
         await due(key);
+      }
+      if ('http' in failure && failure.http === hang) {
+        await until(() => tried === 1);
+        await mongoose.models.AgentTriggerDelivery.updateOne(
+          { deliveryKey: key, status: 'leased' },
+          { $set: { leaseUntil: new Date(0) } },
+        );
+        // Sent again, the event only wakes the queue, which else looks for lost leases later.
+        await service.enqueue(envelope);
       }
       await until(ended);
       await until(() => error == null || post.mock.calls.length > 0);
