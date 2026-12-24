@@ -35,6 +35,18 @@ function firstSet(...values: unknown[]): string | undefined {
   return values.find((value): value is string => typeof value === 'string' && value.trim() !== '');
 }
 
+/**
+ * The key a summary takes to an address its parameters name: the one set with the address, else the
+ * server's own for the endpoint. `undefined` when there is none, or each user enters it.
+ */
+export function getSummaryKey(
+  parameters: SummaryParameters,
+  endpointKey: string | undefined,
+): string | undefined {
+  const key = firstSet(parameters?.apiKey, endpointKey);
+  return isUserProvided(key) || /\$\{[^}]+\}/.test(key ?? '') ? undefined : key;
+}
+
 /** Whether Anthropic summaries run on the operator's Vertex AI, and not with a key of their own. */
 function isAnthropicVertex(appConfig: AppConfig, parameters: SummaryParameters): boolean {
   return (

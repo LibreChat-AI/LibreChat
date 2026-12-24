@@ -2176,6 +2176,7 @@ describe('Cyber summary target shaping', () => {
       const summaryParameters: TestSummarizationParameters = {
         streaming: false,
         ...(endpoint === EModelEndpoint.openAI && {
+          apiKey: 'summary-key',
           configuration: { baseURL: 'https://gateway.example/v1' },
         }),
       };
@@ -4422,6 +4423,105 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(openAI.requests[0].headers.get('authorization')).toBe('Bearer summary-value');
       const google = await send('google', { GOOGLE_KEY: 'user_provided' }, endpoints, own);
       expect(google.requests[0].headers.get('x-goog-api-key')).toBe('summary-value');
+    });
+  });
+
+  describe('for an agent whose client is the OpenAI one, once the parameters name an address', () => {
+    const SUMMARY = 'https://summary.example.com';
+    const headers = { 'X-Team': 'shared' };
+    const send = (
+      endpoint: string,
+      provider: string | undefined,
+      parameters: Record<string, string>,
+      {
+        env,
+        apiKey = 'endpoint-key',
+        configured,
+      }: {
+        env?: Record<string, string>;
+        apiKey?: string;
+        configured?: Record<string, string>;
+      } = {},
+    ) => {
+      const served = { ...custom({ apiKey, headers }), openAI: { headers } };
+      return summarize({
+        env,
+        served,
+        configured: served as never,
+        agent: onGateway('openAI', endpoint),
+        summarization: {
+          provider,
+          parameters: { baseURL: `${SUMMARY}/v1`, streaming: false, ...parameters },
+        },
+        ...(configured && { configuredSummarization: { provider, parameters: configured } }),
+      });
+    };
+
+    it.each<[string, string | undefined, string]>([
+      ['openAI', 'openAI', 'openai-value'],
+      ['openAI', undefined, 'openai-value'],
+      ['Gateway', 'Gateway', 'endpoint-key'],
+      ['Gateway', undefined, 'endpoint-key'],
+      ['Gateway', 'openAI', 'openai-value'],
+      ['openAI', 'Gateway', 'endpoint-key'],
+    ])(
+      'goes there with the key set for it, else the one of the endpoint: agent on %s, provider %s',
+      async (endpoint, provider, endpointKey) => {
+        for (const [parameters, sent] of [
+          [{}, endpointKey],
+          [{ apiKey: '${SUMMARY_KEY}' }, 'summary-value'],
+        ] as const) {
+          const { requests } = await send(endpoint, provider, parameters);
+          expect(requests.map(({ origin }) => origin)).toEqual([SUMMARY]);
+          expect(requests[0].headers.get('authorization')).toBe(`Bearer ${sent}`);
+          expect(requests[0].headers.get('x-team')).toBeNull();
+        }
+      },
+    );
+
+    it.each<[string, string, string | undefined, Parameters<typeof send>[3]]>([
+      [
+        'users enter the OpenAI key',
+        'openAI',
+        'openAI',
+        { env: { OPENAI_API_KEY: 'user_provided' } },
+      ],
+      ['users enter the key of the endpoint', 'Gateway', undefined, { apiKey: 'user_provided' }],
+      ['the server has no OpenAI key', 'Gateway', 'openAI', { env: { OPENAI_API_KEY: '' } }],
+      ['a stored document set the address', 'openAI', 'openAI', { configured: {} }],
+      ['a stored document set it for the endpoint', 'Gateway', undefined, { configured: {} }],
+      ['a stored document set it for an Azure agent', 'azureOpenAI', 'openAI', { configured: {} }],
+    ])(
+      'makes no summary, with one warning, when %s, unless a key was set with it',
+      async (_label, endpoint, provider, options) => {
+        const { input, requests } = await send(endpoint, provider, {}, options);
+        expect(input.summarizationEnabled).toBe(false);
+        expect(requests).toEqual([]);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+
+        const keyed = await send(endpoint, provider, { apiKey: 'typed-key' }, options);
+        expect(keyed.requests.map(({ origin }) => origin)).toEqual([SUMMARY]);
+        expect(keyed.requests[0].headers.get('authorization')).toBe('Bearer typed-key');
+      },
+    );
+
+    it("keeps the agent's client, a key users enter included, when it is the agent's own address", async () => {
+      const { requests } = await send(
+        'openAI',
+        'openAI',
+        { baseURL: `${GATEWAY}/v1/` },
+        { env: { OPENAI_API_KEY: 'user_provided' } },
+      );
+      expect(requests.map(({ origin }) => origin)).toEqual([GATEWAY]);
+      expect(requests[0].headers.get('authorization')).toBe('Bearer agent-key');
+    });
+
+    it('makes no summary when the address is unusable', async () => {
+      for (const endpoint of ['openAI', 'Gateway']) {
+        const { input, requests } = await send(endpoint, undefined, { baseURL: 'no-url' });
+        expect(input.summarizationEnabled).toBe(false);
+        expect(requests).toEqual([]);
+      }
     });
   });
 
