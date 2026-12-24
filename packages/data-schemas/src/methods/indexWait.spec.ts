@@ -1,8 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
 import { createOpenIDRefreshFlightMethods } from './openidRefreshFlight';
 import { createRefreshTokenBridgeMethods } from './refreshTokenBridge';
 import { createCodeEnvironmentMethods } from './codeEnvironment';
+import { createChatPublicationMethods } from './chatPublication';
 import { createExhibitConsentMethods } from './exhibit/consent';
 import { createChannelIndexGate } from './channelIndexes';
 import { createChatProjectMethods } from './chatProject';
@@ -214,9 +216,88 @@ const callers: Array<[string, string, () => Call | Promise<Call>]> = [
   ],
 ];
 
+const raw = (name: string) => mongoose.connection.collection(name);
+const publications = () => raw('chatpublicationrepairs');
+const reservePublication = () =>
+  createChatPublicationMethods(mongoose).reserveChatPublication(userId, 'conversation', false, 1);
+
+/** A ticket its writer left behind, on a collection that has no index yet. */
+async function abandonPublication() {
+  await reservePublication();
+  await publications().updateMany({}, { $set: { checkAfter: new Date(0) } });
+  await publications().dropIndexes();
+}
+
+interface RawCaller {
+  collection: string;
+  /** Index names in the order their builds start. */
+  indexes: string[];
+  arrange: () => Promise<unknown>;
+  /** Returns a call on fresh methods, which resolves with what shows the work was done. */
+  create: () => () => Promise<unknown>;
+  done: unknown;
+}
+
+/** Each caller of an index build on a raw collection. None of these indexes is unique. */
+const rawCallers: Array<[string, RawCaller]> = [
+  [
+    'reserveChatPublication',
+    {
+      collection: 'chatpublicationrepairs',
+      indexes: ['checkAfter_1'],
+      arrange: async () => undefined,
+      create: () => {
+        const methods = createChatPublicationMethods(mongoose);
+        return async () => {
+          await methods.reserveChatPublication(userId, 'conversation', false, 1);
+          return (await publications().countDocuments()) > 0;
+        };
+      },
+      done: true,
+    },
+  ],
+  [
+    'repairChatPublications',
+    {
+      collection: 'chatpublicationrepairs',
+      indexes: ['checkAfter_1', 'recheckAt_1', 'user_1_conversationId_1'],
+      arrange: abandonPublication,
+      create: () => {
+        const methods = createChatPublicationMethods(mongoose);
+        return async () => {
+          await methods.repairChatPublications(1);
+          return publications().countDocuments();
+        };
+      },
+      done: 0,
+    },
+  ],
+  [
+    'the fence replay list',
+    {
+      collection: 'mcp_authorization_fence_retries',
+      indexes: ['updatedAt_1'],
+      arrange: () =>
+        createMCPAuthorizationFenceRetryStorage(mongoose).upsert({
+          scope: { userId, serverName: 'search' },
+          version: 'one',
+          now: new Date(),
+        }),
+      create: () => {
+        const storage = createMCPAuthorizationFenceRetryStorage(mongoose);
+        return async () => (await storage.list(10)).map(({ version }) => version);
+      },
+      done: ['one'],
+    },
+  ],
+];
+
+const indexNames = async (collection: string) =>
+  (await raw(collection).indexes()).map(({ name }) => name);
+
 /** Runs out the wait once the caller is at the gate, which a read before it delays. */
-async function expireWait(init: jest.SpyInstance) {
-  while (init.mock.calls.length === 0) {
+async function expireWait(init: jest.SpyInstance, builds = 1) {
+  while (init.mock.calls.length < builds) {
     await jest.advanceTimersByTimeAsync(0);
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -237,7 +318,10 @@ afterAll(async () => {
   await mongoServer?.stop();
 });
 
-beforeEach(() => mongoose.connection.dropDatabase());
+beforeEach(async () => {
+  jest.mocked(logger.warn).mockClear();
+  await mongoose.connection.dropDatabase();
+});
 
 afterEach(() => {
   jest.useRealTimers();
@@ -264,6 +348,78 @@ describe('index build wait', () => {
       expect((await model.diffIndexes()).toCreate).toEqual([]);
     },
   );
+
+  it.each(rawCallers)(
+    '@scenario:index-wait %s goes on when its index build never settles, then builds it',
+    async (_name, { collection, indexes, arrange, create, done }) => {
+      await arrange();
+      /** A raw collection has no init() to stall, so its build stands in. */
+      const build = jest
+        .spyOn(raw(collection), 'createIndex')
+        .mockReturnValue(new Promise<never>(() => undefined));
+      const call = create();
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      const expire = async () => {
+        for (let started = 1; started <= indexes.length; started += 1) {
+          await expireWait(build, started);
+        }
+        jest.useRealTimers();
+      };
+      const [result] = await Promise.all([call(), expire()]);
+      expect(result).toEqual(done);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/not ready within/));
+
+      build.mockRestore();
+      /** Each build above started on the faked clock, so go well past all of their deadlines. */
+      const now = Date.now.bind(Date);
+      jest.spyOn(Date, 'now').mockImplementation(() => now() + 60_000);
+      await call();
+      expect(await indexNames(collection)).toEqual(expect.arrayContaining(indexes));
+    },
+  );
+
+  it.each(rawCallers)(
+    '@scenario:index-wait %s goes on when its index cannot be built',
+    async (_name, { collection, arrange, create, done }) => {
+      await arrange();
+      const build = jest
+        .spyOn(raw(collection), 'createIndex')
+        .mockRejectedValue(new Error('not authorized to create indexes'));
+
+      await expect(create()()).resolves.toEqual(done);
+
+      expect(build).toHaveBeenCalled();
+    },
+  );
+
+  it('@scenario:index-wait builds a ticket index when the other one cannot be built', async () => {
+    /** A connection of its own, since readiness is kept per database handle. */
+    const own = await new mongoose.Mongoose().connect(mongoServer.getUri());
+    await publications().createIndex({ recheckAt: 1 }, { name: 'conflict' });
+
+    await createChatPublicationMethods(own).repairChatPublications(1);
+    await own.disconnect();
+
+    expect(await indexNames('chatpublicationrepairs')).toContain('user_1_conversationId_1');
+  });
+
+  it('builds each raw collection index once on a cold start', async () => {
+    const methods = createChatPublicationMethods(mongoose);
+    const fence = createMCPAuthorizationFenceRetryStorage(mongoose);
+    const builds = ['chatpublicationrepairs', 'mcp_authorization_fence_retries'].map((name) => {
+      const collection = raw(name);
+      const createIndex = collection.createIndex.bind(collection);
+      return jest
+        .spyOn(collection, 'createIndex')
+        .mockImplementation((keys, options) => createIndex(keys, options));
+    });
+    const reserve = () => methods.reserveChatPublication(userId, 'conversation', false, 1);
+
+    await Promise.all([reserve(), reserve(), fence.list(1), fence.list(1)]);
+    await Promise.all([reserve(), fence.list(1)]);
+
+    expect(builds.map((build) => build.mock.calls.length)).toEqual([1, 1]);
+  });
 
   it('builds the name reservation index before the first server, with automatic indexing off', async () => {
     await mcpServers().createMCPServer({ config, author: userId });

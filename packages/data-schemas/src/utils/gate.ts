@@ -1,5 +1,6 @@
 import type { IndexBuildOptions } from './retry';
 import { buildIndexWithRetry, createIndexesWithRetry } from './retry';
+import logger from '~/config/winston';
 
 /** Longest a request waits for an index build before it fails. */
 const INDEX_WAIT_MS = 10_000;
@@ -99,6 +100,24 @@ export function createIndexGate(
       await Promise.race([share(waitMs, buildWaitMs), timeout]);
     } finally {
       clearTimeout(timer);
+    }
+  };
+}
+
+/**
+ * For work that is only slower without an index, never wrong: waits as `createIndexGate` does,
+ * then logs and goes on. A later call retries the build. It takes one index, so that one which
+ * cannot be built never holds back another. Never use it for a unique index.
+ */
+export function createOptionalIndexGate(model: () => Indexed): () => Promise<void> {
+  const ready = createIndexGate(model);
+  return async () => {
+    try {
+      await ready();
+    } catch (error) {
+      logger.warn(
+        `[createOptionalIndexGate] Going on without ${model().modelName}: ${(error as Error).message}`,
+      );
     }
   };
 }

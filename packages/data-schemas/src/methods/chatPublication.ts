@@ -3,7 +3,8 @@ import { getTenantId, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
 import { repairResponsePublications } from './responseRepair';
 import { startStorageRepair } from '~/utils/storageRepair';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 import logger from '~/config/winston';
 
 export interface ChatPublication {
@@ -60,17 +61,10 @@ export function createChatPublicationMethods(
       chatMembershipRevision?: number;
     }>('conversations');
   const pending = () => mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
-  let ready: Promise<unknown> | undefined;
-  function ensureIndex() {
-    ready ??= buildIndexWithRetry(
-      () => pending().createIndex({ checkAfter: 1 }),
-      'chatpublicationrepairs.checkAfter',
-    ).catch((error) => {
-      ready = undefined;
-      throw error;
-    });
-    return ready;
-  }
+  /** The index only speeds up the repair scan, so no reservation or repair is refused for it. */
+  const ensureIndex = createOptionalIndexGate(() =>
+    collectionIndex('chatpublicationrepairs.checkAfter', pending, { checkAfter: 1 }),
+  );
   async function revoke(user: string, publication: ChatPublication, tenantId: string | null) {
     const scope = {
       _id: new mongoose.Types.ObjectId(publication.target),
