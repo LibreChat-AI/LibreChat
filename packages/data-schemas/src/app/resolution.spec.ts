@@ -2454,6 +2454,30 @@ describe('policy links in overrides', () => {
     );
   });
 
+  it('accepts language-keyed policy links and rejects an unsafe locale', () => {
+    expect(
+      getConfigOverrideIssues({
+        interface: {
+          privacyPolicy: {
+            externalUrl: {
+              nl: 'https://example.com/privacy-nl',
+              en: 'https://example.com/privacy',
+            },
+          },
+        },
+      }),
+    ).toEqual([]);
+    expect(
+      getConfigOverrideIssues({
+        interface: {
+          privacyPolicy: {
+            externalUrl: { nl: scriptUrl, en: 'https://example.com/privacy' },
+          },
+        },
+      }).map(({ path }) => path),
+    ).toEqual(['interface.privacyPolicy.externalUrl.nl']);
+  });
+
   it('rejects a field write of a script URL, as a value or inside its object', () => {
     expect(
       getConfigFieldIssues({ 'interface.privacyPolicy.externalUrl': scriptUrl }).map(

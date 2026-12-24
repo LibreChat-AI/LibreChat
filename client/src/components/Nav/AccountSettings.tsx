@@ -17,6 +17,7 @@ import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useGetStartupConfig } from '~/data-provider';
+import { useLocale } from '~/Providers/LocaleContext';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { openInNewTab, policyUrls } from '~/utils';
 import { openSettingsAtom } from './Settings';
@@ -103,9 +104,10 @@ function HelpSubmenu({
 
 function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const localize = useLocalize();
+  const lang = useLocale();
   const { user, logout } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
-  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
+  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig, lang);
   const openSettings = useSetAtom(openSettingsAtom);
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);

@@ -7,6 +7,7 @@ import AuthStatus, { AuthHeadContext, AuthTitle } from './Status';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
+import { useLocale } from '~/Providers/LocaleContext';
 import Logo from '~/components/Brand/Logo';
 import LegalConsent from './LegalConsent';
 import { Banner } from '../Banners';
@@ -59,6 +60,7 @@ function AuthLayout({
   onRetry?: () => void;
 }) {
   const localize = useLocalize();
+  const lang = useLocale();
   const cardRef = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<number | null>(null);
   /** How many mounted screens draw a head of their own; the layout's returns when none does. */
@@ -83,7 +85,7 @@ function AuthLayout({
    *  which the startup payload does not carry. The sentence is about
    *  continuing, which is what both screens do, and it names the same policies
    *  the footer bar linked, so a screen states them once. */
-  const hasPolicies = hasPublishedPolicies(startupConfig);
+  const hasPolicies = hasPublishedPolicies(startupConfig, lang);
   /** Registration states it under its own submit button, where it is read
    *  before the account is created rather than below however many provider
    *  buttons a deployment configured, and it keeps that form mounted once the
