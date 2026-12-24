@@ -208,6 +208,29 @@ describe('an event run that went without its tools', () => {
   });
 });
 
+describe('a skipped run', () => {
+  it.each(['skipped_overlap', 'skipped_balance', 'skipped_cap'] as const)(
+    'has one short result, and its reason beside the details, for %s',
+    (status) => {
+      const rows = buildActivityRows({
+        scheduleRuns: [{ ...scheduleRuns[0], status }],
+        schedulesById,
+        eventEntries: [{ ...eventEntries[0], run: { status } }],
+        nameOf: () => undefined,
+        localize,
+      });
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          statusLabel: 'com_ui_automations_result_skipped',
+          extraNote: `com_ui_automations_${status}`,
+          bucket: 'skipped',
+        });
+      }
+    },
+  );
+});
+
 describe('a missed schedule run', () => {
   const rows = buildActivityRows({
     scheduleRuns: [

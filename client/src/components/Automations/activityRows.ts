@@ -19,7 +19,7 @@ import {
   runReason,
   skipLabels,
 } from '~/components/SidePanel/Agents/Events/labels';
-import { missedReasonLabels } from './results';
+import { passedReason } from './results';
 
 export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
@@ -113,7 +113,10 @@ function eventReason(entry: EventActivity, localize: LocalizeFunction): string |
       ? localize(known)
       : localize('com_ui_events_activity_reason_unknown', { 0: entry.reason });
   }
-  const why = entry.run != null ? runReason(entry.run) : undefined;
+  const why =
+    entry.run != null
+      ? (runReason(entry.run) ?? passedReason({ status: entry.run.status }))
+      : undefined;
   return why != null ? localize(why) : undefined;
 }
 
@@ -141,6 +144,7 @@ export function buildActivityRows({
     const schedule = schedulesById.get(run.scheduleId);
     const agent = schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined;
     const { tone, bucket } = classifyRunStatus(run.status);
+    const why = passedReason(run);
     rows.push({
       id: `schedule:${run.id}`,
       automationKey: `schedule:${run.scheduleId}`,
@@ -153,7 +157,7 @@ export function buildActivityRows({
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
       statusLabel: localize(activityRunLabels[run.status]),
-      extraNote: run.reason != null ? localize(missedReasonLabels[run.reason]) : undefined,
+      extraNote: why != null ? localize(why) : undefined,
       tone,
       bucket,
       at,

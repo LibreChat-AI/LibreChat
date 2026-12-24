@@ -341,6 +341,7 @@ export default function Activity() {
         cell: ({ row }) => {
           const item = row.original;
           const ts = getMessageTimestamp(item.at, i18n.language, hour12);
+          const detailed = (item.url != null && item.linkLabel != null) || item.detail !== '';
           return (
             <div
               data-testid="event-activity-entry"
@@ -360,39 +361,33 @@ export default function Activity() {
                 <span dir="auto" className="text-text-primary truncate text-sm font-medium">
                   {item.name}
                 </span>
-                <span
-                  dir="auto"
-                  className={cn(
-                    'text-text-secondary truncate text-xs',
-                    item.extraNote != null && 'max-md:whitespace-normal',
-                  )}
-                >
-                  {item.url != null && item.linkLabel != null ? (
-                    <>
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-text-primary underline underline-offset-2"
-                      >
-                        {item.linkLabel}
-                      </a>
-                      {item.detail ? ` · ${item.detail}` : ''}
-                    </>
-                  ) : (
-                    item.detail
-                  )}
-                  {item.extraNote != null &&
-                    ((item.url != null && item.linkLabel != null) || item.detail !== ''
-                      ? ` · ${item.extraNote}`
-                      : item.extraNote)}
-                  {ts != null && (
-                    <span className="md:hidden">
-                      {(item.url != null && item.linkLabel != null) ||
-                      item.detail !== '' ||
-                      item.extraNote != null
-                        ? ` · ${ts.relative}`
-                        : ts.relative}
+                <span dir="auto" className="text-text-secondary text-xs md:truncate">
+                  <span className="max-md:block max-md:truncate">
+                    {item.url != null && item.linkLabel != null ? (
+                      <>
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-text-primary underline underline-offset-2"
+                        >
+                          {item.linkLabel}
+                        </a>
+                        {item.detail ? ` · ${item.detail}` : ''}
+                      </>
+                    ) : (
+                      item.detail
+                    )}
+                    {ts != null && (
+                      <span className="md:hidden">
+                        {detailed ? ` · ${ts.relative}` : ts.relative}
+                      </span>
+                    )}
+                  </span>
+                  {item.extraNote != null && (
+                    <span className="max-md:block max-md:break-words max-md:whitespace-normal">
+                      {detailed && <span className="max-md:hidden"> · </span>}
+                      {item.extraNote}
                     </span>
                   )}
                 </span>

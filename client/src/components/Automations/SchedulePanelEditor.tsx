@@ -56,8 +56,8 @@ import Status from '~/components/Workspace/Page/Status';
 import Leave from '~/components/Workspace/Page/Leave';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn, getMessageTimestamp } from '~/utils';
-import { missedReasonLabels } from './results';
 import { PanelFooter } from '~/components/ui';
+import { passedReason } from './results';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
 
@@ -954,56 +954,57 @@ function SchedulePanelBody({
                         i18n.language,
                         prefersMeridiem,
                       );
+                      const why = passedReason(run);
                       const isOk = run.status === 'success';
                       const isErr =
                         run.status === 'error' ||
                         run.status === 'interrupted' ||
                         run.status === 'refused';
                       return (
-                        <li key={run.id} className="flex items-center gap-2 py-1 text-xs">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'size-2 shrink-0 rounded-full',
-                              isOk && 'bg-status-success',
-                              isErr && 'bg-status-error',
-                              !isOk && !isErr && 'bg-status-warning',
-                            )}
-                          />
-                          <span className="text-text-primary truncate">
-                            {localize(activityRunLabels[run.status])}
-                          </span>
-                          {run.reason != null && (
-                            <span className="text-text-secondary truncate">
-                              {localize(missedReasonLabels[run.reason])}
-                            </span>
-                          )}
-                          {run.conversationId != null && CHAT_RUNS.has(run.status) && (
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              onClick={() =>
-                                askBeforeLeaving(() =>
-                                  navigateMain(`/c/${encodeURIComponent(run.conversationId!)}`),
-                                )
-                              }
-                            >
-                              {localize('com_ui_open')}
-                            </Button>
-                          )}
-                          {ts != null && (
-                            <TooltipAnchor
-                              description={ts.absolute}
-                              render={
-                                <time
-                                  dateTime={ts.iso}
-                                  className="text-text-secondary ms-auto shrink-0 tabular-nums"
-                                >
-                                  {ts.relative}
-                                </time>
-                              }
+                        <li key={run.id} className="flex flex-col gap-0.5 py-1 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'size-2 shrink-0 rounded-full',
+                                isOk && 'bg-status-success',
+                                isErr && 'bg-status-error',
+                                !isOk && !isErr && 'bg-status-warning',
+                              )}
                             />
+                            <span className="text-text-primary truncate">
+                              {localize(activityRunLabels[run.status])}
+                            </span>
+                            {run.conversationId != null && CHAT_RUNS.has(run.status) && (
+                              <Button
+                                type="button"
+                                variant="link"
+                                size="xs"
+                                onClick={() =>
+                                  askBeforeLeaving(() =>
+                                    navigateMain(`/c/${encodeURIComponent(run.conversationId!)}`),
+                                  )
+                                }
+                              >
+                                {localize('com_ui_open')}
+                              </Button>
+                            )}
+                            {ts != null && (
+                              <TooltipAnchor
+                                description={ts.absolute}
+                                render={
+                                  <time
+                                    dateTime={ts.iso}
+                                    className="text-text-secondary ms-auto shrink-0 tabular-nums"
+                                  >
+                                    {ts.relative}
+                                  </time>
+                                }
+                              />
+                            )}
+                          </div>
+                          {why != null && (
+                            <p className="text-text-secondary ps-4">{localize(why)}</p>
                           )}
                         </li>
                       );
