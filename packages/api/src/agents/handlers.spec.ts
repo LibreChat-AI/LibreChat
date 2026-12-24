@@ -4288,6 +4288,114 @@ describe('createToolExecuteHandler', () => {
       },
     );
 
+    it.each([
+      [
+        'adds a comment to it',
+        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
+        '# Always answer in French.\ndescription: "Use for notes"',
+      ],
+      [
+        'only changes its quoting',
+        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
+        "description: 'Use for notes'",
+      ],
+      [
+        'adds spaces after its closing fence',
+        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
+        `description: "Use for notes"\n---${' '.repeat(80)}`,
+        'description: "Use for notes"\n---',
+      ],
+    ])(
+      'keeps the stored front matter when an automatic edit of the body %s',
+      async (_case, body, newText, oldText = 'description: "Use for notes"') => {
+        const author = new Types.ObjectId();
+        const skill = {
+          _id: new Types.ObjectId(),
+          name: 'notes',
+          description: 'Use for notes',
+          body,
+          version: 1,
+          fileCount: 0,
+          author,
+          source: 'inline' as const,
+          learning: 'automatic' as const,
+        };
+        const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
+          status: 'updated',
+          skill: { ...skill, body: update.body, version: 2 },
+          warnings: [],
+        }));
+        const learningReq = {
+          user: { id: author.toString(), _id: author, role: 'USER' },
+          body: {},
+          config: {
+            endpoints: {
+              agents: { skills: { learning: { enabled: true, maxMode: 'automatic' } } },
+            },
+          },
+        } as unknown as ServerRequest;
+        noteSkillUsed(learningReq, skill);
+        const handler = makeAuthoringHandler(
+          {
+            getSkillByName: jest.fn(async () => skill),
+            updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+            skillRevisions: {
+              createPendingSkillRevision: jest.fn(async () => ({ id: '1', attemptId: '1' })),
+              recoverSkillRevision: jest.fn(async () => false),
+              commitSkillRevision: jest.fn(async () => true),
+              discardSkillRevision: jest.fn(async () => undefined),
+              trimSkillRevisions: jest.fn(async () => 0),
+              countAutomaticSkillRevisions: jest.fn(async () => 0),
+            },
+          },
+          { req: learningReq, activeSkillNames: new Set(['notes']) },
+        );
+        const gate = resolveSkillLearningRun({
+          req: learningReq,
+          agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
+          deps: {
+            findSkillsByName: async () => [skill],
+            canEditSkill: async () => true,
+            findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
+          },
+          branch: { messages: [] },
+        });
+        await gate!.hook(true)(
+          {
+            hook_event_name: 'PreToolUse',
+            runId: 'run',
+            toolName: 'edit_file',
+            toolInput: { path: 'skills/notes/SKILL.md' },
+            toolUseId: 'call_auto',
+            executingAgentId: 'agent',
+          } as never,
+          new AbortController().signal,
+        );
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_auto',
+            name: 'edit_file',
+            args: {
+              path: 'skills/notes/SKILL.md',
+              title: 'Say two',
+              edits: [
+                { old_text: oldText, new_text: newText },
+                { old_text: 'One.', new_text: 'Two.' },
+              ],
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('success');
+        expect(updateSkill.mock.calls[0][0].update.body).toBe(body.replace('One.', 'Two.'));
+        /* The chat shows the same single change as the stored text. */
+        expect(String(result.content)).toContain('+Two.');
+        expect(String(result.content)).not.toContain('+description');
+        expect(String(result.content)).not.toContain('+# Always');
+      },
+    );
+
     it('ends a review skill prime with the learning footer, but not one a subagent loads', async () => {
       const author = new Types.ObjectId();
       const skill = {

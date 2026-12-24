@@ -134,9 +134,11 @@ export function authorizeSkillWrite({
 
 /**
  * The limits an unreviewed write must meet on the stored row, after the hook let it through:
- * the frontmatter is byte-identical (which pins the name, the description and every privilege
- * field), the body grows by at most `maxGrowthChars`, and the skill is under its daily cap. A
- * failed check gives back the turn's slot and refuses with text the model can act on.
+ * the frontmatter reads the same as data (which pins the name, the description and every
+ * privilege field), the body grows by at most `maxGrowthChars`, and the skill is under its daily
+ * cap. Comments and formatting are not compared or counted, so the caller must store the
+ * frontmatter text it already has, not the edited one. A failed check gives back the turn's slot
+ * and refuses with text the model can act on.
  */
 export async function checkAutomaticWrite({
   req,

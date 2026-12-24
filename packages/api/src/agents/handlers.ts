@@ -1722,6 +1722,25 @@ function splitSkillFrontmatter(content: string):
   };
 }
 
+/**
+ * `content` with the front matter text of `stored`, fences included. An automatic edit passes when
+ * both blocks read the same as data, which comments and formatting do not show, so the text that
+ * was reviewed last is the one kept.
+ */
+function keepStoredFrontmatter(stored: string, content: string): string {
+  const before = splitSkillFrontmatter(stored);
+  const after = splitSkillFrontmatter(content);
+  if (before == null || after == null || 'error' in before || 'error' in after) {
+    return content;
+  }
+  if (!before.isFenced) {
+    return content;
+  }
+  const head = stored.slice(0, stored.length - before.body.length);
+  const gap = after.body === '' || head.endsWith('\n') ? '' : '\n';
+  return `${head}${gap}${after.body}`;
+}
+
 function buildSkillMdContent(frontmatter: Record<string, unknown>, body: string): string {
   const dumped = yaml.dump(frontmatter, { lineWidth: -1 }).trimEnd();
   return `---\n${dumped}\n---\n${body}`;
@@ -3939,6 +3958,7 @@ async function writeSkillMd({
       suggested = allowed.reason;
     } else {
       parsedContent = stored;
+      content = keepStoredFrontmatter(skill.body, content);
     }
   }
   if (reviewed && revisions && userId && suggested != null) {
