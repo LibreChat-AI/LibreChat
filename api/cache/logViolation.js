@@ -1,10 +1,15 @@
-const { isEnabled, incrementViolationCount, appendViolationLog } = require('@librechat/api');
+const {
+  isEnabled,
+  getViolationUser,
+  appendViolationLog,
+  incrementViolationCount,
+} = require('@librechat/api');
 const { ViolationTypes } = require('librechat-data-provider');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
 
 /**
- * Logs the violation.
+ * Logs the violation, unless the server's own trigger host sent the request.
  *
  * @param {Object} req - Express request object containing user information.
  * @param {Object} res - Express response object.
@@ -13,7 +18,7 @@ const banViolation = require('./banViolation');
  * @param {number | string} [score=1] - The severity of the violation. Defaults to 1
  */
 const logViolation = async (req, res, type, errorMessage, score = 1) => {
-  const userId = req.user?.id ?? req.user?._id?.toString();
+  const userId = getViolationUser(req);
   if (!userId) {
     return;
   }
