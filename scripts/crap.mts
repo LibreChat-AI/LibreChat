@@ -83,9 +83,14 @@ export function measureFunctions(
   for (const match of source.matchAll(/\r\n|[\n\r\u2028\u2029]/gu)) {
     offsets.push(match.index + match[0].length);
   }
-  const offset = (position: unknown): number => {
+  /** `openEnd` accepts a null column as the end of its line. */
+  const offset = (position: unknown, openEnd = false): number => {
     if (!isRecord(position)) throw new Error(`${file}: invalid coverage location`);
-    const { line, column } = position;
+    const { line } = position;
+    const column =
+      openEnd && position.column === null && typeof line === 'number'
+        ? lines[line - 1]?.length
+        : position.column;
     if (
       typeof line !== 'number' ||
       typeof column !== 'number' ||
@@ -218,10 +223,13 @@ export function measureFunctions(
         throw new Error(`${file}: invalid statement or counter ${id}`);
       }
       const start = offset(location.start);
-      const end = offset(location.end);
+      const end = offset(location.end, true);
       if (start >= end) throw new Error(`${file}: invalid statement range ${id}`);
+      // Source-map remapping writes an end it cannot place as Infinity, which JSON stores as
+      // null. The start is still exact, so it alone decides which function owns the statement.
+      const bound = isRecord(location.end) && location.end.column === null ? start + 1 : end;
       // The declaration of a nested function belongs to its parent; its body does not.
-      const owner = functions.findLast((fn) => fn.start <= start && end <= fn.end);
+      const owner = functions.findLast((fn) => fn.start <= start && bound <= fn.end);
       if (!owner) continue;
       owner.report.statements++;
       if (hits > 0) owner.report.coveredStatements++;

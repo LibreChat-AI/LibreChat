@@ -160,6 +160,44 @@ test('rejects malformed coverage, counter mismatches and stale out-of-source ran
   assert.throws(() => measureFunctions(FILE, 'function broken('), /Parsing error/);
 });
 
+test('attributes unmapped statement ends by their start and still rejects invalid positions', () => {
+  const source = 'function read(values: number[]) {\n  return values.map((value) => value + 1);\n}';
+  // Remapping writes an end it cannot place as Infinity, which JSON stores as null.
+  const statement = (column: number) => ({
+    start: { line: 2, column },
+    end: { line: 2, column: null },
+  });
+  const coverage = {
+    path: FILE,
+    statementMap: { 0: statement(2), 1: statement(31) },
+    s: { 0: 1, 1: 0 },
+  };
+  assert.deepEqual(
+    measureFunctions(FILE, source, coverage).map((row) => [
+      row.function,
+      row.coveredStatements,
+      row.statements,
+    ]),
+    [
+      ['read', 1, 1],
+      ['(anonymous)', 0, 1],
+    ],
+  );
+  const { start, end } = statement(2);
+  for (const location of [
+    { start: { line: 2, column: null }, end },
+    { start: { line: 2, column: 42 }, end },
+    { start, end: { line: 1, column: null } },
+    { start, end: { line: 4, column: null } },
+    { start, end: { line: null, column: null } },
+    { start, end: { line: 2 } },
+    { start, end: { line: 2, column: 43 } },
+  ]) {
+    const invalid = { ...coverage, statementMap: { 0: location, 1: statement(31) } };
+    assert.throws(() => measureFunctions(FILE, source, invalid), /invalid|outside/i);
+  }
+});
+
 test('validates CRLF source locations', () => {
   const source = 'function read() {\r\n  return 1;\r\n}';
   const coverage = {
