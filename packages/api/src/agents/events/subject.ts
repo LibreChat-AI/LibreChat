@@ -27,6 +27,7 @@ import type {
   SubscriptionIdentity,
   Subscription,
   Connection,
+  ScheduleRunStatus,
 } from 'librechat-data-provider';
 import type {
   RunGrantExecution,
@@ -182,6 +183,15 @@ const UNRUN: Readonly<Record<string, Unrun>> = {
   WATCH_STALE: { status: 'refused', error: 'changed' },
   WATCH_NOT_ALLOWED: { status: 'refused', error: 'binding_mismatch' },
 };
+
+/** What a row says of an event that got no run. */
+const NO_RUN: ReadonlySet<ScheduleRunStatus> = new Set([
+  'skipped_cap',
+  'skipped_balance',
+  'skipped_overlap',
+  'refused',
+  'missed',
+]);
 
 function unrunOf({ code, status }: StartFailure): Unrun {
   if (UNRUN[code] != null) return UNRUN[code];
@@ -1149,7 +1159,10 @@ export function createSubscriptionHost(deps: {
     const outcome = unrunOf(failure);
     const unrun = await recordUnrun(ref, subscription, manual ? undefined : payload, outcome);
     const conversationId = envelope.mode === 'fire' ? envelope.run?.conversationId : undefined;
-    if (!unrun || conversationId == null) return;
+    if (conversationId == null) return;
+    // A row from before may say so as well, as for an event over its trigger's hourly limit.
+    const status = unrun ? undefined : (await deps.runs.get(ref, ['status']))?.status;
+    if (!unrun && (status == null || !NO_RUN.has(status))) return;
     // The conversation it was to start for a group will not be: the next event starts another.
     const claims = (await deps.watches?.list(owner, conversationId)) ?? [];
     await Promise.all(

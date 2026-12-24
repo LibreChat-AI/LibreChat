@@ -556,14 +556,14 @@ export function createAgentTriggerDeliveryEngine(
   };
 
   /**
-   * Decides that no run will come for a delivery, after an attempt that surely started none. The
+   * Decides that no run will come for a delivery whose attempts surely started none. The
    * decision is stored before anything acts on it: whichever server claims the delivery next, also
    * after a crash, only settles it.
    */
   const giveUp = async (
     delivery: AgentTriggerDeliveryRecord,
     attempt: number,
-    wait: AgentTriggerWait,
+    wait: AgentTriggerWait | undefined,
     code: StartGivenUp,
   ): Promise<void> => {
     const at = now();
@@ -575,7 +575,7 @@ export function createAgentTriggerDeliveryEngine(
       attempt,
       error: givenUp(code, at),
       availableAt: at,
-      wait,
+      ...(wait != null && { wait }),
     });
   };
 
@@ -613,7 +613,7 @@ export function createAgentTriggerDeliveryEngine(
 
     const code = windowMs == null ? undefined : expired(delivery, now().getTime());
     if (code != null) {
-      await settleFailure(delivery, Math.max(1, delivery.attempts), givenUp(code, now()));
+      await giveUp(delivery, delivery.attempts, kept().wait, code);
       return;
     }
 

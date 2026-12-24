@@ -65,6 +65,8 @@ const MAX_PURGE_RECOVERY_LIMIT = 200;
 const HISTORY_LIMIT = 64;
 /** How many waiting rows are read at a time to find the next one that can start. */
 const WAKE_BATCH = 50;
+/** How long a run that was woken has to take the place before another is woken without one freed. */
+const WAKE_TRY_MS = 5_000;
 /** A requeued batch found one of its receipts already removed by the dead-letter deadline. */
 const BATCH_RECEIPTS_EXPIRED = 'BATCH_RECEIPTS_EXPIRED';
 /** How long past its deadline the TTL monitor can leave a row: its sweep runs once a minute. */
@@ -2701,7 +2703,7 @@ export function createAgentTriggerDeliveryMethods(
     let woken = 0;
     let owners = 0;
     if (user != null) {
-      return { woken: (await wakeFirstParked(user, now)) ? 1 : 0, owners: 1 };
+      return { woken: (await wakeFirstParked(user, now, true)) ? 1 : 0, owners: 1 };
     }
     while (owners < limit) {
       const next = await Delivery()
@@ -2717,7 +2719,7 @@ export function createAgentTriggerDeliveryMethods(
       }
       owners += 1;
       cursor = String(next.user);
-      if (await wakeFirstParked(next.user, now)) {
+      if (await wakeFirstParked(next.user, now, false)) {
         woken += 1;
       }
     }
@@ -2727,8 +2729,15 @@ export function createAgentTriggerDeliveryMethods(
   /**
    * Moves the owner's longest waiting delivery whose lane is free, and only `availableAt`. Rows
    * are read as they are needed, so a long line costs no more than the part that cannot start.
+   * One place wakes one run: whoever comes second to a row wakes no other. Without a place that
+   * `freed` just now, a run woken moments ago is let try first; only its time is looked at, so a
+   * server that goes away with it holds nobody up for longer.
    */
-  async function wakeFirstParked(user: string | Types.ObjectId, now: Date): Promise<boolean> {
+  async function wakeFirstParked(
+    user: string | Types.ObjectId,
+    now: Date,
+    freed: boolean,
+  ): Promise<boolean> {
     const rows = Delivery()
       .find({ ...parkedAt(now), user })
       .sort({ claimAvailableAt: 1, _id: 1 })
@@ -2759,6 +2768,7 @@ export function createAgentTriggerDeliveryMethods(
           if (!earlier.parked) held.add(row.orderingKey);
           continue;
         }
+        if (!freed && (await isTrying(user, now))) return false;
         const parkedUntil = row.wait?.parkedUntil;
         const moved = await Delivery().updateOne(
           {
@@ -2769,12 +2779,24 @@ export function createAgentTriggerDeliveryMethods(
           },
           { $set: { availableAt: now }, $unset: { 'wait.parkedUntil': 1 } },
         );
-        if (moved.modifiedCount === 1) return true;
+        return moved.modifiedCount === 1;
       }
     } finally {
       await rows.close();
     }
     return false;
+  }
+
+  /** Whether a run of the owner's that was refused a place was just woken to try again. */
+  async function isTrying(user: string | Types.ObjectId, now: Date): Promise<boolean> {
+    const trying = await Delivery().exists({
+      user,
+      status: { $in: ['pending', 'leased'] },
+      availableAt: { $gt: new Date(now.getTime() - WAKE_TRY_MS), $lte: now },
+      'wait.refusedAt': { $exists: true },
+      'wait.parkedUntil': { $exists: false },
+    });
+    return trying != null;
   }
 
   async function releaseAgentTriggerDelivery(

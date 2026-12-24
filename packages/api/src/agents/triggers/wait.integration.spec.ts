@@ -201,6 +201,58 @@ describe('an event run that waits for a free place', () => {
     expect(started).toEqual(['first', 'second', 'third']);
   });
 
+  it('wakes one run for a place when two callers look for the next at the same time', async () => {
+    const keys = [];
+    for (const id of ['first', 'second', 'third']) {
+      keys.push(await queue(id));
+      clock += 1;
+    }
+    await server(() => refused).tick();
+
+    /** Both callers have read the line before either moves a run. */
+    const model = mongoose.models.AgentTriggerDelivery;
+    const update = model.updateOne.bind(model);
+    let release: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => (release = resolve));
+    let callers = 0;
+    const spy = jest.spyOn(model, 'updateOne').mockImplementation(((
+      ...args: Parameters<typeof update>
+    ) => {
+      callers += 1;
+      if (callers === 2) release();
+      return both.then(() => update(...args));
+    }) as never);
+    const now = new Date(clock);
+    const wake = async () =>
+      methods.wakeParkedAgentTriggerDeliveries({ now, limit: 1, user: owner });
+    const passes = await runAsSystem(async () => Promise.all([wake(), wake()]));
+    spy.mockRestore();
+
+    expect(passes.map(({ woken }) => woken).sort()).toEqual([0, 1]);
+    const parked = await Promise.all(keys.map(async (key) => (await row(key)).wait?.parkedUntil));
+    expect(parked.map((until) => until != null)).toEqual([false, true, true]);
+  });
+
+  it('lets a woken run try before the line pass wakes the next, and waits for no lost server', async () => {
+    await queue('first');
+    clock += 1;
+    await queue('second');
+    await server(() => refused).tick();
+    const wake = async (user?: string) => {
+      const pass = await runAsSystem(async () =>
+        methods.wakeParkedAgentTriggerDeliveries({ now: new Date(clock), limit: 50, user }),
+      );
+      return pass.woken;
+    };
+
+    expect(await wake(owner)).toBe(1);
+    clock += 1_000;
+    expect(await wake()).toBe(0);
+    // Nobody took the first up: its server is gone.
+    clock += 10_000;
+    expect(await wake()).toBe(1);
+  });
+
   it('does not hold up what is queued behind it once it started', async () => {
     let full = true;
     await queue('first', 'chat');
@@ -352,6 +404,39 @@ describe('an event run that waits for a free place', () => {
     expect(next.tried).toEqual([]);
     expect(told).toEqual(['START_NO_CAPACITY']);
     expect(await row(key)).toMatchObject({ status: 'dead' });
+  });
+
+  it('stays given up for a server whose clock is behind, and counts no attempt it never had', async () => {
+    const key = await queue('event-1');
+    clock += 120 * MINUTE;
+    let told = 0;
+    void server(
+      () => undefined,
+      () => {
+        told += 1;
+        return new Promise<void>(() => undefined);
+      },
+    ).tick();
+    for (let i = 0; i < 200 && told === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(told).toBe(1);
+    const model = mongoose.models.AgentTriggerDelivery;
+    await model.updateOne({ deliveryKey: key }, { $set: { leaseUntil: new Date(0) } });
+    clock = NOON + 30 * MINUTE;
+    const next = server(() => undefined);
+    await next.tick();
+
+    expect(next.tried).toEqual([]);
+    expect(await model.findOne({ deliveryKey: key }).lean()).toMatchObject({
+      status: 'dead',
+      attempts: 0,
+      lastError: { code: 'START_EXPIRED' },
+      history: [
+        { attempt: 0, outcome: 'retry' },
+        { attempt: 0, outcome: 'dead' },
+      ],
+    });
   });
 
   it('keeps why it was given up and holds up nothing while its source cannot be told', async () => {

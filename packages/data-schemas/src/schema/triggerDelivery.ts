@@ -19,7 +19,8 @@ const failureSchema = new Schema(
 
 const historySchema = new Schema(
   {
-    attempt: { type: Number, required: true, min: 1 },
+    /** 0 for a delivery that was given up before any attempt. */
+    attempt: { type: Number, required: true, min: 0 },
     outcome: { type: String, enum: ['succeeded', 'retry', 'dead'], required: true },
     at: { type: Date, required: true },
     workerId: { type: String, required: true },

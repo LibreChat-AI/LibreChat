@@ -2017,6 +2017,15 @@ describe('an event that was queued and never gets a run', () => {
     });
     await host.giveUp(started, { code: 'FIRE_REJECTED' });
     expect(await watches.get(other.value.id, OWNER)).not.toBeNull();
+
+    // One over the hourly limit has its row from the start, which says that nothing ran.
+    await mongoose.models.ScheduleRun.updateOne(
+      { deliveryKey: getAgentTriggerIdempotencyKey(started) },
+      { $set: { status: 'skipped_cap' } },
+    );
+    await host.giveUp(started, { code: 'subscription_run_refused' });
+    expect(await watches.get(other.value.id, OWNER)).toBeNull();
+    expect(await runOf(subscription, started)).toMatchObject({ status: 'skipped_cap' });
   });
 });
 
