@@ -810,6 +810,30 @@ describe('summarizationConfig field passthrough', () => {
     expect(config.parameters).toEqual({ toolNameMaxLength: 128 });
   });
 
+  it.each([undefined, 'openAI'])(
+    "keeps the agent endpoint's limit for a summary on its own client (provider %s)",
+    async (provider) => {
+      const agents = await callAndCapture({
+        agents: [makeAgent({ endpoint: 'LiteLLM' })],
+        summarizationConfig: { enabled: true, provider },
+        appConfig: {
+          endpoints: {
+            custom: [
+              {
+                name: 'LiteLLM',
+                apiKey: 'key',
+                baseURL: 'https://litellm.example/v1',
+                toolNameMaxLength: 32,
+              },
+            ],
+          },
+        } as unknown as AppConfig,
+      });
+      const config = agents[0].summarizationConfig as Record<string, unknown>;
+      expect(config.parameters ?? {}).not.toHaveProperty('toolNameMaxLength');
+    },
+  );
+
   it('all fields pass through to agentInputs', async () => {
     const agents = await callAndCapture({
       summarizationConfig: {

@@ -2172,9 +2172,10 @@ function shapeSummarizationConfig(
     }
   }
 
-  /** The SDK inherits the agent's limit, which another endpoint's own setting replaces. */
-  if (!isSameEndpointAsAgent && isNonEmptyString(rawProvider)) {
-    const limit = resolveToolNameMaxLength({ appConfig, endpoint: rawProvider });
+  /** The SDK inherits the agent's limit, which only a summary on another client replaces. */
+  const summaryEndpoint = ownTarget != null ? rawProvider : (source ?? rawProvider);
+  if (isNonEmptyString(summaryEndpoint)) {
+    const limit = resolveToolNameMaxLength({ appConfig, endpoint: summaryEndpoint });
     const inherited = resolveToolNameMaxLength({
       appConfig,
       endpoint: agentEndpoint ?? fallbackProvider,
