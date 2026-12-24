@@ -3,12 +3,13 @@ import { Constants, PrincipalType, type MCPOptions } from 'librechat-data-provid
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { FlowStateManager } from '~/flow/manager';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { MCPServerProxy } from '~/mcp/proxy';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
-import { isOAuthServer, isUserSourced } from '~/mcp/utils';
 import { assertCredentialHosts } from '~/mcp/hosts';
 import { resolveServerProxy } from '~/mcp/proxy';
+import { isOAuthServer } from '~/mcp/utils';
 import { MCPOAuthHandler } from './handler';
 
 export function getMCPServerGeneration(config: ParsedServerConfig): string {
@@ -261,9 +262,14 @@ export interface MCPOAuthCleanupDependencies {
     Partial<Pick<typeof MCPTokenStorage, 'beginRefreshTeardown'>>;
   findToken: TokenMethods['findToken'];
   deleteTokens: TokenMethods['deleteTokens'];
-  getServerConfig: (serverName: string, userId: string) => Promise<ParsedServerConfig | undefined>;
-  /** Tags a merged config whose proxy librechat.yaml does not set, so its address is checked. */
-  markStoredProxy: (serverName: string, config: MCPOptions) => ParsedServerConfig;
+  getServerConfig: (
+    serverName: string,
+    userId: string,
+    configServers?: Record<string, ParsedServerConfig>,
+  ) => Promise<ParsedServerConfig | undefined>;
+  ensureConfigServers: (
+    mcpConfig: Record<string, MCPOptions>,
+  ) => Promise<Record<string, ParsedServerConfig>>;
   isRegisteredOAuthServer: (serverName: string, userId: string) => Promise<boolean>;
 }
 
@@ -433,6 +439,30 @@ export async function cleanupMCPServerOAuth(params: UninstallParams): Promise<vo
       await releaseFence();
     }
   }
+}
+
+/**
+ * The proxy sign-in uses. Where an admin override changes it, the registry decides which applies:
+ * an override that failed inspection leaves the working librechat.yaml server in place.
+ */
+async function resolveRegisteredProxy({
+  serverName,
+  userId,
+  registered,
+  appConfig,
+  dependencies,
+}: Pick<UninstallParams, 'userId' | 'appConfig' | 'dependencies'> & {
+  serverName: string;
+  registered: ParsedServerConfig;
+}): Promise<MCPServerProxy | undefined> {
+  const proxy = resolveServerProxy(registered);
+  const merged = appConfig?.mcpConfig?.[serverName];
+  if (!merged || resolveServerProxy(merged)?.proxyUrl === proxy?.proxyUrl) {
+    return proxy;
+  }
+  const configServers = await dependencies.ensureConfigServers({ [serverName]: merged });
+  const effective = await dependencies.getServerConfig(serverName, userId, configServers);
+  return effective ? resolveServerProxy(effective) : proxy;
 }
 
 async function cleanupMCPServerOAuthWithFenceHeld({
@@ -663,14 +693,6 @@ async function cleanupMCPServerOAuthWithFenceHeld({
   const revocationTemplate = oauth?.revocation_endpoint ?? oauth?.token_url ?? serverUrl;
   const allowedDomains = appConfig?.mcpSettings?.allowedDomains;
   const allowedAddresses = appConfig?.mcpSettings?.allowedAddresses;
-  /** The proxy sign-in used: an admin override applies, except to a user's own server. */
-  const merged =
-    registered && !isUserSourced(registered) ? appConfig?.mcpConfig?.[serverName] : undefined;
-  /** A removed server's config is a stored one, and can come as a raw row without its tags. */
-  const proxied = registered ?? { ...serverConfig, storedProxy: true };
-  const proxy = resolveServerProxy(
-    merged ? dependencies.markStoredProxy(serverName, merged) : proxied,
-  );
   const revocationFailures: string[] = [];
   for (const [tokenType, token] of [
     ['access', tokens?.access_token],
@@ -689,6 +711,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
         },
         destinations: { oauth: { revocation_endpoint: clientMetadata.revocation_endpoint } },
       });
+      /** A removed server's config is a stored one, and can come as a raw row without its tags. */
+      const proxy = registered
+        ? await resolveRegisteredProxy({ serverName, userId, registered, appConfig, dependencies })
+        : resolveServerProxy({ ...serverConfig, storedProxy: true });
       await dependencies.oauthHandler.revokeOAuthToken(
         serverName,
         token,

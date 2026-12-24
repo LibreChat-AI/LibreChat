@@ -27,9 +27,9 @@ const maybeUninstallOAuthMCP = async (
       tokenStorage: MCPTokenStorage,
       findToken: db.findToken,
       deleteTokens: db.deleteTokens,
-      getServerConfig: (serverName, ownerId) =>
-        registry.getServerConfig(serverName, ownerId, undefined, undefined, INCLUDE_HIDDEN),
-      markStoredProxy: (serverName, config) => registry.markStoredProxy(serverName, config),
+      getServerConfig: (serverName, ownerId, configServers) =>
+        registry.getServerConfig(serverName, ownerId, configServers, undefined, INCLUDE_HIDDEN),
+      ensureConfigServers: (mcpConfig) => registry.ensureConfigServers(mcpConfig),
       isRegisteredOAuthServer: async (serverName, ownerId) =>
         (await registry.getOAuthServers(ownerId, INCLUDE_HIDDEN)).has(serverName),
     },

@@ -206,7 +206,7 @@ describe("OAuth requests of a server with its own proxy, next to the environment
         findToken: jest.fn().mockResolvedValue(record),
         deleteTokens: jest.fn(),
         getServerConfig: jest.fn(),
-        markStoredProxy: jest.fn(),
+        ensureConfigServers: jest.fn(),
         isRegisteredOAuthServer: jest.fn(),
       },
     });
