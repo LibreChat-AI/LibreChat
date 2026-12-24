@@ -8356,6 +8356,7 @@ describe('summarization destinations an override profile sets', () => {
 });
 
 describe("summary target's prompt cache retention", () => {
+  /** The API spells the second one `in_memory`, and the client sends it that way. */
   type Retention = '24h' | 'in-memory';
   const azureSummary = 'gpt-4.1-mini';
 
@@ -8464,7 +8465,7 @@ describe("summary target's prompt cache retention", () => {
       provider: 'openAI',
       model: 'gpt-5.6',
       levers: { openAI: 'in-memory', azure: '24h' } as const,
-      expected: 'in-memory',
+      expected: 'in_memory',
     },
     {
       name: 'an OpenAI agent on Azure OpenAI',
@@ -8472,7 +8473,7 @@ describe("summary target's prompt cache retention", () => {
       provider: 'azureOpenAI',
       model: azureSummary,
       levers: { openAI: '24h', azure: 'in-memory' } as const,
-      expected: 'in-memory',
+      expected: 'in_memory',
     },
   ])(
     "sends the target endpoint's retention for $name",
