@@ -249,6 +249,9 @@ const baseEnv = {
   /** The Flux tool talks to the fake BFL endpoint started below. */
   FLUX_API_KEY: 'e2e-flux-key',
   FLUX_API_BASE_URL: `http://127.0.0.1:${FLUX_PORT}`,
+  /** The same fake answers the OpenAI image tools, with URLs rather than base64. */
+  IMAGE_GEN_OAI_API_KEY: 'e2e-image-key',
+  IMAGE_GEN_OAI_BASEURL: `http://127.0.0.1:${FLUX_PORT}/oai/v1`,
   /** Enables the native Google provider for agents. The run hook replaces the model, so the
    *  key never reaches Google; it only lets attachments take the Google encoding path. */
   ...(process.env.E2E_GOOGLE_VERTEX === 'true'

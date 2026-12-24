@@ -11,6 +11,10 @@
  *
  * Every request is recorded with its path, host and whether it carried the API key, so a
  * spec asserts where the key went rather than only that an image rendered.
+ *
+ * It also stands in for an OpenAI-compatible image server that answers with a URL instead of
+ * base64 (`IMAGE_GEN_OAI_BASEURL` points at `/oai/v1`). A prompt of `oai-e2e:<mode>:<label>`
+ * picks where that URL leads: `url` is this server's own origin, `foreign` another one.
  */
 const http = require('http');
 const sharp = require('sharp');
@@ -26,6 +30,13 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4o6aGFTEMLQkAF/tKAS/fz4YAAAAASUVORK5CYII=',
   'base64',
 );
+
+/** 16x16, so an edited image can be told from a generated one. */
+const EDITED_PNG = sharp({
+  create: { width: 16, height: 16, channels: 3, background: { r: 40, g: 160, b: 90 } },
+})
+  .png()
+  .toBuffer();
 
 /** id -> { mode, label } */
 const tasks = new Map();
@@ -108,6 +119,25 @@ const server = http.createServer(async (req, res) => {
     const sample = samples.get(sampleTask.mode) ?? PNG;
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': sample.length });
     return res.end(sample);
+  }
+
+  if (req.method === 'POST' && url.pathname.startsWith('/oai/v1/images/')) {
+    const [, mode, label] = /oai-e2e:(url|foreign):([A-Za-z0-9]+)/.exec(await readBody(req)) ?? [];
+    if (!label) {
+      return send(res, 422, { error: { message: 'unknown prompt' } });
+    }
+    requests[requests.length - 1].label = label;
+    const kind = url.pathname.endsWith('/edits') ? 'edit' : 'gen';
+    const origin = mode === 'foreign' ? FOREIGN_ORIGIN : ORIGIN;
+    return send(res, 200, { data: [{ url: `${origin}/oai-images/${kind}-${label}.png` }] });
+  }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/oai-images/')) {
+    const [, kind, label] = /(gen|edit)-([A-Za-z0-9]+)\.png$/.exec(url.pathname) ?? [];
+    requests[requests.length - 1].label = label ?? null;
+    requests[requests.length - 1].hasKey = Boolean(req.headers.authorization);
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    return res.end(kind === 'edit' ? await EDITED_PNG : PNG);
   }
 
   if (req.method === 'POST' && url.pathname.startsWith('/v1/')) {

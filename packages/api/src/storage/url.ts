@@ -101,6 +101,10 @@ export interface RemoteFileFetchOptions {
   /** A URL the operator configured. Its origin keeps its route; every other host is checked. */
   trustedUrl?: string;
   maxRedirects?: number;
+  /** The caller's cancellation, on top of the download deadline. */
+  signal?: AbortSignal;
+  /** A tighter limit for one kind of file; the configured limit still applies. */
+  maxBytes?: number;
 }
 
 export interface RemoteFileDownloader {
@@ -119,9 +123,14 @@ export function createRemoteFileDownloader({
 }: RemoteFileDownloadDeps = {}): RemoteFileDownloader {
   async function fetchRemoteFile(
     input: string,
-    { trustedUrl, maxRedirects = MAX_REMOTE_FILE_REDIRECTS }: RemoteFileFetchOptions = {},
+    {
+      trustedUrl,
+      maxRedirects = MAX_REMOTE_FILE_REDIRECTS,
+      signal: caller,
+    }: RemoteFileFetchOptions = {},
   ): Promise<Response> {
-    const signal = AbortSignal.timeout(getTimeoutMs());
+    const deadline = AbortSignal.timeout(getTimeoutMs());
+    const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
     const trustedOrigin = trustedUrl ? new URL(trustedUrl).origin : undefined;
     let url = assertRemoteFileURL(input);
     for (let redirects = 0; redirects <= maxRedirects; redirects++) {
@@ -153,7 +162,7 @@ export function createRemoteFileDownloader({
     input: string,
     options?: RemoteFileFetchOptions,
   ): Promise<Buffer> {
-    const maxBytes = getMaxBytes();
+    const maxBytes = Math.min(getMaxBytes(), options?.maxBytes ?? Infinity);
     const response = await fetchRemoteFile(input, options);
     try {
       if (!response.ok) throw new Error(`Failed to fetch URL: ${response.status}`);
