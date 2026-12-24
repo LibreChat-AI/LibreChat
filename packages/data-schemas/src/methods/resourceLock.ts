@@ -8,6 +8,8 @@ import logger from '~/config/winston';
 
 /** A stuck index build must surface as an error instead of hanging the request. */
 const INDEX_BUILD_WAIT_MS = 2_000;
+/** Timers can fire just before a build counts as stuck, so a retry waits until it does. */
+const BOOTSTRAP_RETRY_MS = 50;
 
 class ResourceLockIndexesNotReadyError extends Error {
   readonly code = 'RESOURCE_LOCK_INDEXES_NOT_READY';
@@ -120,12 +122,36 @@ export function createResourceLockMethods(
   }
 
   const locks = { acquireResourceLock, renewResourceLock, releaseResourceLock };
+
+  /**
+   * One readiness wait is capped so that a stuck index build gets replaced, but the bootstrap
+   * deadline is longer: only a wait that used up the rest of it is final. Other errors are not
+   * retried.
+   */
+  async function acquireBootstrapLock({
+    readyWaitMs = 0,
+    ...lock
+  }: ResourceLockAcquireData): Promise<boolean> {
+    const deadline = Date.now() + readyWaitMs;
+    for (;;) {
+      const left = Math.max(0, deadline - Date.now());
+      try {
+        return await acquireResourceLock({ ...lock, readyWaitMs: left });
+      } catch (error) {
+        if (!(error instanceof ResourceLockIndexesNotReadyError) || error.waitMs >= left) {
+          throw error;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, BOOTSTRAP_RETRY_MS));
+    }
+  }
+
   function withUserBootstrapLock<T>(
     operation: (fence: () => Promise<void>) => Promise<T>,
     limits?: RegistrationBootstrap,
   ): Promise<T> {
     return withStoredLease(
-      locks,
+      { ...locks, acquireResourceLock: acquireBootstrapLock },
       'user-bootstrap',
       operation,
       {

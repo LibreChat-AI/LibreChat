@@ -39,6 +39,12 @@ type Dependencies = {
   verificationMessage: string;
 };
 
+/** The deadline for the first account passed while the lock's indexes were still building. */
+function isStartingUp(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (cause as { code?: unknown } | undefined)?.code === 'RESOURCE_LOCK_INDEXES_NOT_READY';
+}
+
 export function createLocalRegistration(
   deps: Dependencies,
 ): (input: unknown, additional?: Partial<NewUserData> | null) => Promise<Result> {
@@ -148,6 +154,12 @@ export function createLocalRegistration(
             getSafeErrorMetadata(cleanup),
           );
         }
+      }
+      if (isStartingUp(error)) {
+        return {
+          status: 503,
+          message: 'The server is still preparing its database. Try again in a moment.',
+        };
       }
       return { status: 500, message: 'Something went wrong' };
     }

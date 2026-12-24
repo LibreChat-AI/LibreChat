@@ -293,6 +293,22 @@ describe('resource lease Mongo adapter', () => {
     },
   );
 
+  it('completes the bootstrap once a build that outlasted one wait is replaced', async () => {
+    jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(new Promise<never>(() => undefined));
+    const methods = createResourceLockMethods(instances[0]);
+
+    const role = await methods.withUserBootstrapLock(
+      async (fence) => {
+        await fence();
+        return 'ADMIN';
+      },
+      { waitMs: 5_000, indexBuildWaitMs: 1_000 },
+    );
+
+    expect(role).toBe('ADMIN');
+    expect(await harness.read('user-bootstrap')).toBeNull();
+  });
+
   it('serves callers waiting on a replacement once the slow first build finishes', async () => {
     let finish!: () => void;
     const slow = new Promise<void>((resolve) => {
