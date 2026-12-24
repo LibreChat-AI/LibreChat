@@ -4,6 +4,7 @@ import { AuthKeys } from 'librechat-data-provider';
 import { AnthropicVertex } from '@anthropic-ai/vertex-sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 import type { AnthropicVertexCredentials, VertexAIClientOptions } from '~/types/anthropic';
+import { warnUnsupportedSocks } from '~/utils/proxy';
 import { loadServiceKey } from '~/utils/key';
 import { isEnabled } from '~/utils/common';
 
@@ -158,6 +159,7 @@ export function createAnthropicVertexClient(
   const projectId =
     vertexOptions?.projectId || process.env.VERTEX_PROJECT_ID || serviceKey.project_id;
 
+  warnUnsupportedSocks('Google Vertex AI sign-in', 'https://oauth2.googleapis.com/token');
   try {
     const googleAuth = new GoogleAuth({
       credentials: serviceKey,

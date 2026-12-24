@@ -1,9 +1,54 @@
 import axios from 'axios';
 import { Buffer } from 'buffer';
+import { getProxyForUrl } from 'proxy-from-env';
 import { logger } from '@librechat/data-schemas';
-import type { AxiosInstance, AxiosProxyConfig, AxiosError } from 'axios';
+import type {
+  AxiosInstance,
+  AxiosProxyConfig,
+  AxiosError,
+  InternalAxiosRequestConfig,
+} from 'axios';
+import { isAddressCheckedAgent, isSocksProxy, SOCKS_ADDRESS_CHECK } from './socks';
 import { isClientDisconnect, isPrefetchCancel } from './streams';
+import { getTunnelAgent, isExcludedAddress } from './proxy';
 import { getOutboundTimeout } from './timeouts';
+
+/** The proxy axios would take from the environment, unless `NO_PROXY` covers the target for it. */
+function getStandardProxy(url: string): string | undefined {
+  const noProxy = process.env.no_proxy || process.env.NO_PROXY;
+  return isExcludedAddress(url, noProxy) ? undefined : getProxyForUrl(url);
+}
+
+/**
+ * Axios speaks HTTP to whatever proxy the environment names, and with a SOCKS one a request fails
+ * with an unrelated error or never ends, past its own `timeout`. A request that chose no proxy of
+ * its own goes through the SOCKS tunnel instead, unless its agents check the address, which the
+ * tunnel would replace: that one is refused. Every other request is left as it is.
+ */
+export function installSocksProxySupport(
+  instance: AxiosInstance,
+  resolveProxy: (url: string) => string | undefined = getStandardProxy,
+): void {
+  instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+    if (config.proxy != null || config.socketPath != null) return config;
+
+    const proxy = resolveProxy(instance.getUri(config));
+    if (!proxy || !isSocksProxy(proxy)) return config;
+
+    if (isAddressCheckedAgent(config.httpAgent) || isAddressCheckedAgent(config.httpsAgent)) {
+      throw new Error(SOCKS_ADDRESS_CHECK);
+    }
+    config.httpAgent = config.httpsAgent = getTunnelAgent(proxy, config.httpsAgent);
+    config.proxy = false;
+    return config;
+  });
+}
+
+function hasStandardSocksProxy(): boolean {
+  return ['http_proxy', 'https_proxy', 'all_proxy'].some(
+    (name) => isSocksProxy(process.env[name]) || isSocksProxy(process.env[name.toUpperCase()]),
+  );
+}
 
 /**
  * Render `error.response.data` as a small, log-safe value. Axios surfaces
@@ -126,6 +171,17 @@ export function wrapCodeApiUploadError(error: unknown, message: string): Error {
  */
 export function createAxiosInstance(): AxiosInstance {
   const instance = axios.create();
+
+  const own = process.env.proxy;
+  if (isSocksProxy(own)) {
+    /* As with an HTTP `proxy`, which axios applies to every request whatever `NO_PROXY` says. */
+    installSocksProxySupport(instance, () => own);
+    return instance;
+  }
+
+  if (hasStandardSocksProxy()) {
+    installSocksProxySupport(instance);
+  }
 
   if (process.env.proxy) {
     try {

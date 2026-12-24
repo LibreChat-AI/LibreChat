@@ -14,6 +14,7 @@ const {
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
+  warnUnsupportedSocks,
   getTransactionsConfig,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -119,6 +120,7 @@ async function initializeGeminiClient(options = {}) {
     );
   }
 
+  warnUnsupportedSocks('Google Vertex AI sign-in', 'https://oauth2.googleapis.com/token');
   return new GoogleGenAI({
     vertexai: true,
     project: serviceKey.project_id,

@@ -14,6 +14,7 @@ import {
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
+import { isSocksProxy, markAddressChecked, SOCKS_ADDRESS_CHECK } from '~/utils/socks';
 import { getProxyUrlForUrl, getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
@@ -166,6 +167,7 @@ function withSSRFProtection<T extends http.Agent>(
       : ssrfSafeLookup;
     return origCreate(connectOptions, oncreate);
   };
+  markAddressChecked(agent);
   return agent;
 }
 
@@ -340,6 +342,9 @@ export function createSSRFSafeProxyAgent(
   requestSignal?: AbortSignal | null,
   onBlocked?: BlockedDestinationHandler,
 ): ProxyAgent {
+  if (isSocksProxy(proxy)) {
+    throw new Error(SOCKS_ADDRESS_CHECK);
+  }
   const { protocol } = new URL(proxy);
   if (protocol !== 'http:' && protocol !== 'https:') {
     throw new Error('DNS-guarded endpoints require an HTTP or HTTPS proxy');
@@ -480,7 +485,13 @@ export function createSSRFSafeNodeProxyAgent(
         const existingListeners = new Set(request.rawListeners('socket'));
         request.once('proxyConnect', recordStatus);
         try {
-          const socket = await super.connect(request, { ...options, ...tlsOptions, host: target });
+          const socket = await super
+            .connect(request, { ...options, ...tlsOptions, host: target })
+            .catch((error: Error) => {
+              /** A SOCKS URL whose port also speaks HTTP still works, so it is asked first. */
+              if (!isSocksProxy(proxy)) throw error;
+              throw new Error(`${SOCKS_ADDRESS_CHECK} (${error.message})`, { cause: error });
+            });
           if (index === targets.length - 1 || (statusCode !== 502 && statusCode !== 504)) {
             return socket;
           }
