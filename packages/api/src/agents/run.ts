@@ -146,6 +146,7 @@ import {
   bindAssistantOwner,
   protectAssistantDeltas,
   inspectAssistantHistory,
+  requiresAssistantProtection,
 } from '~/protection/assistant';
 import {
   CHECK_BACKGROUND_TASK_NAME,
@@ -5371,6 +5372,7 @@ export async function createRun({
     ...{
       onSubagentExecutionFailure: createSubagentExecutionFailureReporter({
         protectionEnabled:
+          requiresAssistantProtection(appConfig) ||
           hasModelBoundContentProtection(appConfig?.filters) ||
           hasActivePiiPatterns(appConfig?.messageFilter?.pii),
       }),
