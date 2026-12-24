@@ -152,8 +152,10 @@ export default function ActionsInput({
       // alert user?
       return;
     }
-    // Send protocol + hostname for proper SSRF validation (e.g., "http://192.168.1.1")
-    metadata.domain = `${parsedUrl.protocol}//${parsedUrl.hostname}`;
+    // Send protocol + host for proper SSRF validation (e.g., "http://192.168.1.1").
+    // `host` keeps a non-default port so the saved origin matches the allowlist;
+    // URL parsing already drops a default port (e.g., :443 for https).
+    metadata.domain = `${parsedUrl.protocol}//${parsedUrl.host}`;
 
     const { type, saved_auth_fields } = authFormData;
 
