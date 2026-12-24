@@ -77,7 +77,7 @@ const OPENID_REUSE_MAX_SESSION_AGE_MS = math(
 const registrationController = async (req, res) => {
   try {
     const response = await registerUser(req.body);
-    const { status, message } = response;
+    const { status, message, code } = response;
     /** Consume the invite only once the account exists. `registerUser` returns the same
      * 200 whether it created a user or found the email already in use, so the decision
      * rests on `userCreated` rather than the status. A failure to delete leaves a
@@ -93,7 +93,7 @@ const registrationController = async (req, res) => {
         );
       }
     }
-    res.status(status).send({ message });
+    res.status(status).send({ message, code });
   } catch (err) {
     logger.error('[registrationController]', getSafeErrorMetadata(err));
     return res.status(500).json({ message: 'Something went wrong' });

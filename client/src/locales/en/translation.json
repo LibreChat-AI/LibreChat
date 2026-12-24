@@ -1148,6 +1148,7 @@
   "com_auth_error_login_unverified": "Verify your email to sign in.",
   "com_auth_error_login_username": "Wrong username or password.",
   "com_auth_error_oauth_failed": "Authentication failed. Please check your login method and try again.",
+  "com_auth_error_register_not_ready": "The server is still starting up and needs a moment.",
   "com_auth_error_server_unreachable": "Can't reach the server",
   "com_auth_facebook_login": "Continue with Facebook",
   "com_auth_full_name": "Full name",

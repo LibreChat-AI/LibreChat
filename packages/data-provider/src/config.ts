@@ -132,6 +132,9 @@ export const CREDENTIAL_RETIREMENT_INCOMPLETE_CODE = 'CREDENTIAL_RETIREMENT_INCO
 /** A password reset refused the link itself (invalid or expired), as opposed to failing on its way. */
 export const INVALID_RESET_TOKEN_CODE = 'INVALID_RESET_TOKEN' as const;
 
+/** The first account was refused because the server is still preparing its database; retryable. */
+export const REGISTRATION_NOT_READY_CODE = 'REGISTRATION_NOT_READY' as const;
+
 /** A write was refused because the deployment requires terms acceptance the user has not given. */
 export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 

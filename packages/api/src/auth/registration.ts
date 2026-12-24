@@ -1,4 +1,4 @@
-import { SystemRoles } from 'librechat-data-provider';
+import { REGISTRATION_NOT_READY_CODE, SystemRoles } from 'librechat-data-provider';
 import type { AppConfig, BalanceConfig, NewUserData, UserRecord } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -6,7 +6,7 @@ import { withBootstrapRole } from './bootstrap';
 
 type UserId = UserRecord['_id'];
 type Input = { email: string; password: string; name?: string; username?: string };
-type Result = { status: number; message: string; userCreated?: true };
+type Result = { status: number; message: string; code?: string; userCreated?: true };
 type Admission =
   | { ok: true; user: Pick<UserRecord, '_id' | 'emailVerified'>; initialAdmin: boolean }
   | { ok: false; result: Result };
@@ -38,6 +38,12 @@ type Dependencies = {
   domainMessage: string;
   verificationMessage: string;
 };
+
+/** The deadline for the first account passed while the lock's indexes were still building. */
+function isStartingUp(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (cause as { code?: unknown } | undefined)?.code === 'RESOURCE_LOCK_INDEXES_NOT_READY';
+}
 
 export function createLocalRegistration(
   deps: Dependencies,
@@ -148,6 +154,13 @@ export function createLocalRegistration(
             getSafeErrorMetadata(cleanup),
           );
         }
+      }
+      if (isStartingUp(error)) {
+        return {
+          status: 503,
+          code: REGISTRATION_NOT_READY_CODE,
+          message: 'The server is still starting up and needs a moment.',
+        };
       }
       return { status: 500, message: 'Something went wrong' };
     }
