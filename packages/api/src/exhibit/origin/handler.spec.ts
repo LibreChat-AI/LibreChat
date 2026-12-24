@@ -288,6 +288,29 @@ describe('createOriginHandler', () => {
       expect((await get(other, at('files/index.html'))).text).not.toContain('data-live');
     });
 
+    it('offers to load everything again in a place whose address does not work any more', async () => {
+      const { app, path } = setup();
+      const { app: gone, path: at } = setup({ loadVersion: async () => null });
+      const answers = await Promise.all([
+        get(app, '/exhibit/made-up/embed/stock'),
+        get(gone, at('embed/stock')),
+      ]);
+      for (const { status, text, headers } of answers) {
+        expect(status).toBe(404);
+        expect(text).toContain(' data-lost ');
+        expect(text).not.toContain('data-ticket');
+        expect(headers['cache-control']).toContain('no-store');
+        expect(headers['content-security-policy']).toContain("frame-src 'none'");
+      }
+      /** Only for a place that the page has, and nothing else says more than before. */
+      for (const file of ['embed/other', 'files/index.html', 'view']) {
+        const { text } = await (file.startsWith('embed')
+          ? get(app, path(file))
+          : get(gone, at(file)));
+        expect(text).toBe('Not found');
+      }
+    });
+
     it('tells the page which places it has, and an artifact in one of them nothing', async () => {
       const embeds = [
         { name: 'stock', artifactId: 'two' },

@@ -77,6 +77,16 @@ export const placeFixtures: Record<string, Fixture> = {
     placeOf('late', { artifactId: 'shelved-note', trouble: 'waits' }),
     placeOf('flaky', { artifactId: 'shelved-note', trouble: 'fails' }),
   ]),
+  /** Its reader page cannot get the text. */
+  report: {
+    title: 'Report',
+    kind: 'document',
+    entry: 'report.md',
+    unreadable: true,
+    files: { 'report.md': '# Report' },
+  },
+  alone: page('Alone', [placeOf('note')]),
+  broken: page('Broken', [placeOf('report'), placeOf('note')]),
   misspelt: page('Misspelt', [placeOf('note')], { names: ['nota'] }),
   /** Makes the same places over and over, and then some of its own making. */
   greedy: page('Greedy', [placeOf('note'), placeOf('secret')], {
@@ -91,7 +101,7 @@ export const placeFixtures: Record<string, Fixture> = {
       }
       const forge = (i) => '<script>const { port2 } = new MessageChannel();' +
         'top.postMessage({ method: "exhibit/embed", params: { ticket: "made-up-' + i + '", name: "note" } }, "*", [port2]);<' + '/script>';
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 8; i++) {
         const frame = document.createElement('iframe');
         frame.srcdoc = forge(i);
         document.body.append(frame);

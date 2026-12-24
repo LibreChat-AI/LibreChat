@@ -214,9 +214,30 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       );
   }
 
+  /**
+   * A place of an artifact whose address does not work any more. The browser loads places late, and
+   * then this is the first of the page to notice. It says so, and offers to load everything again.
+   */
+  function serveLost(host: string, res: Response): void {
+    const scriptUrl = `${origin.isSecure ? 'https' : 'http'}://${host}${PREFIX}${view.name}`;
+    const hosts = escapeAttribute(origin.ancestors.join(' '));
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Content-Security-Policy', slotPolicy({ scriptUrl, frameUrl: "'none'" }));
+    res
+      .status(404)
+      .type('text/html; charset=utf-8')
+      .send(
+        `<!doctype html><html><head><meta charset="utf-8"><style>${SLOT_STYLE}</style></head><body>` +
+          `<script src="${escapeAttribute(scriptUrl)}" data-lost data-hosts="${hosts}"></script></body></html>`,
+      );
+  }
+
   async function serve(path: string, host: string, res: Response): Promise<void> {
     const match = ROUTE.exec(path);
     const grant = match ? tokens.verify(match[1]) : undefined;
+    if (match?.[4] !== undefined && !grant) {
+      return serveLost(host, res);
+    }
     if (!match || !grant || !origin.serves(host, grant.artifactId)) {
       return notFound(res);
     }
@@ -232,7 +253,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     const { ancestors } = origin;
     const version = await loadVersion(grant);
     if (!version) {
-      return notFound(res);
+      return slot === undefined ? notFound(res) : serveLost(host, res);
     }
 
     const shimUrl = `${base}${PREFIX}${shim.name}`;

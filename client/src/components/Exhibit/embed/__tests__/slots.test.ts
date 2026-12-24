@@ -29,7 +29,7 @@ afterEach(() => jest.useRealTimers());
 
 describe('the answers for tickets', () => {
   it('asks once for each, also while the first answer is on its way', async () => {
-    const ask = createExchange(open);
+    const { ask } = createExchange(open);
     const answers = await Promise.all([ask('a'), ask('a'), ask('b')]);
     expect(answers).toEqual([shown, shown, shown]);
     await ask('a');
@@ -41,7 +41,7 @@ describe('the answers for tickets', () => {
     [429, 60_000],
   ])('asks again after a failure with %i, but not before %i ms', async (status, ms) => {
     open.mockRejectedValueOnce(refuse(status));
-    const ask = createExchange(open);
+    const { ask } = createExchange(open);
     expect(await ask('a')).toBe('failed');
     jest.advanceTimersByTime(ms - 1);
     expect(await ask('a')).toBe('failed');
@@ -50,9 +50,40 @@ describe('the answers for tickets', () => {
     expect(await ask('a')).toBe(shown);
   });
 
+  it('asks at once when a person wants to try again', async () => {
+    const { ask, retry } = createExchange(open);
+    await ask('a');
+    open.mockRejectedValueOnce(refuse(429)).mockRejectedValueOnce(refuse(404));
+    expect(await ask('b')).toBe('failed');
+    expect(await ask('c')).toBe('absent');
+    ['b', 'unknown'].forEach(retry);
+    expect(await Promise.all(['a', 'b', 'c'].map(ask))).toEqual([shown, shown, 'absent']);
+    expect(open.mock.calls).toEqual([['a'], ['b'], ['c'], ['b']]);
+    /** Also for one that is known, whose own address may have stopped to work. */
+    retry('a');
+    await ask('a');
+    expect(open).toHaveBeenCalledTimes(5);
+  });
+
+  it('asks again while an answer is on its way only when a person wants it', async () => {
+    const { ask, retry } = createExchange(open);
+    let answer = (_slot: TArtifactSlot) => {};
+    open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const first = ask('a');
+    jest.advanceTimersByTime(3_600_000);
+    void ask('a');
+    expect(open).toHaveBeenCalledTimes(1);
+    retry('a');
+    expect(await ask('a')).toBe(shown);
+    answer({ ...shown, title: 'Late' });
+    expect(await first).toMatchObject({ title: 'Late' });
+    expect(await ask('a')).toBe(shown);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it('does not ask again for one that the server does not know', async () => {
     open.mockRejectedValue(refuse(404));
-    const ask = createExchange(open);
+    const { ask } = createExchange(open);
     expect(await ask('a')).toBe('absent');
     jest.advanceTimersByTime(3_600_000);
     expect(await ask('a')).toBe('absent');
@@ -60,7 +91,7 @@ describe('the answers for tickets', () => {
   });
 
   it('asks for as many as a version can name', async () => {
-    const ask = createExchange(open);
+    const { ask } = createExchange(open);
     for (let i = 0; i < 25; i++) {
       await ask(`${i}`);
     }
@@ -78,6 +109,7 @@ describe('the places of a page', () => {
   };
   const context: HostContext = { theme: 'light', styles: { variables: {} } };
   const onLink = jest.fn();
+  const onLost = jest.fn();
   const view = {};
   /** Our page for a place, inside an artifact, inside the page around that. */
   const placeIn = (around: object) => ({
@@ -99,6 +131,7 @@ describe('the places of a page', () => {
     slots = connectSlots(frame, `${PAGE}view`, context, words, {
       open,
       onLink,
+      onLost,
       onLinkRefused: jest.fn(),
       ...more,
     });
@@ -190,13 +223,42 @@ describe('the places of a page', () => {
     ]);
   });
 
-  it('offers another try only after a failure', async () => {
+  it('offers another try only after a failure, and asks the server for it', async () => {
     connect();
     open.mockRejectedValueOnce(refuse(500));
     const params = { text: 'Failed', again: 'Again' };
-    expect(said(await knock(placeIn(view)), 'exhibit/embedded')).toEqual([
-      { method: 'exhibit/embedded', params },
-    ]);
+    const place = placeIn(view);
+    const port = await knock(place);
+    expect(said(port, 'exhibit/embedded')).toEqual([{ method: 'exhibit/embedded', params }]);
+    /** Loaded again by the page around it, and then by the button. */
+    expect(said(await knock(place), 'exhibit/embedded')[0].params).toEqual(params);
+    port.onmessage?.({ data: { method: 'exhibit/again' } });
+    expect(said(await knock(place), 'exhibit/embedded')[0].params.title).toBe('Stock');
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes the button also while the server does not answer', async () => {
+    connect();
+    open.mockReturnValueOnce(new Promise(() => {}));
+    const place = placeIn(view);
+    const port = await knock(place);
+    expect(port.postMessage).not.toHaveBeenCalled();
+    port.onmessage?.({ data: { method: 'exhibit/again' } });
+    expect(said(await knock(place), 'exhibit/embedded')).toHaveLength(1);
+  });
+
+  it('hears that the address has ended only from a place', async () => {
+    connect();
+    const tell = (source: object, origin = 'null') =>
+      window.dispatchEvent(
+        Object.assign(new Event('message'), { source, origin, data: { method: 'exhibit/lost' } }),
+      );
+    tell(placeIn({}));
+    tell({ ...placeIn(view), parent: view });
+    tell(placeIn(view), 'https://example.com');
+    expect(onLost).not.toHaveBeenCalled();
+    tell(placeIn(view));
+    expect(onLost).toHaveBeenCalledTimes(1);
   });
 
   it('answers only the last that a place asked with, and forgets places that are gone', async () => {

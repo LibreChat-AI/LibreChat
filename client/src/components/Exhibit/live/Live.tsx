@@ -14,7 +14,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, TriangleAlert, Zap, ZapOff } from 'lucide-react';
 import { Button, DropdownPopup, Spinner, TooltipAnchor } from '@librechat/client';
 import type { TArtifactLive, TLiveCode } from 'librechat-data-provider';
-import type { RefObject } from 'react';
+import type { MutableRefObject, RefObject } from 'react';
 import type { LiveSession, LiveState } from './session';
 import type { Member } from '../embed/useMembers';
 import { useGetStartupConfig, useGetUserQuery } from '~/data-provider';
@@ -154,8 +154,18 @@ function Icon({ tone }: Pick<Line, 'tone'>) {
 }
 
 /** What the person may look at and take back: of the only artifact at once, else from a list. */
-function Access({ readers, button }: { readers: Reader[]; button: RefObject<HTMLButtonElement> }) {
+function Access({
+  readers,
+  button,
+  opener,
+}: {
+  readers: Reader[];
+  button: RefObject<HTMLButtonElement>;
+  /** What the person has opened a dialog with. It gets the focus back. */
+  opener: MutableRefObject<HTMLElement | null>;
+}) {
   const localize = useLocalize();
+  const items = useRef(new Map<string, HTMLElement>());
   const id = useId();
   const [isOpen, setOpen] = useState(false);
   const label = localize('com_ui_exhibit_live_review');
@@ -183,7 +193,18 @@ function Access({ readers, button }: { readers: Reader[]; button: RefObject<HTML
       items={readers.map(({ key, title, session }) => ({
         id: key,
         label: visible(title),
-        onClick: session.review,
+        /** The menu stays, so that it does not take the focus from the dialog. */
+        hideOnClick: false,
+        render: <button type="button" />,
+        ref: (item: HTMLElement | null) => {
+          if (item) {
+            items.current.set(key, item);
+          }
+        },
+        onClick: () => {
+          opener.current = items.current.get(key) ?? null;
+          session.review();
+        },
       }))}
       trigger={
         <MenuButton
@@ -204,6 +225,7 @@ function Bar({ readers, title }: { readers: Reader[]; title: string }) {
   );
   const [isRecent, setRecent] = useState(false);
   const review = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const { text, tone, action } = mostUrgent(readers, localize, ({ session }, server) =>
     setConnecting({ session, server }),
   );
@@ -236,7 +258,7 @@ function Bar({ readers, title }: { readers: Reader[]; title: string }) {
           {action.label}
         </Button>
       )}
-      <Access readers={readers} button={review} />
+      <Access readers={readers} button={review} opener={opener} />
       {isOn && (
         <TooltipAnchor
           side="top"
@@ -263,7 +285,11 @@ function Bar({ readers, title }: { readers: Reader[]; title: string }) {
             state={asking.state}
             title={asking.title}
             outer={asking.isInside ? title : undefined}
-            onClosed={() => review.current?.focus()}
+            onClosed={() => {
+              const item = opener.current?.isConnected ? opener.current : review.current;
+              opener.current = null;
+              item?.focus();
+            }}
           />
         </Suspense>
       )}

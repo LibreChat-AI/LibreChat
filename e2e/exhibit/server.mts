@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
+import type * as ContentModule from '../../packages/api/src/exhibit/origin/content.ts';
 import type * as OriginModule from '../../packages/api/src/exhibit/origin/index.ts';
 import type { Fixture } from './versions.mts';
 import { fixtures } from './versions.mts';
@@ -68,6 +69,9 @@ export async function startExhibitServer({
     optimizeDeps: { noDiscovery: true, include: [] },
   });
   const module: typeof OriginModule = await vite.ssrLoadModule('/src/exhibit/origin/index.ts');
+  const { contentOf }: typeof ContentModule = await vite.ssrLoadModule(
+    '/src/exhibit/origin/content.ts',
+  );
   const url = `http://localhost:${port}`;
   const siblingUrl = `http://chat.artifacts.localhost:${port}`;
   const origin = module.resolveArtifactOrigin({
@@ -182,17 +186,15 @@ export async function startExhibitServer({
     }
     const { artifactId, isLive } = place;
     const { token, expiresAt } = tokens.sign({ ...ticket, artifactId, version: 1 });
-    const scope = `${origin.value.of(artifactId)}/exhibit/${token}/files/`;
-    const { title, kind, entry, live } = inner;
+    const { title, kind, live } = inner;
     res.json({
+      ...contentOf(`${origin.value.of(artifactId)}/exhibit/${token}/`, inner),
       kind,
-      scope,
       title,
       artifactId,
       version: 1,
       isShown: true,
       links: live?.links,
-      url: scope + entry,
       expiresAt: expiresAt.toISOString(),
       ...(isLive && { live: library.callsOf(inner) }),
     });

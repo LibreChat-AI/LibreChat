@@ -43,6 +43,10 @@ type PlaceRequest = {
   method?: unknown;
   params?: { ticket?: unknown; name?: unknown; key?: unknown } | null;
 } | null;
+type SlotEvents = Pick<PageEvents, 'onLink' | 'onLinkRefused'> & {
+  /** The address of the page has ended, and a person wants to see a place that needs it. */
+  onLost: () => void;
+};
 type Shown = Extract<TArtifactSlot, { isShown: true }>;
 type Answer = Shown | 'absent' | 'failed';
 
@@ -50,9 +54,16 @@ type Answer = Shown | 'absent' | 'failed';
  * One answer for each ticket. The ticket of a place is the same each time while the address of the
  * page is, so a page that makes the same places over and over asks once for each.
  */
-export function createExchange(open: Slots['open']): (ticket: string) => Promise<Answer> {
+export function createExchange(open: Slots['open']): {
+  ask: (ticket: string) => Promise<Answer>;
+  /**
+   * The next one asks the server, also while an answer is on its way. Only for what a person has
+   * asked for: a page would use up what they may open in a minute.
+   */
+  retry: (ticket: string) => void;
+} {
   const known = new Map<string, { answer: Promise<Answer>; until: number }>();
-  return (ticket) => {
+  const ask = (ticket: string): Promise<Answer> => {
     const kept = known.get(ticket);
     if (kept && kept.until > Date.now()) {
       return kept.answer;
@@ -77,6 +88,13 @@ export function createExchange(open: Slots['open']): (ticket: string) => Promise
     known.set(ticket, entry);
     return entry.answer;
   };
+  const retry = (ticket: string) => {
+    const kept = known.get(ticket);
+    if (kept) {
+      kept.until = 0;
+    }
+  };
+  return { ask, retry };
 }
 
 /**
@@ -101,7 +119,7 @@ export function connectSlots(
   url: string,
   context: HostContext,
   words: SlotWords,
-  { open, serve: answerFor, ...events }: Slots & Pick<PageEvents, 'onLink' | 'onLinkRefused'>,
+  { open, serve: answerFor, onLost, ...events }: Slots & SlotEvents,
 ): { send: (context: HostContext) => void; close: () => void } {
   const exchange = createExchange(open);
   const base = new URL('embed/', url).href;
@@ -110,13 +128,22 @@ export function connectSlots(
   const keys = new Map<Window, string>();
   let current = context;
 
-  function serve(port: MessagePort): {
+  function serve(
+    port: MessagePort,
+    onRetry: () => void,
+  ): {
     show: (answer: Answer) => void;
     tell: () => void;
     close: () => void;
   } {
     let page: ReturnType<typeof answerPage> | undefined;
     let nested: PlaceWords['nested'];
+    /** The button of the place, which is also there while nothing has come. */
+    port.onmessage = ({ data }: MessageEvent<Message>) => {
+      if (data?.method === 'exhibit/again') {
+        onRetry();
+      }
+    };
     const tell = () => {
       if (page) {
         const { failed, again } = words;
@@ -144,6 +171,10 @@ export function connectSlots(
           answerFor && { onCall: answerFor({ artifactId, version, title, live }) }),
       });
       port.onmessage = ({ data }: MessageEvent<Message>) => {
+        if (data?.method === 'exhibit/again') {
+          onRetry();
+          return;
+        }
         if (page?.take(data) || live || data?.method !== 'exhibit/report') {
           return;
         }
@@ -186,6 +217,10 @@ export function connectSlots(
   };
 
   const receive = (event: MessageEvent<PlaceRequest>) => {
+    if (event.data?.method === 'exhibit/lost' && windowOf(event, frame.contentWindow)) {
+      onLost();
+      return;
+    }
     if (event.data?.method !== 'exhibit/embed') {
       return;
     }
@@ -214,9 +249,9 @@ export function connectSlots(
       return;
     }
     keys.delete(source);
-    const place = serve(port);
+    const place = serve(port, () => exchange.retry(ticket));
     places.set(source, place);
-    void exchange(ticket).then((answer) => {
+    void exchange.ask(ticket).then((answer) => {
       if (places.get(source) === place) {
         place.show(answer);
       }

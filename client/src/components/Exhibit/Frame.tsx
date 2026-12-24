@@ -29,6 +29,9 @@ const TIMEOUT: TArtifactFindings = {
 /** After an answer, so that a script cannot keep a person in one dialog after another. */
 const ASK_AGAIN_MS = 1_000;
 
+/** Between two new addresses that something in the page asks for. */
+const RENEW_MS = 60_000;
+
 /** Without a click or key press somewhere in the page, a script asks by itself. */
 const isActive = (): boolean => navigator.userActivation?.isActive ?? true;
 
@@ -90,6 +93,7 @@ export default function Frame({
   const link = useRef<FrameLink | null>(null);
   const renewed = useRef(false);
   const quietUntil = useRef(0);
+  const renewableAt = useRef(0);
   const wasShown = useRef(false);
   const latest = useRef({ url, expiresAt, onFindings, words, reload: async () => {} });
   const [attempt, setAttempt] = useState(0);
@@ -148,6 +152,13 @@ export default function Frame({
       ...(serve && { serve: (member) => answer(serve(member)) }),
       onLink,
       onLinkRefused,
+      onLost: () => {
+        /** The page can say so too, by itself and as often as it likes. */
+        if (isActive() && performance.now() >= renewableAt.current) {
+          renewableAt.current = performance.now() + RENEW_MS;
+          void latest.current.reload();
+        }
+      },
     });
     const page = connectFrame(element, url, context, {
       onShown: () => {

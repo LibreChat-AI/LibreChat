@@ -319,6 +319,9 @@ describe('with another live artifact inside the page', () => {
     await userEvent.click(button('Access'));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Title d1' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('Title d1');
+    /** The way back is to where it was opened. */
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Title d1' })).toHaveFocus());
   });
 
   it('lists them all where access is taken back', async () => {

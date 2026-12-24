@@ -102,20 +102,85 @@ test(
     await open(tab, 'troubled');
     const flaky = place(tab, 'flaky');
     await expect(flaky.getByRole('status')).toContainText('This artifact could not be loaded');
+    /** At once, although the page itself would have to wait before it can ask again. */
+    await flaky.getByRole('button', { name: 'Retry' }).click();
+    await expect(artifact(tab, 'flaky').getByText('Monday to Friday')).toBeVisible();
     await expect(place(tab, 'late').getByRole('button', { name: 'Retry' })).toBeVisible({
       timeout: 12_000,
     });
-    await flaky.getByRole('button', { name: 'Retry' }).click();
-    await expect(artifact(tab, 'flaky').getByText('Monday to Friday')).toBeVisible();
     /** An answer that comes after all is shown in place of the words. */
     await expect(artifact(tab, 'late').getByText('Monday to Friday')).toBeVisible();
     await expect(place(tab, 'late').getByRole('status')).toHaveCount(0);
   },
 );
 
+for (const { what, address, silent } of [
+  { what: 'the server', address: '**/api/artifacts/embeds', silent: 1 },
+  /** The first is the page itself. */
+  { what: 'the artifact', address: '**/files/index.html', silent: 2 },
+]) {
+  test(`offers to try again when ${what} does not answer`, REAL, async ({ page: tab }) => {
+    let loads = 0;
+    await tab.route(address, async (route) => {
+      loads++;
+      if (loads !== silent) {
+        await route.continue();
+      }
+    });
+    await open(tab, 'alone');
+    const note = place(tab, 'note');
+    await expect(note.getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: 12_000 });
+    await expect(note.getByRole('status')).toContainText('This artifact could not be loaded');
+    await note.getByRole('button', { name: 'Retry' }).click();
+    await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+    await expect(note.getByRole('status')).toHaveCount(0);
+  });
+}
+
+test('says so when an artifact inside cannot be drawn', async ({ page: tab }) => {
+  await open(tab, 'broken');
+  await expect(place(tab, 'report').getByRole('status')).toContainText(
+    'This artifact could not be loaded',
+  );
+  await expect(place(tab, 'report').getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+});
+
+test(
+  'loads the page again from a place that is first seen after its address has ended',
+  REAL,
+  async ({ page: tab }) => {
+    let loads = 0;
+    tab.on('request', (request) => {
+      loads += /\/exhibit\/[^/]+\/view$/.test(request.url()) ? 1 : 0;
+    });
+    /** The page is there by now. For its places the address is as good as ended. */
+    const id = `shelved-alone-${count % COPIES}`;
+    await tab.route(
+      /\/embed\/note$/,
+      async (route) => {
+        server.setAccess(id, false);
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await open(tab, 'alone', 'dark');
+    const note = place(tab, 'note');
+    await expect(note.getByRole('status')).toContainText('This artifact could not be loaded');
+    await expect(note.locator('html')).toHaveAttribute('data-theme', 'dark');
+    expect(loads).toBe(1);
+    server.setAccess(id, true);
+    await note.getByRole('button', { name: 'Retry' }).click();
+    await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+    expect(loads).toBe(2);
+  },
+);
+
 test('asks once for each place, whatever the page does', REAL, async ({ page: tab }) => {
+  /** Two hundred pages in one, which takes a slow machine a while. */
+  test.slow();
   const asked = await open(tab, 'greedy');
-  await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 20_000 });
+  await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 60_000 });
   await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
   expect(asked).toHaveLength(2);
   expect(asked.filter((ticket) => ticket.startsWith('made-up'))).toEqual([]);

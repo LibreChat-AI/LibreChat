@@ -20,12 +20,18 @@
   /** LibreChat may not have heard of a place that has no answer by then. */
   const SILENCE_MS = 8_000;
   const LINK = /^(?:https?|mailto):/i;
-  const { src, hosts, plain, links, ticket, sandbox } = document.currentScript.dataset;
+  const { src, hosts, plain, links, ticket, sandbox, lost } = document.currentScript.dataset;
   /** Only a live page has this list. What it has read must not leave in an address of its making. */
   let known = links === undefined ? undefined : new Set(JSON.parse(links));
   const allowed = hosts.split(' ');
   let frame = document.querySelector('iframe');
   let host;
+  /** In a place: what to say when it cannot show its artifact. */
+  let words;
+  /** In a place: the channels that LibreChat may answer on, until it has. */
+  let asked = [];
+  /** In a place: runs until its artifact has said something. */
+  let silence;
   let page;
   let context;
   let windowStart = 0;
@@ -162,8 +168,7 @@
     }
     /** The artifact is there, but cannot run where it is. */
     if (ticket !== undefined && data?.method === 'exhibit/hidden') {
-      frame.hidden = true;
-      say(data.params.text);
+      cover(data.params.text);
       return;
     }
     if (data?.method !== 'ui/notifications/host-context-changed') {
@@ -177,17 +182,47 @@
   const reportShown = () => host.postMessage({ method: 'ui/notifications/initialized' });
 
   /** Words in place of an artifact, with a button if it can help to ask once more. */
-  const say = (text, again) => {
-    const words = document.createElement('p');
-    words.setAttribute('role', 'status');
-    words.textContent = text;
+  const say = (text, again, retry) => {
+    document.querySelector('p')?.remove();
+    const line = document.createElement('p');
+    line.setAttribute('role', 'status');
+    line.textContent = text;
     if (again) {
       const button = document.createElement('button');
       button.textContent = again;
-      button.addEventListener('click', () => location.reload());
-      words.append(button);
+      button.addEventListener('click', retry);
+      line.append(button);
     }
-    document.body.append(words);
+    document.body.append(line);
+  };
+
+  /** Puts words over an artifact that is there but shows nothing. */
+  const cover = (text, again) => {
+    clearTimeout(silence);
+    silence = undefined;
+    frame.hidden = true;
+    say(text, again, askAgain);
+  };
+  const uncover = () => {
+    if (silence !== undefined) {
+      clearTimeout(silence);
+      silence = undefined;
+      frame.hidden = false;
+      document.querySelector('p')?.remove();
+    }
+  };
+
+  /** The person has asked for it, so LibreChat does not answer with what it found a moment ago. */
+  const askAgain = () => {
+    (host ? [host] : asked).forEach((port) => port.postMessage({ method: 'exhibit/again' }));
+    location.reload();
+  };
+
+  /** What to say without LibreChat comes from the page around this one. It is only shown. */
+  const readWords = () => {
+    const given = new URLSearchParams(location.hash.slice(1));
+    document.documentElement.dataset.theme = given.get('theme') ?? '';
+    return [given.get('failed') ?? 'This could not be loaded', given.get('again') ?? 'Try again'];
   };
 
   /**
@@ -208,12 +243,20 @@
     frame.title = title;
     if (url) {
       frame.src = url;
+      /** Not `cover`: one that says something after all is shown then. */
+      silence = setTimeout(() => {
+        frame.hidden = true;
+        say(...words, askAgain);
+      }, SILENCE_MS);
       if (isPlain) {
-        frame.addEventListener('load', reportShown);
+        frame.addEventListener('load', () => {
+          uncover();
+          reportShown();
+        });
       }
     } else {
       frame.hidden = true;
-      say(text, again);
+      say(text, again, askAgain);
     }
     document.body.append(frame);
   };
@@ -227,19 +270,15 @@
    * address it is at, with a key after the `#`, and then the one that has the key.
    */
   const askWith = (proof) => {
-    /** What to say without an answer comes from the page around this one. It is only shown. */
-    const given = new URLSearchParams(location.hash.slice(1));
-    document.documentElement.dataset.theme = given.get('theme') ?? '';
-    const timer = setTimeout(
-      () =>
-        say(given.get('failed') ?? 'This could not be loaded', given.get('again') ?? 'Try again'),
-      SILENCE_MS,
-    );
+    words = readWords();
+    const timer = setTimeout(() => say(...words, askAgain), SILENCE_MS);
     const name = location.pathname.split('/').pop();
     const ask = () => {
       const key = new URLSearchParams(location.hash.slice(1)).get('key');
+      asked = [];
       for (const address of allowed) {
         const channel = new MessageChannel();
+        asked.push(channel.port1);
         channel.port1.onmessage = ({ data }) => {
           if (host || data?.method !== 'exhibit/embedded') {
             return;
@@ -264,6 +303,12 @@
     ask();
   };
 
+  /** The address of the artifact around this place has ended. Only LibreChat can get a new one. */
+  const askForAll = () =>
+    allowed.forEach((address) =>
+      window.parent.parent.parent.postMessage({ method: 'exhibit/lost' }, address),
+    );
+
   addEventListener('message', ({ source, origin, data, ports }) => {
     if (ticket === undefined && source === window.parent && allowed.includes(origin)) {
       if (data?.method === 'exhibit/connect' && ports[0] && !host) {
@@ -280,7 +325,9 @@
       return;
     }
     if (data?.method === 'exhibit/failed') {
-      if (withinRate()) {
+      if (words) {
+        cover(...words);
+      } else if (withinRate()) {
         host.postMessage({ method: 'exhibit/failed' });
       }
       return;
@@ -295,6 +342,7 @@
     if (data?.method !== 'exhibit/hello') {
       return;
     }
+    uncover();
     page?.close();
     cancelCalls();
     const channel = new MessageChannel();
@@ -307,6 +355,10 @@
     }
   });
 
+  if (lost !== undefined) {
+    say(...readWords(), askForAll);
+    return;
+  }
   if (ticket !== undefined) {
     askWith(ticket);
     return;
