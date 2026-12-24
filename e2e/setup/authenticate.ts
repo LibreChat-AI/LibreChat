@@ -4,6 +4,7 @@ import { chromium, request } from '@playwright/test';
 import type { Browser, FullConfig, Page } from '@playwright/test';
 import type { User } from '../types';
 import { getE2EUser, storageStatePath } from './user';
+import { sendRegistration } from './registration';
 import cleanupUser from './cleanupUser';
 import { getMongoUri } from './env';
 dotenv.config();
@@ -21,19 +22,12 @@ export async function submitRegistration(page: Page, user: User) {
   await page.getByTestId('password').fill(user.password);
   await page.getByTestId('confirm_password').click();
   await page.getByTestId('confirm_password').fill(user.password);
-  await page.getByLabel('Submit registration').click();
+  await sendRegistration(page, timeout);
 }
 
 export async function register(page: Page, user: User) {
   await page.getByRole('link', { name: 'Sign up' }).click();
   await submitRegistration(page, user);
-}
-
-async function registrationErrorIsVisible(page: Page) {
-  return page
-    .getByTestId('registration-error')
-    .isVisible({ timeout: 500 })
-    .catch(() => false);
 }
 
 export async function login(page: Page, user: User) {
@@ -87,20 +81,7 @@ async function authenticate(config: FullConfig, user: User) {
 
     await page.goto(baseURL, { timeout });
     await register(page, user);
-    try {
-      await page.waitForURL(conversationURL, { timeout });
-    } catch (error) {
-      console.error('Error:', error);
-      if (await registrationErrorIsVisible(page)) {
-        console.log('🤖: 🚨  user already exists');
-        await cleanupUser(user);
-        await page.goto(baseURL, { timeout });
-        await register(page, user);
-        await page.waitForURL(conversationURL, { timeout });
-      } else {
-        throw new Error('🤖: 🚨  user failed to register');
-      }
-    }
+    await page.waitForURL(conversationURL, { timeout });
     console.log('🤖: ✔️  user successfully registered');
 
     await page.goto(loginURL, { timeout });
