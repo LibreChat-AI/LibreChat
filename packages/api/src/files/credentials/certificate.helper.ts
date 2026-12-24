@@ -54,14 +54,16 @@ function certify(options: {
   to: number;
   ca: boolean;
   usage?: string;
+  address?: Uint8Array;
 }): string {
-  const { issuer, ca, usage = EMAIL } = options;
+  const { issuer, ca, usage = EMAIL, address } = options;
   const extensions = [
     extension('551d13', true, ca ? seq(der(0x01, Buffer.from([0xff]))) : seq()),
     extension('551d0f', true, ca ? bits(1, 0x06) : bits(7, 0x80)),
     extension('551d0e', false, der(0x04, keyId(options.key))),
     extension('551d23', false, seq(der(0x80, keyId(issuer.publicKey)))),
     ...(ca ? [] : [extension('551d25', usage === TIME_STAMPING, seq(oid(usage)))]),
+    ...(address ? [extension('551d11', false, seq(der(0x87, address)))] : []),
   ];
   const body = seq(
     der(0xa0, der(0x02, Buffer.from([2]))),
@@ -83,16 +85,17 @@ function certify(options: {
 export function createTestIdentity(
   fromDays = -1,
   toDays = 90,
-  options: { leaf?: KeyPairKeyObjectResult; usage?: string } = {},
+  options: { leaf?: KeyPairKeyObjectResult; usage?: string; address?: Uint8Array } = {},
 ): { key: string; chain: string } {
   const pair = () => generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const ca = pair();
-  const { leaf = pair(), usage } = options;
+  const { leaf = pair(), usage, address } = options;
   const issuer = { name: AUTHORITY, ...ca };
   const now = Date.now();
   const certificate = certify({
     issuer,
     usage,
+    address,
     ca: false,
     subject: 'Test Signer',
     key: leaf.publicKey,

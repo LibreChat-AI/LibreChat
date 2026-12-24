@@ -1,7 +1,9 @@
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { Agent, EnvHttpProxyAgent, Pool, ProxyAgent } from 'undici';
+import { kHttpProxyAgent, kHttpsProxyAgent } from 'undici/lib/core/symbols';
 import type { AxiosRequestConfig, AxiosProxyConfig } from 'axios';
 import type { Dispatcher } from 'undici';
+import { createSocksDispatcher, isSocksProxy } from './socks';
 
 export type ProxyEnvConfig = {
   httpProxy?: string;
@@ -17,7 +19,7 @@ type ProxyResolution = {
 
 const directDispatchers = new Map<string, Agent>();
 const envProxyDispatchers = new Map<string, EnvHttpProxyAgent>();
-const explicitDispatchers = new Map<string, ProxyAgent>();
+const explicitDispatchers = new Map<string, Dispatcher>();
 const httpsProxyAgents = new Map<string, HttpsProxyAgentInstance>();
 
 function getTrimmedEnv(...keys: string[]): string | undefined {
@@ -104,6 +106,39 @@ export function getDirectDispatcher(options: DispatcherTimeoutOptions = {}): Dis
   return dispatcher;
 }
 
+/**
+ * A SOCKS URL without its login. `EnvHttpProxyAgent` decodes one as it is built and throws on a `%`
+ * that starts no escape, and {@link routeSocksProxies} replaces the agent it built for that URL.
+ */
+function withoutSocksLogin(proxyUrl?: string): string | undefined {
+  return isSocksProxy(proxyUrl) ? proxyUrl?.replace(/\/\/[^/?#]*@/, '//') : proxyUrl;
+}
+
+/**
+ * Gives the SOCKS proxies of an `EnvHttpProxyAgent` the dispatcher of {@link createSocksDispatcher}.
+ * The agent still picks the route of each request (`NO_PROXY`, then the HTTP or the HTTPS proxy,
+ * which is the HTTP one when unset), and HTTP proxies keep the agents it built.
+ */
+function routeSocksProxies(
+  agent: EnvHttpProxyAgent,
+  { httpProxy, httpsProxy = httpProxy }: ProxyEnvConfig,
+  options: DispatcherTimeoutOptions,
+): void {
+  const routes = agent as unknown as {
+    [kHttpProxyAgent]: Dispatcher;
+    [kHttpsProxyAgent]: Dispatcher;
+  };
+  if (httpProxy && isSocksProxy(httpProxy)) {
+    routes[kHttpProxyAgent] = createSocksDispatcher({ uri: httpProxy, ...options });
+  }
+  if (httpsProxy && isSocksProxy(httpsProxy)) {
+    routes[kHttpsProxyAgent] =
+      httpsProxy === httpProxy
+        ? routes[kHttpProxyAgent]
+        : createSocksDispatcher({ uri: httpsProxy, ...options });
+  }
+}
+
 export function getEnvProxyDispatcher(
   options: DispatcherTimeoutOptions = {},
 ): Dispatcher | undefined {
@@ -117,9 +152,12 @@ export function getEnvProxyDispatcher(
 
   const dispatcher = new EnvHttpProxyAgent({
     ...proxyConfig,
+    httpProxy: withoutSocksLogin(proxyConfig.httpProxy),
+    httpsProxy: withoutSocksLogin(proxyConfig.httpsProxy),
     ...options,
     ...getTunnelOptions(options),
   });
+  routeSocksProxies(dispatcher, proxyConfig, options);
   envProxyDispatchers.set(key, dispatcher);
   return dispatcher;
 }
@@ -133,12 +171,20 @@ function getExplicitProxyDispatcher(
   const cached = explicitDispatchers.get(key);
   if (cached) return cached;
 
-  const dispatcher =
-    Object.keys(options).length === 0
-      ? new ProxyAgent(proxyUrl)
-      : new ProxyAgent({ uri: proxyUrl, ...options, ...getTunnelOptions(options) });
+  const dispatcher = isSocksProxy(proxyUrl)
+    ? createSocksDispatcher({ uri: proxyUrl, ...options })
+    : createHttpProxyDispatcher(proxyUrl, options);
   explicitDispatchers.set(key, dispatcher);
   return dispatcher;
+}
+
+function createHttpProxyDispatcher(
+  proxyUrl: string,
+  options: DispatcherTimeoutOptions,
+): ProxyAgent {
+  return Object.keys(options).length === 0
+    ? new ProxyAgent(proxyUrl)
+    : new ProxyAgent({ uri: proxyUrl, ...options, ...getTunnelOptions(options) });
 }
 
 export function getProxyDispatcher(
