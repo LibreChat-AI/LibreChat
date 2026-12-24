@@ -1473,6 +1473,7 @@ endpoints:
   #       allowAttachDetach: false
   #     allowedEnvironments: ["user", "agent-user", "conversation"]
   #     # Personal BYOM enrollment. Requires allowPrincipalWorkers on a control plane.
+  #     # `npm run setup-code` writes these settings and checks Code API; add `-- --check` to only check.
   #     # Omitted values default to enabled and five registered environments per user.
   #     # Principal config overrides may tighten, but cannot raise, this ceiling.
   #     # Lowering the limit, or disabling enrollment, does not revoke existing machines.
