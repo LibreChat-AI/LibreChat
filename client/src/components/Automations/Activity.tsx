@@ -360,7 +360,13 @@ export default function Activity() {
                 <span dir="auto" className="text-text-primary truncate text-sm font-medium">
                   {item.name}
                 </span>
-                <span dir="auto" className="text-text-secondary truncate text-xs">
+                <span
+                  dir="auto"
+                  className={cn(
+                    'text-text-secondary truncate text-xs',
+                    item.extraNote != null && 'max-md:whitespace-normal',
+                  )}
+                >
                   {item.url != null && item.linkLabel != null ? (
                     <>
                       <a
