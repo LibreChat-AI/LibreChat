@@ -99,7 +99,11 @@ it('says whose page it is and shows everything a call will send', () => {
   setup({
     dialog: 'page',
     question: question([
-      offer('report', { params, arguments: { query: long, filter: { a: [1, null] } } }),
+      offer('report', {
+        getsSignIn: true,
+        params,
+        arguments: { query: long, filter: { a: [1, null] } },
+      }),
       offer('tickets', { owner: 'other', ownerName: 'Lee', isShared: true, kind: 'silent' }),
     ]),
   });
@@ -120,6 +124,9 @@ it('says whose page it is and shows everything a call will send', () => {
   expect(tickets).toHaveTextContent('Another person has shared this server and can change it.');
   expect(tickets).toHaveTextContent('one account for everybody');
   expect(tickets).toHaveTextContent('Shared by: Lee');
+  const signIn = 'This server gets your company sign-in and can act as you with it.';
+  expect(report).toHaveTextContent(signIn);
+  expect(tickets).not.toHaveTextContent(signIn);
   expect(tickets).toHaveTextContent('LibreChat cannot tell whether this only reads');
 });
 

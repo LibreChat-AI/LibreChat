@@ -149,6 +149,8 @@ export type TLiveOffer = Pick<TLiveCall, 'server' | 'tool' | 'arguments' | 'para
   ownerName?: string;
   /** The server does not know who asks: all people use it with the same account. */
   isShared: boolean;
+  /** The server is given the token of the person's sign-in, and can use it. */
+  getsSignIn?: true;
   /** `silent`: the server does not tell of any of its tools whether it only reads. */
   kind: 'reads' | 'silent';
   /** Whether the person has agreed to exactly this before. */
