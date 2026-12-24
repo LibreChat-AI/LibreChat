@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
 import type { AgentInputs, SubagentTaskConfig, SubagentResolveContext } from '@librechat/agents';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
@@ -548,6 +549,54 @@ describe('createRun code-tool eager/session wiring', () => {
   it('reports why a subagent could not start instead of leaving the SDK to guess', async () => {
     const runConfig = await captureRunConfig();
     expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
+  });
+
+  it('words a failed subagent run for the SDK', async () => {
+    const runConfig = await captureRunConfig();
+    const describeFailure = (
+      runConfig as {
+        onSubagentExecutionFailure?: (detail: object, error: unknown) => string | undefined;
+      }
+    ).onSubagentExecutionFailure;
+    const error = Object.assign(new Error('upstream detail text'), { status: 500 });
+
+    expect(describeFailure?.({ subagentType: 'researcher', cause: 'unavailable' }, error)).toBe(
+      'An error occurred while processing the request.',
+    );
+  });
+
+  const outputProtection = {
+    version: 1,
+    assistantText: {
+      timeoutMs: 5000,
+      starterPatterns: ['sk_prefix'],
+    },
+  };
+
+  it.each([
+    ['no content policy', {}, true],
+    ['output protection', { config: { outputProtection } }, false],
+  ])('logs the error text of a failed subagent with %s', async (_name, appConfig, logged) => {
+    const debug = jest.spyOn(logger, 'debug');
+    /** The mocked run cannot carry output protection, so only what it was given is read. */
+    await createRun({
+      agents: [makeAgent()] as never,
+      signal: new AbortController().signal,
+      appConfig: appConfig as Parameters<typeof createRun>[0]['appConfig'],
+      interactiveAssistant: true,
+      streaming: true,
+    }).catch(() => undefined);
+    const { onSubagentExecutionFailure } = (Run.create as jest.Mock).mock.calls[0][0] as {
+      onSubagentExecutionFailure: (detail: object, error: unknown) => string | undefined;
+    };
+    debug.mockClear();
+
+    onSubagentExecutionFailure(
+      { subagentType: 'researcher', cause: 'unavailable' },
+      new Error('upstream detail text'),
+    );
+
+    expect(debug.mock.calls.join(' ').includes('upstream detail text')).toBe(logged);
   });
 
   it('passes the trusted per-agent code-session partition to the SDK', async () => {

@@ -1,24 +1,40 @@
-import { logger } from '@librechat/data-schemas';
 import { SubagentResolutionError } from '@librechat/agents';
+import { logger, redactMessage } from '@librechat/data-schemas';
 import type { SubagentResolutionFailureHandler } from '@librechat/agents';
 import {
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
   MCPTransportAuthenticationError,
 } from '~/mcp/errors';
+import {
+  getModelStreamFailure,
+  GENERIC_PROVIDER_ERROR,
+  MODEL_STREAM_FALLBACK,
+  TOOL_CALL_TRUNCATED_MESSAGE,
+} from '../errors';
+import {
+  getProviderStatus,
+  getKnownRunMessage,
+  RATE_LIMITED_MESSAGE,
+  STEP_LIMIT_MESSAGE,
+  REQUEST_REFUSALS,
+} from './remote';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { refusedMCP } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { isOutputTruncationError } from '../truncation';
 import { getSafeErrorText } from '~/utils/errors';
 
 /** Links of an error's `cause` chain described; deeper causes are rarely informative. */
 const MAX_CAUSE_DEPTH = 4;
 const MAX_CAUSE_MESSAGE_LENGTH = 300;
 const MAX_STACK_FRAMES = 8;
+const MAX_LOGGED_ERROR_CHARS = 2000;
 const STACK_FRAME = /^\s+at\s/;
+const REFUSED_REQUEST_MESSAGE = 'The model provider refused the request.';
 const SAFE_LABEL = /^[A-Za-z0-9_.:-]{1,64}$/;
 const SAFE_SERVER_NAME = /^[\w .:@-]{1,128}$/;
 const REAUTHENTICATION_SERVER = /^Re-authentication required for "([^"]{1,128})"/;
@@ -120,14 +136,20 @@ export function describeErrorCauses(error: unknown): SafeErrorCause[] {
  * looks like a frame could then pass for one.
  */
 export function describeStackFrames(error: unknown): string[] {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') {
+  if (!(error instanceof Error)) {
     return [];
   }
-  const header = error.message === '' ? error.name : `${error.name}: ${error.message}`;
-  if (!error.stack.startsWith(`${header}\n`)) {
+  const stack = readProperty(error, 'stack');
+  const name = readProperty(error, 'name');
+  const message = readProperty(error, 'message');
+  if (typeof stack !== 'string') {
     return [];
   }
-  return error.stack
+  const header = message === '' ? String(name) : `${name}: ${message}`;
+  if (!stack.startsWith(`${header}\n`)) {
+    return [];
+  }
+  return stack
     .slice(header.length + 1)
     .split('\n')
     .filter((line) => STACK_FRAME.test(line))
@@ -242,4 +264,65 @@ function describeMCPAuthenticationFailure(failure: MCPAuthenticationFailure | un
   return failure.retryable
     ? ': an MCP server it uses could not authenticate; a retry may succeed'
     : ': an MCP server it uses needs re-authentication';
+}
+
+/** What `@librechat/agents` says of a subagent that started and then failed. */
+export interface SubagentExecutionFailure {
+  subagentType: string;
+  cause: string;
+  status?: number;
+  aborted?: boolean;
+  parentRunId?: string;
+  childRunId?: string;
+  taskId?: string;
+}
+
+/**
+ * The words of a failed main agent, without the provider's: this text is also what the parent
+ * model reads. `cause` is what the SDK made of the error; it knows limits of its own graphs.
+ */
+function getSubagentFailureMessage(error: unknown, cause: string, status?: number): string {
+  const known = getKnownRunMessage(error);
+  if (known != null) return known;
+  if (cause === 'step_limit') return STEP_LIMIT_MESSAGE;
+  if (isOutputTruncationError(error)) return TOOL_CALL_TRUNCATED_MESSAGE;
+  if (status === 429) return RATE_LIMITED_MESSAGE;
+  if (status != null && REQUEST_REFUSALS.has(status)) return REFUSED_REQUEST_MESSAGE;
+  const failure = status == null || status < 400 ? getModelStreamFailure(error) : undefined;
+  return failure ? MODEL_STREAM_FALLBACK[failure] : `${GENERIC_PROVIDER_ERROR}.`;
+}
+
+/**
+ * Logs why a subagent run failed, and says how the failure reads to the parent agent, the caller
+ * and the stored response. The error's own text is logged only, at the level that a main agent's
+ * provider text has, and not at all while a content policy is active.
+ */
+export function createSubagentExecutionFailureReporter({
+  protectionEnabled,
+}: {
+  protectionEnabled: boolean;
+}) {
+  return (detail: Readonly<SubagentExecutionFailure>, error: unknown): string | undefined => {
+    /** A child the run stopped on purpose has not failed. */
+    if (detail.aborted) return undefined;
+    const status = detail.status ?? getProviderStatus(error);
+    /** The default console prints the message alone, so it carries the cause itself. */
+    const code = status != null ? `, status ${status}` : '';
+    logger.warn(`[subagents] Subagent run failed (${detail.cause}${code})`, {
+      subagentType: detail.subagentType,
+      cause: detail.cause,
+      ...(status != null ? { status } : {}),
+      ...(detail.taskId != null ? { taskId: detail.taskId } : {}),
+      ...(detail.childRunId != null ? { childRunId: detail.childRunId } : {}),
+      ...(detail.parentRunId != null ? { parentRunId: detail.parentRunId } : {}),
+      causes: describeErrorCauses(error),
+      frames: describeStackFrames(error),
+    });
+    if (!protectionEnabled) {
+      const text = redactMessage(getSafeErrorText(error)).slice(0, MAX_LOGGED_ERROR_CHARS);
+      /** The text leads: a child's run id is long enough to push it out of a shortened line. */
+      logger.debug(`[subagents] Subagent run failed: ${text}`, { childRunId: detail.childRunId });
+    }
+    return getSubagentFailureMessage(error, detail.cause, status);
+  };
 }

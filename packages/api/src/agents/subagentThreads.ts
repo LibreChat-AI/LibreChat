@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import * as sdk from '@librechat/agents';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
@@ -653,9 +654,17 @@ function childAgentId(request: SubagentTaskStartRequest): string | undefined {
   return request.subagentType === 'self' ? request.parentAgentId : request.subagentType;
 }
 
-/** A subagent that could not start says why in the SDK's fixed, model-facing wording. */
+/** Present from the SDK release that types the failure of a detached subagent. */
+const { SubagentExecutionError } = sdk as { SubagentExecutionError?: ErrorConstructor };
+
+/**
+ * The SDK words these failures for the parent model: a subagent that could not start, and one
+ * whose run failed, in the host's words. Any other error's text stays out of the thread.
+ */
 function publicFailureDetail(error: unknown): string {
-  return error instanceof SubagentThreadPublicError || error instanceof SubagentResolutionError
+  return error instanceof SubagentThreadPublicError ||
+    error instanceof SubagentResolutionError ||
+    (SubagentExecutionError != null && error instanceof SubagentExecutionError)
     ? error.message.slice(0, 2_000)
     : 'The child run could not be completed.';
 }

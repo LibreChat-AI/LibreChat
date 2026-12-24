@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import * as sdk from '@librechat/agents';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Constants, EModelEndpoint, ContentTypes } from 'librechat-data-provider';
@@ -308,6 +309,14 @@ beforeEach(async () => {
     (mongoose.models.Conversation as mongoose.Model<IConversation>).deleteMany({}),
   ]);
 });
+
+/** Stands in for the typed failure of a detached subagent until the pinned SDK ships it. */
+jest.mock('@librechat/agents', () => ({
+  SubagentExecutionError: class SubagentExecutionError extends Error {
+    name = 'SubagentExecutionError';
+  },
+  ...jest.requireActual('@librechat/agents'),
+}));
 
 describe('SubagentThreadTaskStore', () => {
   it.each(['drain', 'abort', 'release', 'parent loss'] as const)(
@@ -3645,6 +3654,36 @@ describe('SubagentThreadTaskStore', () => {
         causes: [{ name: 'SubagentResolutionError', message }],
       }),
     );
+  });
+
+  it('stores and reports the words of a subagent run that failed', async () => {
+    const userId = 'execution-error-user';
+    const parentConversationId = randomUUID();
+    await saveParent(userId, parentConversationId);
+    const store = new SubagentThreadTaskStore(methods);
+    const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+    const { SubagentExecutionError } = sdk as unknown as {
+      SubagentExecutionError: ErrorConstructor;
+    };
+    const words = 'The model provider refused the request.';
+    const started = store.start(
+      taskRequest(config.scopeId, {
+        run: async () => {
+          throw new SubagentExecutionError(words);
+        },
+      }),
+    );
+    await waitForSettled(store, config.scopeId, started);
+
+    const messages = await methods.getMessages({
+      user: userId,
+      conversationId: requireThreadId(started),
+    });
+    expect(messages[messages.length - 1]?.text).toBe(`Subagent task failed: ${words}`);
+    expect(store.claim(config.scopeId, requireAccepted(started).task.taskId)).toMatchObject({
+      status: 'error',
+      error: words,
+    });
   });
 
   it('routes live task polling and controls to the replica that owns the execution', async () => {

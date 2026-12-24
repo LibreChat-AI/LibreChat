@@ -23,15 +23,15 @@ import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
 import { A2ARunError } from '../a2a/errors';
 
-const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
-const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
+export const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
+export const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
 
 const VIDEO_MESSAGE =
   'Google could not use a YouTube video that this request links to. It may be too long, private or not available.';
 
 /** Statuses with which a provider says what is wrong with the request. Others concern the
  *  deployment's own account, key or model, which are not the caller's to read about. */
-const REQUEST_REFUSALS = new Set([400, 413, 422]);
+export const REQUEST_REFUSALS = new Set([400, 413, 422]);
 
 /** The longest provider text a caller gets, whatever `maxProviderErrorChars` allows. */
 const MAX_DISCLOSED_CHARS = 1000;
@@ -80,7 +80,7 @@ function read(value: unknown, property: string): unknown {
 }
 
 /** The HTTP status a provider answered with. The AWS SDK keeps its own in `$metadata`. */
-function getProviderStatus(error: unknown): number | undefined {
+export function getProviderStatus(error: unknown): number | undefined {
   const { status } = getSafeErrorMetadata(error);
   if (status != null) return status;
   const aws = read(read(error, '$metadata'), 'httpStatusCode');
@@ -136,6 +136,17 @@ function getDisclosableText(
   return text.slice(0, limit).trim() || undefined;
 }
 
+/** The words for a failure that this host or the agents SDK raised itself. */
+export function getKnownRunMessage(error: unknown): string | undefined {
+  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
+    return error.message;
+  }
+  if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
+  if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
+  if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
+  return getContentFilterError(error)?.message;
+}
+
 export interface RemoteRunFailureLogger extends TerminalRunErrorLogger {
   debug(message: string): void;
 }
@@ -181,16 +192,6 @@ export function createRemoteRunFailure({
     responseMessageId: responseId,
   });
 
-  const getKnownMessage = (error: unknown): string | undefined => {
-    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
-      return error.message;
-    }
-    if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
-    if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
-    if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
-    return getContentFilterError(error)?.message;
-  };
-
   const getModelMessage = (
     upstream: object,
     agents: readonly RemoteFailureAgent[],
@@ -208,7 +209,7 @@ export function createRemoteRunFailure({
   return Object.freeze({
     modelCallback: observer.modelCallback,
     describe(error: unknown, agents: readonly RemoteFailureAgent[], hasVideo = false) {
-      const known = getKnownMessage(error);
+      const known = getKnownRunMessage(error);
       if (known != null) return known;
       const upstream = observer.getUpstreamModelError(error);
       if (isOutputTruncationError(error) || isOutputTruncationError(upstream)) {
