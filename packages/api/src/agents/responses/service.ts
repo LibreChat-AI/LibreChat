@@ -1,4 +1,5 @@
 import type { DocumentBlock } from '~/types';
+import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 import { describeInvalidParameter } from '../remote/ranges';
 /**
@@ -226,6 +227,15 @@ export function validateResponseRequest(
     if (toolExchangeError !== undefined) {
       return { valid: false, error: toolExchangeError };
     }
+  }
+
+  /** An earlier response brings its conversation, so only a first turn can be judged here. */
+  if (
+    !request.previous_response_id &&
+    !invokesSkill(request) &&
+    hasNothingToSend(convertInputToMessages(request.input as ResponseRequest['input']))
+  ) {
+    return { valid: false, error: NOTHING_TO_SEND_MESSAGE };
   }
 
   return { valid: true, request: request as unknown as ResponseRequest };
