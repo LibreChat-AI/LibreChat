@@ -89,6 +89,16 @@ function directUrl(): string {
   return `redis://127.0.0.1:${redis.admin.options.port}`;
 }
 
+/** Waits by the clock of Redis, which need not run at the speed of this process's timers. */
+async function waitForRedisTime(end: number): Promise<void> {
+  for (;;) {
+    const [seconds, microseconds] = await redis.admin.time();
+    const left = end - (Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000));
+    if (left < 0) return;
+    await sleep(left + 20);
+  }
+}
+
 async function waitForLease(stream: string): Promise<void> {
   const key = `stream:{${stream}}:job`;
   const [expiry, grace] = await redis.admin.hmget(
@@ -97,9 +107,7 @@ async function waitForLease(stream: string): Promise<void> {
     'providerLeaseGraceMs',
   );
   expect(Number(expiry)).toBeGreaterThan(0);
-  const [seconds, microseconds] = await redis.admin.time();
-  const now = Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
-  await sleep(Math.max(0, Number(expiry) + Number(grace) - now) + 20);
+  await waitForRedisTime(Number(expiry) + Number(grace));
 }
 
 test('admits a successor after SIGKILL without waiting for the running job TTL', async () => {
@@ -402,8 +410,12 @@ describe('a run that shares its conversation', () => {
 
 describe('a run whose process is gone', () => {
   const recovery = { ...policy, recoverAfterMs: 500 };
-  const gone = () => sleep(policy.ttlMs + recovery.recoverAfterMs + 1_100);
   const field = (stream: string, name: string) => redis.admin.hget(`stream:{${stream}}:job`, name);
+  /** The look for lost runs counts in whole seconds. */
+  const gone = async (stream: string) =>
+    waitForRedisTime(
+      Number(await field(stream, 'providerLeaseExpiresAt')) + recovery.recoverAfterMs + 1_000,
+    );
 
   /** Looks now, whichever server looked last. */
   async function look(server: Awaited<ReturnType<typeof replica>>) {
@@ -448,7 +460,7 @@ describe('a run whose process is gone', () => {
         });
       }
       redis.block();
-      await gone();
+      await gone(stream);
       await Promise.all(
         servers.map(async ({ manager, store }) => {
           const claims = await store.findLostProviders(recovery.recoverAfterMs, 1);
@@ -477,13 +489,13 @@ describe('a run whose process is gone', () => {
 
   test('is left alone while its process renews, also after a short outage', async () => {
     const { servers, stream, job } = await start('api');
-    await gone();
+    await sleep(policy.ttlMs * 3);
     await look(servers[0]);
     redis.block();
     await sleep(policy.ttlMs);
     await look(servers[0]);
     redis.restore();
-    await gone();
+    await sleep(policy.ttlMs * 3);
     await look(servers[0]);
     expect((await servers[0].store.getJob(stream))?.status).toBe('running');
     expect(job.abortController.signal.aborted).toBe(false);
@@ -501,7 +513,7 @@ describe('a run whose process is gone', () => {
       };
       expect(await saveMessage({ userId: owner }, message)).toMatchObject({ text: 'partial' });
       redis.block();
-      await gone();
+      await gone(run.stream);
       await look(run.servers[0]);
       await expect(
         saveMessage({ userId: owner }, { ...message, text: 'late' }),
@@ -521,7 +533,7 @@ describe('a run whose process is gone', () => {
   test('is taken over again when the server that was ending it dies too', async () => {
     const { servers, stream } = await start('api');
     redis.block();
-    await gone();
+    await gone(stream);
     const failing = jest.fn().mockRejectedValue(new Error('gone as well'));
     servers[0].manager.setLostRunHandler(failing);
     await look(servers[0]);
