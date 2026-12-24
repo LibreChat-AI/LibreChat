@@ -32,7 +32,7 @@ export interface AudienceDeps {
   getUserById: (
     id: string,
     fields: string,
-  ) => Promise<{ role?: string; tenantId?: string; idOnTheSource?: string | null } | null>;
+  ) => Promise<{ role?: string; tenantId?: string | null; idOnTheSource?: string | null } | null>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   checkPermission: (params: {
     userId: string;
@@ -63,6 +63,9 @@ export interface AudienceDeps {
  */
 export type ApplyAudience = (req: ServerRequest, versionId: string) => Promise<boolean | undefined>;
 
+/** Legacy rows without a tenant store nothing, `null` or an empty string: one and the same. */
+const partition = (tenantId?: string | null): string | undefined => tenantId || undefined;
+
 export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
   const { db } = deps;
 
@@ -72,13 +75,14 @@ export function createApplyAudience(deps: AudienceDeps): ApplyAudience {
    */
   async function mayShare(author: string, { listing }: AudienceRequest, tenantId?: string) {
     const user = await deps.getUserById(author, 'role tenantId idOnTheSource');
-    if (!user?.role || user.tenantId !== listing.tenantId || tenantId !== listing.tenantId) {
+    const home = partition(listing.tenantId);
+    if (!user?.role || partition(user.tenantId) !== home || partition(tenantId) !== home) {
       return false;
     }
     const account = {
       id: author,
       role: user.role,
-      tenantId: user.tenantId,
+      tenantId: home,
       idOnTheSource: user.idOnTheSource ?? null,
     };
     const [config, role] = await Promise.all([

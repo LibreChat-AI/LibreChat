@@ -28,6 +28,8 @@ let methods: ReturnType<typeof createMethods>;
 let acl: AccessControlService;
 let author: Types.ObjectId;
 let caller: Types.ObjectId;
+/** The tenant requests come from; none in a deployment without tenants. */
+let tenant: string | undefined;
 let autoApprove: ListingKind[];
 /** Whether the config the author gets has the marketplace on. */
 let marketplaceOn: boolean;
@@ -36,7 +38,7 @@ let configDown: boolean;
 /** Runs once the author's access was checked, right before the grant is written. */
 let beforeGrant: (() => Promise<unknown>) | undefined;
 
-const inTenant = <T>(run: () => Promise<T>) => tenantStorage.run({ tenantId: TENANT }, run);
+const inTenant = <T>(run: () => Promise<T>) => tenantStorage.run({ tenantId: tenant }, run);
 
 const checkPermission: MarketplaceDeps['checkPermission'] = async (params) =>
   methods.hasPermission(
@@ -51,11 +53,11 @@ function app() {
   api.use(express.json());
   api.use((req: Request, _res: Response, next: NextFunction) => {
     const marketplace = req as MarketplaceRequest;
-    marketplace.user = { id: caller.toString(), role: 'MARKET', tenantId: TENANT };
+    marketplace.user = { id: caller.toString(), role: 'MARKET', tenantId: tenant };
     marketplace.config = {
       config: { marketplace: { enabled: true, moderation: { autoApprove } } },
     };
-    tenantStorage.run({ tenantId: TENANT }, next);
+    tenantStorage.run({ tenantId: tenant }, next);
   });
   api.use(
     '/api/marketplace',
@@ -216,12 +218,24 @@ beforeAll(async () => {
   createModels(mongoose);
   methods = createMethods(mongoose);
   acl = new AccessControlService(mongoose, methods);
+  tenant = undefined;
   await inTenant(() => methods.seedDefaultRoles());
   await mongoose.models.Role.create({
-    name: 'MARKET',
-    tenantId: TENANT,
-    permissions: { [PermissionTypes.MARKETPLACE]: CAN_PUBLISH },
+    name: 'AUTHOR',
+    permissions: {
+      [PermissionTypes.MARKETPLACE]: CAN_PUBLISH,
+      [PermissionTypes.PROMPTS]: CAN_SHARE,
+    },
   });
+  tenant = TENANT;
+  await inTenant(() => methods.seedDefaultRoles());
+  await mongoose.models.Role.create(
+    [TENANT, undefined].map((tenantId) => ({
+      name: 'MARKET',
+      tenantId,
+      permissions: { [PermissionTypes.MARKETPLACE]: CAN_PUBLISH },
+    })),
+  );
   await Promise.all(
     ['AclEntry', 'Listing', 'ListingVersion', 'ResourceLock'].map((name) =>
       mongoose.models[name].init(),
@@ -235,6 +249,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  tenant = TENANT;
   autoApprove = [];
   marketplaceOn = true;
   configDown = false;
@@ -280,6 +295,18 @@ describe('the audience of a version a moderator approves', () => {
     expect(await outcome(version)).toEqual(PRIVATE);
     expect((await reviews(version))[0].unshared).toBeUndefined();
   });
+
+  it.each([[null], ['']])(
+    'reaches all users of a deployment without tenants when the author is stored with %j',
+    async (tenantId) => {
+      tenant = undefined;
+      await mongoose.connection
+        .collection('users')
+        .updateOne({ _id: author }, { $set: { tenantId } });
+      const approved = await approve(await submit('tenant')).expect(200);
+      expect(approved.body).toEqual({ ok: true, shared: true });
+    },
+  );
 
   it.each<[string, (version: Submission) => Promise<unknown>]>([
     ['lost the right to share publicly', () => setRole(CAN_PUBLISH, { [Permissions.USE]: true })],
