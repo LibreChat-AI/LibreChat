@@ -2,19 +2,24 @@ import { get } from 'node:http';
 import { test, expect } from '@playwright/test';
 import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
-import { placeFixtures } from './places.mts';
+import type { Listener } from './leaks.mts';
+import { carrierFixtures, placeFixtures } from './places.mts';
 import { startExhibitServer } from './server.mts';
+import { listen, ROUTES } from './leaks.mts';
 
 const REAL = { tag: '@chrome' };
 /** What a person has allowed is kept for each artifact, so each test has artifacts of its own. */
 const COPIES = 6;
 let server: ExhibitServer;
+let listener: Listener;
 let count = 0;
 
 test.beforeAll(async () => {
   /** Builds what it serves, which takes longer than a test. */
   test.setTimeout(180_000);
-  const copies = Object.entries(placeFixtures).flatMap(([name, fixture]) =>
+  listener = await listen();
+  const fixtures = { ...placeFixtures, ...carrierFixtures(listener) };
+  const copies = Object.entries(fixtures).flatMap(([name, fixture]) =>
     Array.from({ length: COPIES }, (_, i) => [
       `${name}-${i}`,
       {
@@ -35,7 +40,9 @@ test.beforeAll(async () => {
     server.setAccess(`shelved-secret-${i}`, false);
   }
 });
-test.afterAll(async () => server?.close());
+test.afterAll(async () => {
+  await Promise.all([server?.close(), listener?.close()]);
+});
 
 /** Counts what LibreChat asks the server for the places of the page. */
 async function open(tab: Page, name: string, theme = 'light'): Promise<string[]> {
@@ -229,6 +236,40 @@ test('tells a page nothing for a ticket that it got from outside', REAL, async (
   await expect(page(tab).locator('body')).toHaveAttribute('data-heard', '"asked"');
 });
 
+test('lets an artifact inside read nothing around it', REAL, async ({ page: tab }) => {
+  await open(tab, 'nosy');
+  await expect(artifact(tab, 'curious').locator('output')).toHaveText('itself');
+  /** It could not lead the page away either. */
+  await expect(page(tab).getByRole('heading', { name: 'Nosy' })).toBeVisible();
+  await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+});
+
+test('lets the keyboard through all places and back', async ({ page: tab }) => {
+  await open(tab, 'keys');
+  const stops = [
+    artifact(tab, 'first').getByRole('button', { name: 'One' }),
+    place(tab, 'flaky').getByRole('button', { name: 'Retry' }),
+    artifact(tab, 'last').getByRole('button', { name: 'Three' }),
+  ];
+  for (const stop of stops) {
+    await expect(stop).toBeVisible();
+  }
+  const reach = async (stop: Locator, key: string) => {
+    const isThere = () =>
+      stop.evaluate((element) => element === document.activeElement && document.hasFocus());
+    /** A browser may stop at a frame as well. */
+    for (let i = 0; i < 8 && !(await isThere()); i++) {
+      await tab.keyboard.press(key);
+    }
+    expect(await isThere()).toBe(true);
+  };
+  await stops[0].focus();
+  await reach(stops[1], 'Tab');
+  await reach(stops[2], 'Tab');
+  await reach(stops[1], 'Shift+Tab');
+  await reach(stops[0], 'Shift+Tab');
+});
+
 test('tells the agent about a place that is not declared', async ({ page: tab }) => {
   const told = tab.waitForRequest((request) => request.url().endsWith('/report'));
   await open(tab, 'misspelt');
@@ -273,6 +314,16 @@ test.describe('with live data', REAL, () => {
     await expect(artifact(tab, first).locator(`#${first}`)).toHaveText(/^\d+$/);
     await expect(bar(tab)).toHaveText(/^Live data, read at /);
     await expect(tab.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('lets nothing out that the page hands to a still one', async ({ page: tab }) => {
+    /** Places load when they come near, and all of them have to. */
+    await tab.setViewportSize({ width: 1280, height: 4000 });
+    listener.take();
+    await open(tab, 'hands');
+    await expect(page(tab).locator('h1')).toHaveText([...ROUTES].sort().join(' '));
+    await tab.waitForTimeout(2_000);
+    expect(listener.take()).toEqual([]);
   });
 
   test('says what cannot be shown there', async ({ page: tab }) => {
