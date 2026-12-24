@@ -4,13 +4,14 @@ import {
   hasPermissions,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
 } from 'librechat-data-provider';
+import type { IUser, AppConfig, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
-import type { IUser, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { GetRemoteAgentPermissionsDeps } from './service';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getRemoteAgentPermissions } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAgentOffered } from '~/modelSpecs/locks';
 
 export interface ApiKeyAuthDependencies {
   validateAgentApiKey: (apiKey: string) => Promise<{
@@ -45,6 +46,7 @@ export interface RemoteAgentAccessDependencies {
 
 export interface ApiKeyAuthRequest extends Request {
   user?: IUser & { id: string };
+  config?: AppConfig;
   apiKeyId?: string;
   /** Set for a key issued to an integration. Such a key is not the owner's personal key. */
   apiKeyBound?: boolean;
@@ -199,7 +201,9 @@ function createAgentAccessMiddleware(
     }
 
     try {
-      const agent = await deps.getAgent({ id: agentId });
+      const agent = isAgentOffered(req.config?.modelSpecs, agentId)
+        ? await deps.getAgent({ id: agentId })
+        : null;
 
       if (!agent) {
         res.status(404).json({

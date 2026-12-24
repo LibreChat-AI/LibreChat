@@ -2,6 +2,7 @@ const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { EModelEndpoint, ResourceType, PermissionBits } = require('librechat-data-provider');
 const {
+  getOfferedAgents,
   isValidationFailure,
   getSafeErrorMetadata,
   AgentRunEnvelopeError,
@@ -83,7 +84,10 @@ const listModels = async (req, res) => {
     // Get the accessible agents
     let agents = [];
     if (accessibleAgentIds.length > 0) {
-      agents = await db.getAgentModelSummaries(accessibleAgentIds);
+      agents = getOfferedAgents(
+        req.config?.modelSpecs,
+        await db.getAgentModelSummaries(accessibleAgentIds),
+      );
     }
 
     // Convert to models format

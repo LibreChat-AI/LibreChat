@@ -53,6 +53,7 @@ import { responseTenantId } from '~/agents/responses/scope';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { setupStreamingResponse } from '~/agents/sse';
+import { isAgentOffered } from '~/modelSpecs/locks';
 import { getServingConfig } from './config';
 import { buildServedCard } from './card';
 
@@ -582,6 +583,7 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       }),
     access: caught(async (req, res, next) => {
       const { user } = req;
+      if (!isAgentOffered(req.config?.modelSpecs, req.params.agentId)) return sendMissing(res);
       const agent = await deps.getAgent({ id: req.params.agentId });
       // An agent with a runtime of its own would act there with the operator's credential.
       if (!user || !agent || agent.sdk_runtime != null) return sendMissing(res);

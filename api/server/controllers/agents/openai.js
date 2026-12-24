@@ -4,6 +4,7 @@ const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const {
   withRefusedMCP,
   validateRequest,
+  getOfferedAgents,
   createErrorResponse,
   getSafeErrorMetadata,
   AgentRunEnvelopeError,
@@ -90,7 +91,10 @@ const ListModelsController = async (req, res) => {
     // Get the accessible agents
     let agents = [];
     if (accessibleAgentIds.length > 0) {
-      agents = await db.getAgentModelSummaries(accessibleAgentIds);
+      agents = getOfferedAgents(
+        req.config?.modelSpecs,
+        await db.getAgentModelSummaries(accessibleAgentIds),
+      );
     }
 
     const models = agents.map((agent) => ({
@@ -133,7 +137,7 @@ const GetModelController = async (req, res) => {
       return sendErrorResponse(res, 401, 'Authentication required', 'auth_error');
     }
 
-    const agent = await getAgent({ id: model });
+    const [agent] = getOfferedAgents(req.config?.modelSpecs, [await getAgent({ id: model })]);
 
     if (!agent) {
       return sendErrorResponse(
