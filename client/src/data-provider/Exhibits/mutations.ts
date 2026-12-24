@@ -14,8 +14,8 @@ import type {
   TArtifactLinkState,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
-import { artifactError } from './errors';
 import { triggerDownload } from '~/utils/downloadFile';
+import { artifactError } from './errors';
 
 /**
  * After the sharing of an artifact changed: who may see it, and what the caller may do with it,
