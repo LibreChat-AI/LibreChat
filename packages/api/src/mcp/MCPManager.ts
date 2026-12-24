@@ -2134,6 +2134,7 @@ export class MCPManager extends UserConnectionManager {
                 oboUpstreamTokenProvider,
                 oboIdentityContext,
                 forceRefresh,
+                { mcpServer: serverName, scopes: oboConfig.scopes },
               ),
               options?.signal,
             );

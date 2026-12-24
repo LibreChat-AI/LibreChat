@@ -242,6 +242,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       undefined,
+      undefined,
     );
     expect(result.access_token).toBe('exchanged-mcp-token');
   });
@@ -266,6 +267,7 @@ describe('resolveOboToken', () => {
       'live-access-token',
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       false,
+      undefined,
       undefined,
     );
   });
@@ -359,6 +361,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       undefined,
+      undefined,
     );
 
     expect(result.access_token).toBe('exchanged-mcp-token');
@@ -440,6 +443,27 @@ describe('resolveOboToken', () => {
     });
   });
 
+  it('forwards the MCP server target to the OBO resolver', async () => {
+    /** Two Graph-backed servers share one scope string; only the target tells them apart. */
+    const sharedScopes = { scopes: 'https://graph.microsoft.com/.default' };
+    for (const mcpServer of ['mail', 'calendar']) {
+      await resolveOboToken(
+        mockUser as IUser,
+        sharedScopes,
+        mockResolver,
+        liveProvider,
+        undefined,
+        false,
+        { mcpServer, scopes: sharedScopes.scopes },
+      );
+    }
+
+    expect((mockResolver as jest.Mock).mock.calls.map((call) => call[5])).toEqual([
+      { mcpServer: 'mail', scopes: 'https://graph.microsoft.com/.default' },
+      { mcpServer: 'calendar', scopes: 'https://graph.microsoft.com/.default' },
+    ]);
+  });
+
   it('uses the correct scopes from oboConfig', async () => {
     const customConfig = { scopes: 'api://other-app/Custom.Scope' };
     await resolveOboToken(mockUser as IUser, customConfig, mockResolver, liveProvider);
@@ -449,6 +473,7 @@ describe('resolveOboToken', () => {
       'live-access-token',
       'api://other-app/Custom.Scope',
       true,
+      undefined,
       undefined,
     );
   });
@@ -474,6 +499,7 @@ describe('resolveOboToken', () => {
       'api://mcp-server-id/Mcp.Tools.ReadWrite',
       true,
       identityContext,
+      undefined,
     );
   });
 

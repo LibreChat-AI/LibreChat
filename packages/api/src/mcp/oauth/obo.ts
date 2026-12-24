@@ -17,6 +17,11 @@ export interface OboConfig {
 /**
  * Function type for performing OBO token exchange.
  * Injected from the main API layer since it requires OpenID configuration and caching.
+ *
+ * `target` identifies the MCP server the token is minted for. Two servers can share one
+ * `obo.scopes` value (e.g. two Graph-backed servers), so the scope string alone cannot tell
+ * a host-supplied resolver which server, and therefore which app registration or policy,
+ * the exchange belongs to. Resolvers that ignore it keep working unchanged.
  */
 export type OboTokenResolver = (
   user: IUser,
@@ -24,6 +29,7 @@ export type OboTokenResolver = (
   scopes: string,
   fromCache?: boolean,
   identityContext?: AuthIdentityContext,
+  target?: UpstreamTokenTarget,
 ) => Promise<{ access_token: string; expires_in?: number; expires_at?: number }>;
 
 /**
@@ -289,6 +295,7 @@ function buildUpstreamTokenInfo(
  * server has rejected the current credential: a revoked or scope-invalidated token is
  * still inside its cached lifetime, so a cached read would hand back the same rejected
  * bearer instead of minting a replacement.
+ * @param target The MCP server this token is for, forwarded unchanged to `oboTokenResolver`.
  */
 export async function resolveOboToken(
   user: IUser,
@@ -297,6 +304,7 @@ export async function resolveOboToken(
   upstreamTokenProvider: UpstreamTokenProvider,
   identityContext?: AuthIdentityContext,
   forceRefresh = false,
+  target?: UpstreamTokenTarget,
 ): Promise<MCPOAuthTokens> {
   let liveTokens: OIDCTokens | null;
   try {
@@ -345,6 +353,7 @@ export async function resolveOboToken(
       oboConfig.scopes,
       !forceRefresh,
       identityContext,
+      target,
     );
 
     if (!response?.access_token) {
