@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
-import type { MessagePartsHost } from '../../react/host';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { createMessagePartsHost } from '../../__fixtures__/partsHost';
 import { setDefaultMessagePartsHost } from '../../react/host';
 import { initEnglish } from '../../__fixtures__/i18n';
 import Summary from '../Summary';
@@ -12,10 +12,13 @@ beforeAll(initEnglish);
 
 const mockMessageContext = { current: { isSubmitting: false, isLatestMessage: false } };
 
-setDefaultMessagePartsHost({
-  useMessage: () => ({ messageId: 'msg-1', ...mockMessageContext.current }),
-  useFontSize: () => 'text-base',
-} as MessagePartsHost);
+setDefaultMessagePartsHost(
+  createMessagePartsHost({
+    useMessage: () => ({ messageId: 'msg-1', ...mockMessageContext.current }),
+    /** The package's own renderer, as a host that names none draws it. */
+    renderMarkdown: undefined,
+  }),
+);
 
 const partialSummary = [{ type: 'text', text: 'Half a summary before the error' }] as never;
 
@@ -69,5 +72,53 @@ describe('Summary', () => {
     expect(region).not.toHaveAttribute('inert');
     expect(region).not.toHaveClass('mb-4');
     expect(region).toHaveClass('grid-rows-[1fr]', 'opacity-100');
+  });
+
+  it('formats a summary while it streams in, without a half written citation', () => {
+    mockMessageContext.current = { isSubmitting: true, isLatestMessage: true };
+    const at = (text: string) => (
+      <Summary content={[{ type: 'text', text }] as never} summarizing />
+    );
+    const { rerender } = render(at('## Check'));
+    fireEvent.click(screen.getByRole('button', { name: 'Summarizing...' }));
+
+    rerender(at('## Checkpoint\n\nPrice confirmed.\\ue202turn0sea'));
+
+    const region = screen.getByRole('region', { name: 'Summarizing...' });
+    expect(within(region).getByRole('heading', { name: 'Checkpoint' })).toBeInTheDocument();
+    expect(region).toHaveTextContent('Price confirmed.');
+    expect(region).not.toHaveTextContent('turn0');
+  });
+
+  it('renders the expanded summary as markdown and copies the text as written', async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const written = [
+      '## Checkpoint',
+      '',
+      'The user wants **bold claims** checked.\\ue202turn0search0',
+      '',
+      '- first point',
+      '',
+      ':::artifact{identifier="demo" type="text/html" title="Demo"}',
+      '```html',
+      '<p>quoted</p>',
+      '```',
+      ':::',
+    ].join('\n');
+    render(<Summary content={[{ type: 'text', text: written }] as never} summarizing={false} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation summarized' }));
+    const region = screen.getByRole('region', { name: 'Conversation summarized' });
+
+    expect(within(region).getByRole('heading', { name: 'Checkpoint' })).toBeInTheDocument();
+    expect(within(region).getByRole('listitem')).toHaveTextContent('first point');
+    expect(region).not.toHaveTextContent('**');
+    expect(region).not.toHaveTextContent('ue202');
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Copy summary to clipboard' })[0]);
+    });
+    expect(writeText).toHaveBeenCalledWith(written);
   });
 });
