@@ -5221,7 +5221,8 @@ export const interfaceSchema = z
           projectId: z.string().trim().min(1).optional(),
           /** One-time schedules. `lateMinutes`: how long after its moment one may still run when
            *  the server was down, before it counts as missed (default 1440). `keepDays`: how
-           *  long a finished schedule stays in Automations; its chats stay (default 30). */
+           *  long a finished schedule stays in Automations; its chats stay (default 30). It
+           *  holds for the whole server: only the base configuration is read for it. */
           once: z
             .object({
               lateMinutes: z.number().int().min(0).max(10_080).optional(),

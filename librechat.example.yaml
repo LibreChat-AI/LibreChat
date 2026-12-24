@@ -541,7 +541,8 @@ interface:
   #   minIntervalMinutes: 60
   #   # Schedules that run once. One whose time passed while the server was down still runs
   #   # up to `lateMinutes` later (0-10080), and is otherwise shown as missed. Finished
-  #   # schedules leave Automations after `keepDays` (1-3650). They do not count toward `maxPerUser`.
+  #   # schedules leave Automations after `keepDays` (1-3650), which cannot be overridden per role or
+  #   # user. They do not count toward `maxPerUser`.
   #   once:
   #     lateMinutes: 1440
   #     keepDays: 30

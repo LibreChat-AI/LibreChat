@@ -152,6 +152,11 @@ export interface RecordRunOutcomeParams {
 
 export interface UpdateScheduleOptions {
   expectedConfigRevision?: number;
+  /**
+   * When the schedule this edit was decided on had finished, `null` where it had not. A run that
+   * ends a schedule does not move the edit generation, so the edit is refused if one did since.
+   */
+  expectedFinishedAt?: Date | null;
   preserveMCPConsentRevision?: string;
   /**
    * Required with `update.mcpConsent`: the stored grant the new one was decided against,
@@ -391,7 +396,12 @@ export type ScheduleMethods = {
     expectedStatus?: ScheduleRunStatus,
     expectedConversationId?: string,
   ) => Promise<void>;
-  markScheduleDeleting: (id: string, userId: string | Types.ObjectId) => Promise<ISchedule | null>;
+  /** With `finishedBy`, only while the schedule is one that finished by then. */
+  markScheduleDeleting: (
+    id: string,
+    userId: string | Types.ObjectId,
+    finishedBy?: Date,
+  ) => Promise<ISchedule | null>;
   getActiveRunsForSchedule: (scheduleId: string) => Promise<IScheduleRun[]>;
   getActiveRunsForUser: (
     userId: string | Types.ObjectId,
@@ -418,7 +428,12 @@ export type ScheduleMethods = {
   ) => Promise<ISchedule | null>;
   getDeletingScheduleIds: (userId: string | Types.ObjectId, limit: number) => Promise<string[]>;
   getUnarmedSchedules: (limit: number) => Promise<ISchedule[]>;
-  armSchedule: (id: string, nextRunAt: Date, expectedConfigRevision?: number) => Promise<boolean>;
+  armSchedule: (
+    id: string,
+    nextRunAt: Date,
+    expectedConfigRevision?: number,
+    onlyUnclaimed?: boolean,
+  ) => Promise<boolean>;
   eraseScheduleIfDrained: (id: string) => Promise<boolean>;
   deleteSchedulesByUser: (userId: string | Types.ObjectId) => Promise<void>;
   getUnbookkeptRuns: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
@@ -1539,6 +1554,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       ...(options?.expectedConfigRevision !== undefined
         ? { configRevision: options.expectedConfigRevision }
         : {}),
+      ...(options?.expectedFinishedAt !== undefined && {
+        finishedAt: options.expectedFinishedAt ?? { $exists: false },
+      }),
       ...(update.mcpConsent != null &&
         options?.replacesMCPConsent !== undefined &&
         unchangedRunGrant(options.replacesMCPConsent)),
@@ -2842,6 +2860,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function markScheduleDeleting(
     id: string,
     userId: string | Types.ObjectId,
+    finishedBy?: Date,
   ): Promise<ISchedule | null> {
     // Keep leaseUntil/leaseBy so a fire that already leased this occurrence still
     // serializes against a re-claim while it unwinds. Only clear nextRunAt
@@ -2857,7 +2876,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // stale workers), and it lets the caller re-drive the rest of the teardown.
     return Schedule()
       .findOneAndUpdate(
-        { id, user: userId },
+        { id, user: userId, ...(finishedBy && { finishedAt: { $lte: finishedBy } }) },
         {
           $set: { enabled: false, deleting: true, claimToken: randomUUID() },
           $unset: { nextRunAt: 1 },
@@ -3108,11 +3127,16 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * revision (which would break a concurrent PATCH's CAS). `expectedConfigRevision`
    * additionally fences the original POST's arm against a PATCH that landed after
    * the insert — the edit's own arming governs then. Returns whether THIS call armed.
+   *
+   * `onlyUnclaimed` arms a row only if nothing has taken it since its insert. Creation alone
+   * leaves `claimToken` out; every claim, manual run and edit writes one and none removes it. So
+   * a moment that has passed can be armed again without repeating a run that took place.
    */
   async function armSchedule(
     id: string,
     nextRunAt: Date,
     expectedConfigRevision?: number,
+    onlyUnclaimed = false,
   ): Promise<boolean> {
     const result = await Schedule().updateOne(
       {
@@ -3120,6 +3144,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         enabled: true,
         deleting: { $ne: true },
         nextRunAt: { $exists: false },
+        ...(onlyUnclaimed && { claimToken: { $exists: false } }),
         ...(expectedConfigRevision != null ? { configRevision: expectedConfigRevision } : {}),
       },
       { $set: { nextRunAt } },

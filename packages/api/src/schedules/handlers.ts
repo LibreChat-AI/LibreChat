@@ -685,6 +685,9 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // loser simply retries against fresh state.
     const options: UpdateScheduleOptions = {
       expectedConfigRevision: existing.configRevision,
+      // Nor does a run that ends a one-time schedule move the generation, and it gives the
+      // schedule's place back, which `revived` above was decided on.
+      expectedFinishedAt: existing.finishedAt ?? null,
       // Consent writes do not move the edit generation: the new grant replaces the stored
       // one only if that is still the grant it was decided against, untouched since.
       ...(regrant && { replacesMCPConsent: basis }),
@@ -718,7 +721,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       if (stillThere != null) {
         // Same edit generation, so it was the grant that moved: revoked, confirmed again, or
         // marked by a run. The owner's choice was made from what is no longer stored.
-        if (regrant && stillThere.configRevision === existing.configRevision) {
+        if (
+          regrant &&
+          stillThere.configRevision === existing.configRevision &&
+          stillThere.finishedAt?.getTime() === existing.finishedAt?.getTime()
+        ) {
           sendRefusal(res, refuseConsent(new RunGrantError('consent_changed')));
           return;
         }

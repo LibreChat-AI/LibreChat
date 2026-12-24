@@ -4048,6 +4048,57 @@ describe('one-time schedules', () => {
     expect(found.map(({ id }) => id)).toEqual([old.id]);
   });
 
+  it('removes none that was turned on again since it was found', async () => {
+    const { id, user } = await insert({ enabled: false, finishedAt: past });
+    const before = new Date();
+    expect(await methods.getFinishedSchedules(before, 10)).toHaveLength(1);
+    await methods.updateScheduleById(id, user, { enabled: true }, { finishedAt: 1 });
+    expect(await methods.markScheduleDeleting(id, user, before)).toBeNull();
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+    await Schedule.updateOne({ id }, { $set: { enabled: false, finishedAt: past } });
+    expect(await methods.markScheduleDeleting(id, user, before)).toMatchObject({ deleting: true });
+  });
+
+  it('is armed after its moment only while nothing has taken it', async () => {
+    const arm = (id: string) => methods.armSchedule(id, past, undefined, true);
+    const { id, user } = await insert();
+    expect(await arm(id)).toBe(true);
+    const claimed = await methods.claimDueSchedule({ instanceId: 'a', leaseMs: 60_000 });
+    expect(claimed?.id).toBe(id);
+    // Its run took it: nothing is left to run, and it must not run again.
+    expect(await methods.advanceSchedule(id, null, past, claimed?.claimToken)).toBe(true);
+    expect(await arm(id)).toBe(false);
+
+    const manual = await insert({ user, slot: 2 });
+    await methods.acquireManualRunLease(manual.id, user, 60_000);
+    expect(await arm(manual.id)).toBe(false);
+    const edited = await insert({ user, slot: 3 });
+    await methods.updateScheduleById(edited.id, user, { name: 'Edited' });
+    expect(await arm(edited.id)).toBe(false);
+  });
+
+  it('refuses an edit decided before its run ended it, and one decided after it was revived', async () => {
+    const { id, user, configRevision } = await insert();
+    const edit = (expectedFinishedAt: Date | null) =>
+      methods.updateScheduleById(
+        id,
+        user,
+        { enabled: true, nextRunAt: ahead, cadence: { ...cadence, at: ahead } },
+        undefined,
+        { expectedConfigRevision: configRevision, expectedFinishedAt },
+      );
+    expect(await methods.finishSchedule(id)).toBe(true);
+    expect(await edit(null)).toBeNull();
+    const row = await methods.getScheduleById(id, user);
+    expect(row).toMatchObject({ enabled: false, finishedAt: expect.any(Date) });
+    expect(row?.nextRunAt).toBeUndefined();
+
+    await Schedule.updateOne({ id }, { $unset: { finishedAt: 1 }, $set: { slot: 1 } });
+    expect(await edit(row?.finishedAt ?? null)).toBeNull();
+    expect(await edit(null)).toMatchObject({ enabled: true });
+  });
+
   it('gives a revived one a place again, or says that there is none', async () => {
     const user = new mongoose.Types.ObjectId();
     const { id, configRevision } = await insert({

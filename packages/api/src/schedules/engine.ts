@@ -19,6 +19,8 @@ const RECONCILE_BATCH = 100;
 // Occurrences due more than this long ago (server downtime / paused engine) are
 // skipped forward instead of fired, so a restart doesn't burst stale chats.
 const MISFIRE_GRACE_MS = 15 * 60_000;
+// How long after its moment a tick may pick a one-time schedule up without it being late.
+const ON_TIME_MS = 2 * 60_000;
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
@@ -58,6 +60,15 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   let timer: NodeJS.Timeout | undefined;
   let ticks = 0;
   const instanceId = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+
+  /** The limits of a schedule's owner, resolved in their tenant, or `base` for an owner who is gone. */
+  const ownerLimits = async (
+    user: ISchedule['user'],
+    base: ScheduleLimits,
+  ): Promise<ScheduleLimits> => {
+    const owner = await deps.getUserContext(user);
+    return owner ? deps.runInTenantContext(owner, () => deps.getLimits(owner)) : base;
+  };
 
   /**
    * Job-store-aware run reconciliation: pauses (`requires_action`) surface on
@@ -101,10 +112,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
             // the same per-principal threshold as an inline completion. Must run in
             // the OWNER's tenant context: getLimits resolves config via the ALS
             // tenant, and this loop is under runAsSystem (system tenant).
-            const owner = await deps.getUserContext(run.user);
-            const runLimits = owner
-              ? await deps.runInTenantContext(owner, () => deps.getLimits(owner))
-              : limits;
+            const runLimits = await ownerLimits(run.user, limits);
             // All transitions go through recordRunOutcome so the schedule's lastRun
             // (and the card's status chip) tracks the run, including the pause.
             const finalize = async (
@@ -360,10 +368,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => {
         for (const run of unbookkept) {
           try {
-            const owner = await deps.getUserContext(run.user);
-            const runLimits = owner
-              ? await deps.runInTenantContext(owner, () => deps.getLimits(owner))
-              : limits;
+            const runLimits = await ownerLimits(run.user, limits);
             await deps.methods.finalizeBookkeeping({
               scheduleId: run.scheduleId,
               scheduledFor: run.scheduledFor,
@@ -494,10 +499,17 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   const sweepEnded = async (limits: ScheduleLimits): Promise<void> => {
     for (const schedule of await deps.methods.getEndedSchedules(RECONCILE_BATCH)) {
       try {
-        // Inserted and never armed: its moment is still ahead, so it only needs arming.
         const next = computeNextRunAt({ ...schedule, scheduleId: schedule.id });
-        if (next != null) {
+        const at = onceAt(schedule.cadence);
+        if (schedule.nextRunAt == null && next != null) {
+          // Inserted and never armed: its moment is still ahead, so it only needs arming.
           await deps.methods.armSchedule(schedule.id, next);
+          continue;
+        }
+        if (schedule.nextRunAt == null && at != null && schedule.claimToken == null) {
+          // The same, found after its moment. Nothing has taken it yet, so it is due like any
+          // other late one, and the claim decides whether it is too late for its owner.
+          await deps.methods.armSchedule(schedule.id, at, undefined, true);
           continue;
         }
         if ((await deps.methods.getActiveRunsForSchedule(schedule.id)).length > 0) continue;
@@ -509,7 +521,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     const before = new Date(Date.now() - limits.once.keepDays * DAY_MS);
     for (const { id, user } of await deps.methods.getFinishedSchedules(before, RECONCILE_BATCH)) {
       // Hidden now, and erased with its run history by the sweep above once it is drained.
-      await deps.methods.markScheduleDeleting(id, user).catch((error) => {
+      // Not one that was turned on again since it was read.
+      await deps.methods.markScheduleDeleting(id, user, before).catch((error) => {
         logger.warn(`[schedules] failed to remove finished ${id}:`, error);
       });
     }
@@ -597,12 +610,24 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           // A one-time schedule has no later occurrence to make up for it, so it may still
           // run for as long as the operator allows.
           const once = onceAt(schedule.cadence);
-          const graceMs = once != null ? limits.once.lateMinutes * MINUTE_MS : MISFIRE_GRACE_MS;
+          const lateMs = dbNow - scheduledFor.getTime();
+          let graceMs = once != null ? ON_TIME_MS : MISFIRE_GRACE_MS;
+          if (once != null && lateMs > ON_TIME_MS) {
+            try {
+              // The owner's own limit, read only for a run that is late.
+              const { once: allowed } = await ownerLimits(schedule.user, limits);
+              graceMs = Math.max(ON_TIME_MS, allowed.lateMinutes * MINUTE_MS);
+            } catch (error) {
+              // Unknown is no reason to drop its only run: the lease expires and it is retried.
+              logger.warn(`[schedules] could not read the limits for ${schedule.id}:`, error);
+              return false;
+            }
+          }
           // Next year's run, armed by a replica that reads one run as a yearly cadence. Such a
           // replica also adds its jitter to this year's, which is still the run that was meant.
           const over =
             once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS;
-          if (over || dbNow - scheduledFor.getTime() > graceMs) {
+          if (over || lateMs > graceMs) {
             const next = computeNextRunAt({
               cadence: schedule.cadence,
               timezone: schedule.timezone,
