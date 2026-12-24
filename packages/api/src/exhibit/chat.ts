@@ -27,6 +27,7 @@ import { arePublicLinksOn, createFindPublisher } from './public';
 import { isSharedLinksEnabled } from '~/shared-links/config';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { embedSettingsOf } from './embed/settings';
 import { readerOf } from '~/shared-links/access';
 
 /** What someone who may read a shared chat sees of an artifact in it. */
@@ -34,12 +35,18 @@ export interface ChatArtifact {
   tenantId?: string;
   title: string;
   kind: TArtifactKind;
+  version: number;
   live?: true;
+  /** Whether whoever shared it may show artifacts inside others. */
+  hasEmbeds: boolean;
 }
 
 /** Null for every reason there is, so that a reader does not learn which one it was. */
 export type OpenChatArtifact = (
-  asked: Pick<ChatGrant, 'shareId' | 'artifactId' | 'version' | 'reader'>,
+  asked: Pick<ChatGrant, 'shareId' | 'artifactId' | 'reader'> & {
+    /** Left out for the newest one that was shared, which can be older than the live one. */
+    version?: number;
+  },
 ) => Promise<ChatArtifact | null>;
 
 export interface ChatArtifactDeps {
@@ -207,6 +214,8 @@ export function createChatArtifacts({
         tenantId,
         title: artifact.title,
         kind: artifact.kind,
+        version,
+        hasEmbeds: embedSettingsOf(config).enabled,
         ...(exists.live && { live: true }),
       }
     );
@@ -217,7 +226,7 @@ export function createChatArtifacts({
     choose,
     mayShow,
 
-    async open({ shareId, artifactId, version, reader }) {
+    async open({ shareId, artifactId, version: asked, reader }) {
       if (!isSharedLinksEnabled(env) || (reader && !canLookUp(reader.tenantId))) {
         return null;
       }
@@ -232,12 +241,15 @@ export function createChatArtifacts({
         return null;
       }
       const { artifacts, tenantId, user: sharerId } = access.share;
-      const isIncluded = artifacts?.some(
-        (one) => one.artifactId === artifactId && one.version === version,
+      const versions = (artifacts ?? []).flatMap((one) =>
+        one.artifactId === artifactId && one.version === (asked ?? one.version)
+          ? [one.version]
+          : [],
       );
-      if (!isIncluded || !sharerId || !canLookUp(tenantId)) {
+      if (versions.length === 0 || !sharerId || !canLookUp(tenantId)) {
         return null;
       }
+      const version = Math.max(...versions);
       return tenantStorage.run({ tenantId }, async () =>
         resolve(
           { artifactId, version },

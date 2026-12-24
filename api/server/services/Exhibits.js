@@ -16,6 +16,9 @@ const {
   createPublicAccess,
   createPublicLinks,
   createLinkHandlers,
+  createSlotLinks,
+  createSlotHandlers,
+  createServedVersions,
   createChatArtifacts,
   createSharedLinkRules,
   createChatArtifactHandlers,
@@ -138,15 +141,27 @@ const chatArtifacts = createChatArtifacts({
 
 const chatArtifactHandlers = createChatArtifactHandlers({ views, logger, chats: chatArtifacts });
 
-const mountArtifactOrigin = createArtifactMount({
+const versionDeps = {
   db,
   check,
-  store,
-  logger,
   isBanned,
   getAppConfig,
   openPublicLink,
   openChatArtifact: chatArtifacts.open,
+};
+
+const slotHandlers = createSlotHandlers({
+  logger,
+  live: liveService,
+  openSession: liveHandlers.openSession,
+  slots: createSlotLinks(process.env),
+  versions: createServedVersions(versionDeps),
+});
+
+const mountArtifactOrigin = createArtifactMount({
+  ...versionDeps,
+  store,
+  logger,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
@@ -157,6 +172,7 @@ module.exports = {
   artifactHandlers,
   linkHandlers,
   liveHandlers,
+  slotHandlers,
   chatArtifacts,
   chatArtifactHandlers,
   artifactTools,

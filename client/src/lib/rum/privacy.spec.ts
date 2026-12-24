@@ -472,6 +472,9 @@ it.each([
   '/chat/api/artifacts/artifact-123/versions/2/report/',
   '/api/artifacts/artifact-123/versions/2/calls',
   '/chat/api/artifacts/artifact-123/versions/2/consent/',
+  '/api/artifacts/embeds',
+  '/chat/api/artifacts/embeds/',
+  '/chat/api/share/share_1/artifacts/embeds',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
@@ -651,9 +654,17 @@ it('removes the signed address a visitor of a public link is answered with', () 
       'http.method': 'GET',
       'http.response.body': JSON.stringify({ title: 'Plan', kind: 'html', url, expiresAt: null }),
     };
-    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
-    expect(sanitized).not.toContain(secret);
-    expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
+    const exchange = {
+      'http.url': `${source['http.url']}/embeds`,
+      'http.method': 'POST',
+      'http.request.body': JSON.stringify({ ticket: secret }),
+      'http.response.body': JSON.stringify({ isShown: true, title: 'Plan', url }),
+    };
+    for (const one of [source, exchange]) {
+      const sanitized = JSON.stringify(sanitizeSpanAttributes(one));
+      expect(sanitized).not.toContain(secret);
+      expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
+    }
   }
 });
 

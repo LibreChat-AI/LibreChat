@@ -20,6 +20,10 @@ const LINK_MARK = 'link';
 const CHAT_MARK = 'chat';
 /** Stands before any of the forms when the version is a live one. */
 const LIVE_MARK = 'live';
+/** Marks the address of an artifact that is shown inside another. */
+const SLOT_MARK = 'slot';
+/** And what the page of such a place holds, which is no address and opens nothing by itself. */
+const TICKET_MARK = 'ticket';
 
 interface VersionGrant {
   artifactId: string;
@@ -63,15 +67,35 @@ export interface ChatGrant extends VersionGrant {
 
 export type ViewGrant = PersonGrant | LinkGrant | ChatGrant;
 
+/** One of the places in which the page of a version shows another artifact. */
+export interface SlotTicket {
+  /** What the page around it was opened with. It says who looks. */
+  outer: ViewGrant;
+  /** The name that the version has for the place. */
+  slot: string;
+}
+
+/**
+ * Or whoever looks at a page reads the version that is shown inside it. Everything that let them see
+ * it there is asked again: the page around it, what it names in this place, and their own access.
+ */
+export interface SlotGrant extends VersionGrant, SlotTicket {}
+
+/** All that content is served for. */
+export type ServedGrant = ViewGrant | SlotGrant;
+
 export interface SignedView {
   token: string;
   expiresAt: Date;
 }
 
 export interface ViewTokens {
-  sign: (grant: ViewGrant, now?: number) => SignedView;
+  sign: (grant: ServedGrant, now?: number) => SignedView;
   /** The grant, or nothing when the token is forged, damaged or expired. */
-  verify: (token: string, now?: number) => ViewGrant | undefined;
+  verify: (token: string, now?: number) => ServedGrant | undefined;
+  /** Neither of these takes what is meant for the other. */
+  signTicket: (ticket: SlotTicket, now?: number) => string;
+  verifyTicket: (token: string, now?: number) => SlotTicket | undefined;
 }
 
 interface Keys {
@@ -79,13 +103,19 @@ interface Keys {
   mac: Buffer;
 }
 
-interface Opened {
-  grant: ViewGrant;
+interface Opened<Grant = ViewGrant> {
+  grant: Grant;
   expires: number;
 }
 
-const contentOf = ({ live, ...grant }: ViewGrant, expires: number): unknown[] =>
+const viewContent = ({ live, ...grant }: ViewGrant, expires: number): unknown[] =>
   live ? [LIVE_MARK, formOf(grant, expires)] : formOf(grant, expires);
+
+/** The tenant and the end are those of the page around it. */
+const contentOf = (grant: ServedGrant, expires: number): unknown[] =>
+  'slot' in grant
+    ? [SLOT_MARK, grant.slot, grant.artifactId, grant.version, viewContent(grant.outer, expires)]
+    : viewContent(grant, expires);
 
 const formOf = (grant: ViewGrant, expires: number): unknown[] => {
   const { artifactId, version, tenantId = null } = grant;
@@ -164,12 +194,37 @@ function parsePersonGrant(value: unknown[]): Opened | undefined {
   return { grant: { userId, credentials, ...shown.to }, expires: shown.expires };
 }
 
-function parseContent(payload: Buffer): Opened | undefined {
-  const value: unknown = JSON.parse(payload.toString('utf8'));
-  if (!Array.isArray(value)) {
+function parseContent(value: unknown[]): Opened<ServedGrant> | undefined {
+  const [mark, slot, artifactId, version, around] = value;
+  if (mark !== SLOT_MARK) {
+    return parseView(value);
+  }
+  const opened = Array.isArray(around) ? parseView(around) : undefined;
+  if (
+    !opened ||
+    typeof slot !== 'string' ||
+    typeof artifactId !== 'string' ||
+    typeof version !== 'number'
+  ) {
     return undefined;
   }
-  const [mark, inner]: unknown[] = value;
+  const { grant: outer, expires } = opened;
+  const { tenantId } = outer;
+  return {
+    grant: { slot, outer, artifactId, version, ...(tenantId !== undefined && { tenantId }) },
+    expires,
+  };
+}
+
+function parseTicket([mark, slot, around]: unknown[]): Opened<SlotTicket> | undefined {
+  const opened = mark === TICKET_MARK && Array.isArray(around) ? parseView(around) : undefined;
+  return opened && typeof slot === 'string'
+    ? { grant: { slot, outer: opened.grant }, expires: opened.expires }
+    : undefined;
+}
+
+function parseView(value: unknown[]): Opened | undefined {
+  const [mark, inner] = value;
   if (mark !== LIVE_MARK || !Array.isArray(inner)) {
     return parseForm(value);
   }
@@ -190,8 +245,8 @@ function parseForm(value: unknown[]): Opened | undefined {
 
 /**
  * Signs the addresses that artifact content is loaded from. The frame that loads it has no
- * session, so the address says which person, link or shared chat it was made for. Nothing is stored: every
- * replica derives the same keys.
+ * session, so the address says which person, link or shared chat it was made for. Nothing is stored:
+ * every replica derives the same keys.
  *
  * The artifact can read its own address and must not learn who looks at it, or which link was
  * opened, so the content is encrypted. The signature of the plain text is also the start value of
@@ -225,30 +280,41 @@ export function createViewTokens(secrets: {
     return Buffer.concat([decipher.update(sealed), decipher.final()]);
   };
 
+  const endAfter = (now: number): number => (Math.ceil(now / HOUR_MS) + 1) * HOUR_MS;
+  const write = (content: unknown[]): string => {
+    const payload = Buffer.from(JSON.stringify(content));
+    const seal = sealOf(signer, payload);
+    const cipher = createCipheriv(CIPHER, signer.cipher, seal.subarray(0, IV_BYTES));
+    const sealed = Buffer.concat([cipher.update(payload), cipher.final()]);
+    return `${sealed.toString('base64url')}.${seal.toString('base64url')}`;
+  };
+  function read<Grant>(
+    token: string,
+    now: number,
+    parse: (content: unknown[]) => Opened<Grant> | undefined,
+  ): Grant | undefined {
+    const match = token.length <= MAX_TOKEN ? SHAPE.exec(token) : null;
+    if (!match) {
+      return undefined;
+    }
+    const [sealed, seal] = [match[1], match[2]].map((part) => Buffer.from(part, 'base64url'));
+    /** Nothing is made of the text before its signature is known to be ours. */
+    const payload = keys
+      .map((key) => ({ key, text: open(key, sealed, seal) }))
+      .find(({ key, text }) => timingSafeEqual(sealOf(key, text), seal))?.text;
+    const content: unknown = payload && JSON.parse(payload.toString('utf8'));
+    const opened = Array.isArray(content) ? parse(content) : undefined;
+    return opened && opened.expires > now ? opened.grant : undefined;
+  }
+
   return {
     sign(grant, now = Date.now()) {
-      const expires = (Math.ceil(now / HOUR_MS) + 1) * HOUR_MS;
-      const payload = Buffer.from(JSON.stringify(contentOf(grant, expires)));
-      const seal = sealOf(signer, payload);
-      const cipher = createCipheriv(CIPHER, signer.cipher, seal.subarray(0, IV_BYTES));
-      const sealed = Buffer.concat([cipher.update(payload), cipher.final()]);
-      return {
-        token: `${sealed.toString('base64url')}.${seal.toString('base64url')}`,
-        expiresAt: new Date(expires),
-      };
+      const expires = endAfter(now);
+      return { token: write(contentOf(grant, expires)), expiresAt: new Date(expires) };
     },
-    verify(token, now = Date.now()) {
-      const match = token.length <= MAX_TOKEN ? SHAPE.exec(token) : null;
-      if (!match) {
-        return undefined;
-      }
-      const [sealed, seal] = [match[1], match[2]].map((part) => Buffer.from(part, 'base64url'));
-      /** Nothing is made of the text before its signature is known to be ours. */
-      const payload = keys
-        .map((key) => ({ key, text: open(key, sealed, seal) }))
-        .find(({ key, text }) => timingSafeEqual(sealOf(key, text), seal))?.text;
-      const opened = payload && parseContent(payload);
-      return opened && opened.expires > now ? opened.grant : undefined;
-    },
+    verify: (token, now = Date.now()) => read(token, now, parseContent),
+    signTicket: ({ slot, outer }, now = Date.now()) =>
+      write([TICKET_MARK, slot, viewContent(outer, endAfter(now))]),
+    verifyTicket: (token, now = Date.now()) => read(token, now, parseTicket),
   };
 }

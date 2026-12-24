@@ -1,12 +1,13 @@
 import { Types } from 'mongoose';
-import type { ArtifactStorage, ArtifactKind, ArtifactLive } from '~/types/exhibit';
+import type { ArtifactStorage, ArtifactEmbed, ArtifactKind, ArtifactLive } from '~/types/exhibit';
 import type { ExhibitReadMethods } from './read';
 import { ARTIFACT_BUNDLE_ENTRY } from '~/schema/exhibit';
 
 /** What a request without a session may read: one version, in the tenant it was issued for. */
 export interface ServedArtifactKey {
   artifactId: string;
-  version: number;
+  /** Left out for the live version, whichever that is. */
+  version?: number;
   tenantId?: string;
 }
 
@@ -19,11 +20,14 @@ export interface ServedArtifactFile {
 export interface ServedArtifact {
   /** The database id that grants refer to. */
   id: string;
+  version: number;
+  title: string;
   kind: ArtifactKind;
   entry: string;
   files: ServedArtifactFile[];
   /** Set for a live version, whose page gets a stricter policy. */
-  live?: Pick<ArtifactLive, 'links'>;
+  live?: ArtifactLive;
+  embeds?: ArtifactEmbed[];
 }
 
 /** Small content itself, or where large content is stored. */
@@ -55,12 +59,15 @@ export function createExhibitServeMethods(
     const isBuilt = artifact.kind === 'react';
     return {
       id: artifact._id.toString(),
+      version: version.number,
+      title: artifact.title,
       kind: artifact.kind,
       entry: isBuilt ? ARTIFACT_BUNDLE_ENTRY : version.entry,
       files: version.files
         .filter(({ built = false }) => built === isBuilt)
         .map(({ path, sha256, blobId }) => ({ path, sha256, contentId: blobId.toString() })),
-      ...(version.live && { live: { links: version.live.links } }),
+      ...(version.live && { live: version.live }),
+      ...(version.embeds && { embeds: version.embeds }),
     };
   }
 

@@ -13,7 +13,7 @@ export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
-export { isSafeArtifactPath } from './methods/exhibit/manifest';
+export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
 export {
   createSearchSourceStorage,

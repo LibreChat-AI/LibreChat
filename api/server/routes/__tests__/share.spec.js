@@ -85,6 +85,7 @@ jest.mock('@librechat/api', () => ({
   createFileResponder: jest.requireActual('../../../../packages/api/src/files/serve')
     .createFileResponder,
   createBaseConfigMiddleware: () => (_req, _res, next) => next(),
+  createSlotLimiter: () => (_req, _res, next) => next(),
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
   assertSharedFileMetadataAllowed: (...args) => mockAssertSharedFileMetadataAllowed(...args),
@@ -216,6 +217,7 @@ jest.mock('~/server/middleware/limiters', () => ({
 const mockChosen = jest.fn();
 const mockMayShow = jest.fn(() => false);
 jest.mock('~/server/services/Exhibits', () => ({
+  slotHandlers: { forReader: (req, res) => res.status(200).json(req.params) },
   chatArtifacts: { mayShow: (...args) => mockMayShow(...args) },
   chatArtifactHandlers: {
     chosen: (...args) => mockChosen(...args),

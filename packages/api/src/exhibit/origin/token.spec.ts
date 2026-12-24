@@ -1,4 +1,4 @@
-import type { ChatGrant, ViewTokens, PersonGrant, LinkGrant } from './token';
+import type { ChatGrant, ViewTokens, PersonGrant, LinkGrant, SlotGrant } from './token';
 import { createViewTokens } from './token';
 
 const HOUR = 3_600_000;
@@ -119,6 +119,32 @@ describe('createViewTokens', () => {
   it('tells the page nothing about the link it was opened with', () => {
     for (const part of create(key).sign(linkGrant).token.split('.')) {
       expect(Buffer.from(part, 'base64url').toString('latin1')).not.toMatch(/link|artifact|acme/);
+    }
+  });
+
+  it('gives back what was signed for a place in a page, and takes no ticket for an address', () => {
+    const tokens = create(key);
+    const live: PersonGrant = { ...grant, live: true };
+    const untenanted: LinkGrant = { ...linkGrant };
+    delete untenanted.tenantId;
+    for (const outer of [grant, linkGrant, chatGrant, live, untenanted]) {
+      const ticket = { outer, slot: 'sales' };
+      const { tenantId } = outer;
+      const shown: SlotGrant = {
+        ...ticket,
+        artifactId: 'artifact_2',
+        version: 7,
+        ...(tenantId !== undefined && { tenantId }),
+      };
+      const { token } = tokens.sign(shown, START);
+      const proof = tokens.signTicket(ticket, START);
+      expect(tokens.verify(token, START)).toEqual(shown);
+      expect(tokens.verifyTicket(proof, START)).toEqual(ticket);
+      expect(tokens.verifyTicket(token, START)).toBeUndefined();
+      expect(tokens.verify(proof, START)).toBeUndefined();
+      expect(tokens.verifyTicket(tokens.sign(outer, START).token, START)).toBeUndefined();
+      expect(tokens.verify(token, START + 2 * HOUR)).toBeUndefined();
+      expect(tokens.verifyTicket(proof, START + 2 * HOUR)).toBeUndefined();
     }
   });
 

@@ -20,6 +20,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   AllMethods,
+  ArtifactLive,
   LeanArtifact,
   ArtifactConsent,
   LeanArtifactVersion,
@@ -124,6 +125,11 @@ export interface LiveService {
     declared: Declared,
     signal: AbortSignal,
   ) => Promise<ArtifactOutcome<TArtifactLive>>;
+  /**
+   * Whether a page may be live inside another, for this person. Frames of one tab can always send
+   * each other messages, so the two are looked at as one page.
+   */
+  mayJoin: (session: LiveSession, outer: ArtifactLive, inner: ArtifactLive) => Promise<boolean>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
   withdraw: (caller: ArtifactCaller, id: string, audit: LiveAudit) => Promise<TLiveWithdrawal>;
   /**
@@ -729,6 +735,24 @@ export function createLiveService({
         ok: true,
         value: { ...question, offers, isAnswered: true, stamp: stampFor(revision) },
       };
+    },
+
+    /** Nothing connects to a server here. One that they do not have counts as somebody else's. */
+    async mayJoin(session, outer, inner) {
+      const calls = Object.values(readCalls(inner.calls).calls);
+      if (
+        calls.length === 0 ||
+        !liveSettingsOf(session).enabled ||
+        !(await canUseServers(session))
+      ) {
+        return false;
+      }
+      const all = [...calls, ...Object.values(readCalls(outer.calls).calls)];
+      const states = await openServers(session, [...new Set(all.map(({ server }) => server))]);
+      return [...states.values()].every((state) => {
+        const owner = state.ok ? state.server.owner : state.owner;
+        return owner === 'deployment' || owner === 'viewer';
+      });
     },
 
     async withdraw({ user }, id, audit) {

@@ -7043,6 +7043,21 @@ export const exhibitsConfigSchema = z
      * calls when it saves the next one.
      */
     live: exhibitsLiveSchema.default(() => exhibitsLiveSchema.parse({})),
+    /**
+     * Pages that show other artifacts inside them. Each person sees there only what they may open
+     * themselves. The panel does not fill these places yet, so they stay empty. Turn this on once
+     * every server runs a release that knows it: an older one drops them when it saves a version.
+     */
+    embeds: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Artifacts that one page may show. */
+        maxPerPage: z.number().int().min(1).max(20).default(8),
+        /** Artifacts inside pages that one person may open in a minute. */
+        opensPerMinute: z.number().int().min(1).max(10_000).default(60),
+      })
+      .strict()
+      .default({ enabled: false, maxPerPage: 8, opensPerMinute: 60 }),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

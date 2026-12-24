@@ -37,6 +37,7 @@ jest.mock('~/server/services/Files/strategies', () => ({}));
 jest.mock('~/server/utils/files', () => ({}));
 jest.mock('~/server/utils/import/fork', () => ({ forkSharedConversation: jest.fn() }));
 jest.mock('~/server/services/Exhibits', () => ({
+  slotHandlers: { forReader: jest.fn() },
   chatArtifacts: { mayShow: () => false },
   chatArtifactHandlers: { view: jest.fn(), offer: jest.fn(), chosen: jest.fn() },
 }));
@@ -99,9 +100,13 @@ const OWNER_ROUTES = [
 
 /**
  * Applies the rule of the gate by itself, because it needs the sharer as well and gives one answer
- * to every refusal. Tested with the real rule in `packages/api/src/exhibit/chat.spec.ts`.
+ * to every refusal. Tested with the real rule in `packages/api/src/exhibit/chat.spec.ts`, and for
+ * artifacts inside a page in `packages/api/src/exhibit/embed/embed.spec.ts`.
  */
-const SELF_GATED_ROUTES = [['get', '/:shareId/artifacts/:artifactId/versions/:version']];
+const SELF_GATED_ROUTES = [
+  ['get', '/:shareId/artifacts/:artifactId/versions/:version'],
+  ['post', '/:shareId/artifacts/embeds'],
+];
 
 const expectNothingRead = () => {
   for (const read of Object.values(models)) {

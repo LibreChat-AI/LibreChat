@@ -79,12 +79,29 @@ export interface ArtifactOrigin {
   reason?: string;
 }
 
-/** What makes a version a live one: its page may make calls, and is served more strictly. */
+/**
+ * What makes a version a live one: its page may make calls, or shows an artifact that may. It is
+ * served more strictly.
+ */
 export interface ArtifactLive {
-  /** The calls as JSON text, because names in it can hold characters that a field cannot. */
+  /**
+   * The calls as JSON text, because names in it can hold characters that a field cannot.
+   * `NO_ARTIFACT_CALLS` when only an artifact inside the page makes any.
+   */
   calls: string;
   /** The addresses in its files. Its page may ask to open these and no others. */
   links: string[];
+}
+
+/** An artifact that the page of a version shows inside itself. */
+export interface ArtifactEmbed {
+  /** What the page calls it. */
+  name: string;
+  artifactId: string;
+  /** Absent for the live version, whichever that is. */
+  version?: number;
+  /** It may make its calls there. */
+  live?: boolean;
 }
 
 export interface IArtifactVersion {
@@ -100,6 +117,7 @@ export interface IArtifactVersion {
   /** What built the files marked `built`. */
   toolchain?: string;
   live?: ArtifactLive;
+  embeds?: ArtifactEmbed[];
   /** Labelled versions are never pruned. */
   label?: string;
   /** When a public link was made for this version. It is not pruned while the link names it. */
@@ -314,7 +332,7 @@ export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
 export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
 export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
-export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files' | 'live'>;
+export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files' | 'live' | 'embeds'>;
 
 export interface ArtifactSnapshot {
   artifact: LeanArtifact;
@@ -441,6 +459,7 @@ export interface CreateArtifactInput {
   /** Built files that come along from another version, with what built them. */
   bundle?: { toolchain: string; files: (ArtifactFileInput | ArtifactFileSource)[] };
   live?: ArtifactLive;
+  embeds?: ArtifactEmbed[];
   /**
    * Looks at content that is still to be loaded. Runs once the input is known to fit the limits,
    * before anything is written. What it throws ends the call.
@@ -473,7 +492,9 @@ export interface PublishArtifactInput {
    * that this one starts from.
    */
   calls?: string | null;
-  /** Finds `ArtifactLive.links`. Runs like `build`, and only for a version that has calls. */
+  /** The artifacts the page shows. Null and left out mean the same as for `calls`. */
+  embeds?: ArtifactEmbed[] | null;
+  /** Finds `ArtifactLive.links`. Runs like `build`, and only for a live version. */
   findLinks?: (
     sources: ArtifactSources,
   ) => Promise<ArtifactResult<string[], { code: 'version_not_found' }>>;

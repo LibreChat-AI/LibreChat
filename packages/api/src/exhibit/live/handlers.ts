@@ -50,6 +50,8 @@ type Handler = (req: LiveRequest, res: Response) => Promise<void>;
 type Work = (req: LiveRequest, res: Response, signal: AbortSignal) => Promise<void>;
 
 export interface LiveHandlers {
+  /** What belongs to one request of a signed-in person. */
+  openSession: (req: ServerRequest, res: Response) => LiveSession;
   /** What the person has to be asked. */
   ask: Handler;
   /** Keeps the answer. */
@@ -105,7 +107,7 @@ export function createLiveHandlers({
   /** Taking something back must work whatever the log does. */
   const note = createAdminAuditEmitter({ logPrefix, recordAuditEntry });
 
-  function open(req: LiveRequest, res: Response): LiveSession {
+  function open(req: ServerRequest, res: Response): LiveSession {
     const { user: person, config } = req;
     if (!person || !config) {
       throw new Error('[exhibit] Request has no user or configuration');
@@ -163,6 +165,8 @@ export function createLiveHandlers({
   }
 
   return {
+    openSession: open,
+
     ask: handle('reading the calls of a live artifact', async (req, res, signal) => {
       const version = versionOf(req, res);
       if (!version) {

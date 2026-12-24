@@ -18,7 +18,7 @@ import {
   agentsEndpointSchema,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
-import type { TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
+import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
@@ -27,6 +27,7 @@ import type { Declared, LiveService } from './service';
 import type { AdminAuditEvent } from '~/admin/audit';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { LiveHandlers } from './handlers';
+import type { LiveSession } from './servers';
 import { registryStatusCache } from '~/mcp/registry/cache/RegistryStatusCache';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLiveHandlers, createLiveLimiter } from './handlers';
@@ -233,7 +234,7 @@ async function start(): Promise<void> {
   app.use(express.json());
   /** What the middleware before the routes does: finds the person and the configuration. */
   const as =
-    (handler: LiveHandlers[keyof LiveHandlers]): express.RequestHandler =>
+    (handler: LiveHandlers['run']): express.RequestHandler =>
     async (req, res) => {
       const user = await mongoose.models.User.findById(req.headers['x-user']);
       const found = { user, config: configNow(), auditFailClosed: requireAudit };
@@ -1057,33 +1058,29 @@ describe('consent', () => {
   });
 });
 
+async function setUpOwn(tools: Tools = { run_report: reads() }) {
+  const server = await serve(tools);
+  const warehouse = await serve({ run_report: reads() });
+  await start();
+  await addWarehouse(warehouse);
+  const [author, viewer, friend] = [
+    await join('author'),
+    await join('viewer'),
+    await join('friend'),
+  ];
+  /** Connections are counted by the name of the server, across all tests. */
+  const add = async (keeper: string, title = 'own') => {
+    const added = await registry.addServer(title, { ...optionsOf(server), title }, 'DB', keeper);
+    const row = await mongoose.models.MCPServer.findOne({ serverName: added.serverName });
+    const share = (userId: string, as: AccessRoleIds) =>
+      grant(userId, String(row?._id), as, ResourceType.MCPSERVER);
+    return { name: added.serverName, share };
+  };
+  return { server, warehouse, author, viewer, friend, add };
+}
+
 describe('whose server it is', () => {
   /** Two people, a server that `keeper` has added, and a page of the author with one call to it. */
-  async function setUpOwn(tools: Tools = { run_report: reads() }) {
-    const server = await serve(tools);
-    const warehouse = await serve({ run_report: reads() });
-    await start();
-    await addWarehouse(warehouse);
-    const [author, viewer, friend] = [
-      await join('author'),
-      await join('viewer'),
-      await join('friend'),
-    ];
-    const add = async (keeper: string) => {
-      const added = await registry.addServer(
-        'own',
-        { ...optionsOf(server), title: 'own' },
-        'DB',
-        keeper,
-      );
-      const row = await mongoose.models.MCPServer.findOne({ serverName: added.serverName });
-      const share = (userId: string, as: AccessRoleIds) =>
-        grant(userId, String(row?._id), as, ResourceType.MCPSERVER);
-      return { name: added.serverName, share };
-    };
-    return { server, warehouse, author, viewer, friend, add };
-  }
-
   const ownerFor = async (user: string, page: Page) => {
     const { body }: { body: TLiveQuestion } = await ask(user, page).expect(200);
     return body.offers.map(({ owner, ownerName }) => [owner, ownerName]);
@@ -1179,22 +1176,72 @@ describe('whose server it is', () => {
   });
 });
 
+async function openSession(userId: string): Promise<LiveSession> {
+  const person: IUser | null = await mongoose.models.User.findById(userId);
+  if (!person) {
+    throw new Error('no such person');
+  }
+  return {
+    person: Object.assign(person, { id: userId }),
+    config: configNow(),
+    user: { id: userId, role: ROLE, idOnTheSource: null },
+    connect: { onOAuthCredentialsChanging: async () => async () => undefined },
+  };
+}
+
+describe('two pages that are live together', () => {
+  const none = { calls: {} };
+  const at = (server: string) => ({ calls: { sales: { ...report, server } } });
+  const mayJoin = async (userId: string, outer: TArtifactLive, inner: TArtifactLive) => {
+    const asLive = (live: TArtifactLive) => ({ calls: writeCalls(live), links: [] });
+    return service.mayJoin(await openSession(userId), asLive(outer), asLive(inner));
+  };
+
+  it('use servers of the deployment or of the person only, and connect to none', async () => {
+    const { server, warehouse, author, viewer, friend, add } = await setUpOwn();
+    const { name, share } = await add(viewer, 'joined');
+    const [house, own] = [at('warehouse'), at(name)];
+    for (const [outer, inner] of [
+      [none, house],
+      [house, own],
+      [own, house],
+    ]) {
+      expect(await mayJoin(viewer, outer, inner)).toBe(true);
+    }
+    /** To anybody else it is a server of somebody else, on either of the two pages. */
+    await share(friend, AccessRoleIds.MCPSERVER_VIEWER);
+    for (const [outer, inner] of [
+      [none, own],
+      [house, own],
+      [own, house],
+    ]) {
+      expect(await mayJoin(friend, outer, inner)).toBe(false);
+      expect(await mayJoin(author, outer, inner)).toBe(false);
+    }
+    expect([server.received, warehouse.received]).toEqual([[], []]);
+  });
+
+  it('are not there without calls, for a role without servers, or while this is off', async () => {
+    const { viewer } = await setUp();
+    const house = at('warehouse');
+    expect(await mayJoin(viewer, none, house)).toBe(true);
+    expect(await mayJoin(viewer, house, none)).toBe(false);
+    expect(await mayJoin(viewer, none, at('gone'))).toBe(false);
+    live = { enabled: false };
+    expect(await mayJoin(viewer, none, house)).toBe(false);
+    live = { enabled: true };
+    await setRole(false);
+    expect(await mayJoin(viewer, none, house)).toBe(false);
+  });
+});
+
 describe('what an author declares', () => {
   const review = async (
     userId: string,
     calls: Record<string, TLiveCall>,
     rest: Omit<Declared, 'live'> = {},
   ) => {
-    const person: IUser | null = await mongoose.models.User.findById(userId);
-    if (!person) {
-      throw new Error('no such person');
-    }
-    const session = {
-      person: Object.assign(person, { id: userId }),
-      config: configNow(),
-      user: { id: userId, role: ROLE, idOnTheSource: null },
-      connect: { onOAuthCredentialsChanging: async () => async () => undefined },
-    };
+    const session = await openSession(userId);
     return service.review(session, { live: { calls }, ...rest }, new AbortController().signal);
   };
   type Reviewed = Awaited<ReturnType<typeof review>>;

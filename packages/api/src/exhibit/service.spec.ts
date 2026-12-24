@@ -1515,6 +1515,130 @@ describe('artifacts that are built', () => {
   });
 });
 
+describe('artifacts that a page shows', () => {
+  const shop = text('index.html', '<a href="https://example.com/shop">Shop</a>');
+  const publish = (user: string, url: string, body: object) =>
+    call(user, 'post', `${url}/versions`, body);
+  const served = async (url: string, version: number) =>
+    db.getServedArtifact({ artifactId: url.slice(1), version });
+  let user: string;
+  let artifact: string;
+
+  beforeEach(async () => {
+    settings = { embeds: { enabled: true }, live: { enabled: true } };
+    user = newUser();
+    artifact = (await create(user)).artifact.artifactId;
+  });
+
+  it('stay with a version until they are changed, and go along into a copy', async () => {
+    const embeds = { sales: { artifact, version: 1 }, news: { artifact, version: 'newest' } };
+    const { version, url } = await create(user, { ...page(), embeds });
+    expect(version.embeds).toEqual(embeds);
+    expect(version.live).toBeUndefined();
+    const second = await publish(user, url, { baseVersion: 1, files: [shop] });
+    expect(second.body.version.embeds).toEqual(embeds);
+    const fewer = { news: embeds.news };
+    const third = await publish(user, url, { baseVersion: 2, embeds: fewer });
+    expect(third.body.version.embeds).toEqual(fewer);
+    const none = await publish(user, url, { baseVersion: 3, embeds: null });
+    expect(none.body.version.embeds).toBeUndefined();
+    const back = await publish(user, url, { baseVersion: 4, from: 1 });
+    expect(back.body.version.embeds).toEqual(embeds);
+    const { data } = (await call(user, 'get', `${url}/versions`)).body;
+    expect(JSON.stringify(data)).not.toContain(artifact);
+    const copied = await call(user, 'post', `${url}/copy`, { version: 1 });
+    expect(copied.body.version.embeds).toEqual(embeds);
+  });
+
+  it('make the page a live one for as long as one of them may be live', async () => {
+    const live = { sales: { artifact, version: 1, live: true } };
+    const { version, url } = await create(user, { ...page([shop]), embeds: live });
+    expect(version).toMatchObject({ embeds: live, live: { calls: {} } });
+    expect((await served(url, 1))?.live?.links).toEqual(['https://example.com/shop']);
+    const kept = await publish(user, url, { baseVersion: 1, live: null });
+    expect(kept.body.version.live).toEqual({ calls: {} });
+    const still = { sales: { artifact, version: 1 } };
+    const changed = await publish(user, url, { baseVersion: 2, embeds: still });
+    expect(changed.body.version.live).toBeUndefined();
+    expect((await served(url, 3))?.live).toBeUndefined();
+
+    settings = { embeds: { enabled: true } };
+    const refused = { error: { code: 'live_disabled' } };
+    expect((await call(user, 'post', '', { ...page(), embeds: live })).body).toEqual(refused);
+    expect((await publish(user, url, { baseVersion: 3, embeds: live })).body).toEqual(refused);
+  });
+
+  it('are ones that the author can open, but only those that change are looked at', async () => {
+    const other = newUser();
+    const { artifactId } = (await create(other)).artifact;
+    const resource = String((await db.getArtifact(artifactId))?._id);
+    const embeds = { sales: { artifact: artifactId, version: 1 } };
+    const refusedFor = (name: string) => ({
+      error: {
+        code: 'invalid_embeds',
+        errors: [
+          {
+            code: 'invalid_embed',
+            message: `embeds.${name}: there is no such artifact or version, or you may not open it`,
+          },
+        ],
+      },
+    });
+    const ways = [
+      embeds.sales,
+      { artifact, version: 9 },
+      { artifact: `artifact_${'x'.repeat(21)}`, version: 'newest' },
+    ];
+    for (const sales of ways) {
+      const refused = await call(user, 'post', '', { ...page(), embeds: { sales } });
+      expect([refused.status, refused.body]).toEqual([400, refusedFor('sales')]);
+    }
+    await grant(user, resource, AccessRoleIds.ARTIFACT_VIEWER);
+    const { url } = await create(user, { ...page(), embeds });
+    await db.deleteAclEntries({ resourceType: ResourceType.ARTIFACT, resourceId: resource });
+    const more = { ...embeds, own: { artifact, version: 1 } };
+    expect((await publish(user, url, { baseVersion: 1, embeds: more })).status).toBe(201);
+    const moved = { sales: { ...embeds.sales, version: 'newest' } };
+    const refused = await publish(user, url, { baseVersion: 2, embeds: moved });
+    expect(refused.body).toEqual(refusedFor('sales'));
+  });
+
+  it('are off unless they are switched on, and stay with versions that have some', async () => {
+    const embeds = { sales: { artifact, version: 1 } };
+    const { url } = await create(user, { ...page(), embeds });
+    settings = {};
+    const refused = await call(user, 'post', '', { ...page(), embeds });
+    expect([refused.status, refused.body]).toEqual([403, { error: { code: 'embeds_disabled' } }]);
+    const edited = await publish(user, url, { baseVersion: 1, files: [shop] });
+    expect(edited.body.version.embeds).toEqual(embeds);
+    expect((await publish(user, url, { baseVersion: 2, embeds: null })).status).toBe(201);
+  });
+
+  it('are refused with the place of each mistake', async () => {
+    settings = { embeds: { enabled: true, maxPerPage: 2 } };
+    const one = { artifact, version: 1 };
+    const document = { title: 'Text', kind: 'document', files: [text('a.md')] };
+    const wrong: [object, unknown, string][] = [
+      [page(), { sales: { artifact: 'https://example.com', version: 1 } }, 'embeds.sales.artifact'],
+      [page(), { sales: { artifact, version: 0 } }, 'embeds.sales.version'],
+      [page(), { sales: { artifact } }, 'embeds.sales.version'],
+      [page(), { sales: { ...one, url: 'x' } }, 'embeds.sales'],
+      [page(), { '../view': one }, 'embeds.../view'],
+      [page(), 'sales', 'embeds'],
+      [page(), { a: one, b: one, c: one }, 'more than 2'],
+      [document, { sales: one }, 'html or react'],
+    ];
+    for (const [body, embeds, message] of wrong) {
+      const refused = await call(user, 'post', '', { ...body, embeds });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatchObject({
+        code: 'invalid_embeds',
+        errors: [{ code: 'invalid_embed', message: expect.stringContaining(message) }],
+      });
+    }
+  });
+});
+
 describe('live artifacts', () => {
   const live = {
     calls: {
@@ -1530,8 +1654,10 @@ describe('live artifacts', () => {
   const shop = text('index.html', linked('https://example.com/shop'));
   const liveUrl = (url: string) => `${url}/versions`;
   /** What the server of the artifact pages gets. */
-  const servedLive = async (url: string, version: number) =>
-    (await db.getServedArtifact({ artifactId: url.slice(1), version }))?.live;
+  const servedLive = async (url: string, version: number) => {
+    const served = await db.getServedArtifact({ artifactId: url.slice(1), version });
+    return served?.live && { links: served.live.links };
+  };
 
   beforeEach(() => {
     settings = { live: { enabled: true }, react: { enabled: true } };
