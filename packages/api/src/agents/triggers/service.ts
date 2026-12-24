@@ -64,11 +64,12 @@ import { WAITING_RETRY_CAP_MS } from './backoff';
 const RECORD_FOR_MS = 15 * 60_000;
 
 /**
- * Whether an event that failed for good had no run. Not known where the outcome is ambiguous. A
- * conversation that could not be read may be readable later, so its event is left for a requeue.
+ * Whether an event was refused for good and had no run. One that only ran out of attempts, as in
+ * an outage, may still start later, and one whose outcome is not known may have started: both
+ * are left for a requeue, which a row would bar.
  */
-function neverStarted({ certainty, code }: AgentTriggerDeliveryFailure): boolean {
-  return certainty === 'definite' && code !== 'WATCH_UNAVAILABLE';
+function refusedForGood({ certainty, retryable }: AgentTriggerDeliveryFailure): boolean {
+  return certainty === 'definite' && !retryable;
 }
 
 /** Internal sources whose deliveries wait on a result or on their parent generation. */
@@ -611,7 +612,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const source = parsed && deps.sourceDispatchers?.get(parsed.event.source.type);
     if (parsed && source?.settleBeforeDeadLetter)
       return source.settleBeforeDeadLetter(parsed, failure);
-    if (parsed?.event.source.type === SUBSCRIPTION_SOURCE && neverStarted(failure)) {
+    if (parsed?.event.source.type === SUBSCRIPTION_SOURCE && refusedForGood(failure)) {
       try {
         await deps.settleGivenUp?.(parsed, failure);
       } catch (error) {
