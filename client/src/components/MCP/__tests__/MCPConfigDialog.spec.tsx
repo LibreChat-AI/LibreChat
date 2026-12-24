@@ -134,6 +134,17 @@ describe('MCPConfigDialog', () => {
     });
   });
 
+  it('gives focus back to the button that opened it', async () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { show } = open();
+    await waitFor(() => expect(opener).not.toHaveFocus());
+    show('docs', false);
+
+    await waitFor(() => expect(opener).toHaveFocus());
+    opener.remove();
+  });
+
   it('saves the typed values and connects with one press', async () => {
     open();
     await userEvent.type(await screen.findByLabelText('API key'), 'secret-1');

@@ -345,13 +345,23 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
 
 /** A server's dialog: whether it is connected, the values it asks this user for, and one main action. */
 export default function MCPConfigDialog({ isOpen, onOpenChange, ...server }: MCPConfigDialogProps) {
+  const openerRef = useRef<Element | null>(null);
   return (
     <OGDialog open={isOpen} onOpenChange={onOpenChange}>
       <OGDialogContent
         className="flex w-11/12 max-w-md flex-col overflow-hidden"
         focusOutline="hidden"
         aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          const opener = openerRef.current;
+          if (opener instanceof HTMLElement && opener.isConnected) {
+            event.preventDefault();
+            opener.focus();
+          }
+        }}
         onOpenAutoFocus={(event) => {
+          /** Its openers hold the state themselves, so there is no trigger to go back to. */
+          openerRef.current = document.activeElement;
           const content = event.currentTarget as HTMLElement;
           const target =
             content.querySelector<HTMLElement>('input:not([readonly]):not([disabled])') ??
