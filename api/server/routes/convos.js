@@ -10,7 +10,6 @@ const {
   CONVERSATION_SORT_FIELDS,
   openCheckpointDeletion,
   openChatFiles,
-  prepareWave,
   waitForGenerationPersistence,
   createArchiveAllHandler,
   createArchiveHandler,
@@ -502,14 +501,16 @@ async function drainDeletedAgentGenerations(
   files,
 ) {
   await confirmAgentGenerationsDrained(userId, conversationIds, leaseTaskIds, tenantId);
-  await db.deleteConvos(
+  await files.deleteConvos(
     userId,
     { conversationId: { $in: conversationIds } },
     {
       allowEmpty: true,
-      beforeDelete: prepareWave(deletion, files, (ids) =>
-        confirmAgentGenerationsDrained(userId, ids, [], tenantId),
-      ),
+      beforeDelete: async (ids) => {
+        await deletion?.remember(ids);
+        await confirmAgentGenerationsDrained(userId, ids, [], tenantId);
+        await deletion?.remember(ids);
+      },
     },
   );
   await db.deleteMessages({ user: userId, conversationId: { $in: conversationIds } });
@@ -541,11 +542,13 @@ async function withAgentOwnerDeletionFence(userId, tenantId, deletion, recoverPe
 
 async function deleteOwnerConversationPersistence(userId, filter, tenantId, checkpointer, files) {
   const deletion = await openCheckpointDeletion(userId, tenantId, undefined, checkpointer);
-  const result = await db.deleteConvos(userId, filter, {
+  const result = await files.deleteConvos(userId, filter, {
     allowEmpty: true,
-    beforeDelete: prepareWave(deletion, files, (ids) =>
-      confirmAgentGenerationsDrained(userId, ids, [], tenantId),
-    ),
+    beforeDelete: async (conversationIds) => {
+      await deletion.remember(conversationIds);
+      await confirmAgentGenerationsDrained(userId, conversationIds, [], tenantId);
+      await deletion.remember(conversationIds);
+    },
   });
   const targets = [...new Set([...deletion.conversationIds(), ...(result.conversationIds ?? [])])];
   if (targets.length > 0) {
@@ -596,19 +599,19 @@ router.delete('/', configMiddleware, async (req, res) => {
         checkpointer,
       );
       await checkpointDeletion.remember([filter.conversationId]);
-      /** A retry finds the chat already gone, so no wave would name what its messages still carry. */
-      await files.collect([filter.conversationId]);
       cancellationPlan = await subagentThreadTaskStore.planCancellationForConversations(
         req.user.id,
         checkpointDeletion.conversationIds(),
         tenantId,
       );
       await subagentThreadTaskStore.cancelPlan(cancellationPlan);
-      dbResponse = await db.deleteConvos(req.user.id, filter, {
+      dbResponse = await files.deleteConvos(req.user.id, filter, {
         allowEmpty: true,
-        beforeDelete: prepareWave(checkpointDeletion, files, (ids) =>
-          confirmAgentGenerationsDrained(req.user.id, ids, [], tenantId),
-        ),
+        beforeDelete: async (conversationIds) => {
+          await checkpointDeletion.remember(conversationIds);
+          await confirmAgentGenerationsDrained(req.user.id, conversationIds, [], tenantId);
+          await checkpointDeletion.remember(conversationIds);
+        },
       });
       /** A late title can never recreate the row; this stops the attempt and its listeners. */
       await titleTasks
@@ -625,7 +628,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         () =>
           deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer, files),
       );
-      return res.status(201).json({ ...fencedDeletion.result, ...(await files.trash()) });
+      return res.status(201).json(await files.settle(fencedDeletion.result));
     }
     let deletedConversationIds = [
       ...new Set([
@@ -681,7 +684,7 @@ router.delete('/', configMiddleware, async (req, res) => {
       );
     }
     await checkpointDeletion?.acknowledge();
-    res.status(201).json({ ...dbResponse, ...(await files.trash()) });
+    res.status(201).json(await files.settle(dbResponse));
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');
@@ -708,7 +711,7 @@ router.delete('/all', configMiddleware, async (req, res) => {
     const dbResponse = fencedDeletion.result;
     await db.deleteToolCalls(req.user.id);
     await deleteAllSharedLinksWithCleanup(req.user.id);
-    res.status(201).json({ ...dbResponse, ...(await files.trash()) });
+    res.status(201).json(await files.settle(dbResponse));
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');

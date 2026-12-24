@@ -1,5 +1,5 @@
 import type { Model } from 'mongoose';
-import type { IConversation, IMessage, IMongoFile } from '~/types';
+import type { IAgentQueuedTurn, IConversation, IMessage, IMongoFile } from '~/types';
 import type { FileReferences } from './fileReferences';
 import { referencedFileIds } from './fileReferences';
 import { BATCH, scan } from './retentionFiles';
@@ -93,9 +93,10 @@ const CARRIED = [
 ];
 
 /**
- * The ids of the files these chats carry that `user` owns: uploads, tool and code output and
- * generated images. A file search citation only points at a file, so it is not one of them, and an
- * upload made for an agent, a skill or an avatar follows its own rules.
+ * The ids of the files these chats carry that `user` owns: uploads, those of turns still queued
+ * included, tool and code output and generated images. A file search citation only points at a
+ * file, so it is not one of them, and an upload made for an agent, a skill or an avatar follows its
+ * own rules.
  */
 export async function findChatFileIds(
   mongoose: typeof import('mongoose'),
@@ -105,6 +106,7 @@ export async function findChatFileIds(
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
   const File = mongoose.models.File as Model<IMongoFile>;
+  const QueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
   const owned = new Set<string>();
   const own = async (filter: object) => {
     const files = await File.find({
@@ -136,6 +138,10 @@ export async function findChatFileIds(
     for await (const message of messages) {
       for (const id of referencedFileIds(message)) carried.add(id);
     }
+    const turns = await QueuedTurn?.find({ ...chats, tenantId, 'files.0': { $exists: true } })
+      .select('files.file_id')
+      .lean<Pick<IAgentQueuedTurn, 'files'>[]>();
+    for (const turn of turns ?? []) for (const file of turn.files ?? []) carried.add(file.file_id);
     await own({ conversationId: chats.conversationId });
     const ids = [...carried].filter((id) => !owned.has(id));
     for (let from = 0; from < ids.length; from += BATCH) {

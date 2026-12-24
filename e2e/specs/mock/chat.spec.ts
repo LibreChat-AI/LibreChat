@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   isAgentsStream,
-  conversationRow,
   getAccessToken,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -461,10 +460,9 @@ test.describe('core chat loop', () => {
     expect(response.ok()).toBeTruthy();
     await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
 
-    const row = conversationRow(page);
-    await row.hover();
-    await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
-    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    /** The header menu: the sidebar with the chat's row is closed on a phone. */
+    await page.getByRole('button', { name: 'Chat options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Delete chat?' });
     const box = dialog.getByRole('checkbox', { name: 'Also move its files to Trash' });
     await expect(box).not.toBeChecked();

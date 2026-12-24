@@ -895,6 +895,7 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
     },
@@ -5030,6 +5031,8 @@ export function createConversationMethods(
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      /** Runs for each wave while everything it owns still exists, its queued turns included. */
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       /** Idempotent destructive-recovery mode. An empty selection is success, while
        * query, cascade, reconciliation, and deletion failures still propagate. */
@@ -5188,6 +5191,7 @@ export function createConversationMethods(
           break;
         }
         const waveIds = wave.map((conversation) => conversation.conversationId);
+        await options?.beforeWave?.(waveIds);
         await closeResponses(wave);
         await deps?.deleteAgentQueuedTurns?.(
           user,

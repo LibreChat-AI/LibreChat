@@ -254,9 +254,10 @@ module.exports = {
     deleteAgentCheckpoints,
     deleteOwnedAgentCheckpoints,
     openCheckpointDeletion,
-    openChatFiles: () => ({ collect: async () => {}, trash: async () => ({}) }),
-    prepareWave: jest.requireActual('../../../../packages/api/src/conversations/wave.ts')
-      .prepareWave,
+    openChatFiles: (_req, db) => ({
+      deleteConvos: (...args) => db.deleteConvos(...args),
+      settle: async (result) => result,
+    }),
     isConversationImportError: jest.fn((error) => error?.name === 'ConversationImportError'),
     ...overrides,
   }),

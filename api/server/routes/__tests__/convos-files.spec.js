@@ -197,11 +197,17 @@ describe('DELETE chats and their files', () => {
   });
 
   it('moves the files of every chat when all chats are deleted, except the ones in use', async () => {
-    const files = await Promise.all([createFile(), createFile(), createFile()]);
-    const [first, second, scheduled] = files;
+    const files = await Promise.all([createFile(), createFile(), createFile(), createFile()]);
+    const [first, second, queued, scheduled] = files;
     const library = await createFile();
     await createChat({ files: [{ file_id: first }, { file_id: scheduled }] });
-    await createChat({ attachments: [{ file_id: second }] });
+    const chat = await createChat({ attachments: [{ file_id: second }] });
+    /** Sent while a reply was running, so only the queue knows this file. */
+    await mongoose.models.AgentQueuedTurn.collection.insertOne({
+      user: owner,
+      conversationId: chat,
+      files: [{ file_id: queued }],
+    });
     await mongoose.models.Schedule.collection.insertOne({ file_ids: [scheduled] });
 
     await request(app)
@@ -210,7 +216,7 @@ describe('DELETE chats and their files', () => {
       .expect(201);
 
     const moved = await trashed();
-    expect(moved).toEqual(expect.arrayContaining([first, second]));
+    expect(moved).toEqual(expect.arrayContaining([first, second, queued]));
     expect(moved).not.toContain(scheduled);
     expect(moved).not.toContain(library);
   });
