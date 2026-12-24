@@ -6,12 +6,13 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
-import type { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
+import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
+import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPManager } from '~/mcp/MCPManager';
 
 const PLACEHOLDER = '{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
@@ -248,6 +249,27 @@ describe('a chat with a server that asks for a token of Microsoft Graph', () => 
     expect(server.received).toEqual([]);
     expect((await list(password)).tools).toHaveLength(1);
     expect(server.received.some((entry) => entry.includes('x-graph'))).toBe(false);
+  });
+
+  it.each([
+    ['headers', 0],
+    ['requestHeaders', 1],
+  ])('starts without a person and still gives each one a token, for %s', async (field, tools) => {
+    config = { [field]: byHeader.headers };
+    const started = await MCPServerInspector.inspect(serverName, serverConfig(), undefined, null, [
+      server.host,
+    ]);
+    expect(started.inspectionFailed).toBeUndefined();
+    expect(Object.keys(started.toolFunctions ?? {})).toHaveLength(tools);
+    /** No connection is shared. Each person gets their own. */
+    expect(await new ConnectionsRepository().get(serverName)).toBeNull();
+    expect(server.received.some((entry) => entry.includes('x-graph'))).toBe(false);
+    server.received.length = 0;
+
+    expect(JSON.stringify(await call(company, { serverConfig: started }))).toContain('pong');
+    for (const entry of server.received) {
+      expect(entry).toContain('"x-graph":"Bearer graph.sign-in"');
+    }
   });
 
   it('makes no token for the server of a plugin', async () => {

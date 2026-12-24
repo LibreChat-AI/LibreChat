@@ -1489,7 +1489,7 @@ async function hasDurableMCPAuthorization(userId, serverName, config, runtimeCon
         scopes: process.env.GRAPH_API_SCOPES,
       });
   if (!graphProcessedConfig) {
-    return false;
+    return undefined;
   }
   const runtimeConfig = processMCPEnv({
     user: runtimeContext.user,

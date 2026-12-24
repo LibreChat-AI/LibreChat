@@ -70,6 +70,23 @@ describe('MCP status observations', () => {
       connectionStateSource: 'authorization',
     });
   });
+  it('asks nobody to sign in while nothing can tell if they are', async () => {
+    const status = await resolve(
+      new Map(),
+      {
+        ...dependencies,
+        getConfigurationState: async () => 'configured',
+        hasAuthorization: async () => undefined,
+      },
+      true,
+    );
+    expect(status).toEqual({
+      requiresOAuth: true,
+      configurationState: 'configured',
+      connectionState: 'error',
+      connectionStateSource: 'unavailable',
+    });
+  });
   it.each(['pending', 'failed'] as const)('preserves the %s OAuth transition', async (flow) => {
     expect(
       await resolve(
