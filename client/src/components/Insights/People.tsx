@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
+  SectionIcons,
+  EmptyState,
   Avatar,
+  stripedBar,
   Radio,
   Table,
   TableRow,
@@ -13,8 +16,9 @@ import type { TUser, TInsightsUser, TInsightsResponse } from 'librechat-data-pro
 import { compact, exact, percent } from './format';
 import { formatDateWithFormatter } from './dates';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
 import Truncated from './Truncated';
+import { cn } from '~/utils';
+import Card from './Card';
 
 type View = 'top' | 'quiet';
 
@@ -23,7 +27,7 @@ function Person({ user }: { user: Pick<TInsightsUser, 'name' | 'email'> }) {
   const name = user.name.trim() || localize('com_insights_unknown_user');
   return (
     <span className="flex min-w-0 items-center gap-3">
-      <Avatar user={{ name, email: user.email } as TUser} size={28} alt="" />
+      <Avatar variant="neutral" user={{ name, email: user.email } as TUser} size={28} alt="" />
       <span className="flex min-w-0 flex-col">
         <Truncated text={name} className="text-text-primary text-sm font-medium" />
         {user.email && (
@@ -57,9 +61,6 @@ export default function People({
   return (
     <Card
       title={localize('com_insights_people')}
-      description={localize(
-        quiet ? 'com_insights_churned_users_definition' : 'com_insights_people_definition',
-      )}
       action={
         <Radio
           size="sm"
@@ -74,7 +75,10 @@ export default function People({
       }
     >
       {rows.length === 0 ? (
-        <Quiet>{localize(quiet ? 'com_insights_no_churn' : 'com_insights_empty_period')}</Quiet>
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize(quiet ? 'com_insights_no_churn' : 'com_insights_empty_period')}
+        />
       ) : (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed">
@@ -119,8 +123,10 @@ export default function People({
                           className="bg-surface-tertiary h-1.5 flex-1 overflow-hidden rounded-full"
                         >
                           <span
-                            className="bg-series-1 block h-full rounded-full"
-                            style={{ width: `${Math.max(2, (row.messages / total) * 100)}%` }}
+                            className={cn(stripedBar, 'text-series-1 block h-full')}
+                            style={{
+                              width: `${Math.max(row.messages > 0 ? 2 : 0, (row.messages / total) * 100)}%`,
+                            }}
                           />
                         </span>
                         <span className="text-text-secondary w-9 text-end text-xs tabular-nums">

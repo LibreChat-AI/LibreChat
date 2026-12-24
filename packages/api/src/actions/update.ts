@@ -6,9 +6,12 @@ import {
 } from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { ActionPolicyConfig } from './save';
 import type { ActionToolLike } from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
+import { resolveActionDestination } from './domains';
 import { mergeAgentActionTools } from './tools';
+import { refuseSavedOrigin } from './save';
 
 export const ACTION_CREDENTIAL_REFRESH_MESSAGE =
   'Action credentials must be re-entered when changing the domain, OpenAPI server URL, or authentication settings';
@@ -232,14 +235,31 @@ export function planActionSave({
 }
 
 /** Sends an approved save error at the request boundary before the route writes anything. */
-export function planActionSaveForRequest(
+export async function planActionSaveForRequest(
   params: Parameters<typeof planActionSave>[0],
+  config: ActionPolicyConfig | undefined,
   res: Response,
-): (PlannedAgentActionUpdate & { isNew: boolean }) | null {
+): Promise<(PlannedAgentActionUpdate & { isNew: boolean }) | null> {
   const result = planActionSave(params);
-  if (result.ok) return result.value;
-  res.status(400).json({ message: result.error.message });
-  return null;
+  if (!result.ok) {
+    res.status(400).json({ message: result.error.message });
+    return null;
+  }
+
+  const { domain, raw_spec: rawSpec } = result.value.metadata;
+  const target = domain ? resolveActionDestination(domain, rawSpec) : null;
+  if (rawSpec && !target) {
+    res.status(400).json({ message: 'Invalid OpenAPI spec or mismatched domain' });
+    return null;
+  }
+
+  const refusal = await refuseSavedOrigin(target?.origin ?? domain, config);
+  if (refusal) {
+    res.status(400).json(refusal);
+    return null;
+  }
+
+  return result.value;
 }
 
 export async function deleteActionAndCredentials(

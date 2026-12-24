@@ -16,6 +16,7 @@ import {
   type ReasoningOverrideInput,
   type ReasoningOverrideResult,
 } from './reasoningOverride';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const baseInput: ReasoningOverrideInput = {
   reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
@@ -558,6 +559,49 @@ describe('applyRequestReasoningOverride', () => {
     });
   });
 
+  describe('for an agent whose owner lets nobody change its parameters', () => {
+    const closed = (allowed: boolean | null) => {
+      const { body } = request();
+      const agent = { id: 'agent_1', provider: 'openAI', model: 'gpt-5.1' };
+      const option = {
+        ...body.endpointOption,
+        agent: { ...agent, allow_parameter_overrides: allowed },
+      };
+      return { body: { ...body, endpointOption: option, reasoningOverride } };
+    };
+
+    it('drops the pick and does not keep it for the next turns', async () => {
+      const req = closed(false);
+      const getBranchLinks = jest.fn();
+      const asks = { ...input, isAgent: true, reasoningOverride, getBranchLinks };
+
+      await expect(applyRequestReasoningOverride(req, asks)).resolves.toBe(true);
+
+      expect(req.body.reasoningOverride).toBeUndefined();
+      expect(req.body.endpointOption.model_parameters).toMatchObject({ reasoning_effort: 'low' });
+      expect(getBranchLinks).not.toHaveBeenCalled();
+    });
+
+    it('takes the pick back out of a paused turn that goes on', async () => {
+      const req = {
+        ...closed(false),
+        resumeReplayed: true,
+        reasoningOverrideBase: { key: 'reasoning_effort' as const, hadValue: true, value: 'low' },
+      };
+      req.body.endpointOption.model_parameters.reasoning_effort = 'high' as never;
+
+      await applyRequestReasoningOverride(req, { ...input, isAgent: true, reasoningOverride });
+
+      expect(req.body.endpointOption.model_parameters.reasoning_effort).toBe('low');
+    });
+
+    it.each([true, null])('applies it when the setting is %s', async (allowed) => {
+      const req = closed(allowed);
+      await applyRequestReasoningOverride(req, { ...input, isAgent: true, reasoningOverride });
+      expect(req.body.endpointOption.model_parameters.reasoning_effort).toBe('high');
+    });
+  });
+
   it('refuses a malformed override without touching the request', async () => {
     const req = request();
     const before = req.body.endpointOption;
@@ -650,7 +694,10 @@ describe('applyRequestReasoningOverride', () => {
   it('strips an override a queued turn admission no longer supports instead of refusing it', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({
+        triggered: true,
+        body: { agentContinuationAdmission: { source: 'agent-queued-turn' } },
+      }),
       ...base,
       body: {
         ...base.body,
@@ -680,7 +727,7 @@ describe('applyRequestReasoningOverride', () => {
   it('still refuses an unsupported override on a trigger request that is not a queued turn admission', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       ...base,
       body: {
         ...base.body,

@@ -33,18 +33,141 @@ export function mapToolApprovalResolutions(
   return decisions;
 }
 
+/** A decided tool call, kept on the job so that any server can restore its `approval` record. */
+export interface ResolvedToolApproval {
+  toolCallId: string;
+  approval: NonNullable<Agents.ToolCall['approval']>;
+}
+
+/** Add an accepted batch to the job's records. A call decided again keeps its latest decision. */
+export function appendResolvedToolApprovals(
+  retained: readonly ResolvedToolApproval[] | undefined,
+  action: Agents.PendingAction | undefined,
+  resolutions: readonly Agents.ToolApprovalResolution[] | undefined,
+): ResolvedToolApproval[] | undefined {
+  const records = new Map((retained ?? []).map((item) => [item.toolCallId, item]));
+  if (action?.payload.type === 'tool_approval') {
+    const decisions = new Map((resolutions ?? []).map((item) => [item.tool_call_id, item]));
+    const configs = new Map(action.payload.review_configs.map((item) => [item.tool_call_id, item]));
+    for (const request of action.payload.action_requests) {
+      const toolCallId = request.tool_call_id;
+      const resolution = decisions.get(toolCallId);
+      if (!resolution) {
+        continue;
+      }
+      records.set(toolCallId, {
+        toolCallId,
+        approval: {
+          actionId: action.actionId,
+          allowed_decisions: configs.get(toolCallId)?.allowed_decisions ?? [],
+          description: request.description,
+          decision: resolution.decision,
+          ...(resolution.decision === 'reject' &&
+            resolution.reason !== undefined && { reason: resolution.reason }),
+        },
+      });
+    }
+  }
+  return records.size > 0 ? [...records.values()] : undefined;
+}
+
+/** Read the records stored on a job. A malformed value must not stop the run from loading. */
+export function parseResolvedToolApprovals(
+  raw: string | undefined,
+): ResolvedToolApproval[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const records: ResolvedToolApproval[] = JSON.parse(raw);
+    const valid =
+      Array.isArray(records) &&
+      records.every(
+        (item) =>
+          typeof item?.toolCallId === 'string' &&
+          typeof item.approval?.actionId === 'string' &&
+          Array.isArray(item.approval.allowed_decisions),
+      );
+    if (!valid || records.length === 0) {
+      return undefined;
+    }
+    /** JSON leaves out an empty description, and the message is saved with the key either way. */
+    return records.map(({ toolCallId, approval }) => ({
+      toolCallId,
+      approval: { ...approval, description: approval.description },
+    }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Put the job's approval records back on content that was rebuilt without them. Pure. */
+export function attachToolApprovals<
+  TPart extends {
+    type?: string;
+    tool_call?: { id?: unknown; name?: unknown; approval?: unknown; subagent_content?: unknown };
+  },
+>(content: TPart[], records: readonly ResolvedToolApproval[]): TPart[] {
+  if (records.length === 0) {
+    return content;
+  }
+  const approvals = new Map<unknown, ResolvedToolApproval['approval']>(
+    records.map((item) => [item.toolCallId, item.approval]),
+  );
+  let next: TPart[] | undefined;
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index];
+    const call = part?.tool_call;
+    if (part?.type !== 'tool_call' || call?.name == null) {
+      continue;
+    }
+    const children = call.subagent_content;
+    const nested = Array.isArray(children) ? attachToolApprovals(children, records) : children;
+    const approval = call.approval ?? approvals.get(call.id);
+    if (approval === call.approval && nested === children) {
+      continue;
+    }
+    next ??= [...content];
+    next[index] = {
+      ...part,
+      tool_call: {
+        ...call,
+        ...(approval != null && { approval }),
+        ...(nested != null && { subagent_content: nested }),
+      },
+    };
+  }
+  return next ?? content;
+}
+
+/** Restore what people decided during the run, which the shared log does not hold. Pure. */
+export function attachResolvedDecisions<
+  TPart extends Parameters<typeof attachAskUserQuestionAnswers>[0][number] &
+    Parameters<typeof attachToolApprovals>[0][number],
+>(
+  content: TPart[],
+  job: {
+    resolvedAskUserQuestions?: readonly ResolvedAskUserQuestion[];
+    resolvedToolApprovals?: readonly ResolvedToolApproval[];
+  },
+): TPart[] {
+  return attachToolApprovals(
+    attachAskUserQuestionAnswers(content, job.resolvedAskUserQuestions ?? []),
+    job.resolvedToolApprovals ?? [],
+  );
+}
+
 /** Attach the accepted batch after aggregation, which rebuilds completed tool calls. */
 export function stampApprovalDecisions(
   content: readonly TMessageContentParts[],
   action: Agents.PendingAction | undefined,
   resolutions: readonly Agents.ToolApprovalResolution[] | undefined,
 ): void {
-  if (action?.payload.type !== 'tool_approval' || !resolutions?.length) {
+  const records = appendResolvedToolApprovals(undefined, action, resolutions);
+  if (!records) {
     return;
   }
-  const decisions = new Map(resolutions.map((item) => [item.tool_call_id, item]));
-  const configs = new Map(action.payload.review_configs.map((item) => [item.tool_call_id, item]));
-  const requests = new Map(action.payload.action_requests.map((item) => [item.tool_call_id, item]));
+  const approvals = new Map(records.map((item) => [item.toolCallId, item.approval]));
   const visit = (parts: readonly TMessageContentParts[]) => {
     for (const part of parts) {
       if (part?.type !== 'tool_call' || !part.tool_call) {
@@ -56,21 +179,10 @@ export function stampApprovalDecisions(
       if (Array.isArray(call.subagent_content)) {
         visit(call.subagent_content);
       }
-      const resolution = decisions.get(call.id ?? '');
-      const request = requests.get(call.id ?? '');
-      if (!resolution || !request || !('name' in call)) {
-        continue;
+      const approval = approvals.get(call.id ?? '');
+      if (approval && 'name' in call) {
+        call.approval = approval;
       }
-      call.approval = {
-        actionId: action.actionId,
-        allowed_decisions: configs.get(request.tool_call_id)?.allowed_decisions ?? [],
-        description: request.description,
-        decision: resolution.decision,
-        ...(resolution.decision === 'reject' &&
-          resolution.reason !== undefined && {
-            reason: resolution.reason,
-          }),
-      };
     }
   };
   visit(content);
@@ -310,7 +422,7 @@ export function findUndecidedToolCalls(
   return payload.action_requests.map((a) => a.tool_call_id).filter((id) => !decided.has(id));
 }
 
-/** Reject ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
+/** Reject malformed, ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
 export function hasInvalidToolApprovalResolutions(
   payload: Agents.ToolApprovalInterruptPayload,
   resolutions: readonly Agents.ToolApprovalResolution[],
@@ -318,6 +430,12 @@ export function hasInvalidToolApprovalResolutions(
   const requestedIds = new Set(payload.action_requests.map((request) => request.tool_call_id));
   const resolutionIds = new Set<string>();
   for (const resolution of resolutions) {
+    if (typeof resolution?.tool_call_id !== 'string') {
+      return true;
+    }
+    if (resolution.reason !== undefined && typeof resolution.reason !== 'string') {
+      return true;
+    }
     if (resolutionIds.has(resolution.tool_call_id) || !requestedIds.has(resolution.tool_call_id)) {
       return true;
     }
@@ -723,9 +841,16 @@ export function attachAskUserQuestionAnswer<
   return attachAskUserQuestionAnswers(content, [{ request, output, toolCallId }]);
 }
 
-/** Apply retained ask answers in one content pass for Redis reconstruction. */
+/**
+ * Apply retained ask answers in one content pass for Redis reconstruction. A question that a
+ * subagent put is found below its parent's call, by its id alone, since an answer without one
+ * says nothing of where it belongs.
+ */
 export function attachAskUserQuestionAnswers<
-  TPart extends { type?: string; tool_call?: { id?: unknown; name?: unknown; output?: unknown } },
+  TPart extends {
+    type?: string;
+    tool_call?: { id?: unknown; name?: unknown; output?: unknown; subagent_content?: unknown };
+  },
 >(content: TPart[], answers: readonly ResolvedAskUserQuestion[]): TPart[] {
   if (answers.length === 0) {
     return content;
@@ -759,6 +884,12 @@ export function attachAskUserQuestionAnswers<
     const part = content[index];
     const toolCall = part?.tool_call;
     if (part?.type !== 'tool_call' || toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
+      const below = part?.type === 'tool_call' ? toolCall?.subagent_content : undefined;
+      if (exactAnswers.size === 0 || !Array.isArray(below)) continue;
+      const nested = attachAskUserQuestionAnswers(below, [...exactAnswers.values()]);
+      if (nested === below) continue;
+      next ??= [...content];
+      next[index] = { ...part, tool_call: { ...toolCall, subagent_content: nested } };
       continue;
     }
     const toolCallId = typeof toolCall.id === 'string' ? toolCall.id : undefined;

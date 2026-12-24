@@ -161,7 +161,8 @@ function EndpointModelItemComponent({
                   'no-touch:invisible group-focus-within:visible group-hover:visible group-data-[active-item]:visible',
             )}
           >
-            <MorphIcon icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
+            {/* Keyed so a recycled virtualized row swaps rather than morphs the pin. */}
+            <MorphIcon key={modelId} icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
           </button>
           {isSelected && (
             <>

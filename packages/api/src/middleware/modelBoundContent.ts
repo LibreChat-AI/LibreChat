@@ -793,7 +793,10 @@ function normalizeRole(message: {
   }
 }
 
-function assertInspectableFileInput(filters: FiltersConfig | undefined, input: unknown): void {
+export function assertInspectableFileInput(
+  filters: FiltersConfig | undefined,
+  input: unknown,
+): void {
   const field = getBlockedOpaqueFileField(filters, input);
   if (field != null) {
     throw new UninspectableFileError(field);

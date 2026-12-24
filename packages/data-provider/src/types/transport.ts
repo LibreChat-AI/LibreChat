@@ -10,6 +10,7 @@ import type {
   TTokenUsageEvent,
   PtcToolCallEvent,
   TContextUsageEvent,
+  ArtifactVersionEvent,
   TSteerAppliedEvent,
   TSteerUpdatedEvent,
   TActivityLabelEvent,
@@ -141,7 +142,8 @@ export type ChatStepFrame =
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
-  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent };
+  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /** Any `{ event, data }` frame: step events plus the named side channels. */
 export type ChatEventFrame =

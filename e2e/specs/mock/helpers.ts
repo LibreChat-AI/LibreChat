@@ -45,8 +45,9 @@ export function isAgentGenerationStart(response: Response) {
   );
 }
 
+/** The name starts with the current model once there is one. */
 export const modelSelectorTrigger = (page: Page) =>
-  page.getByRole('button', { name: 'Select a model' }).first();
+  page.getByRole('button', { name: /(^|, )Select a model$/ }).first();
 
 export const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -62,7 +63,7 @@ export const isTransparentColor = (color: string) =>
 export async function selectMockEndpoint(page: Page, endpoint: MockEndpoint) {
   const trigger = modelSelectorTrigger(page);
   await trigger.click();
-  const option = page.getByRole('option', { name: endpoint.label });
+  const option = page.getByRole('treeitem', { name: endpoint.label });
   await expect(option).toBeVisible();
   const expands = (await option.getAttribute('aria-expanded')) != null;
   await option.click();
@@ -97,7 +98,9 @@ export async function selectModelSpec(page: Page, label: string) {
     return;
   }
   await trigger.click();
-  await page.getByRole('option', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) }).click();
+  await page
+    .getByRole('treeitem', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) })
+    .click();
   await expect(trigger).toContainText(label);
 }
 
@@ -338,6 +341,21 @@ export async function sendMessageAndWaitForCompletion(
   return response;
 }
 
+/**
+ * Cleanup: stops the turn the page still shows as running, and returns whether there was one. The
+ * turn can end by itself between the check and the click, which then has no button to find; only
+ * that failure is ignored.
+ */
+export async function stopIfRunning(page: Page): Promise<boolean> {
+  const stop = page.getByRole('button', { name: 'Stop generating' });
+  if (!(await stop.isVisible().catch(() => false))) return false;
+  await stop.click({ timeout: 5_000 }).catch(async (error: Error) => {
+    if (await stop.isVisible()) throw error;
+  });
+  await expect(stop).toBeHidden({ timeout: 10_000 });
+  return true;
+}
+
 export async function getAccessToken(page: Page): Promise<string> {
   const result = await page.evaluate(async () => {
     const response = await fetch('/api/auth/refresh', {
@@ -447,7 +465,12 @@ export async function getCodeExecs(page: Page): Promise<CodeExecRecord[]> {
   return body.execs;
 }
 
-export type RagEmbedRecord = { file_id: string; filename: string; entity_id: string };
+export type RagEmbedRecord = {
+  file_id: string;
+  filename: string;
+  mimeType?: string;
+  entity_id: string;
+};
 export type RagQueryRecord = { file_id: string; query: string };
 /** The owners of the stored copies of the file one file_search query read. */
 export type RagAnswerRecord = { file_id: string; owners: string[] };

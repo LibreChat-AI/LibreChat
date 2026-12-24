@@ -19,7 +19,8 @@ export interface MCPStatusDependencies {
     userId: string,
     serverName: string,
     config: ParsedServerConfig,
-  ) => Promise<boolean>;
+    /** Undefined as long as nothing can tell. */
+  ) => Promise<boolean | undefined>;
 }
 
 /** A missing or idle transport is no observation of the user's integration on other replicas. */
@@ -84,12 +85,21 @@ export async function resolveMCPConnectionStatus(
         requiresOAuth = true;
         finalConnectionState = 'connecting';
         authorizationState = 'authorizing';
-      } else if (await dependencies.hasAuthorization(userId, serverName, config)) {
-        connectionStateSource = 'authorization';
-        /** OAuth readiness is durable even when this pod has no live connection. */
-        requiresOAuth = true;
-        finalConnectionState = 'connected';
-        authorizationState = 'authorized';
+      } else {
+        const authorized = await dependencies.hasAuthorization(userId, serverName, config);
+        if (authorized === undefined) {
+          return {
+            ...getMCPUnavailableStatus(config, effectiveOAuth),
+            ...(configurationState && { configurationState }),
+          };
+        }
+        if (authorized) {
+          connectionStateSource = 'authorization';
+          /** OAuth readiness is durable even when this pod has no live connection. */
+          requiresOAuth = true;
+          finalConnectionState = 'connected';
+          authorizationState = 'authorized';
+        }
       }
     }
   }

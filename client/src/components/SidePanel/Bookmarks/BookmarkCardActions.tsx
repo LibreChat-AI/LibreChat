@@ -70,6 +70,7 @@ export default function BookmarkCardActions({
               type="button"
               variant="row-action-reveal"
               size="icon-xs"
+              data-action="earlier"
               aria-label={localize('com_ui_bookmarks_move_earlier')}
               onClick={onMoveEarlier}
             >
@@ -87,6 +88,7 @@ export default function BookmarkCardActions({
               type="button"
               variant="row-action-reveal"
               size="icon-xs"
+              data-action="later"
               aria-label={localize('com_ui_bookmarks_move_later')}
               onClick={onMoveLater}
             >
@@ -115,6 +117,7 @@ export default function BookmarkCardActions({
                 variant="row-action-reveal"
                 size="icon-xs"
                 data-open={editOpen || undefined}
+                data-action="edit"
                 aria-label={localize('com_ui_bookmarks_edit')}
                 onClick={() => setEditOpen(true)}
               >
@@ -138,6 +141,7 @@ export default function BookmarkCardActions({
                 variant="row-action-reveal"
                 size="icon-xs"
                 data-open={deleteOpen || undefined}
+                data-action="delete"
                 aria-label={localize('com_ui_bookmarks_delete')}
                 onClick={() => setDeleteOpen(true)}
               >

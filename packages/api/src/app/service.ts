@@ -31,6 +31,7 @@ import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './override
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { normalizeEndpointReferences } from './references';
+import { reportRefusedReference } from './destinations';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getConfigLoadFailure } from './loader';
 import { checkAppConfigTheme } from './theme';
@@ -514,10 +515,18 @@ interface CacheStore {
 }
 
 export interface AppConfigServiceDeps {
+  updateUsageCoverage?: (
+    tenantId: string | undefined,
+    at: Date,
+    retentionDays: number | null,
+  ) => Promise<void>;
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
   onBaseConfigPublished?: (config: AppConfig) => void;
+  /** Checks a config merged from stored overrides, once per uncached merge: what it returns is
+   *  served and cached. */
+  onConfigMerged?: (config: AppConfig) => AppConfig | Promise<AppConfig>;
   /** Cache tools after base config is loaded. */
   setCachedTools: (tools: Record<string, unknown>) => Promise<boolean | void>;
   /** Get a cache store by key. */
@@ -625,6 +634,16 @@ export function getAppConfigOptionsFromUser(
 }
 
 /**
+ * A fully loaded user whose external id is settled: `null` says it has none, where an absent field
+ * makes every group lookup read the user again. Returns a copy, because loaded users are cached.
+ */
+export function withSourceIdentity<T extends { idOnTheSource?: string | null }>(
+  user: T | null,
+): T | null {
+  return user && { ...user, idOnTheSource: user.idOnTheSource ?? null };
+}
+
+/**
  * A route that decides policy from the resolved configuration must not be handed the base
  * configuration when principal or override resolution fails, because the base can be broader
  * than the scope that should have decided. The caller supplies the reader, so the selection
@@ -662,7 +681,7 @@ function overrideCacheKey(
   const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
   const principal =
     userId && role ? `${role}:${userId}` : userId || role || BASE_CONFIG_PRINCIPAL_ID;
-  return `_OVERRIDE_:${tenant}:${principal}:base-v3:${scopeVersion}`;
+  return `_OVERRIDE_:${tenant}:${principal}:base-v4:${scopeVersion}`;
 }
 
 /**
@@ -751,6 +770,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     augmentConfig,
     overrideCacheTtl = DEFAULT_OVERRIDE_CACHE_TTL,
     overrideEnvAllowlist,
+    onConfigMerged,
     rederiveEndpoints = false,
   } = deps;
 
@@ -824,6 +844,23 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    */
   let globalOverrideGeneration = 0;
   const tenantOverrideGenerations = new Map<string, number>();
+  // Serialize configuration transitions per tenant, away from the response path.
+  // Disabling collection invalidates the previous interval even after a restart.
+  const observed = new Map<string | undefined, { days: number | null; pending: Promise<void> }>();
+  function observeUsage(tenantId: string | undefined, days: number | null) {
+    const update = deps.updateUsageCoverage;
+    const previous = observed.get(tenantId);
+    if (!update || previous?.days === days) return;
+    const at = new Date();
+    const pending = (previous?.pending ?? Promise.resolve())
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => update(tenantId, at, days))
+      .catch(() => {
+        if (observed.get(tenantId)?.pending === pending) observed.delete(tenantId);
+        logger.warn('[usage] Could not update collection coverage');
+      });
+    observed.set(tenantId, { days, pending });
+  }
 
   function getOverrideGeneration(tenantId: string | undefined): string {
     const tenant = tenantId ? (tenantOverrideGenerations.get(tenantId) ?? 0) : 0;
@@ -1156,6 +1193,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     let hasOverrides = false;
     try {
       const configs = await getApplicableConfigs(principals);
+      let settings = scopedBaseConfig.interfaceConfig;
       if (configs.length > 0) {
         hasOverrides = true;
         const { appConfig: layered, raw } = mergeOverrideLayersWithSource(
@@ -1163,7 +1201,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           configs,
           {
             envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
+            onBaseInterface(value) {
+              settings = value;
+            },
             onRebinding: warnRebinding,
+            onRefused: reportRefusedReference,
             rederiveEndpoints,
           },
         );
@@ -1184,6 +1226,15 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           scopedMerge,
           raw.interface,
           getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
+        );
+        merged = (await onConfigMerged?.(merged)) ?? merged;
+      }
+      // Cached merges include role, group and user choices. Only the deployment
+      // profile and YAML can change the tenant-wide collection interval.
+      if (deps.updateUsageCoverage && generation === getOverrideGeneration(cacheTenantId)) {
+        observeUsage(
+          effectiveTenantId,
+          settings?.usageStats === true ? (settings.usageStatsRetentionDays ?? 90) : null,
         );
       }
     } catch (error) {
@@ -1242,6 +1293,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     const resolution = resolveOverrideLayers(scopedBaseConfig, configs, {
       envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
       onRebinding: warnRebinding,
+      onRefused: reportRefusedReference,
       rederiveEndpoints,
     });
     const completed = completeEffectiveConfig(resolution.merged);

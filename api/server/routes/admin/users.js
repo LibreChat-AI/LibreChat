@@ -13,7 +13,9 @@ const {
   runAsSystem,
   tenantStorage,
   SystemCapabilities,
+  createConnections,
   createSubscriptions,
+  ownsDiscordApplication,
 } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -24,6 +26,7 @@ const {
   purgeAgentTriggerDeliveriesForUser,
 } = require('~/server/services/Agents/triggers');
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { invalidateCachedTools } = require('~/server/services/Config/getCachedTools');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const { maybeUninstallOAuthMCP } = require('~/server/services/MCP/oauthCleanup');
@@ -48,6 +51,8 @@ const resolveErasure = createErasureResolver({
   getAppConfig,
   getMCPManager,
   processDeleteRequest,
+  fallbackFileStrategy: process.env.CDN_PROVIDER,
+  getFileDeleter: (source) => getStrategyFunctions(source).deleteFile,
   isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   invalidateCachedTools,
   mcpOAuth: {
@@ -58,6 +63,7 @@ const resolveErasure = createErasureResolver({
   openCheckpointDeletion,
   deleteSharedLinks: (userId) => deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true }),
   deleteSubscriptions: createSubscriptions(mongoose).purge,
+  withdrawTokenConnections: createConnections(mongoose).withdrawAdded,
 });
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
@@ -67,6 +73,7 @@ const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
 const handlers = createAdminUsersHandlers({
   findUsers: db.findUsers,
   countUsers: db.countUsers,
+  ownsDiscordApplication: (userId, tenantId) => ownsDiscordApplication(mongoose, userId, tenantId),
   beginAgentTriggerUserDeletion: db.beginAgentTriggerUserDeletion,
   isAgentTriggerUserDeletionOwner: db.isAgentTriggerUserDeletionOwner,
   cancelAgentTriggerUserDeletion: db.cancelAgentTriggerUserDeletion,

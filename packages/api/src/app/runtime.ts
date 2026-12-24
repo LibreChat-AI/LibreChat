@@ -1,5 +1,6 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import type { LoadedCustomConfig } from './loader';
+import { applyStagedToolApprovalHooks } from '~/agents/hitl/hookLoader';
 import { setConfigDigest } from '~/telemetry/digest';
 
 /** The limit the process had before config first set one: 10, or `--stack-trace-limit`. */
@@ -25,6 +26,7 @@ export function applyStackTraceLimit(limit: number | undefined): void {
 export function applyLoadedConfig(appConfig: AppConfig): void {
   const { config } = appConfig;
   applyStackTraceLimit(config?.telemetry?.stackTraceLimit);
+  applyStagedToolApprovalHooks(appConfig);
   const digest = config && loadedDigests.get(config);
   if (digest) {
     setConfigDigest(digest);

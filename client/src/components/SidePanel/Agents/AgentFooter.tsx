@@ -1,4 +1,4 @@
-import { KeyRound } from 'lucide-react';
+import { KeyRound, Store } from 'lucide-react';
 import { useWatch, useFormContext } from 'react-hook-form';
 import { Button, Spinner, TooltipAnchor, useMediaQuery } from '@librechat/client';
 import { SystemRoles, ResourceType, PermissionBits } from 'librechat-data-provider';
@@ -7,16 +7,18 @@ import type { SaveState } from './Page/Status';
 import { useLocalize, useAuthContext, useShareScopes, useResourcePermissions } from '~/hooks';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useUpdateAgentMutation } from '~/data-provider';
 import AdvancedButton from './Advanced/AdvancedButton';
 import { FormStatus, StartLabel } from './Page/Status';
 import VersionButton from './Version/VersionButton';
+import { Panel, isEphemeralAgent } from '~/common';
 import DuplicateAgent from './DuplicateAgent';
 import AdminSettings from './AdminSettings';
 import DeleteButton from './DeleteButton';
-import { Panel } from '~/common';
 import Menu from './Page/Menu';
+import Served from './Served';
 
 export default function AgentFooter({
   activePanel,
@@ -25,6 +27,7 @@ export default function AgentFooter({
   setActivePanel,
   setCurrentAgentId,
   isAvatarUploading = false,
+  remote = false,
   formId,
   save = 'saved',
   version,
@@ -35,6 +38,8 @@ export default function AgentFooter({
 > & {
   updateMutation: ReturnType<typeof useUpdateAgentMutation>;
   isAvatarUploading?: boolean;
+  /** The agent is bound to a runtime, also one that is not available here, and may have no model. */
+  remote?: boolean;
   /** The form this footer saves, so its Save still submits from the page header. */
   formId?: string;
   /** Where the form stands against what is stored, shown beside Save on a page. */
@@ -53,14 +58,14 @@ export default function AgentFooter({
 
   const methods = useFormContext<AgentForm>();
 
-  const { control } = methods;
+  const { control, formState } = methods;
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const name = useWatch({ control, name: 'name' });
   const model = useWatch({ control, name: 'model' });
   /** The two things the server cannot create an agent without; Save waits for both
    *  instead of failing on submit. */
-  const ready = (name ?? '').trim() !== '' && (model ?? '') !== '';
+  const ready = (name ?? '').trim() !== '' && (remote || (model ?? '') !== '');
   const hasAccessToShareAgents = useShareScopes(ResourceType.AGENT).canShare;
   const hasAccessToShareRemoteAgents = useShareScopes(ResourceType.REMOTE_AGENT).canShare;
   const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(
@@ -69,6 +74,17 @@ export default function AgentFooter({
   );
   const { hasPermission: hasRemoteAgentPermission, isLoading: remotePermissionsLoading } =
     useResourcePermissions(ResourceType.REMOTE_AGENT, agent?._id || '');
+
+  const publish = usePublishEntry({
+    kind: 'agent',
+    sourceId: agent_id && !isEphemeralAgent(agent_id) ? agent?._id : undefined,
+    name: agent?.name ?? '',
+    summary: agent?.description ?? undefined,
+  });
+  /** A listing is published from the stored agent, so unsaved edits are not in it. */
+  const publishLabel = formState.isDirty
+    ? localize('com_marketplace_publish_saved')
+    : localize('com_marketplace_publish');
 
   const canShareThisAgent = hasPermission(PermissionBits.SHARE);
   const canEditThisAgent = hasPermission(PermissionBits.EDIT);
@@ -95,7 +111,7 @@ export default function AgentFooter({
     <div
       role="group"
       aria-label={localize('com_ui_agent_actions')}
-      className="flex shrink-0 items-center gap-2"
+      className="flex flex-wrap items-center justify-end gap-2"
     >
       {(agent?.author === user?.id || user?.role === SystemRoles.ADMIN || canDeleteThisAgent) &&
         !permissionsLoading && (
@@ -115,6 +131,25 @@ export default function AgentFooter({
             resourceType={ResourceType.AGENT}
           />
         )}
+      {publish.item && (
+        <TooltipAnchor
+          description={publishLabel}
+          side="top"
+          render={
+            <Button
+              ref={publish.item.ref}
+              variant="outline"
+              size="icon-theme"
+              type="button"
+              aria-label={publishLabel}
+              onClick={publish.item.onClick as React.MouseEventHandler<HTMLButtonElement>}
+            >
+              <Store className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+      {publish.dialog}
       {(agent?.author === user?.id || user?.role === SystemRoles.ADMIN || canShareRemoteAgent) &&
         hasAccessToShareRemoteAgents &&
         !remotePermissionsLoading &&
@@ -124,6 +159,7 @@ export default function AgentFooter({
             resourceId={agent_id}
             resourceName={agent?.name ?? ''}
             resourceType={ResourceType.REMOTE_AGENT}
+            extra={<Served agent={agent} />}
           >
             <TooltipAnchor
               description={localize('com_ui_remote_access')}
@@ -174,6 +210,7 @@ export default function AgentFooter({
           {agent_id && !permissionsLoading && (
             <Menu
               agentId={agent_id}
+              agent={agent}
               canDuplicate={isOwner || canEditThisAgent}
               canDelete={isOwner || canDeleteThisAgent}
               apiAccess={
@@ -215,13 +252,13 @@ export default function AgentFooter({
 
   return (
     <div className="mb-1 flex w-full flex-col gap-2">
-      {showButtons && (
-        <div className={`grid gap-2 ${agent_id ? 'grid-cols-2' : 'grid-cols-1'}`}>{navigation}</div>
-      )}
+      {/* Equal halves while both labels fit, stacked when a translation is too long. */}
+      {showButtons && <div className="flex flex-wrap gap-2">{navigation}</div>}
       {user?.role === SystemRoles.ADMIN && showButtons && <AdminSettings />}
       {/* One group at the end of the row: equal squares for the icon actions, and Save
-        last at their height. */}
-      <div className="flex items-center justify-end gap-2">
+        last at their height. Like the Parameters footer, the row wraps when the panel
+        cannot hold it, so no action is pushed past its edge. */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {/* A new agent has nothing to delete, share or copy yet, so the group would only
             hold the button off the full width. */}
         {!!agent_id && secondary}
@@ -231,8 +268,9 @@ export default function AgentFooter({
              reads as a muddy label on a dark panel. */
           variant={ready || isSaving ? 'submit' : 'outline'}
           size="sm"
-          /* Fills what the row leaves, the whole width when there is nothing beside it. */
-          className="min-w-20 flex-1"
+          /* Fills what the row leaves, the whole width when there is nothing beside it
+             or when it wraps below the others. */
+          className="min-w-20 flex-auto"
           type="submit"
           disabled={isSaving || !ready}
           aria-busy={isSaving}

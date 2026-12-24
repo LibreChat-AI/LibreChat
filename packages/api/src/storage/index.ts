@@ -5,6 +5,7 @@ export * from './discard';
 export * from './types';
 export * from './images';
 export * from './avatar';
+export * from './replaced';
 export * from './metadata';
 export * from './url';
 export * from './path';

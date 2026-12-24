@@ -13,7 +13,10 @@ export {
   projectResponseMessage,
   resolveResponseContinuation,
 } from './persistence';
-export { admitResponsesOutputProtection } from './admission';
+export { createResponseReasoning, ResponseReasoningError } from './reasoning';
+export { prepareResponseReasoningPrompt, handleResponseReasoningFailure } from './prompt';
+export { restoreResponseToolSchemas } from './schemaInput';
+export { createRunAdmission, admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';
 export { createInteractiveResponsesHost } from './interactive';
@@ -199,9 +202,10 @@ export {
   emitReasoningContentPartDone,
   emitReasoningItemDone,
   // Error events
-  emitError,
+  emitResponseFailed,
   // LibreChat extension events
   emitAttachment,
+  toAttachmentData,
   writeAttachmentEvent,
   type AttachmentData,
 } from './handlers';

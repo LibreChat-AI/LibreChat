@@ -5,10 +5,11 @@ import {
   PermissionTypes,
   ResourceType,
 } from 'librechat-data-provider';
-import type { IAgent, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
+import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
+import type { UnusedFileDeps } from '../files/trash';
 import {
   mapAgentManagementError,
   toAgentManagementAccessCode,
@@ -16,8 +17,67 @@ import {
   agentManagementDeleteResponseSchema,
 } from './management';
 import { checkAccessWithRequestCache } from '../middleware/access';
+import { getSafeErrorMetadata } from '../utils/errors';
+import { collectToolResourceFileIds } from './orphans';
+import { trashUnusedFiles } from '../files/trash';
 
 type AgentManagementRecord = AgentManagementProjectionSource & { _id: Types.ObjectId };
+
+type DeletionRequest = Request & {
+  config?: AppConfig;
+  user?: { id?: string; tenantId?: string };
+};
+type AgentSearch = { id: string; tenantId?: string };
+
+export type AgentFileDeletionDeps = UnusedFileDeps & {
+  deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
+  /** The ids among these that this user uploaded for an agent. */
+  getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
+};
+
+/** Never throws: the agent is already gone, and a file that does not move stays in the library. */
+async function trashAgentUploads(
+  req: DeletionRequest,
+  fileIds: string[],
+  deps: AgentFileDeletionDeps,
+): Promise<void> {
+  const userId = req.user?.id;
+  if (!userId || fileIds.length === 0) {
+    return;
+  }
+
+  try {
+    const uploads = await deps.getAgentUploadIds(fileIds, userId);
+    await trashUnusedFiles(uploads, { userId, tenantId: req.user?.tenantId }, deps, req.config);
+  } catch (error) {
+    logger.error(
+      '[deleteAgentWithFiles] Error moving agent files to Trash',
+      getSafeErrorMetadata(error),
+    );
+  }
+}
+
+/**
+ * Deletes an agent, then moves to Trash the files that the person deleting it uploaded for it and
+ * that nothing else references. Other people's uploads, files in use and anything that was not
+ * uploaded for an agent stay as they are. Both the browser and the management API delete through
+ * here.
+ *
+ * The agent goes first, so a failed delete moves no files and the agent's own references are gone
+ * when the rest are looked up.
+ */
+export async function deleteAgentWithFiles(
+  { search, req }: { search: AgentSearch; req: DeletionRequest },
+  deps: AgentFileDeletionDeps,
+): Promise<IAgent | null> {
+  const agent = await deps.deleteAgent(search);
+  /** Its saved versions go with it, so what only they still list is its own unused file too. */
+  const listed = [agent, ...(agent?.versions ?? [])].flatMap((state) =>
+    collectToolResourceFileIds(state?.tool_resources),
+  );
+  await trashAgentUploads(req, [...new Set(listed)], deps);
+  return agent;
+}
 
 export interface AgentManagementDeleteDeps {
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
@@ -33,7 +93,7 @@ export interface AgentManagementDeleteDeps {
     requiredPermission: PermissionBits;
   }) => Promise<boolean>;
   hasCapability: (user: IUser, capability: SystemCapability) => Promise<boolean>;
-  deleteAgent: (search: { id: string; tenantId: string }) => Promise<IAgent | null>;
+  deleteAgent: (search: { id: string; tenantId: string }, req: Request) => Promise<IAgent | null>;
 }
 
 function sendError(res: Response, code: Parameters<typeof mapAgentManagementError>[0]) {
@@ -71,7 +131,7 @@ export function createAgentManagementDeleteHandler(
         return sendError(res, toAgentManagementAccessCode(authorization.error.code));
       }
 
-      const deleted = await deps.deleteAgent({ id: req.params.id, tenantId: user.tenantId });
+      const deleted = await deps.deleteAgent({ id: req.params.id, tenantId: user.tenantId }, req);
       if (!deleted) {
         return sendError(res, 'not_found');
       }

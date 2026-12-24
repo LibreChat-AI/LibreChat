@@ -19,6 +19,10 @@ export interface IAgentApiKey extends Document {
   tenantId?: string;
   /** MCP grants the owner made for this key, by the agent each one covers. */
   mcpGrants?: Record<string, unknown>;
+  /** Refuse this key's runs when an MCP server does not load; unset follows the deployment. */
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 }
 
 export interface AgentApiKeyCreateData {
@@ -26,6 +30,10 @@ export interface AgentApiKeyCreateData {
   userId: Types.ObjectId | string;
   name: string;
   expiresAt?: Date | null;
+  /** Refuse this key's runs when an MCP server does not load; unset follows the deployment. */
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 }
 
 export interface AgentApiKeyCreateResult {
@@ -35,6 +43,9 @@ export interface AgentApiKeyCreateResult {
   key: string;
   createdAt: Date;
   expiresAt?: Date;
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 }
 
 export interface AgentApiKeyListItem {
@@ -47,4 +58,8 @@ export interface AgentApiKeyListItem {
   lastUsedAt?: Date;
   expiresAt?: Date;
   createdAt: Date;
+  /** The key's own choice whether its runs need every MCP server; absent when unset. */
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 }

@@ -32,6 +32,7 @@ import EventSubscription from '~/components/Chat/Messages/Content/EventSubscript
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
+import { autoScrollAtom, followResponseAtom } from '~/store/autoScroll';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useOptionalMessagesOperations } from './MessagesViewContext';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
@@ -42,9 +43,10 @@ import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useFileMapContext } from '~/Providers/FileMapContext';
 import { useScreenshot } from '~/hooks/ScreenshotContext';
 import { useAgentsMapContext } from './AgentsMapContext';
+import { getSessionPrincipal } from '~/utils/session';
 import useClockFormat from '~/hooks/useClockFormat';
-import { autoScrollAtom } from '~/store/autoScroll';
 import { useShareContext } from './ShareContext';
+import { enqueue } from '~/utils/queue';
 import store from '~/store';
 
 function useAppForkPreferences(): ForkPreferences {
@@ -130,8 +132,19 @@ function useAppConversationMessages(
 }
 
 function useAppMessageFeedback(conversationId: string, messageId: string): MessageFeedbackWrite {
-  const { mutate } = useUpdateFeedbackMutation(conversationId, messageId);
-  return mutate;
+  const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
+  return useCallback<MessageFeedbackWrite>(
+    (payload, events) => {
+      const owner = getSessionPrincipal();
+      void enqueue(`feedback:${owner}:${conversationId}:${messageId}`, () => {
+        if (owner == null || owner !== getSessionPrincipal()) {
+          throw new Error('Feedback cancelled after account change');
+        }
+        return mutateAsync(payload);
+      }).then(events.onSuccess, events.onError);
+    },
+    [conversationId, messageId, mutateAsync],
+  );
 }
 
 function useAppHasPendingTurn(conversationId: string): boolean {
@@ -175,6 +188,7 @@ export const appMessagesHost: MessagesHost = {
   renderMessageUsage: (props) => <MessageUsage {...props} />,
   useScreenshotTarget: () => useScreenshot().screenshotTargetRef,
   useAutoScroll: () => useAtomValue(autoScrollAtom),
+  useFollowResponse: () => useAtomValue(followResponseAtom),
   useSeenSource: useConversationSeenSource,
   useEndpointsConfig,
   useMaximizeChatSpace: () => useRecoilValue(store.maximizeChatSpace),

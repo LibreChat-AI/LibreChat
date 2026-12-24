@@ -28,6 +28,14 @@ export function createGraphClientOptions(
   };
 }
 
+/** Reads the `value` list of a Graph reply; a reply without one is a failed lookup, not an empty list. */
+export function getDirectoryValues<T>(reply?: { value?: T[] } | null): T[] {
+  if (!Array.isArray(reply?.value)) {
+    throw new Error('Directory reply has no value list');
+  }
+  return reply.value;
+}
+
 /** Settles even when an injected dependency ignores abort; late results cannot restart the caller. */
 export async function runDirectoryOperation<T>(
   signal: AbortSignal | undefined,

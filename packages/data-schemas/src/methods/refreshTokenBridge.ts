@@ -5,7 +5,7 @@ import type {
   RefreshTokenBridgeDeleteData,
   RefreshTokenBridgeQuery,
 } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 function bridgeFilter({
@@ -27,8 +27,6 @@ export function createRefreshTokenBridgeMethods(mongoose: typeof import('mongoos
   findRefreshTokenBridge: (query: RefreshTokenBridgeQuery) => Promise<IRefreshTokenBridge | null>;
   deleteRefreshTokenBridges: (data: RefreshTokenBridgeDeleteData) => Promise<DeleteResult>;
 } {
-  let indexesPromise: Promise<void> | null = null;
-
   const getRefreshTokenBridgeModel = () =>
     mongoose.models.RefreshTokenBridge as Model<IRefreshTokenBridge>;
 
@@ -40,15 +38,7 @@ export function createRefreshTokenBridgeMethods(mongoose: typeof import('mongoos
    * indexes are therefore installed before the first write, and a failed build is retried on the
    * next attempt rather than cached.
    */
-  function ensureIndexes(): Promise<void> {
-    if (!indexesPromise) {
-      indexesPromise = createIndexesWithRetry(getRefreshTokenBridgeModel()).catch((error) => {
-        indexesPromise = null;
-        throw error;
-      });
-    }
-    return indexesPromise;
-  }
+  const ensureIndexes = createIndexGate(getRefreshTokenBridgeModel);
 
   async function upsertRefreshTokenBridge(
     bridgeData: RefreshTokenBridgeCreateData,
@@ -74,7 +64,7 @@ export function createRefreshTokenBridgeMethods(mongoose: typeof import('mongoos
       };
       return await RefreshTokenBridge.findOneAndUpdate(filter, update, {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
       }).lean<IRefreshTokenBridge>();
     } catch (error) {
       logger.debug('[upsertRefreshTokenBridge] Error storing bridge:', error);

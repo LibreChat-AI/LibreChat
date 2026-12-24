@@ -3,6 +3,8 @@ import { logger } from '@librechat/data-schemas';
 import { createContentAggregator } from '@librechat/agents';
 import {
   ContentTypes,
+  CODE_APPROVAL_MODES,
+  CHANNEL_RUN_ACTIVITIES,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
   StepEvents,
@@ -17,6 +19,7 @@ import type {
   SerializableJobData,
   QueuedCompactionAction,
   CreatedJobData,
+  ChunkFrontier,
   ReplacedGeneration,
   SteerQueueItem,
   UsageMetadata,
@@ -44,6 +47,8 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { WrittenArgs } from '~/stream/internal/args';
+import type { StreamEvent } from '~/types/events';
 import {
   JobCreationSupersededError,
   JobStatusTransitionDeadlineError,
@@ -70,16 +75,24 @@ import {
   resolveCoalesceWindowMs,
 } from '~/stream/internal/coalescing';
 import {
+  encodeLoggedChunk,
+  readChunkFrontier,
+  parseChunkEmission,
+} from '~/stream/internal/chunkPublication';
+import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
+import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
 import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
+import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
-import { parseTerminalPersistenceOwner } from '~/stream/metadata';
+import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
+import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
@@ -87,6 +100,14 @@ import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+const JOB_EPOCH_PATTERN = /^(?:0|[1-9]\d*)$/;
+
+/** Redis generation fences compare the canonical decimal string. */
+function parseJobEpoch(value: string | null | undefined): number | null {
+  if (value == null || !JOB_EPOCH_PATTERN.test(value)) return null;
+  const epoch = Number(value);
+  return Number.isSafeInteger(epoch) ? epoch : null;
+}
 
 /** Each retention re-arm requires new publication, even at the same generation epoch. */
 const SCHEDULE_MEMBERSHIP_INVALIDATE_LUA =
@@ -176,7 +197,8 @@ function assertCreateIdempotencyArguments(
 const RETAIN_TERMINAL_LUA = `
 local function retainTerminal(job, key, ttl)
   local row = redis.call('HMGET', job, 'status', 'terminalPersistencePending', 'createdAt',
-    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent')
+    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent',
+    'completedAt')
   if row[1] ~= 'complete' and row[1] ~= 'aborted' and row[1] ~= 'error' then return end
   if row[2] == '1' or not row[4] or not row[6] or not row[7] then return end
   local ok, user = pcall(cjson.decode, row[6])
@@ -204,6 +226,7 @@ local function retainTerminal(job, key, ttl)
     end
   end
   if row[8] then outcome.clientRequestId = row[8] end
+  if row[10] then outcome.completedAt = tonumber(row[10]) end
   redis.call('SET', key, cjson.encode({userId=row[4],tenantId=row[5],outcome=outcome}), 'EX', ttl)
 end
 `;
@@ -212,6 +235,11 @@ const JOB_CAS_LUA =
   RETAIN_TERMINAL_LUA +
   SCHEDULE_MCP_RECEIPT_LUA +
   SCHEDULE_MEMBERSHIP_INVALIDATE_LUA +
+  // The winning attempt of a zero-TTL transition finds no hash when it retries.
+  'if ARGV[14] ~= "" and redis.call("EXISTS", KEYS[1]) == 0 then ' +
+  'local receipt = redis.call("GET", KEYS[12]) ' +
+  'if receipt and string.sub(receipt, 1, #ARGV[14]) == ARGV[14] ' +
+  'then return string.sub(receipt, #ARGV[14] + 1) end end ' +
   'if ARGV[3] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[3] then return 0 end ' +
   'if ARGV[13] ~= "" and redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[13] then return 0 end ' +
   'if ARGV[14] ~= "" and redis.call("HGET", KEYS[1], "__terminalAttemptId") == ARGV[14] ' +
@@ -334,10 +362,12 @@ const JOB_CAS_LUA =
   'if chunksTtl == 0 then redis.call("DEL", KEYS[3]) else redis.call("EXPIRE", KEYS[3], chunksTtl) end ' +
   'if runStepsTtl == 0 then redis.call("DEL", KEYS[4]) else redis.call("EXPIRE", KEYS[4], runStepsTtl) end ' +
   'if ARGV[12] == "1" then local drained = #items == 0 and "[]" or cjson.encode(items) ' +
-  // A zero-TTL terminal transition may already have deleted the hash.
-  'if ARGV[14] ~= "" and redis.call("EXISTS", KEYS[1]) == 1 then ' +
+  // A zero-TTL terminal transition may already have deleted the hash, so its
+  // receipt gets a key of its own instead of bringing the hash back.
+  'if ARGV[14] ~= "" then if redis.call("EXISTS", KEYS[1]) == 1 then ' +
   'redis.call("HSET", KEYS[1], "__terminalAttemptId", ARGV[14]) ' +
-  'if #items > 0 then redis.call("HSET", KEYS[1], "__terminalAttemptSteers", drained) end end ' +
+  'if #items > 0 then redis.call("HSET", KEYS[1], "__terminalAttemptSteers", drained) end ' +
+  'else redis.call("SET", KEYS[12], ARGV[14] .. drained, "EX", generationEpochGraceTtl) end end ' +
   'return drained end ' +
   'else ' +
   'redis.call("EXPIRE", KEYS[3], ttl) ' +
@@ -1132,12 +1162,12 @@ const CHUNK_APPEND_LUA =
 
 /**
  * The liveness half of CHUNK_APPEND_LUA with no event: an owner whose run is alive but
- * silent refreshes the idle clock and every lifetime an append would have extended. Same
- * generation and retained-epoch fence; running jobs only, since a paused job keeps its
- * own approval window.
+ * silent refreshes the idle clock, every lifetime an append would have extended, and that of
+ * the run steps. Same generation and retained-epoch fence; running jobs only, since a paused
+ * job keeps its own approval window.
  *
  *   KEYS: [chunks, job, steerReceipts, steerReceiptOrder, claimedSteers, steers,
- *          parkedSteers, generationEpoch]
+ *          parkedSteers, generationEpoch, runSteps]
  *   ARGV: [runningTtl, expectCreatedAt, nowMs, parkedSteersTtl, generationEpochGraceTtl]
  */
 const JOB_TOUCH_LUA =
@@ -1165,7 +1195,7 @@ const JOB_TOUCH_LUA =
   'if cur >= 0 and cur < target then redis.call("EXPIRE", KEYS[1], target) end ' +
   'for i = 3, 4 do local rt = redis.call("TTL", KEYS[i]) ' +
   'if rt >= 0 and rt < recoveryTarget then redis.call("EXPIRE", KEYS[i], recoveryTarget) end end ' +
-  'for i = 5, 6 do local qt = redis.call("TTL", KEYS[i]) ' +
+  'for _, i in ipairs({5, 6, 9}) do local qt = redis.call("TTL", KEYS[i]) ' +
   'if qt >= 0 and qt < target then redis.call("EXPIRE", KEYS[i], target) end end ' +
   'return 1';
 
@@ -1998,8 +2028,10 @@ const KEYS = {
   /** Lost-ACK steer receipts (hash fields are clientSteerIds). */
   steerReceipts: (streamId: string) => `stream:{${streamId}}:steer-receipts`,
   steerReceiptOrder: (streamId: string) => `stream:{${streamId}}:steer-receipt-order`,
-  /** Latest generation epoch, retained briefly beyond the live job hash. */
   terminalOutcome: (streamId: string) => `stream:{${streamId}}:terminal-outcome`,
+  /** Attempt that ended a job whose hash was not retained, for its lost-reply retry. */
+  terminalAttempt: (streamId: string) => `stream:{${streamId}}:terminal-attempt`,
+  /** Latest generation epoch, retained briefly beyond the live job hash. */
   generationEpoch: (streamId: string) => `stream:{${streamId}}:generation-epoch`,
   /** Expiring, generation-scoped subscriber-group leases. */
   subscriberLeases: (streamId: string, createdAt: number) =>
@@ -2027,6 +2059,13 @@ const KEYS = {
 /** Pre-detached creation scripts reject an unknown status before replacement,
  * while capable readers project the private logical terminal status. */
 const DETACHED_TERMINAL_LEGACY_STATUS = 'detached_terminal_pending_v1';
+
+/** One terminal transition across its retries. */
+interface TerminalAttempt {
+  id: string;
+  /** The job as first read: a retry after a zero-TTL commit no longer finds it. */
+  job?: SerializableJobData | null;
+}
 
 interface TerminalHostActionMember {
   streamId: string;
@@ -2130,6 +2169,8 @@ export interface RedisJobStoreOptions {
 
 interface LocalCacheEntry<T> {
   createdAt?: number;
+  /** The action this server paused the run for, while the entry dates from before that pause. */
+  pausedAction?: string;
   value: T;
 }
 
@@ -2299,6 +2340,28 @@ export class RedisJobStore implements IJobStoreV2 {
       return;
     }
     cache.delete(streamId);
+  }
+
+  private markPaused(streamId: string, actionId: string, expectedCreatedAt?: number): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const entry = cache.get(streamId);
+      if (entry && (expectedCreatedAt == null || entry.createdAt === expectedCreatedAt)) {
+        entry.pausedAction = actionId;
+      }
+    }
+  }
+
+  /**
+   * Any server can go on with a paused run, and only the shared log has what it adds. So a copy
+   * from before a pause holds only as long as the run still waits for that pause's action.
+   */
+  private dropOutdatedCopies(streamId: string, job: SerializableJobData): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const action = cache.get(streamId)?.pausedAction;
+      if (action != null && action !== job.pendingAction?.actionId) {
+        cache.delete(streamId);
+      }
+    }
   }
 
   private clearLocalState(streamId: string, expectedCreatedAt?: number): void {
@@ -2699,7 +2762,11 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!data || Object.keys(data).length === 0) {
       return null;
     }
-    const job = this.deserializeJob(data);
+    const job = this.deserializeJob(data, streamId);
+    if (!job) {
+      return null;
+    }
+    this.dropOutdatedCopies(streamId, job);
     if (
       job.preserveForScheduleReconcile === true &&
       data.__scheduleMembershipEpoch !== data.createdAt
@@ -2716,7 +2783,7 @@ export class RedisJobStore implements IJobStoreV2 {
 
   private async readJob(streamId: string): Promise<SerializableJobData | null> {
     const data = await this.redis.hgetall(KEYS.job(streamId));
-    return data && Object.keys(data).length > 0 ? this.deserializeJob(data) : null;
+    return data && Object.keys(data).length > 0 ? this.deserializeJob(data, streamId) : null;
   }
 
   private async commitScheduleMembership(
@@ -3153,6 +3220,21 @@ export class RedisJobStore implements IJobStoreV2 {
     return this.cleanupMembershipReady;
   }
 
+  /** Whether the owner's set lists the job: it is live, or still has terminal work to finish. */
+  private isOwnerListed(job: SerializableJobData): boolean {
+    return (
+      this.statusSetKey(job.status) != null ||
+      job.providerDrained === false ||
+      job.terminalPersistencePending === true ||
+      job.terminalHostActionPending === true
+    );
+  }
+
+  /** Whether any set lists the job. One that none lists is tidied exactly like a deleted job. */
+  private isListed(job: SerializableJobData): boolean {
+    return this.isOwnerListed(job) || job.preserveForScheduleReconcile === true;
+  }
+
   private async applyMembershipSnapshot(
     streamId: string,
     job: SerializableJobData | null,
@@ -3160,13 +3242,7 @@ export class RedisJobStore implements IJobStoreV2 {
   ): Promise<SerializableJobData | null> {
     const statusKey = job ? this.statusSetKey(job.status) : null;
     const activeUserKey =
-      job &&
-      (statusKey != null ||
-        job.providerDrained === false ||
-        job.terminalPersistencePending === true ||
-        job.terminalHostActionPending === true)
-        ? KEYS.userJobs(job.userId, job.tenantId)
-        : null;
+      job && this.isOwnerListed(job) ? KEYS.userJobs(job.userId, job.tenantId) : null;
     const ownerMembershipTtl = this.ownerMembershipTtl(job);
     const terminalMember = job == null ? null : terminalHostActionMember(streamId, job.createdAt);
     const terminalHostActionIndex =
@@ -3284,7 +3360,7 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!data || Object.keys(data).length === 0) {
       return null;
     }
-    return this.deserializeJob(data);
+    return this.deserializeJob(data, streamId);
   }
 
   /**
@@ -3320,6 +3396,10 @@ export class RedisJobStore implements IJobStoreV2 {
         this.addObservedUserKey(observedUserKeys, verifiedJob);
         if (this.sameMembershipSource(currentJob, verifiedJob)) {
           return verifiedJob;
+        }
+        // Deleted after it was read, with nothing left to remove: another pass would repeat this one.
+        if (currentJob && !verifiedJob && !this.isListed(currentJob)) {
+          return null;
         }
         currentJob = verifiedJob;
       }
@@ -3397,8 +3477,8 @@ export class RedisJobStore implements IJobStoreV2 {
     if (this.statusSetKey(args.to) !== null) {
       throw new Error('Steer-draining status transitions must be terminal');
     }
-    const attempt =
-      args.redisRecovery != null && args.expectCreatedAt != null ? randomUUID() : undefined;
+    const attempt: TerminalAttempt | undefined =
+      args.redisRecovery != null && args.expectCreatedAt != null ? { id: randomUUID() } : undefined;
     const run = () => this.transitionStatusInternal(streamId, args, true, attempt);
     const result =
       attempt == null ? await run() : await retryRedisFinalization(args.redisRecovery, run);
@@ -3409,12 +3489,15 @@ export class RedisJobStore implements IJobStoreV2 {
     streamId: string,
     args: JobStatusTransition,
     returnDrainedSteers: boolean,
-    attempt?: string,
+    attempt?: TerminalAttempt,
   ): Promise<true | SteerQueueItem[] | null> {
     const { from, to, patch, clear, expectActionId, expectCreatedAt, notAfterMs } = args;
     const key = KEYS.job(streamId);
     const terminal = this.statusSetKey(to) === null;
-    const terminalJob = terminal ? await this.getJob(streamId) : null;
+    let terminalJob = terminal ? await this.getJob(streamId) : null;
+    if (attempt != null) {
+      attempt.job = terminalJob ??= attempt.job ?? null;
+    }
     let reconcileEpoch: number | undefined;
     if (patch?.preserveForScheduleReconcile === true)
       reconcileEpoch = await this.retainScheduleReconcile(streamId, expectCreatedAt);
@@ -3493,7 +3576,7 @@ export class RedisJobStore implements IJobStoreV2 {
     //    resolves can never both win (and drive the run twice).
     const result = await this.redis.eval(
       JOB_CAS_LUA,
-      11,
+      12,
       key,
       KEYS.sequence(streamId),
       KEYS.chunks(streamId),
@@ -3505,6 +3588,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steerReceipts(streamId),
       KEYS.steerReceiptOrder(streamId),
       KEYS.terminalOutcome(streamId),
+      KEYS.terminalAttempt(streamId),
       from,
       expectActionId ?? '',
       expectCreatedAt != null || reconcileEpoch != null
@@ -3526,7 +3610,7 @@ export class RedisJobStore implements IJobStoreV2 {
       String(args.steerReceiptTtlSeconds ?? 0),
       returnDrainedSteers ? '1' : '0',
       args.expectProviderExecutionId ?? '',
-      attempt ?? '',
+      attempt?.id ?? '',
       args.requireUnstartedProvider ? '1' : '0',
       String(clearFields.length),
       ...clearFields,
@@ -3537,6 +3621,9 @@ export class RedisJobStore implements IJobStoreV2 {
     }
     if (returnDrainedSteers ? typeof result !== 'string' : result !== 1) {
       return null;
+    }
+    if (to === 'requires_action' && patch?.pendingAction != null) {
+      this.markPaused(streamId, patch.pendingAction.actionId, expectCreatedAt);
     }
 
     if (reconcileEpoch != null) {
@@ -3807,8 +3894,8 @@ export class RedisJobStore implements IJobStoreV2 {
   }
 
   async hasJob(streamId: string): Promise<boolean> {
-    const exists = await this.redis.exists(KEYS.job(streamId));
-    return exists === 1;
+    // A partial hash must not keep orphaned runtime or transport state alive.
+    return parseJobEpoch(await this.redis.hget(KEYS.job(streamId), 'createdAt')) != null;
   }
 
   async getRunningJobs(): Promise<SerializableJobData[]> {
@@ -4847,6 +4934,9 @@ export class RedisJobStore implements IJobStoreV2 {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    frontier?: ChunkFrontier;
+    attachments?: StreamEvent[];
+    writtenArgs?: WrittenArgs;
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -4901,6 +4991,9 @@ export class RedisJobStore implements IJobStoreV2 {
     // Use the same content aggregator as live streaming
     const { contentParts, aggregateContent } = createContentAggregator();
     const toolTiming = createToolTimingTracker();
+    const callArgs = new CallArgs();
+    /** An owner that predates it leaves later chunks unstamped, so they could be sent twice. */
+    let argsStamped = true;
 
     // Step ID -> content index, rebuilt from the replayed `on_run_step`
     // payloads. Those carry the index the offset wrappers shifted, whereas a
@@ -4924,9 +5017,16 @@ export class RedisJobStore implements IJobStoreV2 {
       'on_agent_update',
     ]);
 
+    const attachments: StreamEvent[] = [];
     for (const chunk of chunks) {
-      const event = chunk as { event?: string; data?: unknown };
+      const event = chunk as { event?: string; data?: unknown; emission?: unknown };
       if (!event.event || !event.data) {
+        continue;
+      }
+
+      const attachment = readLoggedAttachment(event);
+      if (attachment != null) {
+        attachments.push(attachment);
         continue;
       }
 
@@ -5062,6 +5162,9 @@ export class RedisJobStore implements IJobStoreV2 {
       if (!validEvents.has(event.event)) {
         continue;
       }
+      const step = { event: event.event, data: event.data };
+      callArgs.observe(step);
+      argsStamped &&= !writesArgs(step) || parseChunkEmission(event.emission) != null;
 
       if (event.event === 'on_run_step') {
         const step = event.data as {
@@ -5081,15 +5184,18 @@ export class RedisJobStore implements IJobStoreV2 {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       aggregateContent({ event: event.event as any, data: event.data as any });
 
-      // The SDK aggregator rebuilds tool calls from known fields only, so the
-      // server-stamped executor is copied back from the stored completion.
+      // The SDK aggregator rebuilds tool calls from known fields only, so the step
+      // and the server-stamped executor are copied back from the stored completion.
       if (event.event === 'on_run_step_completed') {
         const completed = (event.data as { result?: Agents.ToolEndEvent }).result;
         const executor = completed?.tool_call?.executor;
         const index = completed?.id != null ? replayedStepIndices.get(completed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
-        if (executor != null && part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
-          part.tool_call.executor = executor;
+        if (part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
+          part.tool_call.stepId = completed?.id;
+          if (executor != null) {
+            part.tool_call.executor = executor;
+          }
         }
       }
     }
@@ -5141,8 +5247,12 @@ export class RedisJobStore implements IJobStoreV2 {
       }
     }
 
+    const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      attachments,
+      ...(argsStamped && { writtenArgs: callArgs.written }),
+      ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,
         durableEventCount: chunkSnapshot.durableEventCount,
@@ -5159,9 +5269,15 @@ export class RedisJobStore implements IJobStoreV2 {
    * @param streamId - The stream identifier
    * @returns Run steps array
    */
-  async getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]> {
+  async getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]> {
     // 1. Try local graph cache first (fast path for same-instance reconnect)
-    const graphEntry = this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
+    const graphEntry = options?.durableOnly
+      ? undefined
+      : this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
     if (graphEntry) {
       const graph = graphEntry.value.deref();
       if (graph) {
@@ -5715,7 +5831,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steers(streamId),
       KEYS.parkedSteers(streamId),
       KEYS.generationEpoch(streamId),
-      JSON.stringify(event),
+      encodeLoggedChunk(event),
       String(this.runningStorageTtlSeconds()),
       expectedCreatedAt != null ? String(expectedCreatedAt) : '',
       deliveredSteer?.clientSteerId ?? '',
@@ -5730,7 +5846,7 @@ export class RedisJobStore implements IJobStoreV2 {
   async touchJob(streamId: string, expectedCreatedAt: number): Promise<boolean> {
     const touched = await this.redis.eval(
       JOB_TOUCH_LUA,
-      8,
+      9,
       KEYS.chunks(streamId),
       KEYS.job(streamId),
       KEYS.steerReceipts(streamId),
@@ -5739,6 +5855,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steers(streamId),
       KEYS.parkedSteers(streamId),
       KEYS.generationEpoch(streamId),
+      KEYS.runSteps(streamId),
       String(this.runningStorageTtlSeconds()),
       String(expectedCreatedAt),
       String(Date.now()),
@@ -5776,7 +5893,7 @@ export class RedisJobStore implements IJobStoreV2 {
     }
 
     const batch = pending;
-    const encoded = JSON.stringify(event);
+    const encoded = encodeLoggedChunk(event);
     batch.events.push(encoded);
     batch.bytes += encoded.length;
     const settled = new Promise<boolean>((resolve, reject) => {
@@ -6158,8 +6275,17 @@ export class RedisJobStore implements IJobStoreV2 {
 
   /**
    * Deserialize job data from Redis hash.
+   * Returns null if the hash lacks a valid non-negative safe-integer `createdAt`.
    */
-  private deserializeJob(data: Record<string, string>): SerializableJobData {
+  private deserializeJob(
+    data: Record<string, string>,
+    streamId: string,
+  ): SerializableJobData | null {
+    const createdAt = parseJobEpoch(data.createdAt);
+    if (createdAt == null) {
+      logger.warn(`[RedisJobStore] Ignoring corrupt job hash with invalid createdAt: ${streamId}`);
+      return null;
+    }
     const detachedAgentEventTerminalStatus =
       data.detachedAgentEventTerminalStatus === 'complete' ||
       data.detachedAgentEventTerminalStatus === 'aborted' ||
@@ -6171,7 +6297,7 @@ export class RedisJobStore implements IJobStoreV2 {
       userId: data.userId,
       tenantId: data.tenantId || undefined,
       status: detachedAgentEventTerminalStatus ?? (data.status as JobStatus),
-      createdAt: parseInt(data.createdAt, 10),
+      createdAt,
       generationProtocolVersion: data.generationProtocolVersion === '2' ? 2 : 1,
       checkpointNamespace: data.checkpointNamespace || undefined,
       completedAt: data.completedAt ? parseInt(data.completedAt, 10) : undefined,
@@ -6193,6 +6319,7 @@ export class RedisJobStore implements IJobStoreV2 {
       mcpRequestBody: data.mcpRequestBody ? JSON.parse(data.mcpRequestBody) : undefined,
       eventProject: data.eventProject ? JSON.parse(data.eventProject) : undefined,
       ephemeralRun: data.ephemeralRun ? JSON.parse(data.ephemeralRun) : undefined,
+      codeApprovalMode: CODE_APPROVAL_MODES.find((mode) => mode === data.codeApprovalMode),
       userSubmittedPaths: data.userSubmittedPaths ? JSON.parse(data.userSubmittedPaths) : undefined,
       userSubmittedMessageFieldPaths: data.userSubmittedMessageFieldPaths
         ? JSON.parse(data.userSubmittedMessageFieldPaths)
@@ -6201,6 +6328,7 @@ export class RedisJobStore implements IJobStoreV2 {
         ? JSON.parse(data.preResumeProvenance)
         : undefined,
       createdEventEmitted: data.createdEventEmitted === '1',
+      createdTurn: data.createdTurn ? JSON.parse(data.createdTurn) : undefined,
       sender: data.sender || undefined,
       syncSent: data.syncSent === '1',
       finalEvent: data.finalEvent || undefined,
@@ -6224,6 +6352,11 @@ export class RedisJobStore implements IJobStoreV2 {
       messageHistoryRevision: data.messageHistoryRevision ?? undefined,
       conversationCreatedAt: data.conversationCreatedAt || undefined,
       responseCheckpointConfigJSON: data.responseCheckpointConfigJSON || undefined,
+      preview: data.preview ?? undefined,
+      previewLength: parseJobEpoch(data.previewLength) ?? undefined,
+      previewActivity: CHANNEL_RUN_ACTIVITIES.find((value) => value === data.previewActivity),
+      previewTasks: data.previewTasks ? parsePreviewTasks(data.previewTasks) : undefined,
+      a2aAnswers: data.a2aAnswers || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt
@@ -6302,6 +6435,7 @@ export class RedisJobStore implements IJobStoreV2 {
       compactionSemanticIndex: data.compactionSemanticIndex
         ? JSON.parse(data.compactionSemanticIndex)
         : undefined,
+      turnContextPin: data.turnContextPin ? JSON.parse(data.turnContextPin) : undefined,
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
@@ -6350,6 +6484,7 @@ export class RedisJobStore implements IJobStoreV2 {
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
+      resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,
       lastActiveAt: data.lastActiveAt ? parseInt(data.lastActiveAt, 10) : undefined,
       /** `markActivityLabels` persists this, so it has to be read back:

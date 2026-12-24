@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -15,6 +15,7 @@ import {
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useDeleteConversationMutation } from '~/data-provider';
+import TrashFiles from '~/components/Conversations/TrashFiles';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 
@@ -51,6 +52,7 @@ export function DeleteConversationDialog({
   const { showToast } = useToastContext();
   const { newConversation } = useNewConvo();
   const getOpenConversationId = useOpenConversationId();
+  const [trashFiles, setTrashFiles] = useState(false);
 
   const deleteMutation = useDeleteConversationMutation({
     onSuccess: () => {
@@ -80,11 +82,16 @@ export function DeleteConversationDialog({
 
   const confirmDelete = useCallback(() => {
     const deferred = run(
-      () => deleteMutation.mutate({ conversationId, source: 'button' }),
+      () =>
+        deleteMutation.mutate({
+          conversationId,
+          source: 'button',
+          ...(trashFiles && { trashFiles }),
+        }),
       conversationId,
     );
     if (deferred) setShowDeleteDialog(false);
-  }, [conversationId, deleteMutation, run, setShowDeleteDialog]);
+  }, [conversationId, deleteMutation, run, setShowDeleteDialog, trashFiles]);
 
   return (
     <OGDialogContent
@@ -103,6 +110,12 @@ export function DeleteConversationDialog({
           components={{ strong: <strong /> }}
         />
       </div>
+      <TrashFiles
+        label={localize('com_ui_delete_chat_files')}
+        checked={trashFiles}
+        disabled={deleteMutation.isLoading}
+        onChange={setTrashFiles}
+      />
       <div className="flex justify-end gap-4 pt-4">
         <OGDialogClose asChild>
           <Button variant="outline">{localize('com_ui_cancel')}</Button>

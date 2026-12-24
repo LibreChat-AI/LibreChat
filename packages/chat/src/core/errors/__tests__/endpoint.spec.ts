@@ -41,8 +41,8 @@ describe('isUserProvidedEndpointConfig', () => {
     expect(isUserProvidedEndpointConfig(cfg({ userProvideSecretAccessKey: true }))).toBe(true);
   });
 
-  it('returns false for a user-provided base URL alone', () => {
-    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(false);
+  it('returns true for a user-provided base URL alone', () => {
+    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(true);
   });
 
   it('returns false when no credential is user-provided', () => {

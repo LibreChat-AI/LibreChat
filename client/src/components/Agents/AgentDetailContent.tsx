@@ -7,6 +7,7 @@ import {
   Spinner,
   OGDialogClose,
   OGDialogContent,
+  DIALOG_FRAME_CLASSES,
   OGDialogDescription,
   OGDialogHeader,
   OGDialogTitle,
@@ -14,7 +15,7 @@ import {
 } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import type { MorphOffset } from './morph';
-import Description, { getPlainDescription, isHtmlDescription } from '~/components/ui/Description';
+import Description, { getViewerDescription, isHtmlDescription } from '~/components/ui/Description';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
@@ -27,6 +28,8 @@ import './motion.css';
 
 interface AgentDetailContentProps {
   agent: t.Agent;
+  /** Fills `{{user.name}}` in the description. */
+  viewerName?: string;
   /**
    * Lifecycle phase for the dialog transition when hosted by the virtualized grid:
    * `open` presents the dialog, `closing` runs the compositor exit before unmount.
@@ -46,6 +49,7 @@ interface AgentDetailContentProps {
 
 const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   agent,
+  viewerName,
   morph,
   originOffset = ZERO_MORPH_OFFSET,
   actionsUnavailable = false,
@@ -118,7 +122,8 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   const contact = resolveAgentContact(agent);
   const richDescription = isHtmlDescription(agent.description);
   const description =
-    getPlainDescription(agent.description).trim() || localize('com_agents_description_empty');
+    getViewerDescription(agent.description, viewerName).trim() ||
+    localize('com_agents_description_empty');
 
   /**
    * When a user reopens the same card mid-close while `forceMount` still holds the
@@ -182,9 +187,12 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
             '--agent-morph-y': `${originOffset.y}px`,
           } as React.CSSProperties
         }
-        className="rounded-theme-surface bg-surface-dialog high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none relative flex max-h-[88dvh] w-full flex-col overflow-hidden shadow-lg"
+        className={cn(
+          DIALOG_FRAME_CLASSES,
+          'relative flex max-h-[88dvh] w-full flex-col overflow-hidden',
+        )}
       >
-        <div className="relative z-10 flex shrink-0 items-start justify-between gap-4 px-5 pt-5 sm:px-6 sm:pt-6">
+        <div className="relative z-10 flex shrink-0 items-start justify-between gap-4">
           {agent.category != null && agent.category !== '' && (
             <div className="min-w-0">
               <AgentCategoryBadge category={agent.category} />
@@ -204,7 +212,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
           </div>
         </div>
 
-        <div className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
+        <div className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4">
           <OGDialogHeader className="space-y-0 text-start">
             <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:gap-5">
               <div className="shrink-0">
@@ -229,6 +237,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   <div className="text-text-secondary relative mt-3 text-sm leading-7 break-words whitespace-pre-wrap sm:text-base">
                     <Description
                       description={agent.description}
+                      viewer={{ name: viewerName }}
                       className="[&_a]:underline [&_a]:underline-offset-2 [&_img]:inline-block [&_img]:max-w-full"
                     />
                   </div>
@@ -286,7 +295,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
         </div>
 
         <div className="relative z-10 shrink-0">
-          <div className="grid gap-3 p-5 sm:flex sm:items-center sm:justify-between sm:gap-4 sm:p-6">
+          <div className="grid gap-3 pt-6 sm:flex sm:items-center sm:justify-between sm:gap-4">
             {contact != null && (
               <div className="min-w-0">
                 <AgentContact agent={agent} compact className="text-sm" />

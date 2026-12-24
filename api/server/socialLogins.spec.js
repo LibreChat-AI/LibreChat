@@ -33,29 +33,24 @@ const mockMath = jest.fn((value, fallback) => {
     .reduce((result, part) => result * part, 1);
 });
 
-jest.mock(
-  'express-session',
-  () =>
-    (...args) =>
-      mockSession(...args),
+jest.mock('express-session', () =>
+  Object.assign((...args) => mockSession(...args), {
+    Store: jest.requireActual('express-session').Store,
+  }),
 );
 jest.mock('passport', () => ({
   use: (...args) => mockPassportUse(...args),
   session: (...args) => mockPassportSession(...args),
-}));
-jest.mock('librechat-data-provider', () => ({
-  CacheKeys: {
-    OPENID_SESSION: 'openid-session',
-    SAML_SESSION: 'saml-session',
-  },
 }));
 jest.mock('@librechat/api', () => ({
   math: (...args) => mockMath(...args),
   isEnabled: (...args) => mockIsEnabled(...args),
   shouldUseSecureCookie: (...args) => mockShouldUseSecureCookie(...args),
   registerOpenIdWithRetry: (...args) => mockRegisterOpenIdWithRetry(...args),
+  warnSessionProxy: jest.requireActual('@librechat/api').warnSessionProxy,
 }));
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   DEFAULT_SESSION_EXPIRY: 900000,
   logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
 }));
@@ -76,6 +71,7 @@ jest.mock('~/strategies', () => ({
   setupSaml: (...args) => mockSetupSaml(...args),
 }));
 
+const { logger } = require('@librechat/data-schemas');
 const configureSocialLogins = require('./socialLogins');
 
 describe('configureSocialLogins OpenID session expiry', () => {
@@ -190,6 +186,66 @@ describe('configureSocialLogins OpenID session expiry', () => {
 
     expect(openIdReadiness.markReady).not.toHaveBeenCalled();
     expect(mockRegisterOpenIdWithRetry).not.toHaveBeenCalled();
+  });
+});
+
+describe('configureSocialLogins proxy warning', () => {
+  const ORIGINAL_ENV = process.env;
+  const openid = {
+    OPENID_CLIENT_ID: 'client-id',
+    OPENID_CLIENT_SECRET: 'client-secret',
+    OPENID_ISSUER: 'https://issuer.example.com',
+    OPENID_SCOPE: 'openid',
+    OPENID_SESSION_SECRET: 'openid-session-secret',
+  };
+  const saml = {
+    SAML_ENTRY_POINT: 'https://idp.example.com',
+    SAML_ISSUER: 'issuer',
+    SAML_CERT: 'cert.pem',
+    SAML_SESSION_SECRET: 'saml-session-secret',
+  };
+  const github = {
+    JWT_SECRET: 'jwt-secret',
+    GITHUB_CLIENT_ID: 'github-client',
+    GITHUB_CLIENT_SECRET: 'github-secret',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockIsEnabled.mockReturnValue(false);
+    mockShouldUseSecureCookie.mockReturnValue(true);
+  });
+
+  afterAll(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  it('warns once when OpenID keeps its state in a session cookie and no proxy is trusted', async () => {
+    process.env = { ...openid, TRUST_PROXY: '0' };
+
+    await configureSocialLogins({ use: jest.fn() });
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('TRUST_PROXY'));
+  });
+
+  it('stays silent for OpenID when a proxy is trusted', async () => {
+    process.env = { ...openid, TRUST_PROXY: '1' };
+
+    await configureSocialLogins({ use: jest.fn() });
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SAML', saml],
+    ['GitHub', github],
+  ])('stays silent for %s, which writes its own state cookie', async (_name, env) => {
+    process.env = { ...env, TRUST_PROXY: '0' };
+
+    await configureSocialLogins({ use: jest.fn() });
+
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
 

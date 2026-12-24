@@ -1,22 +1,31 @@
 import * as React from 'react';
 import { Search, X } from 'lucide-react';
 import { cn, disabledFillClasses } from '~/utils';
+import ResultsStatus from './ResultsStatus';
 import { useLocalize } from '~/hooks';
 import { Button } from './Button';
 
 export interface FilterInputProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'placeholder'> {
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'placeholder' | 'size'> {
   /** What the field searches, shown as its placeholder and used as its accessible name. */
   label: string;
   /** Unique identifier for the input. */
   inputId: string;
   /** Container className for custom styling */
   containerClassName?: string;
-  /** Surface behind the field, matching the panel it sits on. */
-  surface?: 'primary' | 'presentation' | 'dialog';
+  /** A filled field has no border. A transparent field keeps the control border on any panel. */
+  surface?: 'primary' | 'presentation' | 'dialog' | 'filled' | 'transparent';
   /** Runs instead of emptying the field through its own `onChange`, for a caller that has
    *  more to reset than the text, such as a debounced query. */
   onClear?: () => void;
+  /** `default` matches a default-size button, for a field that shares a row with them, such as
+   *  a page header. */
+  size?: 'sm' | 'default';
+  /** How many entries the typed search left, told to a screen reader once typing settles.
+   *  Leave undefined while the results are still loading. */
+  resultCount?: number;
+  /** `resultCount` is only what has loaded so far, with more pages to come. */
+  hasMoreResults?: boolean;
 }
 
 /**
@@ -38,6 +47,8 @@ const SURFACE_CLASSES: Record<NonNullable<FilterInputProps['surface']>, string> 
   primary: 'bg-surface-primary-alt',
   presentation: 'bg-presentation',
   dialog: 'bg-surface-dialog',
+  filled: 'bg-surface-secondary',
+  transparent: 'bg-transparent',
 };
 
 /** Sets an input's value as typing would, so React's `onChange` fires for it. */
@@ -59,6 +70,9 @@ const FilterInput: React.ForwardRefExoticComponent<
       surface = 'primary',
       onClear,
       onKeyDown,
+      size = 'sm',
+      resultCount,
+      hasMoreResults = false,
       ...props
     },
     ref,
@@ -90,7 +104,7 @@ const FilterInput: React.ForwardRefExoticComponent<
         className={cn(
           'relative flex items-center rounded-lg',
           SURFACE_CLASSES[surface],
-          'theme-field-fill:bg-field-fill',
+          surface !== 'transparent' && 'theme-field-fill:bg-field-fill',
           containerClassName,
         )}
       >
@@ -107,8 +121,10 @@ const FilterInput: React.ForwardRefExoticComponent<
           autoComplete="off"
           spellCheck={false}
           className={cn(
-            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary h-theme-button-sm flex w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm transition-[border-color,box-shadow,background-color] duration-150 ease-(--resize-ease) focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
+            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary flex w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm transition-[border-color,box-shadow,background-color] duration-150 ease-(--resize-ease) focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
+            size === 'default' ? 'h-theme-button' : 'h-theme-button-sm',
             disabledFillClasses,
+            surface === 'filled' && 'border-transparent',
             className,
           )}
           onKeyDown={(event) => {
@@ -137,6 +153,11 @@ const FilterInput: React.ForwardRefExoticComponent<
             <X className="size-3.5" aria-hidden="true" />
           </Button>
         )}
+        <ResultsStatus
+          query={String(props.value ?? '')}
+          count={resultCount}
+          hasMore={hasMoreResults}
+        />
       </div>
     );
   },

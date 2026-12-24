@@ -21,6 +21,7 @@ export const toolRolePermissions: Partial<Record<string, PermissionTypes>> = {
   [Tools.web_search]: PermissionTypes.WEB_SEARCH,
   /** The marker's tools run as the user, so they need the agent routes' `AGENTS.USE`. */
   [AgentCapabilities.agent_builder]: PermissionTypes.AGENTS,
+  [AgentCapabilities.artifact_tools]: PermissionTypes.ARTIFACTS,
 };
 
 /**
@@ -33,7 +34,8 @@ export const toolResourceRolePermissions: Partial<Record<string, PermissionTypes
 };
 
 export interface CheckToolRolePermissionParams {
-  req?: ServerRequest;
+  /** Remembers the checks: a request, or the scope of a chat run. */
+  req?: object;
   user?: CheckAccessParams['user'] | null;
   permissionType: PermissionTypes;
   getRoleByName: CheckAccessParams['getRoleByName'];
@@ -184,10 +186,12 @@ export interface ToolRoleGrants {
   fileSearch: boolean;
   /** `WEB_SEARCH.USE` — the `web_search` tool and provider-native web search. */
   webSearch: boolean;
+  /** `SKILLS.USE`: every skill of a run, whether picked, listed or always applied. */
+  skills: boolean;
 }
 
 export interface ResolveToolRoleGrantsParams {
-  req?: ServerRequest;
+  req?: { user?: object };
   /**
    * Whose grants to resolve. Defaults to `req.user`, which is all a route-backed
    * caller needs. Callers that carry the user outside the request — the agent
@@ -201,19 +205,19 @@ export interface ResolveToolRoleGrantsParams {
 }
 
 /**
- * Resolves all three tool grants for a request, once.
+ * Resolves the three tool grants and the skills grant for a request, once.
  *
  * Every gate on `AgentCapabilities.execute_code` / `file_search` / `web_search`
  * reads its role half from here, so a boundary is authorized by pairing the
  * capability with a field of this object rather than by repeating a permission
- * check. The three lookups run together and the result is memoized on the
+ * check. The lookups run together and the result is memoized on the
  * request, so a startup that consults several gates — the tool loader, the
  * agent initializer, an upload handler — pays one role read between them.
  *
  * Callers that want the read off their critical path can start it early without
  * awaiting; the memoized promise is what later callers join.
  *
- * Fails closed: a missing user or a check that throws denies all three.
+ * Fails closed: a missing user or a check that throws denies all of them.
  */
 export function resolveToolRoleGrants({
   req,
@@ -222,10 +226,10 @@ export function resolveToolRoleGrants({
   context = 'toolRoleGrants',
 }: ResolveToolRoleGrantsParams): Promise<ToolRoleGrants> {
   const subject = (user ?? req?.user) as CheckAccessParams['user'];
-  /** The three checks below read the same role. A request-backed call dedupes
+  /** The checks below read the same role. A request-backed call dedupes
    *  them in `checkAccess`'s per-request cache, but a caller with no `req` — the
    *  OpenAI-compatible and Responses routes, which carry the user on `runtime` —
-   *  has no such cache and would issue three identical reads. Sharing one
+   *  has no such cache and would issue identical reads. Sharing one
    *  in-flight promise per role name makes it one read either way. */
   const roleReads = new Map<string, ReturnType<typeof getRoleByName>>();
   const getRoleOnce: typeof getRoleByName = (roleName, fieldsToSelect) => {
@@ -242,9 +246,7 @@ export function resolveToolRoleGrants({
   /** Keyed on the request alone, so it assumes one subject per request — true of
    *  every caller, since a request authorizes the user who made it. Pass no `req`
    *  to resolve a different subject without reading another's cached grants. */
-  const cache = req as
-    | (ServerRequest & { [toolRoleGrantsKey]?: Promise<ToolRoleGrants> })
-    | undefined;
+  const cache = req as (object & { [toolRoleGrantsKey]?: Promise<ToolRoleGrants> }) | undefined;
   const memoized = cache?.[toolRoleGrantsKey];
   if (memoized) {
     return memoized;
@@ -272,7 +274,19 @@ export function resolveToolRoleGrants({
       getRoleByName: getRoleOnce,
       context,
     }),
-  ]).then(([runCode, fileSearch, webSearch]) => ({ runCode, fileSearch, webSearch }));
+    checkToolRolePermission({
+      req,
+      user: subject,
+      permissionType: PermissionTypes.SKILLS,
+      getRoleByName: getRoleOnce,
+      context,
+    }),
+  ]).then(([runCode, fileSearch, webSearch, skills]) => ({
+    runCode,
+    fileSearch,
+    webSearch,
+    skills,
+  }));
 
   if (cache) {
     Object.defineProperty(cache, toolRoleGrantsKey, { value: pending, enumerable: false });

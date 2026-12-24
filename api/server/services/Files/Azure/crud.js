@@ -1,20 +1,15 @@
 const fs = require('fs');
 const path = require('path');
 const mime = require('mime');
-const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const {
   deleteRagFile,
   dispatchFileDeletion,
   createOwnedBlobFileDeleter,
   extractAzureBlobPath,
-  assertRemoteFileURL,
   getSafeErrorMetadata,
   getAzureContainerClient,
   stripAzureBlobURL,
-  getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
-  assertRemoteFileContentLength,
 } = require('@librechat/api');
 
 const defaultBasePath = 'images';
@@ -64,30 +59,15 @@ async function saveBufferToAzure({
  * @param {string} params.fileName - The name of the file.
  * @param {string} [params.basePath='images'] - The base folder within the container.
  * @param {string} [params.containerName] - The Azure Blob container name.
+ * @param {(url: string) => Promise<Buffer>} readRemoteFileBuffer - Guarded remote file reader.
  * @returns {Promise<string>} The URL of the uploaded blob.
  */
-async function saveURLToAzure({
-  userId,
-  URL,
-  fileName,
-  basePath = defaultBasePath,
-  containerName,
-}) {
+async function saveURLToAzure(
+  { userId, URL, fileName, basePath = defaultBasePath, containerName },
+  readRemoteFileBuffer,
+) {
   try {
-    const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await fetch(assertRemoteFileURL(URL), {
-      timeout: getRemoteFileFetchTimeoutMs(),
-      size: maxBytes,
-    });
-    if (!response.ok) {
-      throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
-    }
-    assertRemoteFileContentLength(response.headers, maxBytes);
-    const buffer = await response.buffer();
-    if (buffer.length > maxBytes) {
-      throw new Error(`Remote file response too large: ${buffer.length} bytes`);
-    }
-
+    const buffer = await readRemoteFileBuffer(URL);
     return await saveBufferToAzure({ userId, buffer, fileName, basePath, containerName });
   } catch (error) {
     logger.error('[saveURLToAzure] Error uploading file from URL:', error);

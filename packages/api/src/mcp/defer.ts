@@ -99,6 +99,20 @@ export function shouldDeferMCPOAuthSignIn({
   }
   /** Tool keys carry the normalized server name; the loader may ask with the raw one. */
   const keyServerName = normalizeServerName(serverName);
+  /** Whether a tool stays out of the turn until tool search loads it, and then runs attached. */
+  const waitsForSearch = (tool: string, catalogKey: string | undefined): boolean => {
+    const aliasName =
+      catalog && catalogKey ? optionsAliasFor(catalog, tool, catalogKey, keyServerName) : undefined;
+    const options = withAliasedOptions(tool, aliasName, toolOptions);
+    if (resolveToolOption(tool, 'defer_loading', options)?.value !== true) {
+      return false;
+    }
+    /** A background call runs detached and could not pause for the sign-in it would trigger. */
+    return !(
+      backgroundToolsEnabled &&
+      resolveToolOption(tool, 'run_in_background', options)?.value === true
+    );
+  };
   let selected = 0;
   for (const tool of tools) {
     if (tool.startsWith(serverPinPrefix)) {
@@ -108,22 +122,17 @@ export function shouldDeferMCPOAuthSignIn({
     if (toolServerName !== serverName && toolServerName !== keyServerName) {
       continue;
     }
+    /** The placeholder selects every tool of the server, which here is what the catalog lists. */
     if (isMCPAllPlaceholder(tool)) {
-      return false;
+      const listed = Object.keys(catalog ?? {});
+      if (listed.length === 0 || !listed.every((name) => waitsForSearch(name, name))) {
+        return false;
+      }
+      selected++;
+      continue;
     }
     const catalogKey = catalog && catalogKeyFor(catalog, tool, toolPart, keyServerName);
-    if (catalog && !catalogKey) {
-      return false;
-    }
-    const aliasName =
-      catalog && catalogKey ? optionsAliasFor(catalog, tool, catalogKey, keyServerName) : undefined;
-    const options = withAliasedOptions(tool, aliasName, toolOptions);
-    /** A background call runs detached and could not pause for the sign-in it would trigger. */
-    if (
-      options?.[tool]?.defer_loading !== true ||
-      (backgroundToolsEnabled &&
-        resolveToolOption(tool, 'run_in_background', options)?.value === true)
-    ) {
+    if ((catalog && !catalogKey) || !waitsForSearch(tool, catalogKey)) {
       return false;
     }
     selected++;
@@ -144,7 +153,8 @@ export interface MCPOAuthDeferral {
   ) => Promise<void>;
   /**
    * Defers a qualifying server that is waiting on sign-in, offering the tool catalog its
-   * operator declared and withdrawing the turn-start prompt. Null keeps that prompt.
+   * operator declared and withdrawing the turn-start prompt. Null offers no tools: the prompt
+   * is kept, or, for an `on_use` server, left to the agent's sign-in tool (`signInOnCall`).
    */
   deferSignIn: (serverName: string, serverConfig: ParsedServerConfig) => LCAvailableTools | null;
   /**
@@ -159,6 +169,8 @@ export interface MCPOAuthDeferral {
   ) => LCAvailableTools | null;
   /** Whether the server's sign-in is already settled this turn: prompted for, or deferred. */
   hasSignInDecision: (serverName: string) => boolean;
+  /** Servers with no tools this turn, whose sign-in waits for the agent to call for it. */
+  signInOnCall: ReadonlySet<string>;
 }
 
 /** Tracks, for one turn's tool loading, which servers leave sign-in to the first tool call. */
@@ -170,6 +182,7 @@ export function createMCPOAuthDeferral({
   knownServerNames,
   pendingOAuthServers,
   pendingOAuthStarts,
+  canSignInOnCall = false,
   rememberAvailableTools,
 }: {
   tools: readonly string[];
@@ -181,9 +194,12 @@ export function createMCPOAuthDeferral({
   pendingOAuthServers: Pick<Set<string>, 'has' | 'delete'>;
   /** Queued turn-start sign-in prompts, by server. */
   pendingOAuthStarts: Pick<Map<string, unknown>, 'delete'>;
+  /** Whether the agent gets a tool that asks for the sign-in, and someone can follow it. */
+  canSignInOnCall?: boolean;
   rememberAvailableTools: (serverName: string, availableTools: LCAvailableTools) => void;
 }): MCPOAuthDeferral {
   const deferred = new Set<string>();
+  const signInOnCall = new Set<string>();
   const qualifies = (
     serverName: string,
     serverConfig: ParsedServerConfig,
@@ -200,19 +216,30 @@ export function createMCPOAuthDeferral({
       catalog,
     });
   /** Leaves the server's sign-in to its first tool call, withdrawing any turn-start prompt. */
-  const withdrawPrompt = (serverName: string, catalog: LCAvailableTools): LCAvailableTools => {
+  const withdrawPrompt = (serverName: string): void => {
     deferred.add(serverName);
     pendingOAuthServers.delete(serverName);
     pendingOAuthStarts.delete(serverName);
+  };
+  const offerCatalog = (serverName: string, catalog: LCAvailableTools): LCAvailableTools => {
+    withdrawPrompt(serverName);
     rememberAvailableTools(serverName, catalog);
     return catalog;
+  };
+  /** With no catalog to offer, the agent's sign-in tool stands in for the server's tools. */
+  const waitForCall = (serverName: string, serverConfig: ParsedServerConfig): null => {
+    if (canSignInOnCall && serverConfig.oauthPrompt === 'on_use') {
+      withdrawPrompt(serverName);
+      signInOnCall.add(serverName);
+    }
+    return null;
   };
   const deferSignIn = (
     serverName: string,
     serverConfig: ParsedServerConfig,
   ): LCAvailableTools | null => {
     if (!serverConfig.oauthToolCatalog?.length) {
-      return null;
+      return waitForCall(serverName, serverConfig);
     }
     const catalog = formatMCPServerTools(
       serverName,
@@ -220,9 +247,9 @@ export function createMCPOAuthDeferral({
       serverConfig.toolFilter,
     );
     if (!qualifies(serverName, serverConfig, catalog)) {
-      return null;
+      return waitForCall(serverName, serverConfig);
     }
-    return withdrawPrompt(serverName, catalog);
+    return offerCatalog(serverName, catalog);
   };
   return {
     promptUnlessDeferred: async (serverName, serverConfig, catalog, prompt) => {
@@ -242,10 +269,11 @@ export function createMCPOAuthDeferral({
       }
       /** Discovery without a token can still list the tools; the call will need the sign-in. */
       return qualifies(serverName, serverConfig, availableTools)
-        ? withdrawPrompt(serverName, availableTools)
+        ? offerCatalog(serverName, availableTools)
         : availableTools;
     },
     hasSignInDecision: (serverName) =>
       pendingOAuthServers.has(serverName) || deferred.has(serverName),
+    signInOnCall,
   };
 }

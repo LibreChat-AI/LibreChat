@@ -8,8 +8,8 @@ import { act, cleanup, render, fireEvent, screen, within, waitFor } from '@testi
 import type { TUser } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
 import type { NavLink } from '~/common';
+import { leaveGuardAtom, useRegisterLeaveGuard } from '~/components/Workspace/Page/guard';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
-import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { createBalanceTestHarness } from 'test/balance';
 import { AuthContext } from '~/hooks/AuthContext';
 
@@ -90,6 +90,7 @@ function renderPanel({
   switchToHistory = true,
   showLabels = false,
   workspace = false,
+  route = '/',
 }: {
   expanded?: boolean;
   links?: NavLink[];
@@ -100,11 +101,12 @@ function renderPanel({
   switchToHistory?: boolean;
   showLabels?: boolean;
   workspace?: boolean;
+  route?: string;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
   const result = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <harness.Wrapper>
         <ActivePanelProvider>
           <ExpandedPanel
@@ -337,12 +339,95 @@ describe('ExpandedPanel', () => {
       expect(active).toHaveAttribute('aria-pressed', 'false');
     });
 
+    describe('on the artifacts page', () => {
+      const createArtifactLinks = (onClick = jest.fn()): NavLink[] => [
+        ...createLinks(),
+        {
+          title: 'com_ui_exhibits' as const,
+          icon: NotebookPen,
+          id: 'artifacts',
+          navigates: true,
+          onClick,
+        },
+      ];
+
+      it.each(['/workspace/artifacts', '/a/6931f0c2'])(
+        'marks Artifacts instead of the panel left open beside it on %s',
+        (route) => {
+          renderPanel({ route, links: createArtifactLinks() });
+
+          expect(screen.getByTestId('nav-panel-artifacts')).toHaveAttribute('aria-pressed', 'true');
+          expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+            'aria-pressed',
+            'false',
+          );
+        },
+      );
+
+      it('still folds the open panel away from its own entry', () => {
+        const { onCollapse } = renderPanel({
+          route: '/workspace/artifacts',
+          links: createArtifactLinks(),
+        });
+
+        fireEvent.click(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`));
+
+        expect(onCollapse).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the open panel marked when the rail has no Artifacts entry', () => {
+        renderPanel({ route: '/a/6931f0c2' });
+
+        expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+      });
+    });
+
     it('hovers the sidebar toggle and new chat link in the navigation role', () => {
       renderPanel({ expanded: true });
 
       expect(screen.getByTestId('close-sidebar-button')).toHaveClass('hover:bg-surface-nav-hover');
       expect(screen.getByTestId('new-chat-button')).toHaveClass('hover:bg-surface-nav-hover');
       expect(screen.getByTestId('new-chat-button')).not.toHaveClass('hover:bg-surface-hover');
+    });
+  });
+
+  describe('section switch beside an unsaved editor', () => {
+    const asked: Array<() => void> = [];
+    const ask = (go: () => void) => {
+      asked.push(go);
+    };
+
+    function Editor({ panel }: { panel: boolean }) {
+      useRegisterLeaveGuard(true, ask, { panel });
+      return null;
+    }
+
+    const openPrompts = (panel: boolean) => {
+      asked.length = 0;
+      render(<Editor panel={panel} />);
+      const view = renderPanel({ expanded: false });
+      fireEvent.click(screen.getByTestId('nav-panel-prompts'));
+      return view;
+    };
+
+    it('asks an editor in the open section before the switch unmounts it', () => {
+      const { onExpand } = openPrompts(true);
+      expect(asked).toHaveLength(1);
+      expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+      expect(onExpand).not.toHaveBeenCalled();
+
+      act(() => asked[0]());
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      expect(onExpand).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ask an editor on the page, which the switch leaves open', () => {
+      openPrompts(false);
+      expect(asked).toHaveLength(0);
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
     });
   });
 

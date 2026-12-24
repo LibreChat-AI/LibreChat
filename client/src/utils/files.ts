@@ -26,6 +26,8 @@ import type {
   RegexLike,
 } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
+import type { TOptions } from 'i18next';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { ExtendedFile } from '~/common';
 
 export { hydrateFileDeliveryMetadata, usesImagePreview } from '@librechat/chat';
@@ -116,6 +118,24 @@ export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   });
 };
 
+/** When to look again for a move to Trash that outlasts the request that started it. */
+const PENDING_REFRESH_MS = [10_000, 60_000];
+
+/**
+ * After the server moved files to Trash on its own. The file list does not refetch on mount, so it
+ * is refetched even while the Files panel is closed, and again later while the move is `pending`.
+ */
+export const refreshFileLists = (queryClient: QueryClient, pending = false): void => {
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.files], refetchType: 'all' });
+  invalidateRecentFiles(queryClient);
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles], refetchType: 'all' });
+  if (pending) {
+    for (const delay of PENDING_REFRESH_MS) {
+      setTimeout(() => refreshFileLists(queryClient), delay);
+    }
+  }
+};
+
 /**
  * Adds a file to the query cache
  */
@@ -172,10 +192,13 @@ export function formatFileSize(bytes: number): string {
 
 const { checkType } = defaultFileConfig;
 
+/** Receives a validation failure as a translation key and its values; the caller localizes it. */
+export type FileErrorReporter = (key: TranslationKeys, values?: TOptions) => void;
+
 type FileSizeValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
 };
 
@@ -223,11 +246,13 @@ export const validateFileSizes = ({
   const fileSizeLimit = getFileSizeLimit(endpointFileConfig);
 
   if (fileSizeLimit != null) {
-    for (const file of fileList) {
-      if (file.size >= fileSizeLimit) {
-        setError(`File size limit exceeded: ${fileSizeLimit / megabyte} MB`);
-        return false;
-      }
+    const oversized = fileList.filter((file) => file.size >= fileSizeLimit);
+    if (oversized.length > 0) {
+      setError('com_error_files_size_limit', {
+        0: `${fileSizeLimit / megabyte}`,
+        1: oversized.map((file) => file.name).join(', '),
+      });
+      return false;
     }
   }
 
@@ -238,7 +263,7 @@ export const validateFileSizes = ({
     );
     const incomingTotalSize = fileList.reduce((total, file) => total + file.size, 0);
     if (currentTotalSize + incomingTotalSize > totalSizeLimit) {
-      setError(`Total file size limit exceeded: ${totalSizeLimit / megabyte} MB`);
+      setError('com_error_files_total_size_limit', { 0: `${totalSizeLimit / megabyte}` });
       return false;
     }
   }
@@ -254,7 +279,7 @@ export const validateFileLimit = ({
 }: FileSizeValidationParams): boolean => {
   const { fileLimit } = endpointFileConfig;
   if (fileLimit && fileList.length + files.size > fileLimit) {
-    setError(`File limit reached: ${fileLimit} files`);
+    setError('com_error_files_limit', { count: fileLimit });
     return false;
   }
   return true;
@@ -347,7 +372,7 @@ export const partitionUploads = ({
 type FileDuplicateValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
 };
 
 export const validateFileDuplicates = ({
@@ -386,7 +411,7 @@ export const validateFiles = ({
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
   toolResource?: string;
   fileConfig: FileConfig | null;
@@ -428,7 +453,7 @@ export const validateFiles = ({
 
     // Check if the file type is still empty after the extension check
     if (!fileType) {
-      setError('Unable to determine file type for: ' + originalFile.name);
+      setError('com_error_files_type_unknown', { 0: originalFile.name });
       return false;
     }
 
@@ -440,7 +465,7 @@ export const validateFiles = ({
     }
 
     if (!checkType(originalFile.type, mimeTypesToCheck)) {
-      setError(`Unsupported file type: ${originalFile.type}`);
+      setError('com_error_files_unsupported_type', { 0: originalFile.type });
       return false;
     }
   }

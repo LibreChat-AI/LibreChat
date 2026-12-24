@@ -28,13 +28,19 @@ export type ChatSessionMessages = {
  * so the two readers of one query never disagree about whether a reply is being written: which
  * of them a refetch takes its guard from is the query library's to choose.
  */
-export function useChatSessionMessages(conversationId?: string, index = 0): ChatSessionMessages {
+export function useChatSessionMessages(
+  conversationId?: string,
+  index = 0,
+): ChatSessionMessages & {
+  /** Also true while messages already on screen are being refreshed. */
+  isFetching: boolean;
+} {
   const isSubmitting = useIsSubmitting(index);
-  const { messages, isLoading } = useChatHost().useMessages(conversationId, {
+  const { messages, isLoading, isFetching } = useChatHost().useMessages(conversationId, {
     isStreaming: isSubmitting,
     enabled: false,
   });
-  return { messages, isLoading };
+  return { messages, isLoading, isFetching };
 }
 
 /**

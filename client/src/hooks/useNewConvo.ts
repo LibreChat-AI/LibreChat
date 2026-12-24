@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue, useRecoilCallback } from 'recoil';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily, submissionByIndex } from '@librechat/chat/react';
 import {
   Constants,
@@ -53,7 +53,6 @@ import {
   retainFileDeletion,
   failedFileIdsFrom,
   logger,
-  setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
@@ -101,6 +100,9 @@ function restoreRememberedTarget(
 const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const queuedPromptId =
+    location?.pathname === `/c/${Constants.NEW_CONVO}` ? location.state?.queuedPromptId : undefined;
   const { data: startupConfig } = useGetStartupConfig();
   const getConversation = useGetConversation(index);
   const applyModelSpecEffects = useApplyModelSpecEffects();
@@ -147,7 +149,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         keepAddedConvos?: boolean,
         disableFocus?: boolean,
         _disableParams?: boolean,
-        replaceNavigation = false,
+        replaceNavigation?: boolean,
       ) => {
         const { endpoint = null } = conversation;
         const readOnly =
@@ -278,6 +280,12 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
 
+        const queueState =
+          conversation.conversationId === Constants.NEW_CONVO &&
+          typeof queuedPromptId === 'number' &&
+          searchParams.has('prompt')
+            ? { queuedPromptId }
+            : undefined;
         const getParams = (nextConversation: TConversation) => {
           const nextParams = new URLSearchParams(searchParams);
           nextParams.delete('projectId');
@@ -297,10 +305,6 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           !modelsData &&
           !replaceNavigation
         ) {
-          const appTitle = localStorage.getItem(LocalStorageKeys.APP_TITLE) ?? '';
-          if (appTitle) {
-            setDocumentTitle(appTitle, true);
-          }
           const path = `/c/${Constants.NEW_CONVO}${getParams(conversation)}`;
           /** Honor disableFocus here too: the transient focus intent survives
            * follow-up navigations (unlike the old location.state), so e.g.
@@ -314,9 +318,9 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
 
         const path = `/c/${conversation.conversationId}${getParams(conversation)}`;
         if (!disableFocus) {
-          requestChatFocus();
+          requestChatFocus({ yields: replaceNavigation });
         }
-        navigate(path, { replace: true });
+        navigate(path, { replace: true, ...(queueState && { state: queueState }) });
       },
     [
       index,
@@ -327,6 +331,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       queryClient,
       hasAgentAccess,
       searchParams,
+      queuedPromptId,
     ],
   );
 

@@ -1,7 +1,11 @@
 import { Dropdown } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
+
+/** The menu's stand-in for the empty stored value, which it reads as nothing selected. */
+const AUTO = 'auto';
 
 export default function LanguageSTTDropdown() {
   const localize = useLocalize();
@@ -9,6 +13,7 @@ export default function LanguageSTTDropdown() {
   const speechToText = useRecoilValue(store.speechToText);
 
   const languageOptions = [
+    { value: AUTO, label: localize('com_nav_language_auto') },
     { value: 'af', label: 'Afrikaans' },
     { value: 'eu', label: 'Basque' },
     { value: 'bg', label: 'Bulgarian' },
@@ -92,16 +97,15 @@ export default function LanguageSTTDropdown() {
   ];
 
   const handleSelect = (value: string) => {
-    setLanguageSTT(value);
+    setLanguageSTT(value === AUTO ? '' : value);
   };
 
   const labelId = 'language-stt-dropdown-label';
 
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_language')}</div>
+    <Row id={labelId} label={localize('com_nav_language')}>
       <Dropdown
-        value={languageSTT}
+        value={languageSTT || AUTO}
         onChange={handleSelect}
         options={languageOptions}
         testId="LanguageSTTDropdown"
@@ -109,6 +113,6 @@ export default function LanguageSTTDropdown() {
         aria-labelledby={labelId}
         disabled={!speechToText}
       />
-    </div>
+    </Row>
   );
 }

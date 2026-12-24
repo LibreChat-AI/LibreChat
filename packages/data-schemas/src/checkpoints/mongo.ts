@@ -1,5 +1,12 @@
 import mongoose from 'mongoose';
-import type { Filter, Binary, Db, MongoClient } from 'mongodb';
+import type {
+  Db,
+  Filter,
+  Binary,
+  MongoClient,
+  IndexSpecification,
+  CreateIndexesOptions,
+} from 'mongodb';
 import type {
   CheckpointRepository,
   CheckpointReadOptions,
@@ -11,9 +18,9 @@ import type {
   CheckpointGeneration,
 } from './types';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
+import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
 import { checkpointOwnerNamespacePrefix } from './identity';
-import { buildIndexWithRetry } from '../utils';
-import logger from '../config/winston';
+import { collectionIndex } from '../utils/retry';
 
 interface CheckpointRow {
   thread_id: string;
@@ -60,6 +67,25 @@ function physical(key: CheckpointIdentity) {
     checkpoint_ns: `${key.owner ?? ''}${key.checkpointNs}`,
     ...(key.checkpointId == null ? {} : { checkpoint_id: key.checkpointId }),
     ...(key.owner == null ? {} : { lc_owner: key.owner }),
+  };
+}
+/** Every row of one checkpoint, including the ones saved before rows had an owner. */
+function checkpointRows(key: CheckpointIdentity & { checkpointId: string }) {
+  const legacy = key.owner != null && key.checkpointId === key.legacyCheckpointId;
+  return {
+    checkpoint_id: key.checkpointId,
+    $or: [
+      physical(key),
+      ...(legacy
+        ? [
+            {
+              thread_id: key.threadId,
+              checkpoint_ns: key.checkpointNs,
+              lc_owner: { $exists: false },
+            },
+          ]
+        : []),
+    ],
   };
 }
 function decode(row: CheckpointRow, owner?: string): SerializedCheckpoint {
@@ -124,40 +150,39 @@ class MongoCheckpointRepository implements CheckpointRepository {
   async setup(): Promise<Error[]> {
     // Return individual errors; setupCheckpointIndexes owns the batch retry deadline.
     const options = { maxAttempts: 1, peerBuildDeadlineMs: 0 };
+    /** A build still pending after the gate's wait is returned as an error, not waited out. */
+    const build = (
+      name: string,
+      label: string,
+      keys: IndexSpecification,
+      settings?: CreateIndexesOptions,
+    ) =>
+      createIndexGate(
+        () => collectionIndex(`${name}.${label}`, () => this.db.collection(name), keys, settings),
+        options,
+      )();
     const operations = [
-      buildIndexWithRetry(
-        () =>
-          this.db
-            .collection(this.checkpoints)
-            .createIndex(
-              { thread_id: 1, checkpoint_ns: 1, checkpoint_id: -1 },
-              { name: 'thread_ns_checkpoint_idx' },
-            ),
-        `${this.checkpoints}.thread_ns_checkpoint_idx`,
-        options,
+      build(
+        this.checkpoints,
+        'thread_ns_checkpoint_idx',
+        { thread_id: 1, checkpoint_ns: 1, checkpoint_id: -1 },
+        { name: 'thread_ns_checkpoint_idx' },
       ),
-      buildIndexWithRetry(
-        () =>
-          this.db
-            .collection(this.writes)
-            .createIndex(
-              { thread_id: 1, checkpoint_ns: 1, checkpoint_id: 1, task_id: 1, idx: 1 },
-              { name: 'thread_ns_checkpoint_task_idx' },
-            ),
-        `${this.writes}.thread_ns_checkpoint_task_idx`,
-        options,
+      build(
+        this.writes,
+        'thread_ns_checkpoint_task_idx',
+        { thread_id: 1, checkpoint_ns: 1, checkpoint_id: 1, task_id: 1, idx: 1 },
+        { name: 'thread_ns_checkpoint_task_idx' },
       ),
     ];
     if (this.options.ttl != null)
       for (const name of [this.checkpoints, this.writes])
         operations.push(
-          buildIndexWithRetry(
-            () =>
-              this.db
-                .collection(name)
-                .createIndex({ upserted_at: 1 }, { expireAfterSeconds: this.options.ttl }),
-            `${name}.checkpoint_expiry`,
-            options,
+          build(
+            name,
+            'checkpoint_expiry',
+            { upserted_at: 1 },
+            { expireAfterSeconds: this.options.ttl },
           ),
         );
     return (await Promise.allSettled(operations)).flatMap((result) =>
@@ -172,16 +197,11 @@ class MongoCheckpointRepository implements CheckpointRepository {
     ];
     for (const index of indexes) {
       await Promise.all(
-        [this.checkpoints, this.writes].map(async (name) => {
-          try {
-            await buildIndexWithRetry(
-              () => this.db.collection(name).createIndex(index),
-              `${name}.checkpoint_ownership`,
-            );
-          } catch (error) {
-            logger.warn('[checkpointer] Cleanup index unavailable:', error);
-          }
-        }),
+        [this.checkpoints, this.writes].map((name) =>
+          createOptionalIndexGate(() =>
+            collectionIndex(`${name}.checkpoint_ownership`, () => this.db.collection(name), index),
+          )(),
+        ),
       );
     }
   }
@@ -233,26 +253,11 @@ class MongoCheckpointRepository implements CheckpointRepository {
     key: CheckpointIdentity & { checkpointId: string },
     options?: CheckpointReadOptions,
   ): Promise<SerializedCheckpointWrite[]> {
-    const legacy = key.owner != null && key.checkpointId === key.legacyCheckpointId;
     const rows = await this.db
       .collection<WriteRow>(this.writes, {
         ...(options?.consistency === 'authoritative' ? { readPreference: 'primary' } : {}),
       })
-      .find({
-        checkpoint_id: key.checkpointId,
-        $or: [
-          physical(key),
-          ...(legacy
-            ? [
-                {
-                  thread_id: key.threadId,
-                  checkpoint_ns: key.checkpointNs,
-                  lc_owner: { $exists: false },
-                },
-              ]
-            : []),
-        ],
-      })
+      .find(checkpointRows(key))
       .toArray();
     const slots = new Map<string, WriteRow>();
     for (const row of rows) {
@@ -348,6 +353,21 @@ class MongoCheckpointRepository implements CheckpointRepository {
     if (operations.length > 0) {
       // eslint-disable-next-line no-restricted-syntax -- Native collection; every operation carries its exact checkpoint ownership.
       await this.db.collection(this.writes).bulkWrite(operations);
+    }
+    if (this.timestamps) {
+      await this.renew(key);
+    }
+  }
+  /**
+   * An answer to one of several parallel questions only adds writes. The checkpoint and the
+   * results of finished tasks must then live as long as the questions that are still open.
+   */
+  private async renew(key: CheckpointIdentity & { checkpointId: string }): Promise<void> {
+    const rows = checkpointRows(key);
+    const now = { $currentDate: { upserted_at: true as const } };
+    const saved = await this.db.collection(this.checkpoints).updateMany(rows, now);
+    if (saved.matchedCount > 0) {
+      await this.db.collection(this.writes).updateMany(rows, now);
     }
   }
   measureMetadata(metadata: Record<string, unknown>): number {

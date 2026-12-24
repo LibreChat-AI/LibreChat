@@ -13,6 +13,12 @@ export type ShutdownTaskOptions = {
   phase?: ShutdownPhase;
 };
 
+export type FailureShutdownOptions = {
+  server?: Server | null;
+  fallbackCleanup?: ReadonlyArray<() => void | Promise<void>>;
+  timeoutMs?: number;
+};
+
 type ShutdownTask = {
   name: string;
   fn: () => void | Promise<void>;
@@ -22,8 +28,15 @@ type ShutdownTask = {
 };
 
 const tasks: ShutdownTask[] = [];
+const executedTasks = new Set<() => void | Promise<void>>();
+const completedPhases = new Set<ShutdownPhase>();
+const lateTaskPromises: Promise<void>[] = [];
+const fallbackPromises = new Map<() => void | Promise<void>, Promise<void>>();
+const activeTimers = new Set<NodeJS.Timeout>();
+const signalListeners: Array<[NodeJS.Signals, NodeJS.SignalsListener]> = [];
 let nextRegistrationOrder = 0;
 let isShuttingDown = false;
+let minimumExitCode = 0;
 let shutdownController = new AbortController();
 
 /** Cancels fail-closed dependency waits when process shutdown begins. */
@@ -31,8 +44,10 @@ export function getShutdownSignal(): AbortSignal {
   return shutdownController.signal;
 }
 let httpServer: Server | null = null;
+let serverClosePromise: Promise<void> | null = null;
 let forceExitTimer: NodeJS.Timeout | null = null;
 let shutdownStartedAt: number | null = null;
+let shutdownPromise: Promise<number> | null = null;
 
 /**
  * Register a cleanup task for graceful shutdown. Post-drain is the default phase.
@@ -50,6 +65,18 @@ export function registerShutdownTask(
   const phase: ShutdownPhase = options.phase === 'pre-drain' ? 'pre-drain' : 'post-drain';
   const priority = Number.isFinite(options.priority) ? (options.priority ?? 0) : 0;
   tasks.push({ name, fn, phase, priority, registrationOrder: nextRegistrationOrder++ });
+  if (completedPhases.has(phase) && !executedTasks.has(fn)) {
+    executedTasks.add(fn);
+    const lateRun = Promise.resolve()
+      .then(() => {
+        logger.info(`Running late ${phase} shutdown task: ${name}`);
+        return fn();
+      })
+      .catch((err) => {
+        logger.error(`Shutdown task "${name}" failed:`, err);
+      });
+    lateTaskPromises.push(lateRun);
+  }
 }
 
 /** Whether graceful shutdown has started, for admission paths that must fail closed. */
@@ -108,12 +135,29 @@ export function isShutdownInProgress(): boolean {
  * safety net for long-lived connections such as SSE streams that may
  * not finish in time.
  */
-export function setupGracefulShutdown(server: Server): void {
-  httpServer = server;
+function bindServer(server?: Server | null): void {
+  if (server == null) {
+    return;
+  }
+  if (httpServer == null || !isShuttingDown) {
+    httpServer = server;
+    if (isShuttingDown) {
+      void startServerClose();
+    }
+  }
+}
+
+export function setupGracefulShutdown(server: Server | null = null): void {
+  bindServer(server);
+  if (signalListeners.length > 0) {
+    return;
+  }
   for (const signal of SIGNALS) {
-    process.on(signal, () => {
+    const listener: NodeJS.SignalsListener = () => {
       void shutdown(signal);
-    });
+    };
+    signalListeners.push([signal, listener]);
+    process.on(signal, listener);
   }
 }
 
@@ -121,37 +165,61 @@ export function setupGracefulShutdown(server: Server): void {
  * @internal Reset module state for tests. Not part of the public API.
  */
 export function __resetShutdownStateForTests(): void {
+  for (const [signal, listener] of signalListeners) {
+    process.off(signal, listener);
+  }
+  signalListeners.length = 0;
   tasks.length = 0;
+  executedTasks.clear();
+  completedPhases.clear();
+  lateTaskPromises.length = 0;
+  fallbackPromises.clear();
   nextRegistrationOrder = 0;
   isShuttingDown = false;
+  minimumExitCode = 0;
   shutdownController = new AbortController();
   shutdownStartedAt = null;
+  shutdownPromise = null;
   httpServer = null;
+  serverClosePromise = null;
   /** A drain that never settles leaves this armed. It is `unref`'d, so it does
    *  not hold the process open — but it does fire if anything else keeps the
    *  process alive past the timeout, exiting a suite that had long since moved
    *  on with code 1 and no attributable failure. */
   clearForceExitTimer();
+  for (const timer of activeTimers) {
+    clearTimeout(timer);
+  }
+  activeTimers.clear();
 }
 
 async function runShutdownTasks(phase: ShutdownPhase): Promise<boolean> {
-  const orderedTasks = tasks
-    .filter((task) => task.phase === phase)
-    .sort(
-      (left, right) =>
-        right.priority - left.priority || left.registrationOrder - right.registrationOrder,
-    );
-
+  const ran = new Set<ShutdownTask>();
   let failed = false;
-  for (const task of orderedTasks) {
-    try {
-      logger.info(`Running ${phase} shutdown task: ${task.name}`);
-      await task.fn();
-    } catch (err) {
-      failed = true;
-      logger.error(`Shutdown task "${task.name}" failed:`, err);
+
+  for (;;) {
+    const orderedTasks = tasks
+      .filter((task) => task.phase === phase && !ran.has(task))
+      .sort(
+        (left, right) =>
+          right.priority - left.priority || left.registrationOrder - right.registrationOrder,
+      );
+    if (orderedTasks.length === 0) {
+      break;
+    }
+    for (const task of orderedTasks) {
+      ran.add(task);
+      executedTasks.add(task.fn);
+      try {
+        logger.info(`Running ${phase} shutdown task: ${task.name}`);
+        await task.fn();
+      } catch (err) {
+        failed = true;
+        logger.error(`Shutdown task "${task.name}" failed:`, err);
+      }
     }
   }
+  completedPhases.add(phase);
   return failed;
 }
 
@@ -162,13 +230,111 @@ function clearForceExitTimer(): void {
   }
 }
 
-async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (isShuttingDown) {
-    return;
+/**
+ * Runs startup-failure cleanup callbacks concurrently, normalizing synchronous throws and
+ * rejections so every callback completes without masking the original boot error.
+ */
+export async function runStartupCleanup(
+  callbacks: ReadonlyArray<() => void | Promise<void>>,
+): Promise<void> {
+  await Promise.allSettled(callbacks.map((callback) => Promise.resolve().then(callback)));
+}
+
+/**
+ * Runs the graceful shutdown sequence (abort shutdown signal, initiate HTTP
+ * server close, execute pre-drain tasks, await HTTP drain, execute post-drain
+ * tasks) without calling `process.exit`. Idempotent: concurrent or repeated
+ * calls await the same drain.
+ */
+export function runGracefulShutdown(server?: Server | null): Promise<number> {
+  bindServer(server);
+  if (shutdownPromise != null) {
+    return shutdownPromise;
   }
   isShuttingDown = true;
   shutdownController.abort();
   shutdownStartedAt = Date.now();
+
+  shutdownPromise = (async () => {
+    let exitCode = 0;
+
+    void startServerClose();
+
+    if (await runShutdownTasks('pre-drain')) exitCode = 1;
+    await startServerClose();
+    if (await runShutdownTasks('post-drain')) exitCode = 1;
+    await startServerClose();
+    if (lateTaskPromises.length > 0) {
+      await Promise.all(lateTaskPromises);
+    }
+    if (fallbackPromises.size > 0) {
+      await Promise.all(fallbackPromises.values());
+    }
+
+    return Math.max(exitCode, minimumExitCode);
+  })();
+
+  return shutdownPromise;
+}
+
+/**
+ * Runs the centralized graceful shutdown sequence plus any unregistered fallback
+ * cleanup callbacks before a startup or post-listen failure exits non-zero.
+ * Bounded by `timeoutMs` so a hung cleanup task cannot keep a failed boot alive.
+ */
+export async function runFailureShutdown(options: FailureShutdownOptions = {}): Promise<void> {
+  minimumExitCode = Math.max(minimumExitCode, 1);
+  const timeoutMs =
+    options.timeoutMs != null && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 0
+      ? options.timeoutMs
+      : SHUTDOWN_TIMEOUT_MS;
+
+  const unregisteredFallbacks = (options.fallbackCleanup ?? []).filter(
+    (fn) => !executedTasks.has(fn) && !tasks.some((task) => task.fn === fn),
+  );
+  const fallbackRuns: Promise<void>[] = [];
+  for (const fn of unregisteredFallbacks) {
+    let running = fallbackPromises.get(fn);
+    if (!running) {
+      running = runStartupCleanup([fn]);
+      fallbackPromises.set(fn, running);
+    }
+    fallbackRuns.push(running);
+  }
+
+  const cleanup = Promise.all([runGracefulShutdown(options.server), ...fallbackRuns]).then(
+    () => undefined,
+  );
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      activeTimers.delete(timer);
+      logger.warn(`Graceful shutdown exceeded ${timeoutMs}ms, forcing exit`);
+      resolve();
+    }, timeoutMs);
+    activeTimers.add(timer);
+
+    cleanup.finally(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      activeTimers.delete(timer);
+      resolve();
+    });
+  });
+}
+
+async function shutdown(signal: NodeJS.Signals): Promise<void> {
+  if (isShuttingDown) {
+    return;
+  }
   logger.info(`Received ${signal}, draining HTTP server...`);
 
   /** Owned locally so a late `finally` from a superseded drain cannot clear the
@@ -183,14 +349,10 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   let exitCode = 0;
 
   try {
-    const serverClosePromise = closeHttpServer().catch((err) => {
-      logger.error('Error closing HTTP server during graceful shutdown:', err);
-      exitCode = 1;
-    });
-
-    if (await runShutdownTasks('pre-drain')) exitCode = 1;
-    await serverClosePromise;
-    if (await runShutdownTasks('post-drain')) exitCode = 1;
+    exitCode = await runGracefulShutdown();
+    if (fallbackPromises.size > 0) {
+      await Promise.all(fallbackPromises.values());
+    }
   } finally {
     clearTimeout(forceExit);
     if (forceExitTimer === forceExit) {
@@ -199,7 +361,21 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   }
 
   logger.info('Graceful shutdown complete, exiting');
-  process.exit(exitCode);
+  process.exit(Math.max(exitCode, minimumExitCode));
+}
+
+function startServerClose(): Promise<void> {
+  if (serverClosePromise != null) {
+    return serverClosePromise;
+  }
+  if (!httpServer) {
+    return Promise.resolve();
+  }
+  serverClosePromise = closeHttpServer().catch((err) => {
+    logger.error('Error closing HTTP server during graceful shutdown:', err);
+    minimumExitCode = Math.max(minimumExitCode, 1);
+  });
+  return serverClosePromise;
 }
 
 function closeHttpServer(): Promise<void> {

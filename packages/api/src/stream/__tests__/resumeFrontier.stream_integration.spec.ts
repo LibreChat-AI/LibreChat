@@ -3,6 +3,7 @@ import { createContentAggregator } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type { IJobStore } from '~/stream/interfaces/IJobStore';
+import type { SyncFrame } from './helpers/toolArgs';
 import type * as t from '~/types';
 import {
   ioredisClient as staticRedisClient,
@@ -11,6 +12,7 @@ import {
 } from '~/cache/redisClients';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createStreamServices } from '~/stream/createStreamServices';
+import { argsFor, first, open, piece } from './helpers/toolArgs';
 
 logger.silent = true;
 
@@ -30,12 +32,14 @@ const delta = (text: string): t.ServerSentEvent => ({
   data: { id: STEP_ID, delta: { content: { type: 'text', text } } },
 });
 
-const PROMPT_EVENT = 'on_run_step_delta';
+const CALL = 'call-1';
 
-const PROMPT: t.ServerSentEvent = {
-  event: PROMPT_EVENT,
-  data: { id: 'step-prompt', delta: { type: 'tool_calls', auth: 'https://example.test/sign-in' } },
+const PROMPT_DATA = {
+  id: 'step-prompt',
+  delta: { type: 'tool_calls', auth: 'https://example.test/sign-in' },
 };
+
+const PROMPT: t.ServerSentEvent = { event: 'on_run_step_delta', data: PROMPT_DATA };
 
 const deltaText = (event: t.ServerSentEvent): string => {
   const data = (event as { data?: { delta?: { content?: { text?: string } } } }).data;
@@ -44,12 +48,13 @@ const deltaText = (event: t.ServerSentEvent): string => {
 
 /**
  * A resuming client holds the sync frame's snapshot, then its pending events, then what the
- * subscription delivers. On the replica that hosts the run the snapshot is the run's own
- * content, so every delta has to land in exactly one of the three.
+ * subscription delivers, so every delta has to land in exactly one of the three. On the replica
+ * that hosts the run the snapshot is the run's own content; on any other it is rebuilt from the
+ * durable log.
  *
  * Run with: USE_REDIS=true npx jest resumeFrontier
  */
-describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
+describe('Resume snapshot frontier (real Redis)', () => {
   let originalEnv: NodeJS.ProcessEnv;
   let ioredisClient: Redis | Cluster | null = null;
   let dynamicKeyvClient: unknown = null;
@@ -99,13 +104,14 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
 
   /**
    * Resumes a run that produces `two ` in the named window and `three` once delivery is live,
-   * and returns the text a client would hold beside the run's own. A reconnect has had a
-   * subscriber before, which is what lets the run batch its deltas on the way to Redis.
+   * and returns the text and the tool arguments a client would hold beside the run's own text. A
+   * reconnect has had a subscriber before, which is what lets the run batch its deltas on the way
+   * to Redis.
    */
   async function resumeWhileStreaming(
     window: Window,
     attachment: 'first' | 'reconnect',
-  ): Promise<{ client: string; host: string; prompts: number }> {
+  ): Promise<{ client: string; args: string; host: string; prompts: number }> {
     const manager = new GenerationJobManagerClass();
     const services = createStreamServices({ useRedis: true, redisClient: ioredisClient! });
     manager.configure(services);
@@ -124,19 +130,26 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
       event: 'on_run_step',
       data: { id: STEP_ID, runId: 'run-1', index: 0, stepDetails: { type: 'message_creation' } },
     });
+    await emit(open(CALL, 1));
+    await emit(first(CALL));
+    /** Writes the same words as the reply's text and as the call's arguments. */
+    const write = async (words: string): Promise<void> => {
+      await emit(piece(CALL, words));
+      await emit(delta(words));
+    };
     if (attachment === 'reconnect') {
       const earlier = await manager.subscribe(streamId, () => {});
-      await emit(delta('zero '));
+      await write('zero ');
       earlier!.unsubscribe();
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    await emit(delta('one '));
+    await write('one ');
 
     let fired = false;
     const produce = async (): Promise<void> => {
       if (!fired) {
         fired = true;
-        await emit(delta('two '));
+        await write('two ');
         /** A sign-in prompt is emitted without being folded into the run's content. */
         await manager.emitChunk(streamId, PROMPT);
       }
@@ -178,12 +191,9 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
     /** The copy is local: a hosted resume reads the resume state from Redis once. */
     expect(stateReads).toHaveBeenCalledTimes(1);
     /** The route serializes the frame here, and only then lets live delivery start. */
-    const frame = JSON.parse(JSON.stringify({ resumeState, pendingEvents })) as {
-      resumeState: t.ResumeState;
-      pendingEvents: t.ServerSentEvent[];
-    };
+    const frame: SyncFrame = JSON.parse(JSON.stringify({ resumeState, pendingEvents }));
     subscription!.activate();
-    await emit(delta('three'));
+    await write('three');
 
     const deadline = Date.now() + 3000;
     while (!live.some((event) => deltaText(event) === 'three') && Date.now() < deadline) {
@@ -197,11 +207,11 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
       live.map(deltaText).join('');
     const host = (contentParts[0] as { text?: string }).text ?? '';
     const prompts = [...frame.pendingEvents, ...live].filter(
-      (event) => (event as { event?: string }).event === PROMPT_EVENT,
+      (event) => 'event' in event && JSON.stringify(event.data) === JSON.stringify(PROMPT_DATA),
     ).length;
     subscription!.unsubscribe();
     await manager.destroy();
-    return { client, host, prompts };
+    return { client, args: argsFor({ frame, live }, CALL), host, prompts };
   }
 
   describe.each(['first', 'reconnect'] as const)('%s attachment', (attachment) => {
@@ -214,9 +224,10 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
           console.warn('Redis not available, skipping test');
           return;
         }
-        const { client, host } = await resumeWhileStreaming(window, attachment);
+        const { client, args, host } = await resumeWhileStreaming(window, attachment);
         expect(host).toBe(expected);
         expect(client).toBe(expected);
+        expect(args).toBe(expected);
       },
     );
 
@@ -228,5 +239,124 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
       const { prompts } = await resumeWhileStreaming('after-subscribe', attachment);
       expect(prompts).toBe(1);
     });
+  });
+
+  describe('on a replica that does not host the run', () => {
+    /**
+     * `late` replays frames the owner published before the viewer subscribed once it has
+     * subscribed. Redis Cluster does this when the bus carries a publication to the viewer's
+     * node after the SUBSCRIBE; a standalone server never does.
+     */
+    async function resumeElsewhere(late: 'none' | 'every frame' | 'the last frame') {
+      const start = (redisSubscriber?: Redis | Cluster) => {
+        const services = createStreamServices({
+          useRedis: true,
+          redisClient: ioredisClient!,
+          redisSubscriber,
+        });
+        const manager = new GenerationJobManagerClass();
+        manager.configure(services);
+        manager.initialize();
+        return { manager, services };
+      };
+      const subscriber = ioredisClient!.duplicate() as Redis | Cluster;
+      const recorder = ioredisClient!.duplicate() as Redis | Cluster;
+      const owner = start();
+      const viewer = start(subscriber);
+      const streamId = `resume-elsewhere-${late.replaceAll(' ', '-')}-${Date.now()}`;
+
+      const frames: Array<[channel: string, message: string]> = [];
+      const published = async (text: string): Promise<void> => {
+        const deadline = Date.now() + 3000;
+        while (!frames.some(([, message]) => message.includes(text)) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      };
+      const channel = `stream:{${streamId}}:events`;
+      recorder.on('message', (from: string, message: string) => frames.push([from, message]));
+      await recorder.subscribe(channel);
+
+      await owner.manager.createJob(streamId, 'user-1');
+      const { contentParts, aggregateContent } = createContentAggregator();
+      owner.manager.setContentParts(streamId, contentParts as Agents.MessageContentComplex[]);
+      const emit = async (event: t.ServerSentEvent): Promise<void> => {
+        aggregateContent(event as unknown as AggregatedEvent);
+        await owner.manager.emitChunk(streamId, event);
+      };
+      await emit({
+        event: 'on_run_step',
+        data: { id: STEP_ID, runId: 'run-1', index: 0, stepDetails: { type: 'message_creation' } },
+      });
+      await emit(open(CALL, 1));
+      await emit(first(CALL));
+      await emit(piece(CALL, '{"a":'));
+      await emit(delta('one '));
+      await published('one ');
+
+      const getResumeState = viewer.manager.getResumeState.bind(viewer.manager);
+      jest.spyOn(viewer.manager, 'getResumeState').mockImplementation(async (...args) => {
+        const state = await getResumeState(...args);
+        await emit(piece(CALL, '1,'));
+        await emit(delta('two '));
+        await published('two ');
+        return state;
+      });
+      const transport = viewer.services.eventTransport;
+      const sync = transport.syncReorderBuffer!.bind(transport);
+      jest.spyOn(transport, 'syncReorderBuffer').mockImplementation(async (...args) => {
+        if (late !== 'none') {
+          const delayed = late === 'every frame' ? frames.slice() : frames.slice(-1);
+          delayed.forEach((frame) => subscriber.emit('message', ...frame));
+        }
+        await sync(...args);
+        await emit(piece(CALL, '"b":'));
+        await emit(delta('three '));
+      });
+
+      const live: t.ServerSentEvent[] = [];
+      const { subscription, resumeState, pendingEvents } = await viewer.manager.subscribeWithResume(
+        streamId,
+        (event) => live.push(event),
+      );
+      expect(subscription).not.toBeNull();
+      const frame: SyncFrame = JSON.parse(JSON.stringify({ resumeState, pendingEvents }));
+      subscription!.activate();
+      await emit(piece(CALL, '2}'));
+      await emit(delta('four'));
+      const deadline = Date.now() + 3000;
+      while (!live.some((event) => deltaText(event) === 'four') && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      const snapshot = (frame.resumeState.aggregatedContent ?? []) as Array<{ text?: string }>;
+      const received = [...frame.pendingEvents, ...live];
+      const client = (snapshot[0]?.text ?? '') + received.map(deltaText).join('');
+      const args = argsFor({ frame, live }, CALL);
+      subscription!.unsubscribe();
+      await Promise.all([viewer.manager.destroy(), owner.manager.destroy()]);
+      subscriber.disconnect();
+      recorder.disconnect();
+      return {
+        client,
+        args,
+        steps: frame.resumeState.runSteps.map((step) => step.id),
+        liveSteps: live.filter((event) => 'event' in event && event.event === 'on_run_step'),
+      };
+    }
+
+    test.each(['none', 'every frame', 'the last frame'] as const)(
+      'each delta reaches the resuming client exactly once when the frames arriving late are: %s',
+      async (late) => {
+        if (!ioredisClient) {
+          console.warn('Redis not available, skipping test');
+          return;
+        }
+        const { client, args, steps, liveSteps } = await resumeElsewhere(late);
+        expect(client).toBe('one two three four');
+        expect(args).toBe('{"a":1,"b":2}');
+        expect(steps).toEqual([STEP_ID, `step-${CALL}`]);
+        expect(liveSteps).toEqual([]);
+      },
+    );
   });
 });

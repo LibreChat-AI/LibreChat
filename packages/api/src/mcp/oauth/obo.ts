@@ -7,8 +7,8 @@ import type { OpenIDTokenInfo } from '~/utils/oidc';
 import type { MCPOAuthTokens } from './types';
 import { getSkewedTokenExpiresAtMs, getTokenExpiresAtMs } from '~/oauth/expiry';
 import { extractOpenIDTokenInfo, isOpenIDTokenValid } from '~/utils/oidc';
+import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
-import { isAbortError } from '~/utils/errors';
 
 export interface OboConfig {
   scopes: string;
@@ -175,7 +175,7 @@ function getErrorRetryableFlag(error: unknown): boolean | undefined {
   return typeof retryable === 'boolean' ? retryable : undefined;
 }
 
-function getOboFailureReason(error: unknown): OboTokenResolutionReason | undefined {
+export function getOboFailureReason(error: unknown): OboTokenResolutionReason | undefined {
   if (!error || typeof error !== 'object' || !('oboFailureReason' in error)) {
     return undefined;
   }
@@ -192,6 +192,7 @@ export class OboTokenResolutionError extends Error {
   public readonly reason: OboTokenResolutionReason;
   public readonly retryable: boolean;
   public readonly userMessage: string;
+  /** Of an error from elsewhere only its kind: a provider may repeat the request in its text. */
   public override readonly cause?: unknown;
 
   constructor(
@@ -205,7 +206,10 @@ export class OboTokenResolutionError extends Error {
     this.reason = reason;
     this.retryable = retryable;
     this.userMessage = userMessage;
-    this.cause = cause;
+    this.cause =
+      cause === undefined || cause instanceof OboTokenResolutionError
+        ? cause
+        : getSafeErrorMetadata(cause);
   }
 }
 
@@ -306,7 +310,7 @@ export async function resolveOboToken(
     if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
       throw error;
     }
-    logger.error('[OBO] Upstream session refresh failed:', error);
+    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'session_refresh_failed',
@@ -402,7 +406,8 @@ export async function resolveOboToken(
       );
     }
 
-    logger.error('[OBO] Failed to exchange token:', error);
+    /** A provider may repeat the request in its answer, and with it the token of the sign-in. */
+    logger.error('[OBO] Failed to exchange token:', getSafeErrorMetadata(error));
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'exchange_failed',

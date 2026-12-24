@@ -4,7 +4,7 @@ import exportFromJSON from 'export-from-json';
 import { act, renderHook } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import { Constants, ContentTypes, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import useExportConversation from '../useExportConversation';
@@ -109,6 +109,26 @@ beforeEach(() => {
   document.body.append(mockScreenshotRef.current);
 });
 
+it.each(['json', 'markdown', 'text'])('records the UTC timestamp in %s exports', async (type) => {
+  const timestamp = '2026-12-16T15:43:18.000Z';
+  mockGetMessages.mockResolvedValueOnce([canonical]);
+  const { result } = setup(type);
+  jest.useFakeTimers({ now: new Date(timestamp) });
+  try {
+    await act(async () => {
+      await result.current.exportConversation();
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+  if (type === 'json') {
+    const saved = await readBlob(jest.mocked(download).mock.calls[0][0] as Blob);
+    expect(JSON.parse(saved).exportAt).toBe(timestamp);
+  } else {
+    expect(jest.mocked(exportFromJSON).mock.calls[0][0].data).toContain(`exportAt: ${timestamp}\n`);
+  }
+});
+
 it('exports acknowledged canonical text rather than a pending private cache value', async () => {
   mockGetMessages.mockResolvedValueOnce([canonical]);
   const { result } = setup('json');
@@ -139,6 +159,42 @@ it.each(['csv', 'markdown', 'text'])(
     expect(payload).not.toContain('alice@example.com');
   },
 );
+
+it('exports assistant content parts in the CSV text column when message.text is empty', async () => {
+  const userMessage = {
+    conversationId,
+    messageId: 'user-1',
+    parentMessageId: Constants.NO_PARENT,
+    isCreatedByUser: true,
+    sender: 'User',
+    text: 'Hello there',
+  } as TMessage;
+  const assistantMessage = {
+    conversationId,
+    messageId: 'assistant-1',
+    parentMessageId: 'user-1',
+    isCreatedByUser: false,
+    sender: 'FakeLocal',
+    text: '',
+    content: [{ type: ContentTypes.TEXT, text: 'Echo: Hello there' }],
+  } as TMessage;
+
+  mockGetMessages.mockResolvedValueOnce([userMessage, assistantMessage]);
+  const { result } = setup('csv', [userMessage, assistantMessage]);
+  await act(async () => {
+    await result.current.exportConversation();
+  });
+
+  expect(exportFromJSON).toHaveBeenCalledTimes(1);
+  const exportArgs = jest.mocked(exportFromJSON).mock.calls[0][0] as {
+    data: Array<Partial<TMessage>>;
+  };
+  expect(exportArgs.data).toHaveLength(2);
+  expect(exportArgs.data[0].text).toBe('Hello there');
+  expect(exportArgs.data[1].text).toBe('Echo: Hello there');
+  // Original message object should not be mutated
+  expect(assistantMessage.text).toBe('');
+});
 
 it.each([
   ['json', 'assistants', null],

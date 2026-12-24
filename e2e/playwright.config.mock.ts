@@ -189,9 +189,11 @@ const vanillaOverrides = {
   ALLOW_PASSWORD_RESET: 'true',
   PASSKEY_RP_ID: 'localhost',
   PASSKEY_ORIGINS: passkeyOrigin,
-  /** Every project reruns the reset and passkey sign-in scenarios from one IP, and each
-   *  login page load spends a passkey request on autofill; the defaults allow 2 and 20. */
+  /** Every project reruns the reset, verification and passkey sign-in scenarios from one IP,
+   *  and each login page load spends a passkey request on autofill; the defaults allow 2, 2
+   *  and 20. */
   RESET_PASSWORD_MAX: '100',
+  VERIFY_EMAIL_SUBMISSION_MAX: '100',
   PASSKEY_MAX: '500',
   OPENAI_API_KEY: 'user_provided',
   OPENID_CLIENT_ID: '',
@@ -204,6 +206,10 @@ const vanillaOverrides = {
   STREAM_KEEP_COMPLETED_JOBS: 'true',
   FORK_IP_MAX: '100',
   FORK_USER_MAX: '100',
+  /** Every spec that calls the Agents API does so as one of a few shared users, so specs that
+   *  happen to share a shard would use up the 40 runs a minute between them. */
+  AGENT_RUN_USER_MAX: '10000',
+  AGENT_RUN_KEY_MAX: '10000',
   /** A local `.env` may enable balance enforcement, which `neutralizeCredentialEnv`
    *  does not blank (not credential-shaped); the fresh e2e user has no balance
    *  record, so every streaming spec would be refused with a token_balance
@@ -243,6 +249,9 @@ const baseEnv = {
   /** The Flux tool talks to the fake BFL endpoint started below. */
   FLUX_API_KEY: 'e2e-flux-key',
   FLUX_API_BASE_URL: `http://127.0.0.1:${FLUX_PORT}`,
+  /** The same fake answers the OpenAI image tools, with URLs rather than base64. */
+  IMAGE_GEN_OAI_API_KEY: 'e2e-image-key',
+  IMAGE_GEN_OAI_BASEURL: `http://127.0.0.1:${FLUX_PORT}/oai/v1`,
   /** Enables the native Google provider for agents. The run hook replaces the model, so the
    *  key never reaches Google; it only lets attachments take the Google encoding path. */
   ...(process.env.E2E_GOOGLE_VERTEX === 'true'
@@ -289,6 +298,7 @@ function writeRuntimeMockConfig() {
   const template = fs.readFileSync(configTemplatePath, 'utf8');
   // Keep this URL out of the other substitutions when the override uses another fixture's default port.
   const httpMcpPlaceholder = '__E2E_HTTP_MCP_URL__';
+  const httpMcpAddressPlaceholder = '__E2E_HTTP_MCP_ADDRESS__';
   let config =
     process.env.E2E_MODEL_SPECS_ENFORCE === 'true'
       ? template.replace('\n  enforce: false\n', '\n  enforce: true\n')
@@ -309,6 +319,7 @@ function writeRuntimeMockConfig() {
     );
   }
   config = config.replace('http://127.0.0.1:8765/mcp', httpMcpPlaceholder);
+  config = config.replace('- 127.0.0.1:8765', `- ${httpMcpAddressPlaceholder}`);
   if (process.env.E2E_MCP_CONNECTION_STATUS === 'true') {
     config = config.replace(
       '  allowedDomains:\n',
@@ -474,6 +485,9 @@ function writeRuntimeMockConfig() {
    *  port: the template hard-codes 8889, so an `E2E_LABEL_PORT` override that
    *  moved only the server and its health check would report ready while
    *  every activity-label request went to the wrong port. */
+  const sdkPort = positiveIntegerEnv('E2E_REMOTE_SDK_PORT');
+  if (sdkPort != null)
+    config = config.replace('127.0.0.1:8804/sdk', '127.0.0.1:' + sdkPort + '/sdk');
   if (LABEL_PORT !== '8889') {
     config = config.split('127.0.0.1:8889').join(`127.0.0.1:${LABEL_PORT}`);
   }
@@ -486,7 +500,9 @@ function writeRuntimeMockConfig() {
   if (MCP_OAUTH_PORT !== '8767') {
     config = config.split('127.0.0.1:8767').join(`127.0.0.1:${MCP_OAUTH_PORT}`);
   }
+  config = config.replace('artifacts.localhost:3180', `artifacts.localhost:${baseUrlObject.port}`);
   config = config.replace(httpMcpPlaceholder, `http://127.0.0.1:${MCP_HTTP_PORT}/mcp`);
+  config = config.replace(httpMcpAddressPlaceholder, `127.0.0.1:${MCP_HTTP_PORT}`);
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, config);
   if (enableDynamicMcp) {

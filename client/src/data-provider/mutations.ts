@@ -1,6 +1,6 @@
 import { useSetAtom } from 'jotai';
+import { ConversationListResponse } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Constants, ConversationListResponse } from 'librechat-data-provider';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient, QueryKey, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
@@ -30,6 +30,7 @@ import { isTemporaryConversation } from '~/utils/conversation';
 import { markTitleGenerationProcessed } from './SSE/queries';
 import { mergeDraftApproval } from '~/utils/draftApproval';
 import { useConversationTagsQuery } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 export const useUpdateConversationMutation = (
   id: string,
@@ -984,17 +985,18 @@ const setConversationSharedFlag = (
 const syncSharedLinkQueries = (
   queryClient: QueryClient,
   data: t.TSharedLinkResponse,
-  requestedSnapshotFiles?: boolean,
+  { snapshotFiles, includeArtifacts }: t.TSharedLinkChoices,
 ): void => {
   queryClient.setQueryData<t.TSharedLinkGetResponse>(
     [QueryKeys.sharedLinks, data.conversationId],
     (previous) => ({
       ...previous,
       ...data,
-      // The response never echoes the file choice, and the dialog reads a resolved
-      // entry with no choice as the enabled default, so an opt-out would flip back on
-      // between here and the refetch.
-      ...(requestedSnapshotFiles !== undefined && { snapshotFiles: requestedSnapshotFiles }),
+      // The response never echoes the choices, and the dialog reads a resolved
+      // entry with no file choice as the enabled default, so an opt-out would flip back on
+      // between here and the refetch. A link saved without artifacts has none.
+      ...(snapshotFiles !== undefined && { snapshotFiles }),
+      includeArtifacts: includeArtifacts === true,
       success: true,
     }),
   );
@@ -1007,36 +1009,28 @@ const syncSharedLinkQueries = (
 export const useCreateSharedLinkMutation = (
   options?: t.MutationOptions<
     t.TCreateShareLinkRequest,
-    { conversationId: string; targetMessageId?: string; snapshotFiles?: boolean }
+    { conversationId: string; targetMessageId?: string } & t.TSharedLinkChoices
   >,
 ): UseMutationResult<
   t.TSharedLinkResponse,
   unknown,
-  { conversationId: string; targetMessageId?: string; snapshotFiles?: boolean },
+  { conversationId: string; targetMessageId?: string } & t.TSharedLinkChoices,
   unknown
 > => {
   const queryClient = useQueryClient();
 
   const { onSuccess, ..._options } = options || {};
   return useMutation(
-    ({
-      conversationId,
-      targetMessageId,
-      snapshotFiles,
-    }: {
-      conversationId: string;
-      targetMessageId?: string;
-      snapshotFiles?: boolean;
-    }) => {
+    ({ conversationId, targetMessageId, ...choices }) => {
       if (!conversationId) {
         throw new Error('Conversation ID is required');
       }
 
-      return dataService.createSharedLink(conversationId, targetMessageId, snapshotFiles);
+      return dataService.createSharedLink(conversationId, targetMessageId, choices);
     },
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
-        syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        syncSharedLinkQueries(queryClient, _data, vars);
 
         onSuccess?.(_data, vars, context);
       },
@@ -1048,27 +1042,27 @@ export const useCreateSharedLinkMutation = (
 export const useUpdateSharedLinkMutation = (
   options?: t.MutationOptions<
     t.TUpdateShareLinkRequest,
-    t.TUpdateShareLinkRequest & { snapshotFiles?: boolean }
+    t.TUpdateShareLinkRequest & t.TSharedLinkChoices
   >,
 ): UseMutationResult<
   t.TSharedLinkResponse,
   unknown,
-  t.TUpdateShareLinkRequest & { snapshotFiles?: boolean },
+  t.TUpdateShareLinkRequest & t.TSharedLinkChoices,
   unknown
 > => {
   const queryClient = useQueryClient();
 
   const { onSuccess, ..._options } = options || {};
   return useMutation(
-    ({ shareId, targetMessageId, snapshotFiles }) => {
+    ({ shareId, targetMessageId, ...choices }) => {
       if (!shareId) {
         throw new Error('Share ID is required');
       }
-      return dataService.updateSharedLink(shareId, targetMessageId, snapshotFiles);
+      return dataService.updateSharedLink(shareId, targetMessageId, choices);
     },
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
-        syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        syncSharedLinkQueries(queryClient, _data, vars);
 
         onSuccess?.(_data, vars, context);
       },
@@ -1199,17 +1193,15 @@ export const useConversationTagMutation = ({
   const { onSuccess, ..._options } = options || {};
   const setChatFilterTags = useSetAtom(chatFilterTagsAtom);
   const onMutationSuccess: typeof onSuccess = (_data, vars) => {
+    /** Without a loaded list there is nothing to add to, so read it from the server. */
+    if (!queryClient.getQueryData([QueryKeys.conversationTags])) {
+      queryClient
+        .cancelQueries([QueryKeys.conversationTags])
+        .then(() => queryClient.invalidateQueries([QueryKeys.conversationTags]));
+    }
     queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (queryData) => {
       if (!queryData) {
-        return [
-          {
-            count: 1,
-            position: 0,
-            tag: Constants.SAVED_TAG,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ] as t.TConversationTag[];
+        return queryData;
       }
       if (tag === undefined || !tag.length) {
         // Check if the tag already exists
@@ -1501,6 +1493,9 @@ export const useDeleteConversationMutation = (
         if (deletedProjectId) {
           queryClient.invalidateQueries([QueryKeys.project, deletedProjectId]);
         }
+        if (vars.trashFiles) {
+          refreshFileLists(queryClient, data?.filesPending);
+        }
 
         options?.onSuccess?.(data, vars, context);
       },
@@ -1641,11 +1636,18 @@ export const useForkSharedConvoMutation = (
 
   return useMutation(
     (payload: t.TForkSharedConvoRequest) =>
-      dataService.forkSharedConversation(
-        payload.shareId,
-        payload.targetMessageIndex,
-        payload.shareRevision,
-      ),
+      payload.projectId
+        ? dataService.continueProjectChat({
+            projectId: payload.projectId,
+            chatId: payload.shareId,
+            targetMessageIndex: payload.targetMessageIndex,
+            shareRevision: payload.shareRevision,
+          })
+        : dataService.forkSharedConversation(
+            payload.shareId,
+            payload.targetMessageIndex,
+            payload.shareRevision,
+          ),
     {
       onSuccess: (data, vars, context) => {
         const forkedConversation = data.conversation;
@@ -1679,44 +1681,16 @@ export const useForkSharedConvoMutation = (
   );
 };
 
-export const useUploadConversationsMutation = (
-  _options?: t.MutationOptions<t.TImportResponse, FormData>,
-) => {
-  const queryClient = useQueryClient();
-  const { onSuccess, onError, onMutate } = _options || {};
-
-  return useMutation<t.TImportResponse, unknown, FormData>({
-    mutationFn: (formData: FormData) => dataService.importConversationsFile(formData),
-    onSuccess: (data, variables, context) => {
-      /* TODO: optimize to return imported conversations and add manually */
-      queryClient.invalidateQueries([QueryKeys.allConversations]);
-      /** An import can carry already-archived chats. */
-      queryClient.invalidateQueries([QueryKeys.archivedConversations]);
-      /** An imported chat can carry `pinned: true`. */
-      queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
-      if (onSuccess) {
-        onSuccess(data, variables, context);
-      }
-    },
-    onError: (err, variables, context) => {
-      if (onError) {
-        onError(err, variables, context);
-      }
-    },
-    onMutate,
-  });
-};
-
 export const useUpdatePresetMutation = (
   options?: t.UpdatePresetOptions,
 ): UseMutationResult<
   t.TPreset, // response data
   unknown,
-  t.TPreset,
+  t.TPresetUpdate,
   unknown
 > => {
   return useMutation([MutationKeys.updatePreset], {
-    mutationFn: (preset: t.TPreset) => dataService.updatePreset(preset),
+    mutationFn: (preset: t.TPresetUpdate) => dataService.updatePreset(preset),
     ...(options || {}),
   });
 };

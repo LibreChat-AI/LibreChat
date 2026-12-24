@@ -14,12 +14,13 @@ jest.mock('~/config/winston', () => ({
 let server: InstanceType<typeof MongoMemoryServer>;
 let Message: mongoose.Model<IMessage>;
 let getRunAnswer: ReturnType<typeof createMessageMethods>['getRunAnswer'];
+let findKeyAnswer: ReturnType<typeof createMessageMethods>['findKeyAnswer'];
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri(), { autoIndex: false });
   Message = createModels(mongoose).Message as mongoose.Model<IMessage>;
-  ({ getRunAnswer } = createMessageMethods(mongoose));
+  ({ getRunAnswer, findKeyAnswer } = createMessageMethods(mongoose));
 }, 60_000);
 
 afterAll(async () => {
@@ -71,4 +72,37 @@ describe("a run's answer", () => {
     );
     await expect(getRunAnswer({ user: 'owner-3', conversationId: 'convo-1' })).resolves.toBeNull();
   });
+});
+
+describe('an answer that an API key received', () => {
+  const user = 'key-owner';
+  const inChat = { conversationId: 'key-chat', user };
+  const received = (keyId: string) => ({ metadata: { responseReceipt: { keyId } } });
+
+  beforeAll(async () => {
+    await write('key-first', 1, { ...inChat, ...received('key-1') });
+    await write('key-second', 2, { ...inChat, chatCompletionReceipt: { keyId: 'key-1' } });
+    await write('other-key', 3, { ...inChat, ...received('key-2') });
+    await write('web', 4, inChat);
+    await write('question', 5, { ...inChat, ...received('key-1'), isCreatedByUser: true });
+    await write('foreign', 6, { ...inChat, ...received('key-1'), user: 'someone-else' });
+  });
+
+  it.each([
+    ['its latest in the conversation', 'key-chat', 'key-second'],
+    ['the one with the message id', 'key-first', 'key-first'],
+    ['a stored completion', 'key-second', 'key-second'],
+  ])('is found: %s', async (_name, id, messageId) => {
+    expect(await findKeyAnswer({ user, keyId: 'key-1', id })).toEqual({
+      messageId,
+      conversationId: 'key-chat',
+    });
+  });
+
+  it.each(['other-key', 'web', 'question', 'foreign', 'convo-1', 'unknown'])(
+    'is not found under %s',
+    async (id) => {
+      expect(await findKeyAnswer({ user, keyId: 'key-1', id })).toBeNull();
+    },
+  );
 });

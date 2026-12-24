@@ -2,6 +2,7 @@ import { FileSources, resolveModelCatalogKey } from 'librechat-data-provider';
 import type { TModelsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { TurnCaller } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import { createModelsService } from './service';
 
@@ -277,11 +278,7 @@ describe('per-endpoint model loading', () => {
       defaultEndpointsConfig: { openAI: { userProvide: false } },
       loadAsyncEndpoints: jest.fn().mockResolvedValue({}),
       loadDefaultEndpointModels: jest.fn(
-        async (
-          _req: ServerRequest,
-          _config: AppConfig,
-          endpoint: string,
-        ): Promise<TModelsConfig> =>
+        async (_req: TurnCaller, _config: AppConfig, endpoint: string): Promise<TModelsConfig> =>
           hasOwn(builtIns, endpoint) ? { [endpoint]: builtIns[endpoint] } : {},
       ),
     };

@@ -63,6 +63,7 @@ function ContextCard({
     <>
       <Breakdown
         view={view}
+        isSubmitting={isSubmitting}
         showCost={showCost}
         currency={currency}
         langfuseSessionUrl={langfuseSession?.url ?? undefined}

@@ -12,8 +12,10 @@ import {
   Permissions,
   PrincipalType,
   ResourceType,
+  EToolResources,
   PermissionBits,
   PermissionTypes,
+  isAgentToolResourceKey,
   InstructionsPromptErrorCode,
 } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
@@ -39,6 +41,7 @@ import {
 import { authorizeAgent, createAgentAccessMiddleware } from './access';
 import { ServerConfigsDB } from '~/mcp/registry/db/ServerConfigsDB';
 import { authorizeAgentTools } from './authorizeTools';
+import { prepareDuplicateMCP } from './duplicateMCP';
 import { authorizeAgentRestore } from './restore';
 
 jest.mock('@librechat/data-schemas', () => {
@@ -173,7 +176,11 @@ describe('legacy MCP grants', () => {
       );
       await db
         .collection('users')
-        .updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+        .updateOne(
+          { _id: author },
+          { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+          { upsert: true },
+        );
       await db.collection('aclentries').insertMany([
         ...Object.values(insertedIds).map((resourceId) => ({
           resourceId,
@@ -206,10 +213,11 @@ describe('legacy MCP grants', () => {
         const [snapshot] = await methods.getAgents({ id });
         const principals = await methods.getUserPrincipals({ userId: ownerId });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: snapshot,
           versionTools: snapshot.versions?.[0].tools,
           authorizeTools: filter,
-          listAgentIdsForServer: methods.getAgentIdsByMCPServerName,
           getPermissions: (type, ids) =>
             methods.getEffectivePermissionsForResources(principals, type, ids.map(String)),
         });
@@ -231,7 +239,7 @@ describe('legacy MCP grants', () => {
       expect(visible[legacy]).toBeUndefined();
       expect(visible[added]).toMatchObject({ dbId: grant.dbId, consumeOnly: true });
 
-      expect(await migrateAgentMCPGrants(mongoose.connection)).toEqual({
+      expect(await migrateAgentMCPGrants(mongoose.connection)).toMatchObject({
         pending: 0,
         repairs: 1,
         updated: 1,
@@ -252,7 +260,11 @@ describe('legacy MCP grants', () => {
       const name = `docs-${new Types.ObjectId().toString()}`;
       const tool = `search${Constants.mcp_delimiter}${name}`;
       const users = db.collection('users');
-      await users.updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+      await users.updateOne(
+        { _id: author },
+        { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+        { upsert: true },
+      );
       const server = await db.collection('mcpservers').insertOne({ serverName: name });
       await db.collection('aclentries').insertOne({
         resourceId: server.insertedId,
@@ -273,6 +285,8 @@ describe('legacy MCP grants', () => {
         );
         const [current] = await methods.getAgents({ id });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: current,
           versionTools: current.versions?.[0].tools,
           authorizeTools: (request) =>
@@ -291,7 +305,6 @@ describe('legacy MCP grants', () => {
                 canUseServers: async () => true,
               },
             ),
-          listAgentIdsForServer: async () => [],
           getPermissions: async () => new Map(),
         });
         await methods.revertAgentVersion({ id }, 0, plan);
@@ -309,7 +322,7 @@ describe('legacy MCP grants', () => {
       expect(before?.tools).toContain(tool);
       expect(before?.mcpServerNames).toEqual([name]);
       expect(before?.mcpServerGrants).toBeUndefined();
-      expect(await migrateAgentMCPGrants(mongoose.connection)).toEqual({
+      expect(await migrateAgentMCPGrants(mongoose.connection)).toMatchObject({
         pending: 1,
         repairs: 0,
         updated: 1,
@@ -320,6 +333,164 @@ describe('legacy MCP grants', () => {
       ]);
     },
   );
+});
+
+describe('server names a migration leaves without a grant', () => {
+  const canUseServers = async () => true;
+
+  /** A migrated agent of another author, on a server that author could not use at the time. */
+  async function seedDenied() {
+    const db = mongoose.connection.db!;
+    const [author, sharer, viewer] = Array.from({ length: 3 }, () => new Types.ObjectId());
+    const name = `docs-${author}`;
+    const tool = `search${Constants.mcp_delimiter}${name}`;
+    for (const _id of [author, sharer, viewer, new Types.ObjectId(ownerId)]) {
+      await db
+        .collection('users')
+        .updateOne(
+          { _id },
+          { $set: { role: 'USER' }, $setOnInsert: { email: `${_id}@example.com` } },
+          { upsert: true },
+        );
+    }
+    const { insertedId: serverId } = await db.collection('mcpservers').insertOne({
+      serverName: name,
+      config: { type: 'sse', url: 'https://example.com/mcp' },
+    });
+    const allow = (resourceType: ResourceType, resourceId: unknown, principalId: Types.ObjectId) =>
+      db.collection('aclentries').insertOne({
+        resourceId,
+        resourceType,
+        principalId,
+        principalType: PrincipalType.USER,
+        permBits: PermissionBits.VIEW,
+      });
+    const saved = await saveAgent({ author, tools: [tool], mcpServerNames: [name] });
+    const [stored] = await methods.getAgents({ id: saved.id });
+    await allow(ResourceType.AGENT, stored._id, viewer);
+    await migrateAgentMCPGrants(mongoose.connection);
+    return { name, tool, author, sharer, viewer, serverId, allow, id: saved.id };
+  }
+
+  it('gives no access through lookup, copy or restore until a rerun adds the grant', async () => {
+    const { name, tool, author, sharer, viewer, serverId, allow, id } = await seedDenied();
+    const registry = new ServerConfigsDB(mongoose);
+    const authorizeFor =
+      (userId: string) =>
+      (request: Omit<AgentToolAuthorization, 'userId' | 'availableTools' | 'configServers'>) =>
+        authorizeAgentTools(
+          { ...request, userId, availableTools: {} },
+          { canUseServers, getAllServerConfigs: (user) => registry.getAll(user) },
+        );
+    const expectNoAccess = async () => {
+      expect(await methods.getAgent({ id })).toMatchObject({
+        mcpServerNames: [name],
+        mcpServerGrants: [],
+      });
+      expect(await registry.get(name, viewer.toString())).toBeUndefined();
+      expect((await registry.getAll(viewer.toString()))[name]).toBeUndefined();
+    };
+    await expectNoAccess();
+    /** The owner's own access does not turn the name into a grant either. */
+    await allow(ResourceType.MCPSERVER, serverId, author);
+    await expectNoAccess();
+
+    const [current] = await methods.getAgents({ id });
+    const copy = await prepareDuplicateMCP({ tools: [tool] }, current, {
+      getCachedTools: async () => ({}),
+      resolveConfigServers: async () => undefined,
+      filterAuthorizedTools: authorizeFor(viewer.toString()),
+    });
+    expect(copy).toEqual({ tools: [], mcpServerNames: [], mcpServerGrants: [] });
+
+    /** The restorer reaches the server, but only through another agent. */
+    const other = await saveAgent({
+      author: sharer,
+      tools: [tool],
+      mcpServerNames: [name],
+      mcpServerGrants: [{ name, source: 'user', dbId: serverId.toString() }],
+    });
+    const [shared] = await methods.getAgents({ id: other.id });
+    await allow(ResourceType.MCPSERVER, serverId, sharer);
+    await allow(ResourceType.AGENT, shared._id, new Types.ObjectId(ownerId));
+    expect(await registry.get(name, ownerId)).toMatchObject({ consumeOnly: true });
+    const plan = await authorizeAgentRestore({
+      agent: current,
+      userId: ownerId,
+      versionTools: [tool],
+      pruneFiles: async () => 0,
+      authorizeTools: authorizeFor(ownerId),
+      getPermissions: async () => new Map(),
+    });
+    expect(plan).toMatchObject({ tools: [tool], mcpServerNames: [name], mcpServerGrants: [] });
+    await methods.revertAgentVersion({ id }, 0, plan);
+    await expectNoAccess();
+
+    expect(await migrateAgentMCPGrants(mongoose.connection)).toMatchObject({ repairs: 1 });
+    expect(await registry.get(name, viewer.toString())).toMatchObject({ consumeOnly: true });
+  });
+
+  it('keeps a librechat.yaml server on the next save, even while it cannot be looked up', async () => {
+    const tool = `search${Constants.mcp_delimiter}yaml-docs`;
+    const saved = await saveAgent({ tools: [tool], mcpServerNames: ['yaml-docs'] });
+    await migrateAgentMCPGrants(mongoose.connection);
+    const deps = makeDeps({
+      filterAuthorizedTools: ({ configServers: _, ...request }) =>
+        authorizeAgentTools(
+          { ...request, userId: ownerId, availableTools: { web_search: true } },
+          {
+            canUseServers,
+            getAllServerConfigs: async () => {
+              throw new Error('registry unavailable');
+            },
+          },
+        ),
+    });
+    const tools = [tool, 'web_search'];
+    const result = await updateAgent(await authorize(saved.id), { tools }, makeContext(deps));
+    expect(result.ok).toBe(true);
+    expect(await methods.getAgent({ id: saved.id })).toMatchObject({
+      tools,
+      mcpServerNames: ['yaml-docs'],
+      mcpServerGrants: [],
+    });
+  });
+});
+
+describe('restoring a version of an agent with attached files', () => {
+  it('keeps the file resource names a version lists and still drops an unknown tool', async () => {
+    const resources = Object.values(EToolResources).filter(isAgentToolResourceKey);
+    const { id } = await saveAgent();
+    for (const tool_resource of resources) {
+      await methods.addAgentResourceFile({
+        agent_id: id,
+        tool_resource,
+        file_id: `file-${tool_resource}`,
+        updatingUserId: ownerId,
+      });
+    }
+    await methods.updateAgent({ id }, { name: 'With files' }, { updatingUserId: ownerId });
+    await mongoose.models.Agent.updateOne({ id }, { $push: { 'versions.1.tools': 'unlisted' } });
+    const [current] = await methods.getAgents({ id });
+
+    const plan = await authorizeAgentRestore({
+      userId: ownerId,
+      pruneFiles: async () => 0,
+      agent: current,
+      versionTools: current.versions?.[1].tools,
+      versionToolResources: current.versions?.[1].tool_resources,
+      authorizeTools: (request) =>
+        authorizeAgentTools(
+          { ...request, userId: ownerId, availableTools: {} },
+          { getAllServerConfigs: async () => ({}), canUseServers: async () => true },
+        ),
+      getPermissions: async () => new Map(),
+    });
+    const restored = await methods.revertAgentVersion({ id }, 1, plan);
+
+    expect(resources).toContain(EToolResources.context);
+    expect(restored.tools).toEqual(resources);
+  });
 });
 
 describe('updateAgent service', () => {

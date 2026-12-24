@@ -35,6 +35,7 @@ import {
 } from './cadence';
 import { PreflightError, preflightCode } from '~/agents/authority/preflight';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
+import { mcpRefusalStatus } from '~/agents/authority/readiness';
 import { RunGrantError } from '~/agents/authority/service';
 
 export interface SchedulesHandlersDeps {
@@ -64,9 +65,9 @@ export interface SchedulesHandlersDeps {
     revision: number,
     options: GrantOfferOptions,
   ) => Promise<{ enrollment: ScheduledMCPEnrollment; basis: ScheduledMCPEnrollment | null }>;
-  /** Whether the requesting user owns this chat project. Projects are user-owned,
-   *  so existence and authorization are the same question. */
-  canUseProject: (projectId: string, userId: string) => Promise<boolean>;
+  /** Whether the requesting user may open this chat project: their own, or one shared
+   *  with them. */
+  canUseProject: (projectId: string, user: ScheduleUserContext) => Promise<boolean>;
   /** Filters to file ids owned by the user. */
   filterOwnedFileIds: (fileIds: string[], userId: string) => Promise<string[]>;
   /** Extends a bounded renewable upload hold on attached files so they survive to the
@@ -86,6 +87,8 @@ export interface SchedulesHandlersDeps {
   deleteSchedule: (id: string, userId: string) => Promise<ScheduleDeleteResult>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
+  /** Whether this owner's runs need a stored sign-in they do not have, as each fire checks. */
+  isSignInRequired?: (userId: string) => Promise<boolean>;
 }
 
 /**
@@ -463,6 +466,18 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     return controller.signal;
   }
 
+  /**
+   * Whether a server turned the check down for want of the owner's stored sign-in. A failure
+   * with a reason has its own way out, and an unanswered lookup keeps the servers' own.
+   */
+  async function needsSignIn({ outcomes }: PreflightError, userId: string): Promise<boolean> {
+    const signedOut = outcomes.some(
+      ({ status, reason }) => status === 'mcp_reauth_required' && reason == null,
+    );
+    if (!signedOut || !deps.isSignInRequired) return false;
+    return deps.isSignInRequired(userId).catch(() => false);
+  }
+
   async function validateMCP(
     agentId: string,
     req: ServerRequest,
@@ -493,10 +508,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       // With no outcome there is no server to leave out: the owner could not be resolved.
       if (error instanceof PreflightError && !strict && error.outcomes.length > 0) return true;
       if (error instanceof PreflightError) {
-        res.status(error.code === 'mcp_unavailable' ? 503 : 400).json({
+        const signIn = await needsSignIn(error, requestUser(req).id);
+        if (signal.aborted) return false;
+        res.status(mcpRefusalStatus(error.code)).json({
           code: error.code,
           error: error.message,
-          mcp: error.outcomes,
+          // As Run Now answers it: reconnecting the servers would not give the run a sign-in.
+          ...(signIn ? { skipped: 'sign_in_required' } : { mcp: error.outcomes }),
         });
       } else {
         res.status(503).json({ code: 'mcp_unavailable', error: 'MCP preflight unavailable' });
@@ -555,7 +573,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
    */
   async function resolveWriteProject(
     res: Response,
-    userId: string,
+    user: ScheduleUserContext,
     limits: ScheduleLimits,
     requested: string | null | undefined,
     stored?: string,
@@ -588,7 +606,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // project's lifetime, not by whether this request touched the field, and an
     // edit that leaves a schedule pointing at a deleted project would otherwise
     // succeed and then be auto-disabled by its very next fire.
-    if (!(await deps.canUseProject(chatProjectId, userId))) {
+    if (!(await deps.canUseProject(chatProjectId, user))) {
       res.status(400).json({
         error:
           limits.projectId != null
@@ -873,12 +891,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // requirement, a deleted project, or a moved pin answer 400 for a row that already
     // exists — pushing the client to rotate its key and create a duplicate schedule,
     // which is precisely what the idempotency key exists to prevent.
-    const chatProjectId = await resolveWriteProject(
-      res,
-      user.id,
-      limits,
-      parsed.data.chatProjectId,
-    );
+    const chatProjectId = await resolveWriteProject(res, user, limits, parsed.data.chatProjectId);
     if (chatProjectId === false) {
       return;
     }
@@ -1243,7 +1256,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (enabled) {
       const resolved = await resolveWriteProject(
         res,
-        user.id,
+        user,
         limits,
         parsed.data.chatProjectId,
         existing.chatProjectId,
@@ -1264,7 +1277,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       // and unset the row while still reporting the pin back on the wire.
       const resolved = await resolveWriteProject(
         res,
-        user.id,
+        user,
         limits,
         parsed.data.chatProjectId,
         undefined,
@@ -1450,7 +1463,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     const result = await deps.fireNow(schedule, limits, { signal });
     if (signal.aborted) return;
     if (result == null) {
-      res.status(409).json({ error: 'A run for this schedule is already in progress' });
+      res.status(409).json({
+        error: 'A run for this schedule is already in progress',
+        skipped: 'overlap',
+      });
       return;
     }
     if (!result.fired) {

@@ -17,6 +17,7 @@ import {
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '../errors';
 import { createMCPAppBindingCodec, projectMCPAppRuntimeTarget } from '../apps/binding';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { OboTokenResolutionError } from '../oauth/obo';
 import { getPluginAuthMap } from '~/agents/auth';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -367,6 +368,34 @@ describe('app proxy error mapping', () => {
       body: { error: 'invalid_token', message: 'Please sign in again.' },
     });
     expect(isDeniedAppRequest(error)).toBe(true);
+  });
+
+  it('asks the client to refresh an OBO session that could not be refreshed', () => {
+    const lapsed = new OboTokenResolutionError(
+      'session_refresh_failed',
+      'Your sign-in session expired and could not be refreshed. Unable to connect to OBO server "srv".',
+      false,
+      new Error('OpenID session tokens are no longer available'),
+    );
+    const temporary = new OboTokenResolutionError(
+      'session_refresh_failed',
+      'Temporary sign-in session refresh failure.',
+      true,
+    );
+
+    expect(isDeniedAppRequest(lapsed)).toBe(true);
+    expect(buildAppProxyErrorResponse(lapsed, 'Failed to call tool')).toEqual({
+      status: 401,
+      body: {
+        error: 'invalid_token',
+        message: 'Your sign-in session expired and could not be refreshed. Please sign in again.',
+      },
+    });
+    expect(isDeniedAppRequest(temporary)).toBe(false);
+    expect(buildAppProxyErrorResponse(temporary, 'Failed to call tool')).toEqual({
+      status: 500,
+      body: { error: 'Failed to call tool' },
+    });
   });
 
   it('returns bounded authentication rejection and refresh responses', () => {

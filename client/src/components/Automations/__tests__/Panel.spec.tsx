@@ -81,8 +81,8 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_group_schedules: 'Schedules',
       com_ui_automations_group_events: 'Event triggers',
       com_ui_automations_empty_title: 'No automations yet',
-      com_ui_automations_empty_description:
-        'Run an agent on a schedule, or when something happens in GitHub or Linear.',
+      com_ui_automations_empty_schedule_events: `Run an agent on a schedule, or on an event from ${values?.[0] ?? ''}.`,
+      com_ui_automations_source_webhook: 'a webhook',
       com_ui_automations_error: 'This could not be loaded.',
       com_ui_automations_none_match: 'No automation matches these filters.',
       com_ui_automations_state_failed: 'Failed',
@@ -116,6 +116,8 @@ jest.mock('~/hooks', () => ({
       com_ui_retry: 'Retry',
       com_ui_loading: 'Loading...',
       com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_run_now_overlap: 'A run is already going.',
+      com_ui_schedule_run_now_failed: 'The run did not start.',
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_events_delete: 'Delete event subscription',
       com_ui_events_delete_confirm: `Delete ${values?.[0] ?? ''}?`,
@@ -351,7 +353,7 @@ describe('AutomationsPanel', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
 
-  it('filters rows with search, announces result count, and shows NoMatches with Clear', () => {
+  it('filters rows with search, announces result count, and recovers from a search with no results', () => {
     renderPanel();
 
     const filter = screen.getByRole('textbox', { name: 'Search automations' });
@@ -362,7 +364,7 @@ describe('AutomationsPanel', () => {
 
     fireEvent.change(filter, { target: { value: 'does-not-exist' } });
     expect(screen.getByText('No automation matches these filters.')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Clear search'));
+    fireEvent.change(filter, { target: { value: '' } });
     expect(screen.getByText('Morning briefing')).toBeInTheDocument();
   });
 
@@ -412,10 +414,10 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
-  it('renders loading, error with retry, and empty states cleanly', () => {
+  it('renders loading, error with retry, and empty states cleanly', async () => {
     mockSchedulesState.isLoading = true;
     const { rerender } = renderPanel();
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(await screen.findByText('Loading...')).toBeInTheDocument();
 
     mockSchedulesState = {
       data: undefined,
@@ -455,6 +457,31 @@ describe('AutomationsPanel', () => {
     };
     rerender(<AutomationsPanel />);
     expect(screen.getByText('No automations yet')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Run an agent on a schedule, or on an event from GitHub, Linear, or a webhook.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says why Run now started nothing, and never repeats the server text', async () => {
+    let data: object = { error: 'Run skipped (overlap)', skipped: 'overlap' };
+    mockRunScheduleMutate.mockImplementation((_id, { onError }) =>
+      onError(Object.assign(new Error('refused'), { response: { status: 409, data } })),
+    );
+    renderPanel();
+    const runNow = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More options: Morning briefing' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Run now' }));
+    };
+
+    await runNow();
+    expect(screen.getByRole('alert')).toHaveTextContent('A run is already going.');
+
+    data = { error: 'ENOENT /srv/uploads/private.pdf' };
+    await runNow();
+    expect(screen.getByRole('alert')).toHaveTextContent('The run did not start.');
+    expect(screen.queryByText(/ENOENT/)).not.toBeInTheDocument();
   });
 
   it('renders TileGrid in workspace mode and supports agent filter chip', async () => {

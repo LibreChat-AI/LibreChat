@@ -247,6 +247,27 @@ describe('createMemoryTool', () => {
       },
     );
 
+    it('updates a stored key that predates the format rule, and only that key', async () => {
+      const tool = createMemoryTool({
+        userId: 'test-user',
+        setMemory: mockSetMemory,
+        tokenCountsByKey: new Map([['work-info', 4]]),
+      });
+
+      const updated = await tool.func({ key: 'work-info', value: 'Works on backend' });
+      expect(updated[0]).toBe('Memory set for key "work-info" (16 tokens)');
+      const added = await tool.func({ key: 'home-info', value: 'Lives by the sea' });
+      expect(added[0]).toContain('Invalid key "home-info"');
+
+      expect(mockSetMemory).toHaveBeenCalledTimes(1);
+      expect(mockSetMemory).toHaveBeenCalledWith({
+        userId: 'test-user',
+        key: 'work-info',
+        value: 'Works on backend',
+        tokenCount: 16,
+      });
+    });
+
     it('documents the shared key format in inline tool definitions and still deletes legacy keys', async () => {
       const definitions = getMemoryToolDefinitions();
       const setDef = definitions.find((def) => def.name === 'set_memory');
@@ -508,6 +529,35 @@ describe('processMemory - GPT-5+ handling', () => {
       key: 'preferences',
       agentId: undefined,
     });
+  });
+
+  it('should free the tokens of a deleted memory for the next save in the same run', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      tokenLimit: 20,
+      totalTokens: 20,
+      tokenCountsByKey: new Map([['preferences', 20]]),
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    const [setMemoryTool, deleteMemoryTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig
+      .tools;
+
+    const [, saved] = await Promise.all([
+      deleteMemoryTool.func({ key: ' preferences ' }),
+      setMemoryTool.func({ key: 'interests', value: 'Likes chess' }),
+    ]);
+
+    expect(mockDeleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'preferences' }));
+    expect(saved[0]).toBe('Memory set for key "interests" (11 tokens)');
   });
 
   it('should remove temperature for GPT-5 models', async () => {

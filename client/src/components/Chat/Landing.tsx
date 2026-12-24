@@ -12,6 +12,7 @@ import { useChatContext, useAgentsMapContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 import { announceGreetingSettled } from './welcome';
+import { insertUserName } from '~/utils/name';
 
 const containerClassName =
   'relative flex h-full items-center justify-center rounded-full bg-presentation text-text-primary';
@@ -97,10 +98,12 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const selectedAgent =
     isAgent && conversation?.agent_id != null ? agentsMap?.[conversation.agent_id] : undefined;
 
+  const configuredWelcome = startupConfig?.interface?.customWelcome;
+  /* A plain string is taken as written; a map with no usable entry counts as unset. */
   const customWelcome =
-    typeof startupConfig?.interface?.customWelcome === 'string'
-      ? startupConfig.interface.customWelcome
-      : undefined;
+    typeof configuredWelcome === 'string'
+      ? configuredWelcome
+      : resolveLocalizedString(configuredWelcome, lang) || undefined;
 
   const scheduledGreeting = useGreeting(user?.name);
 
@@ -158,10 +161,10 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     return margin;
   }, [lineCount, description, textHasMultipleLines, contentHeight]);
 
-  const resolvedWelcome =
-    customWelcome != null && user?.name
-      ? customWelcome.replace(/{{user.name}}/g, user.name)
-      : customWelcome;
+  /* A welcome that was only the placeholder, with no name to fill it, leaves the default. */
+  const resolvedWelcome = customWelcome
+    ? insertUserName(customWelcome, user?.name) || undefined
+    : customWelcome;
 
   const defaultGreeting = awaitingConfig ? '' : scheduledGreeting;
 
@@ -169,50 +172,80 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     ? localize('com_ui_temporary')
     : (resolvedWelcome ?? defaultGreeting);
 
+  /** The space above the greeting never gets smaller than the header, which floats over it. The
+   *  pane's own trailing spacer balances this one, so with room to spare the greeting and the
+   *  composer sit centred. Over the centred composer the greeting overhangs its box by half its
+   *  height, which the space above has to hold too. */
   return (
-    <div
-      className={`flex h-full w-full transform-gpu flex-col items-center justify-center pb-16 transition-all duration-200 ${centerFormOnLanding ? 'max-h-full sm:max-h-0' : 'max-h-full'} ${getDynamicMargin}`}
-    >
-      <div ref={contentRef} className="flex flex-col items-center gap-0 p-2">
+    <>
+      {centerFormOnLanding && (
         <div
-          className={`flex ${textHasMultipleLines ? 'flex-col' : 'flex-col md:flex-row'} items-center justify-center gap-2`}
-        >
-          {showIcon && (
-            <div
-              className={`relative size-10 justify-center ${textHasMultipleLines ? 'mb-2' : ''}`}
-            >
-              <div className="avatar-stroke size-full rounded-full dark:after:shadow-none">
-                {isTemporary ? (
-                  <div className={containerClassName}>
-                    <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
-                  </div>
-                ) : (
-                  <ConvoIcon
-                    agentsMap={agentsMap}
-                    conversation={conversation}
-                    endpointsConfig={endpointsConfig}
-                    context="landing"
-                    size={41}
-                  />
+          aria-hidden="true"
+          className="hidden shrink-0 grow basis-0 sm:block"
+          style={{ minHeight: `calc(3.25rem + ${contentHeight / 2}px)` }}
+        />
+      )}
+      <div
+        className={`flex h-full w-full transform-gpu flex-col items-center justify-center pb-16 transition-all duration-200 before:min-h-[3.25rem] before:flex-1 before:content-[''] after:flex-1 after:content-[''] ${centerFormOnLanding ? 'max-h-full sm:max-h-0 sm:before:hidden sm:after:hidden' : 'max-h-full'} ${getDynamicMargin}`}
+      >
+        <div ref={contentRef} className="flex max-w-full min-w-0 flex-col items-center gap-0 p-2">
+          <div
+            className={`flex max-w-full min-w-0 ${textHasMultipleLines ? 'flex-col' : 'flex-col md:flex-row'} items-center justify-center gap-2`}
+          >
+            {showIcon && (
+              <div
+                className={`relative size-10 shrink-0 justify-center ${textHasMultipleLines ? 'mb-2' : ''}`}
+              >
+                <div className="avatar-stroke size-full rounded-full dark:after:shadow-none">
+                  {isTemporary ? (
+                    <div className={containerClassName}>
+                      <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
+                    </div>
+                  ) : (
+                    <ConvoIcon
+                      agentsMap={agentsMap}
+                      conversation={conversation}
+                      endpointsConfig={endpointsConfig}
+                      context="landing"
+                      size={41}
+                    />
+                  )}
+                </div>
+                {startupConfig?.showBirthdayIcon && (
+                  <TooltipAnchor
+                    className="absolute inset-e-2 bottom-[1.6875rem]"
+                    description={localize('com_ui_happy_birthday')}
+                    aria-label={localize('com_ui_happy_birthday')}
+                  >
+                    <BirthdayIcon />
+                  </TooltipAnchor>
                 )}
               </div>
-              {startupConfig?.showBirthdayIcon && (
-                <TooltipAnchor
-                  className="absolute inset-e-2 bottom-[1.6875rem]"
-                  description={localize('com_ui_happy_birthday')}
-                  aria-label={localize('com_ui_happy_birthday')}
-                >
-                  <BirthdayIcon />
-                </TooltipAnchor>
-              )}
-            </div>
-          )}
-          {name ? (
-            <div className="flex flex-col items-center gap-0 p-2">
+            )}
+            {name ? (
+              <div className="flex max-w-full min-w-0 flex-col items-center gap-0 p-2">
+                <SplitText
+                  key={`split-text-${name}`}
+                  as="h2"
+                  text={name}
+                  className={`${getTextSizeClass(name)} text-text-primary font-medium`}
+                  delay={50}
+                  textAlign="center"
+                  animationFrom={greetingAnimationFrom}
+                  animationTo={greetingAnimationTo}
+                  easing={easings.easeOutCubic}
+                  threshold={0}
+                  rootMargin="0px"
+                  onLineCountChange={handleLineCountChange}
+                  onLetterAnimationComplete={handleTitleSettled}
+                />
+              </div>
+            ) : (
               <SplitText
-                key={`split-text-${name}`}
-                text={name}
-                className={`${getTextSizeClass(name)} text-text-primary font-medium`}
+                key={`split-text-${greetingText}${user?.name ? '-user' : ''}`}
+                as="h2"
+                text={greetingText}
+                className={`${getTextSizeClass(greetingText)} text-text-primary font-medium`}
                 delay={50}
                 textAlign="center"
                 animationFrom={greetingAnimationFrom}
@@ -223,40 +256,26 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                 onLineCountChange={handleLineCountChange}
                 onLetterAnimationComplete={handleTitleSettled}
               />
-            </div>
-          ) : (
-            <SplitText
-              key={`split-text-${greetingText}${user?.name ? '-user' : ''}`}
-              text={greetingText}
-              className={`${getTextSizeClass(greetingText)} text-text-primary font-medium`}
-              delay={50}
-              textAlign="center"
-              animationFrom={greetingAnimationFrom}
-              animationTo={greetingAnimationTo}
-              easing={easings.easeOutCubic}
-              threshold={0}
-              rootMargin="0px"
-              onLineCountChange={handleLineCountChange}
-              onLetterAnimationComplete={handleTitleSettled}
+            )}
+          </div>
+          <Description
+            allowMedia
+            description={description}
+            viewer={{ name: user?.name }}
+            className={
+              descriptionIsHTML
+                ? 'animate-fadeIn text-text-primary mt-4 flex max-w-full min-w-0 flex-wrap items-center justify-center gap-2 text-center text-sm font-normal wrap-anywhere sm:max-w-md [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
+                : `animate-fadeIn mt-4 max-w-full min-w-0 text-center text-sm font-normal wrap-anywhere sm:max-w-md ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
+            }
+          />
+          {!isTemporary && resolveAgentContact(selectedAgent) != null && (
+            <AgentContact
+              agent={selectedAgent}
+              className="animate-fadeIn mt-2 max-w-full min-w-0 justify-center text-center text-sm sm:max-w-md"
             />
           )}
         </div>
-        <Description
-          allowMedia
-          description={description}
-          className={
-            descriptionIsHTML
-              ? 'animate-fadeIn text-text-primary mt-4 flex max-w-md items-center justify-center gap-2 text-center text-sm font-normal [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
-              : `animate-fadeIn mt-4 max-w-md text-center text-sm font-normal ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
-          }
-        />
-        {!isTemporary && resolveAgentContact(selectedAgent) != null && (
-          <AgentContact
-            agent={selectedAgent}
-            className="animate-fadeIn mt-2 max-w-md justify-center text-center text-sm"
-          />
-        )}
       </div>
-    </div>
+    </>
   );
 }

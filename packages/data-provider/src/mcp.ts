@@ -70,6 +70,10 @@ const OAuthOptionsBaseSchema = z.object({
     .optional(),
   /** Token exchange method */
   token_exchange_method: z.nativeEnum(TokenExchangeMethodEnum).optional(),
+  /** Token endpoint auth method to request when dynamically registering a client. */
+  registration_token_endpoint_auth_method: z
+    .enum(['none', 'client_secret_basic', 'client_secret_post'])
+    .optional(),
   /** Supported grant types (defaults to ['authorization_code', 'refresh_token']) */
   grant_types_supported: z.array(z.string()).optional(),
   /** Supported token endpoint authentication methods (defaults to ['client_secret_basic', 'client_secret_post']) */
@@ -138,6 +142,19 @@ const OAuthOptionsBaseSchema = z.object({
    * from user-managed servers.
    */
   send_resource_parameter: z.boolean().optional(),
+  /**
+   * Whether to omit the OIDC `prompt=consent` query parameter that `@modelcontextprotocol/sdk`
+   * appends to `/authorize` whenever `scope` includes `offline_access`.
+   *
+   * Default: `false`. Authorization servers such as Microsoft Entra ID reject forced user
+   * consent (`AADSTS90094`) in tenants where user consent is restricted even after an admin
+   * has already granted consent. Any `prompt` explicitly present on `authorization_url` is
+   * still preserved without duplication.
+   *
+   * This field is only accepted from trusted/admin MCP configuration and is rejected from
+   * user-managed servers.
+   */
+  skip_offline_access_consent_prompt: z.boolean().optional(),
   /** OAuth revocation endpoint (optional - can be auto-discovered) */
   revocation_endpoint: z
     .string()
@@ -175,6 +192,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   audience: true,
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
+  skip_offline_access_consent_prompt: true,
   client_secretPreview: true,
 })
   .extend({
@@ -185,6 +203,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
     audience: z.never().optional(),
     forward_audience_on_refresh: z.never().optional(),
     send_resource_parameter: z.never().optional(),
+    skip_offline_access_consent_prompt: z.never().optional(),
   })
   .superRefine(validateOAuthClientCredentials);
 
@@ -284,6 +303,13 @@ const BaseOptionsSchema = z.object({
   title: z.string().regex(MCP_SERVER_TITLE_PATTERN, MCP_SERVER_TITLE_ERROR).optional(),
   /** Description of the MCP server */
   description: z.string().optional(),
+  /** Optional support contact displayed to users of the MCP server */
+  support_contact: z
+    .object({
+      name: z.string().optional(),
+      email: z.union([z.literal(''), z.string().email()]).optional(),
+    })
+    .optional(),
   /**
    * Controls whether the MCP server is initialized during application startup.
    * - true (default): Server is initialized during app startup and included in app-level connections
@@ -355,9 +381,10 @@ const BaseOptionsSchema = z.object({
   /**
    * When an OAuth server asks the user to sign in:
    * - `on_start` (default): when the conversation turn starts
-   * - `on_use`: when the agent first calls one of the server's tools, as long as every
-   *   tool the agent selected from it is deferred (`defer_loading`) and the server declares
-   *   an `oauthToolCatalog`
+   * - `on_use`: when the agent first needs the server. If every tool the agent selected from
+   *   it is deferred (`defer_loading`) and the server declares an `oauthToolCatalog`, that is
+   *   its first call to one of those tools. Otherwise the agent gets one tool that asks the
+   *   user to sign in, and the server's tools once they have
    */
   oauthPrompt: z.enum(['on_start', 'on_use']).optional(),
   /**
@@ -412,6 +439,17 @@ const BaseOptionsSchema = z.object({
       custom_header: z.string().optional(),
     })
     .optional(),
+  /**
+   * Optional per-server policy for transferring embedded MCP binary resources
+   * (`resource.blob`) into file storage and the code execution environment.
+   * Requires `mcpSettings.fileTransfer.enabled: true` globally.
+   */
+  fileTransfer: z
+    .object({
+      enabled: z.boolean().optional(),
+      allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
+    })
+    .optional(),
   customUserVars: z
     .record(
       z.string(),
@@ -424,6 +462,12 @@ const BaseOptionsSchema = z.object({
          * values (e.g. username, project key, base URL) to render as plain text.
          */
         sensitive: z.boolean().optional(),
+        /**
+         * When true the server keeps its tools while the variable is unset, for example to
+         * let a user replace a shared credential with their own. Defaults to required. Has no
+         * effect on a variable used in the URL's host or in `oauth`.
+         */
+        optional: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -649,6 +693,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauth_headers: true,
     toolFilter: true,
     omitEmptyOptionalArgs: true,
+    fileTransfer: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

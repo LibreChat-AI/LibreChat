@@ -4,6 +4,7 @@ export * from './react/stream';
 export * from './react/subagents';
 export * from './react/usage';
 export * from './react/thread';
+export * from './react/recall';
 export * from './react/latest';
 export { useShared } from './react/shared';
 export * from './react/approval';
@@ -19,12 +20,21 @@ export {
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
+export { parseDraft } from './core/parts/exhibit';
+export type {
+  ArtifactDraft,
+  SavedArtifacts,
+  ArtifactWriting,
+  LibraryArtifact,
+} from './core/parts/exhibit';
 export type {
   MessagePartsHost,
   MessagePartsUser,
   MessagePartsToast,
   MessagePartsShare,
   LoadedSkill,
+  SkillUndo,
+  SkillUndoResult,
   ContentPartsSlotProps,
   MessagePartMessage,
   MessagePartsMarkdownProps,
@@ -35,6 +45,7 @@ export type {
   MarkdownMermaidProps,
   MarkdownExtensions,
   MessagePartsUserTextPreferences,
+  ExhibitPanel,
   ToolCallChrome,
   ToolCallLocalize,
   SetKeyDialogProps,
@@ -87,12 +98,21 @@ export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/r
 export type { RestoreToComposer, RewakeDrain, ComposerRestoreHost } from './react/steer/restore';
 export {
   getReasoningStateKey,
+  replyDraftsByConvoId,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   clearPendingComposerContext,
   pendingReasoningOverrideFamily,
   clearPendingReasoningOverrides,
 } from './react/composer';
+export {
+  stagePassage,
+  countPassages,
+  canStagePassage,
+  replyTargetByConvoId,
+} from './react/replies';
+export type { Anchor, ReplyTarget, StageOutcome } from './react/replies';
 export {
   submissionByIndex,
   clearSubmissions,
@@ -171,6 +191,8 @@ export {
   sideChatRequestAtom,
   sideChatAvailableAtom,
 } from './react/side/state';
+export { requestSideChat } from './react/side/request';
+export type { SideChatRequest } from './react/side/request';
 export type { SideChatBeside } from './react/side/state';
 export type { SideChat } from './react/side/state';
 export { useSideChatHost, SideChatHostProvider } from './react/side/host';
@@ -228,6 +250,8 @@ export type {
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';
+export { default as useClipboardCopy } from './react/messages/clipboard';
+export type { ClipboardFormat } from './react/messages/clipboard';
 export { default as useMessageProcess } from './react/messages/useMessageProcess';
 export type { MessageProcess } from './react/messages/useMessageProcess';
 export { default as useContentMetadata } from './react/messages/useContentMetadata';

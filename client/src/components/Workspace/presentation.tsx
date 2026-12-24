@@ -25,10 +25,12 @@ export function WorkspaceSearch({ children }: { children: ReactNode }) {
 }
 
 const WORKSPACE_ROUTE_PATTERN = /^\/workspace\/([^/]+)\/?$/;
+/** One artifact, opened from the library or from a chat. */
+const ARTIFACT_ROUTE_PATTERN = /^\/a\/[^/]+\/?$/;
 const PROJECTS_ROUTE_PATTERN = /^\/workspace\/projects(?:\/|$)/;
-/** Projects, Insights and the marketplace are pages in either presentation, so their address
+/** Projects, artifacts, Insights and the marketplace are pages in either presentation, so their address
  *  says nothing about it. */
-const PAGE_ROUTE_PATTERN = /^\/workspace\/(?:projects|insights|marketplace)(?:\/|$)/;
+const PAGE_ROUTE_PATTERN = /^\/workspace\/(?:projects|artifacts|insights|marketplace)(?:\/|$)/;
 
 /** A section page that exists only in the full-page workspace presentation. */
 export function isWorkspaceRoute(pathname: string): boolean {
@@ -55,6 +57,9 @@ export function workspacePanel(pathname: string): string | undefined {
   }
   if (isPagePath(pathname, ACTIVITY_PATH)) {
     return 'automations';
+  }
+  if (ARTIFACT_ROUTE_PATTERN.test(pathname)) {
+    return 'artifacts';
   }
   return undefined;
 }

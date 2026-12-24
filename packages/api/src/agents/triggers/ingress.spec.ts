@@ -5,6 +5,7 @@ import type { AgentTriggerIngressDependencies } from './ingress';
 import type { AgentTriggerStoredRecord } from './service';
 import { AgentTriggerServiceUnavailableError } from './service';
 import { createAgentTriggerIngressHandlers } from './ingress';
+import { markResolvedEventBinding } from './bindings';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const API_KEY_ID = '68a1c312abc123abc123abcf';
@@ -72,8 +73,8 @@ function createApp(
       user: user ?? undefined,
       apiKeyId: API_KEY_ID,
       requestId: 'request-from-context',
-      _agentEventBindingResolved: bindingResolved,
     });
+    if (bindingResolved) markResolvedEventBinding(req);
     next();
   });
   app.post('/api/agents/v1/events', handlers.enqueueEvent);
@@ -331,6 +332,41 @@ describe('agent trigger event ingress', () => {
     expect(response.body).not.toHaveProperty('envelope');
     expect(response.body).not.toHaveProperty('history');
     expect(response.body).not.toHaveProperty('orderingKey');
+  });
+
+  it('reports the queue status a caller reads, and how the run went', async () => {
+    const startedAt = new Date('2026-08-17T12:00:01.000Z');
+    const endedAt = new Date('2026-08-17T12:00:09.000Z');
+    const read = async (overrides: Partial<AgentTriggerStoredRecord>) =>
+      (
+        await request(
+          createApp(dependencies({ getDeliveryStatus: jest.fn(async () => delivery(overrides)) })),
+        ).get(`/api/agents/v1/events/${DELIVERY_KEY}`)
+      ).body;
+
+    await expect(read({ status: 'capability_leased' })).resolves.toMatchObject({
+      status: 'leased',
+    });
+    await expect(read({ status: 'capability_dead' })).resolves.toMatchObject({ status: 'dead' });
+    const ended = await read({
+      status: 'succeeded',
+      run: {
+        status: 'failed',
+        reason: 'insufficient_quota',
+        conversationId: 'conversation-1',
+        generationCreatedAt: 1_787_000_000_000,
+        startedAt,
+        endedAt,
+        checkedAt: endedAt,
+      },
+    });
+    expect(ended.run).toEqual({
+      status: 'failed',
+      reason: 'insufficient_quota',
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+    });
+    await expect(read({ status: 'pending' })).resolves.not.toHaveProperty('run');
   });
 
   it('uses an API-key, owner, and tenant-scoped status projection and hides missing deliveries', async () => {

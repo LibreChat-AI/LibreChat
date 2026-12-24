@@ -45,6 +45,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/auth', () => ({
+  createSSRFSafeProxyAgent: jest.requireActual('~/auth/agent').createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect: jest.fn(() => ({
     lookup: (_hostname: string, optionsOrCallback: unknown, maybeCallback?: LookupCallback) => {
       const callback =
@@ -2076,7 +2077,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
     expect(mockedResolveHostnameSSRF).toHaveBeenCalledWith('203.0.113.10', null, '80');
   });
 
-  it('should reject proxied hostname targets unless explicitly allowed when SSRF protection is enabled', async () => {
+  it('should reject hostname targets behind a SOCKS proxy unless explicitly allowed', async () => {
     mockedResolveHostnameSSRF.mockClear();
 
     conn = new MCPConnection({
@@ -2084,7 +2085,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       serverConfig: {
         type: 'streamable-http',
         url: 'https://mcp.example.com/mcp',
-        proxy: 'http://proxy.example.com:8080',
+        proxy: 'socks5://proxy.example.com:1080',
       },
       useSSRFProtection: true,
     });

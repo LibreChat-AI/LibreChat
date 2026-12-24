@@ -1,6 +1,7 @@
 import { configSchema } from 'librechat-data-provider';
 import { tenantStorage } from '@librechat/data-schemas';
 import type { SessionReadMethods, SessionReadStorage } from '@librechat/data-schemas';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSessionReadTools } from './tools';
 
 const id = '507f1f77bcf86cd799439011';
@@ -85,7 +86,12 @@ it('defaults off and does no storage work at registration', async () => {
       createSessionReadTools({ ...request, tenantId: 'other' }, agentId, key, storage),
     ).toBeUndefined();
     expect(
-      createSessionReadTools({ ...request, _isScheduledFire: true }, agentId, key, storage),
+      createSessionReadTools(
+        { ...request, ...asTurn({ scheduled: true }, request) },
+        agentId,
+        key,
+        storage,
+      ),
     ).toBeUndefined();
     expect(storage.createSessionReader).not.toHaveBeenCalled();
     expect(
@@ -96,6 +102,41 @@ it('defaults off and does no storage work at registration', async () => {
   });
   expect(createSessionReadTools(request, agentId, key, storage)).toBeUndefined();
   for (const mock of Object.values(deps)) expect(mock).not.toHaveBeenCalled();
+});
+
+it('serves an owner without a tenant, but never from a request that names one', async () => {
+  const { deps, storage } = fixture();
+  const solo = { ...request, user: { id, role: 'USER' } } as typeof request;
+  await tenantStorage.run({ userId: id }, async () => {
+    const session = createSessionReadTools(solo, agentId, key, storage);
+    expect(session?.tools.map(({ name }) => name)).toEqual(['inspect', 'list_events']);
+    expect(
+      JSON.parse(await session!.tools[0].invoke({ operation: 'list_sessions' })),
+    ).toMatchObject({ sessions: [] });
+    expect(deps.canReadAgentSessions).toHaveBeenCalledWith({
+      userId: id,
+      tenantId: undefined,
+      role: 'USER',
+      idOnTheSource: null,
+    });
+    expect(
+      createSessionReadTools({ ...solo, tenantId: 'other' }, agentId, key, storage),
+    ).toBeUndefined();
+    await within(async () => {
+      expect(JSON.parse(await session!.tools[0].invoke({ operation: 'list_sessions' }))).toEqual({
+        error: 'not_available',
+      });
+      expect(createSessionReadTools(solo, agentId, key, storage)).toBeUndefined();
+    });
+  });
+});
+
+it.each(['_', '__SYSTEM__'])('refuses the reserved tenant %s', (reserved) => {
+  const { storage } = fixture();
+  const user = { id, tenantId: reserved, role: 'USER' };
+  expect(
+    createSessionReadTools({ ...request, user } as typeof request, agentId, key, storage),
+  ).toBeUndefined();
 });
 
 it('passes resolved overrides into the reader and keeps redaction context off the wire', async () => {

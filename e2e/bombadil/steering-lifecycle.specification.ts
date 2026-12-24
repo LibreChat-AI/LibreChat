@@ -98,7 +98,7 @@ function clickOrWait(targetValue: Target | null): Action[] {
 const ui = extract((state: State) => {
   const messageElements = Array.from(state.document.querySelectorAll('.message-render'));
   const messageText = messageElements.map((element) => element.textContent ?? '').join('\n');
-  const modelTrigger = state.document.querySelector('button[aria-label="Select a model"]');
+  const modelTrigger = state.document.querySelector('button[data-testid="model-selector-button"]');
   const duringRunSend = state.document.querySelector('[data-testid="during-run-send-button"]');
   const mcpServerItem = Array.from(
     state.document.querySelectorAll('[role="menuitemcheckbox"]'),
@@ -143,8 +143,8 @@ const ui = extract((state: State) => {
     loginPassword: target(state, '#password', 'Login password'),
     loginSubmit: target(state, '[data-testid="login-button"]', 'Login'),
     composer: target(state, '#prompt-textarea', 'Message input'),
-    modelTrigger: target(state, 'button[aria-label="Select a model"]', 'Model selector'),
-    provider: target(state, '[role="option"]', PROVIDER, PROVIDER),
+    modelTrigger: target(state, 'button[data-testid="model-selector-button"]', 'Model selector'),
+    provider: target(state, '[role="treeitem"]', PROVIDER, PROVIDER),
     model: target(state, '[role="option"]', MODEL, MODEL),
     mcpTrigger: target(state, 'button', 'MCP Servers', 'MCP Servers'),
     mcpServer: target(state, '[role="menuitemcheckbox"]', `Select ${MCP_SERVER}`, MCP_SERVER, true),

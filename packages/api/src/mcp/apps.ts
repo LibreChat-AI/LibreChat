@@ -7,12 +7,18 @@ import { logger } from '@librechat/data-schemas';
 import { MCP_APP_MIME_TYPE } from 'librechat-data-provider';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
-import type { UpstreamTokenProvider } from './oauth/obo';
+import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
-import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from './errors';
+import {
+  toOpenIDReauthError,
+  MCPAuthenticationRefreshError,
+  MCPAuthenticationRejectedError,
+} from './errors';
 import { getServerCustomUserVars, getUserMCPAuthMap } from './auth';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { MCPAppBudgetError } from './apps/budget';
@@ -50,12 +56,48 @@ export interface MCPAppAllowlists {
 }
 
 export interface MCPAppOperationContext extends MCPAppValidationContext {
+  turnUsage?: TurnUsage;
   operationLimits?: TMCPAppOperationLimits;
   allowlists: MCPAppAllowlists;
   flowManager: FlowStateManager<MCPOAuthTokens | null>;
   tokenMethods?: TokenMethods;
   upstreamTokenProvider?: UpstreamTokenProvider;
   onOAuthCredentialsChanging: NonNullable<t.UserConnectionContext['onOAuthCredentialsChanging']>;
+}
+
+/** What an operation takes whose server LibreChat has resolved itself, with no binding from outside. */
+export interface MCPDirectContext extends Omit<MCPAppOperationContext, 'serverBinding'> {
+  /** Exchanges the sign-in for a token of the server. Without it such servers are not available. */
+  oboTokenResolver?: OboTokenResolver;
+  oboTrustChecker?: OboTrustChecker;
+}
+
+/** Whose server it is and which one, without what a connection takes. */
+export type MCPDirectTarget = Pick<
+  MCPDirectContext,
+  'serverName' | 'user' | 'connectionTarget' | 'customUserVars'
+>;
+
+/** What the server says about one of its tools, in its own words and unproven. */
+export interface MCPToolHints {
+  readOnly?: boolean;
+  destructive?: boolean;
+}
+
+/** A tool that a page may be offered. */
+export interface MCPDirectTool {
+  hints: MCPToolHints;
+  /** Whether the server says nothing about any of its tools. */
+  isServerSilent: boolean;
+}
+
+/** A server while an operation holds a connection to it. */
+export interface MCPDirectServer {
+  /** Every name in the catalog, also those for which `findTool` finds nothing. */
+  listTools: () => string[];
+  /** Null for a tool that is missing, filtered out or hidden from apps. */
+  findTool: (name: string) => MCPDirectTool | null;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;
 }
 
 export function getToolUiResourceUri(tool: ToolWithMeta): string | undefined {
@@ -156,7 +198,7 @@ export async function resolveAppValidationContext({
   };
 }
 
-export async function resolveEffectiveAppServerConfig({
+export async function resolveEffectiveAppServerConfig<Config = t.MCPOptions>({
   serverName,
   user,
   mcpConfig,
@@ -167,9 +209,9 @@ export async function resolveEffectiveAppServerConfig({
 }: {
   serverName: string;
   user: AuthenticatedMCPAppUser;
-  mcpConfig: Record<string, t.MCPOptions>;
+  mcpConfig: Record<string, Config | undefined>;
   ensureConfigServers: (
-    config: Record<string, t.MCPOptions>,
+    config: Record<string, Config>,
   ) => Promise<Record<string, t.ParsedServerConfig>>;
   getServerConfig: (
     serverName: string,
@@ -263,6 +305,7 @@ export async function validateAppServerBinding(
 /** A denied app request is an expected client error, not a host fault. */
 export function isDeniedAppRequest(error: unknown): boolean {
   return (
+    toOpenIDReauthError(error) != null ||
     error instanceof MCPAppBudgetError ||
     error instanceof OpenIDReauthRequiredError ||
     error instanceof MCPAuthenticationRejectedError ||
@@ -277,6 +320,10 @@ export function buildAppProxyErrorResponse(
   error: unknown,
   fallbackMessage: string,
 ): { status: number; body: Record<string, unknown> } {
+  const reauthError = toOpenIDReauthError(error);
+  if (reauthError) {
+    return buildAppProxyErrorResponse(reauthError, fallbackMessage);
+  }
   if (error instanceof MCPAppBudgetError) {
     return { status: error.status, body: { error: error.code, message: error.message } };
   }

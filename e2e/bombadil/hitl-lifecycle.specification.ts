@@ -121,7 +121,7 @@ const ui = extract((state: State) => {
   const messageElements = Array.from(state.document.querySelectorAll('.message-render'));
   const askRecordCount = visibleCount(state, ASK_RECORD);
   const messageText = messageElements.map((element) => element.textContent ?? '').join('\n');
-  const modelTrigger = state.document.querySelector('button[aria-label="Select a model"]');
+  const modelTrigger = state.document.querySelector('button[data-testid="model-selector-button"]');
   return {
     path: state.window.location.pathname,
     lastAction: state.lastAction,
@@ -156,8 +156,8 @@ const ui = extract((state: State) => {
     loginPassword: target(state, '#password', 'Login password'),
     loginSubmit: target(state, '[data-testid="login-button"]', 'Login'),
     composer: target(state, '#prompt-textarea', 'Message input'),
-    modelTrigger: target(state, 'button[aria-label="Select a model"]', 'Model selector'),
-    hitlModelSpec: target(state, '[role="option"]', HITL_MODEL_SPEC, HITL_MODEL_SPEC),
+    modelTrigger: target(state, 'button[data-testid="model-selector-button"]', 'Model selector'),
+    hitlModelSpec: target(state, '[role="treeitem"]', HITL_MODEL_SPEC, HITL_MODEL_SPEC),
     stagingOption: target(state, 'button', 'Answer Staging', HITL_OPTION, true),
     stagingSelected: Array.from(
       state.document.querySelectorAll('button[aria-pressed="true"]'),

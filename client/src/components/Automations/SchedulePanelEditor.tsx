@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { History, Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import {
+  EmptyState,
   Alert,
   Button,
   Chip,
@@ -324,7 +325,7 @@ function SchedulePanelBody({
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
     setPendingLeave({ go: () => go(), cancel: onCancel });
   }, []);
-  const guardId = useRegisterLeaveGuard(unsaved, registerGuard);
+  const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askBeforeLeaving = useAskBeforeLeaving();
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 
@@ -364,18 +365,7 @@ function SchedulePanelBody({
   projectRequiredRef.current = projects.required && (base == null || formEnabled);
   const nameField = register('name', { required: localize('com_ui_field_required') });
 
-  const activeSubtitle = () => {
-    if (current == null || isNew) {
-      return localize('com_ui_automations_starts_on_create');
-    }
-    if (!current.enabled) {
-      return localize('com_ui_schedule_paused');
-    }
-    if (view.nextRun != null) {
-      return localize('com_ui_automations_next_run_in', { 0: view.nextRun.relative });
-    }
-    return localize('com_ui_automations_state_on');
-  };
+  const selectedAgent = agents.items.find((item) => item.value === selectedAgentId);
 
   return (
     <section
@@ -473,7 +463,9 @@ function SchedulePanelBody({
           )}
           {!isNew && actions.disabledLabel != null && (
             <div>
-              <Chip tone="error">{localize(actions.disabledLabel)}</Chip>
+              <Chip tone="error" wrap={true}>
+                {localize(actions.disabledLabel)}
+              </Chip>
             </div>
           )}
 
@@ -700,9 +692,8 @@ function SchedulePanelBody({
                 render={({ field }) => (
                   <ControlCombobox
                     selectedValue={field.value}
-                    displayValue={
-                      agents.items.find((item) => item.value === field.value)?.label ?? ''
-                    }
+                    displayValue={selectedAgent?.label ?? ''}
+                    SelectIcon={selectedAgent?.icon}
                     selectPlaceholder={localize('com_ui_select_agent')}
                     searchPlaceholder={localize('com_agents_search_name')}
                     setValue={(nextAgentId) => {
@@ -730,35 +721,22 @@ function SchedulePanelBody({
               />
             </div>
 
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <FieldLabel
-                htmlFor="schedule-panel-prompt"
-                label={localize('com_ui_prompt')}
-                required={true}
-                error={errors.prompt?.message}
-                errorId="schedule-panel-prompt-message"
-              />
-              <Controller
-                name="prompt"
-                control={control}
-                rules={{ required: localize('com_ui_field_required') }}
-                render={({ field }) => (
-                  <div className="flex flex-col gap-2">
-                    <Textarea
-                      id="schedule-panel-prompt"
-                      rows={4}
-                      value={field.value}
-                      onChange={field.onChange}
-                      onBlur={field.onBlur}
-                      ref={(el) => {
-                        field.ref(el);
-                        promptRef.current = el;
-                      }}
-                      placeholder={localize('com_ui_schedule_prompt_placeholder')}
-                      aria-required={true}
-                      aria-invalid={errors.prompt != null}
-                      aria-describedby={errors.prompt ? 'schedule-panel-prompt-message' : undefined}
-                    />
+            <Controller
+              name="prompt"
+              control={control}
+              rules={{ required: localize('com_ui_field_required') }}
+              render={({ field }) => (
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <FieldLabel
+                        htmlFor="schedule-panel-prompt"
+                        label={localize('com_ui_prompt')}
+                        required={true}
+                        error={errors.prompt?.message}
+                        errorId="schedule-panel-prompt-message"
+                      />
+                    </div>
                     {fillsFields && (
                       <Placeholders
                         onInsert={(placeholder) => {
@@ -776,15 +754,30 @@ function SchedulePanelBody({
                       />
                     )}
                   </div>
-                )}
-              />
-            </div>
+                  <Textarea
+                    id="schedule-panel-prompt"
+                    rows={4}
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                    ref={(el) => {
+                      field.ref(el);
+                      promptRef.current = el;
+                    }}
+                    placeholder={localize('com_ui_schedule_prompt_placeholder')}
+                    aria-required={true}
+                    aria-invalid={errors.prompt != null}
+                    aria-describedby={errors.prompt ? 'schedule-panel-prompt-message' : undefined}
+                  />
+                </div>
+              )}
+            />
 
             {projects.visible && (
               <div className="flex min-w-0 flex-col gap-1.5">
                 <FieldLabel
                   htmlFor="schedule-panel-project"
-                  label={localize('com_ui_automations_delivery')}
+                  label={localize('com_ui_schedule_project')}
                   required={projects.required}
                   error={errors.chatProjectId?.message}
                   errorId="schedule-panel-project-message"
@@ -826,7 +819,7 @@ function SchedulePanelBody({
                         SelectIcon={
                           <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />
                         }
-                        ariaLabel={localize('com_ui_automations_delivery')}
+                        ariaLabel={localize('com_ui_schedule_project')}
                         ariaInvalid={errors.chatProjectId != null}
                         ariaDescribedBy={
                           errors.chatProjectId ? 'schedule-panel-project-message' : undefined
@@ -874,7 +867,11 @@ function SchedulePanelBody({
                   <Label id="schedule-panel-enabled-label" htmlFor="schedule-panel-enabled">
                     {localize('com_ui_automations_active')}
                   </Label>
-                  <span className="text-text-secondary text-xs">{activeSubtitle()}</span>
+                  {current.enabled && view.nextRun != null && (
+                    <span className="text-text-secondary text-xs">
+                      {localize('com_ui_automations_next_run_in', { 0: view.nextRun.relative })}
+                    </span>
+                  )}
                 </div>
                 <Switch
                   id="schedule-panel-enabled"
@@ -945,9 +942,7 @@ function SchedulePanelBody({
                   </Alert>
                 )}
                 {!history.isError && !history.isLoading && recentRuns.length === 0 && (
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_automations_no_runs_yet')}
-                  </p>
+                  <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
                   <ul className="flex flex-col gap-1">

@@ -3,18 +3,8 @@ import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Clock, History, Pencil, Plug, ShieldCheck, Webhook, Workflow, X } from 'lucide-react';
 import { Alert, Button, EmptyState, FilterInput, Skeleton, TooltipAnchor } from '@librechat/client';
-import {
-  Clock,
-  History,
-  Pencil,
-  Plug,
-  Plus,
-  ShieldCheck,
-  Webhook,
-  Workflow,
-  X,
-} from 'lucide-react';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
@@ -28,11 +18,12 @@ import {
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
-import { NoMatches, PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
+import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
+import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -40,13 +31,12 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
-import { useConnectionText } from '~/components/Events/Provider';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
+import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
-import CreateMenu from './CreateMenu';
 import { cn } from '~/utils';
 import Row from './Row';
 
@@ -425,12 +415,6 @@ function AvailableAutomations({
     },
   ].filter((section) => section.list.length > 0);
 
-  const hasFilters = trimmedQuery !== '' || (agentFilter != null && agentFilter !== '');
-  const clearFilters = () => {
-    setSearch('');
-    clearAgentFilter();
-  };
-
   const headerAction = (
     <div className="flex items-center gap-2">
       {workspace && (
@@ -474,26 +458,13 @@ function AvailableAutomations({
     </div>
   );
 
-  const emptyAction =
-    canCreateSchedules && !atScheduleLimit ? (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => handlePickCreate('schedule')}
-      >
-        <Plus className="size-4" aria-hidden="true" />
-        {localize('com_ui_automations_new')}
-      </Button>
-    ) : undefined;
-
   const renderList = () => {
     if (shown.length === 0) {
       return (
-        <NoMatches
+        <EmptyState
           icon={Workflow}
-          message={localize('com_ui_automations_none_match')}
-          onClear={hasFilters ? clearFilters : undefined}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_automations_none_match')}
         />
       );
     }
@@ -594,6 +565,30 @@ function AvailableAutomations({
     ));
   };
 
+  /** Names what the New automation menu offers this viewer in this setup, nothing more. */
+  const describeTriggers = () => {
+    const scheduled = canCreateSchedules && !atScheduleLimit;
+    const providers = offeredProviders({
+      canEvents: canCreateEvents,
+      canSetup,
+      connections: connectionChoices,
+    });
+    if (providers.length === 0) {
+      return scheduled ? localize('com_ui_automations_empty_schedule') : undefined;
+    }
+    const sources = new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format(
+      providers.map((provider) =>
+        localize(
+          provider === 'webhook' ? 'com_ui_automations_source_webhook' : sourceLabels[provider],
+        ),
+      ),
+    );
+    return localize(
+      scheduled ? 'com_ui_automations_empty_schedule_events' : 'com_ui_automations_empty_events',
+      { 0: sources },
+    );
+  };
+
   const renderBody = () => {
     if (failed && items.length === 0) {
       return (
@@ -610,8 +605,7 @@ function AvailableAutomations({
         <EmptyState
           icon={Workflow}
           title={localize('com_ui_automations_empty_title')}
-          description={localize('com_ui_automations_empty_description')}
-          action={emptyAction}
+          description={describeTriggers()}
         />
       );
     }

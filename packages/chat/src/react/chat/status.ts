@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, isFailurePart } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ChatStatus } from './types';
 import { isEmptyContentPart } from '../../core';
@@ -20,7 +20,7 @@ const hasStreamed = (message: TMessage) =>
  * and never for a failed user message, whose text is what the user sent.
  */
 export const getErrorText = (message: TMessage): string => {
-  const part = message.content?.find((item) => item?.type === ContentTypes.ERROR);
+  const part = message.content?.find(isFailurePart);
   if (part?.type !== ContentTypes.ERROR) {
     return message.isCreatedByUser ? '' : (message.text ?? '');
   }
@@ -29,8 +29,7 @@ export const getErrorText = (message: TMessage): string => {
 };
 
 const isErrorMessage = (message: TMessage) =>
-  message.error === true ||
-  (message.content?.some((part) => part?.type === ContentTypes.ERROR) ?? false);
+  message.error === true || (message.content?.some(isFailurePart) ?? false);
 
 /**
  * `submitted` until the response for the in-flight turn has content, then `streaming`; once the

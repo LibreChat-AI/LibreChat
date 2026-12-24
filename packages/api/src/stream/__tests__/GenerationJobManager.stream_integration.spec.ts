@@ -269,6 +269,44 @@ describe('GenerationJobManager Integration Tests', () => {
   });
 
   describeRedis('Redis Mode', () => {
+    test('cleans up orphaned transport state when a Redis job loses its epoch', async () => {
+      const manager = createRedisManager();
+      const store = manager.getJobStore();
+      const streamId = 'corrupt-confirmation';
+      const key = `stream:{${streamId}}:job`;
+      const redis = ioredisClient!;
+      try {
+        await redis.hset(key, {
+          streamId,
+          userId: 'user-1',
+          status: 'complete',
+          createdAt: '1000',
+        });
+        await expect(store.hasJob(streamId)).resolves.toBe(true);
+        const get = store.getJob.bind(store);
+        jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
+          const job = await get(id);
+          await redis.del(key);
+          await redis.hset(key, 'finalEvent', '{}');
+          return job;
+        });
+
+        await expect(manager.getJob(streamId)).resolves.toBeUndefined();
+        expect(manager.getRuntimeStats()).toMatchObject({
+          runtimeStateSize: 0,
+          eventTransportStreams: 1,
+        });
+        await expect(store.hasJob(streamId)).resolves.toBe(false);
+
+        await manager['cleanup']();
+
+        expect(manager.getRuntimeStats().eventTransportStreams).toBe(0);
+        await expect(redis.hgetall(key)).resolves.toEqual({ finalEvent: '{}' });
+      } finally {
+        await manager.destroy();
+      }
+    });
+
     test('reconstructs acknowledged OAuth prompts and their retirement on another Redis replica', async () => {
       const manager = createRedisManager();
       const peer = createRedisManager();
@@ -1069,6 +1107,7 @@ describe('GenerationJobManager Integration Tests', () => {
           conversationId: streamId,
           text: 'hello world',
         },
+        createdTurn: { responseMessageId: 'reply-1', isRegenerate: true },
       });
 
       jest.resetModules();
@@ -1092,6 +1131,7 @@ describe('GenerationJobManager Integration Tests', () => {
       const created = received[0] as CreatedEvent;
       expect(created.created).toBe(true);
       expect(created.streamId).toBe(streamId);
+      expect(created.turn).toEqual({ responseMessageId: 'reply-1', isRegenerate: true });
       expect(created.message.messageId).toBe('msg-123');
       expect(created.message.conversationId).toBe(streamId);
       expect(created.message.sender).toBe('User');
@@ -1101,6 +1141,39 @@ describe('GenerationJobManager Integration Tests', () => {
       await GenerationJobManager.destroy();
       await replicaAJobStore.destroy();
     });
+
+    test.each([false, true])(
+      'names the author of the message a compaction summarizes up to (user: %s)',
+      async (isCreatedByUser) => {
+        const owner = createRedisManager();
+        const reader = createRedisManager();
+        const streamId = `cross-compaction-${Date.now()}-${isCreatedByUser}`;
+        const job = await owner.createJob(streamId, 'test-user', streamId);
+        const created: CreatedEvent = {
+          created: true,
+          message: {
+            messageId: 'leaf',
+            parentMessageId: 'parent',
+            conversationId: streamId,
+            isCreatedByUser,
+            text: '',
+          },
+          streamId,
+          turn: { responseMessageId: 'summary', compact: true },
+        };
+        const received: ServerSentEvent[] = [];
+        let subscription: StreamSubscription | null = null;
+        try {
+          await owner.emitChunk(streamId, created, { expectedCreatedAt: job.createdAt });
+          subscription = await reader.subscribe(streamId, (event) => received.push(event));
+          expect(received).toEqual([created]);
+        } finally {
+          subscription?.unsubscribe();
+          await owner.destroy();
+          await reader.destroy();
+        }
+      },
+    );
 
     test('should NOT emit created event from metadata when userMessage is not set', async () => {
       const replicaAJobStore = new RedisJobStore(ioredisClient!);

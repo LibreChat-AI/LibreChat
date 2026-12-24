@@ -1498,7 +1498,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .findOneAndUpdate(
         { ...filter, 'lastRun.status': 'requires_action' },
         { ...mutation, $unset: { lastRun: 1, ...(unset ?? {}) } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
     if (cleared != null) {
@@ -1508,7 +1508,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // row is gone / a concurrent edit moved the revision — a null here is the true
     // gone/conflict signal the caller distinguishes.
     return Schedule()
-      .findOneAndUpdate(filter, { ...mutation, ...(unset ? { $unset: unset } : {}) }, { new: true })
+      .findOneAndUpdate(
+        filter,
+        { ...mutation, ...(unset ? { $unset: unset } : {}) },
+        { returnDocument: 'after' },
+      )
       .lean<ISchedule>();
   }
 
@@ -1543,7 +1547,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           ...(expectedConfigRevision != null ? { configRevision: expectedConfigRevision } : {}),
         },
         { $set: { enabled: false, deleting: true, claimToken: randomUUID() } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('_id')
       .lean();
@@ -1624,7 +1628,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             claimToken,
           },
         },
-        { new: true, sort: { nextRunAt: 1 } },
+        { returnDocument: 'after', sort: { nextRunAt: 1 } },
       )
       .lean<ISchedule>();
   }
@@ -1666,7 +1670,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           ],
         },
         { $set: { leaseUntil: new Date(now.getTime() + leaseMs), leaseBy, claimToken } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }
@@ -1711,7 +1715,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             claimToken,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }
@@ -1987,10 +1991,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   /** Capacity-slot occupancy for the allocator: which slots are held by generation
    *  runs, plus how many legacy rows hold no slot (they shrink the effective cap so
    *  the bound stays conservative during rollout rather than transiently overshooting).
-   *  Admission-only rows never dispatched and are excluded even if settlement crashed. */
+   *  Admission-only rows never dispatched and are excluded even if settlement crashed. A row
+   *  with a `kind` is an event subscription's run, which takes no schedule place. */
   async function getCapacityOccupancy(): Promise<{ takenSlots: number[]; unslotted: number }> {
     const rows = await ScheduleRun()
-      .find({ status: 'started', admissionOnly: { $ne: true } })
+      .find({ status: 'started', admissionOnly: { $ne: true }, kind: null })
       .select('capacitySlot')
       .lean<Array<{ capacitySlot?: number }>>();
     const takenSlots: number[] = [];
@@ -2112,7 +2117,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   /** Count of in-flight scheduled runs (across all schedules) for the fire cap. */
   async function countActiveRuns(): Promise<number> {
-    return ScheduleRun().countDocuments({ status: 'started' });
+    return ScheduleRun().countDocuments({ status: 'started', kind: null });
   }
 
   /**
@@ -2324,7 +2329,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           $set: { countersAsOf: params.scheduledFor },
           $push: { countedFor: { $each: [params.scheduledFor], $slice: -COUNTED_FOR_WINDOW } },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
     // Auto-disable is a POLICY re-evaluated on EVERY call (idempotent), NOT gated on
@@ -2760,7 +2765,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           $set: { enabled: false, deleting: true, claimToken: randomUUID() },
           $unset: { nextRunAt: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }

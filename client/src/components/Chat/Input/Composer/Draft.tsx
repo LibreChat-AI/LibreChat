@@ -45,10 +45,12 @@ export function DraftField({
 
 type DraftHintsProps = Omit<ComponentProps<typeof ComposerHints>, 'hasText'> & {
   control: Control<ChatFormValues>;
+  /** Replies to quoted passages are waiting to go out, which is text to send as well. */
+  hasReplies: boolean;
 };
 
 /** The composer hints, told whether the draft has text. */
-export function DraftHints({ control, ...props }: DraftHintsProps): React.JSX.Element {
-  const hasText = useDraftText(control).trim() !== '';
+export function DraftHints({ control, hasReplies, ...props }: DraftHintsProps): React.JSX.Element {
+  const hasText = useDraftText(control).trim() !== '' || hasReplies;
   return <ComposerHints {...props} hasText={hasText} />;
 }

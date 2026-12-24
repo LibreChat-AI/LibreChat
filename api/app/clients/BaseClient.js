@@ -3,7 +3,6 @@ const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const {
   countTokens,
-  checkBalance,
   getBalanceConfig,
   buildMessageFiles,
   sanitizeFileForTransmit,
@@ -25,6 +24,7 @@ const {
   withoutUnsentFiles,
   isModelBoundAttachmentFile,
   isToolOwnedAttachment,
+  partitionRequestAttachments,
   withBalanceReservations,
   findCheckpointSummaryPart,
   getSummaryPartText,
@@ -37,6 +37,7 @@ const {
   saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -46,9 +47,11 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  isStableContextEnabled,
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   Constants,
@@ -68,7 +71,7 @@ const {
   resolveUseResponsesApi,
 } = require('librechat-data-provider');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { logViolation } = require('~/cache');
+const runBalance = require('~/server/services/Agents/balance');
 const db = require('~/models');
 
 const mergeUserSubmittedPaths = (...pathLists) => [
@@ -475,6 +478,7 @@ class BaseClient {
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
+    this.reusedUserMessage = reusedUserMessage;
 
     if (isEdited && !isContinued) {
       responseMessageId = opts.preallocatedResponseMessageId ?? crypto.randomUUID();
@@ -505,6 +509,7 @@ class BaseClient {
   }
 
   createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    const { projection } = readChatTurnState(this.options?.req);
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
@@ -513,9 +518,7 @@ class BaseClient {
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
-      ...(this.options?.req?._agentEventTriggerProjection != null && {
-        subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
-      }),
+      ...(projection != null && { subagentTriggerProjection: projection }),
     });
   }
 
@@ -1001,32 +1004,21 @@ class BaseClient {
     let completionResult;
     try {
       if (
-        balanceConfig?.enabled &&
-        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint]
+        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint] &&
+        this.isUnbilled?.() !== true
       ) {
-        const balanceAdmission = checkBalance(
-          {
+        await balanceReservations.track(
+          runBalance.admitTurn({
             req: this.options.req,
             res: this.options.res,
-            txData: {
-              user: this.user,
-              tokenType: 'prompt',
-              amount: promptTokens,
-              endpoint: this.options.endpoint,
-              model: this.modelOptions?.model ?? this.model,
-              endpointTokenConfig: this.options.endpointTokenConfig,
-            },
-          },
-          {
-            logViolation,
-            getMultiplier: db.getMultiplier,
-            reserveBalance: db.reserveBalance,
-            renewBalanceReservation: db.renewBalanceReservation,
-            releaseBalanceReservation: db.releaseBalanceReservation,
-            balanceConfig,
-          },
+            user: this.user,
+            appConfig,
+            tokens: promptTokens,
+            endpoint: this.options.endpoint,
+            model: this.modelOptions?.model ?? this.model,
+            endpointTokenConfig: this.options.endpointTokenConfig,
+          }),
         );
-        await balanceReservations.track(balanceAdmission);
       }
 
       completionResult = await this.sendCompletion(payload, opts);
@@ -1059,6 +1051,7 @@ class BaseClient {
     const langfuseTraceFields = isAgentResponse
       ? await getLangfuseTraceMessageFields(appConfig, responseMessageId, {
           isTemporary: isTemporaryTurn(this.options.req),
+          agentId: this.options.agent?.id,
         })
       : undefined;
 
@@ -1270,6 +1263,7 @@ class BaseClient {
       parentMessageId,
       request: this.options?.req,
       reusedUserMessage,
+      turnContext: isStableContextEnabled(this.options?.req?.config),
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
@@ -1354,6 +1348,7 @@ class BaseClient {
       throw new Error('User mismatch.');
     }
 
+    const row = withInputModel(message, this.getResponseModel());
     const hasAddedConvo = options?.req?.body?.addedConvo != null;
     const req = options?.req;
     if (needsRetentionConversation(req)) {
@@ -1374,7 +1369,7 @@ class BaseClient {
           req,
           context,
           {
-            ...message,
+            ...row,
             endpoint: options.endpoint,
             unfinished: false,
             user,
@@ -1417,11 +1412,13 @@ class BaseClient {
       return { message: savedMessage };
     }
 
-    const { conversation, initialized } = await saveTurnConversation(db, {
+    const { conversation, initialized, pendingContextAnchor } = await saveTurnConversation(db, {
       ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,
+      pendingContextAnchor: this.pendingContextAnchor,
+      anchorUserId: typeof user === 'string' ? user : undefined,
       reply: persistedReply
         ? {
             messageId: savedMessage.messageId,
@@ -1434,6 +1431,7 @@ class BaseClient {
     if (initialized) {
       this.fetchedConvo = true;
     }
+    this.pendingContextAnchor = pendingContextAnchor;
 
     return { message: savedMessage, conversation };
   }
@@ -1895,7 +1893,13 @@ class BaseClient {
     const attachmentsProcessed =
       this.options.attachments && !(this.options.attachments instanceof Promise);
     if (attachmentsProcessed) {
-      for (const attachment of this.options.attachments) {
+      /* A file the code environment primes again keeps its context in the message that carries
+       * it; only files this request names move to the current message. */
+      const { named } = partitionRequestAttachments(
+        this.options.attachments,
+        this.options.currentRequestAttachments,
+      );
+      for (const attachment of named) {
         if (attachment?.file_id) {
           contextSeen.add(attachment.file_id);
         }

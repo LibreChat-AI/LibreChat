@@ -45,10 +45,12 @@ export type PublicationRead = {
   ownership?: Promise<PublicationView | null>;
 };
 export interface PlaygroundHistory {
+  /** `admit` applies what only an accepted turn may change, after the last refusal check. */
   write(
     scope: Scope,
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
+    admit?: () => Promise<void>,
   ): Promise<Result>;
   read<T>(
     scope: Scope,
@@ -137,6 +139,7 @@ export function playgroundHistory(
     scope: Scope,
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
+    admit?: () => Promise<void>,
   ): Promise<Result> {
     let current = await state(scope, guardFixedSchedule);
     const active = current?.playgroundPublication;
@@ -263,6 +266,19 @@ export function playgroundHistory(
         }
       }
       if (!(await rows.pin(operation, turn))) throw new PlaygroundHistoryBusy();
+      if (admit) {
+        if (!(await publication.renew(scope, ticket))) throw new PlaygroundHistoryBusy();
+        // Converting a long chat can outlast one claim. Publishing still checks the owner.
+        const heartbeat = setInterval(
+          () => void publication.renew(scope, ticket).catch(() => undefined),
+          LEASE_TTL_MS / 3,
+        );
+        try {
+          await admit();
+        } finally {
+          clearInterval(heartbeat);
+        }
+      }
       const committed = await publication.publish(scope, ticket, turn.base, {
         action: turn.action,
         target: turn.target,

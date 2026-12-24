@@ -597,7 +597,10 @@ export class MCPServersRegistry {
       const yamlSnapshot = await this.cacheConfigsRepo.getAll();
       if (!this.isUnmodifiedYamlServer(yamlSnapshot, serverName, rawConfig)) {
         const cached = await this.configCacheRepo.get(
-          this.configCacheKey(serverName, rawConfig, { allowedDomains, allowedAddresses }),
+          this.configCacheKey(serverName, this.markStoredProxy(serverName, rawConfig), {
+            allowedDomains,
+            allowedAddresses,
+          }),
         );
         if (!cached || cached.inspectionFailed) {
           return undefined;
@@ -683,7 +686,9 @@ export class MCPServersRegistry {
     effectiveConfig: t.ParsedServerConfig,
   ): Promise<boolean> {
     const baseConfig = await this.getServerConfig(serverName);
-    return baseConfig != null && deepEqual(baseConfig, effectiveConfig);
+    /** Who conveys a server differs per user and says nothing about who owns its connection. */
+    const { conveyedBy: _agents, ...config } = effectiveConfig;
+    return baseConfig != null && deepEqual(baseConfig, config);
   }
 
   /**
@@ -851,12 +856,35 @@ export class MCPServersRegistry {
     return result;
   }
 
+  /**
+   * Inspects and stores the server a marketplace listing materializes, with no owner (see
+   * `ServerConfigsDB.addForListing`). The domain allowlists and the inspection are the ones every
+   * user-created server goes through.
+   */
+  public async addListingServer(
+    config: t.MCPOptions,
+    authorId: string,
+    listingId: string,
+    reservedServerNames?: Iterable<string>,
+  ): Promise<t.AddServerResult> {
+    /** Inspection is keyed by name (circuit breakers, cooldowns): one key per listing. */
+    return this.addServer(
+      `listing-${listingId}`,
+      config,
+      'DB',
+      authorId,
+      reservedServerNames,
+      listingId,
+    );
+  }
+
   public async addServer(
     serverName: string,
     config: t.MCPOptions,
     storageLocation: 'CACHE' | 'DB',
     userId?: string,
     reservedServerNames?: Iterable<string>,
+    listingId?: string,
   ): Promise<t.AddServerResult> {
     const configRepo = this.getConfigRepository(storageLocation);
     const source = resolveServerSource(config, storageLocation === 'CACHE' ? 'yaml' : 'user');
@@ -884,15 +912,15 @@ export class MCPServersRegistry {
     };
     let result: t.AddServerResult;
     try {
-      result =
-        storageLocation === 'DB'
-          ? await this.dbConfigsRepo.add(
-              serverName,
-              tagged,
-              userId,
-              await this.getOperatorManagedServerNames(reservedServerNames),
-            )
-          : await configRepo.add(serverName, tagged, userId);
+      if (storageLocation !== 'DB') {
+        result = await configRepo.add(serverName, tagged, userId);
+      } else {
+        const reserved = await this.getOperatorManagedServerNames(reservedServerNames);
+        result =
+          listingId && userId
+            ? await this.dbConfigsRepo.addForListing(tagged, userId, listingId, reserved)
+            : await this.dbConfigsRepo.add(serverName, tagged, userId, reserved);
+      }
     } catch (error) {
       await this.invalidateAfterCommittedFailure(error, serverName, userId, storageLocation);
       throw error;
@@ -1388,7 +1416,7 @@ export class MCPServersRegistry {
         }
         const parsed = await this.ensureSingleConfigServer(
           serverName,
-          rawConfig,
+          this.markStoredProxy(serverName, rawConfig),
           allowlists,
           limit,
         );
@@ -1404,6 +1432,18 @@ export class MCPServersRegistry {
     }
 
     return result;
+  }
+
+  /**
+   * Tags a config whose `proxy` librechat.yaml does not set for this server, so the connection
+   * checks the proxy's address. A tag the stored config brings along is never trusted.
+   */
+  public markStoredProxy(serverName: string, rawConfig: t.MCPOptions): t.ParsedServerConfig {
+    const { storedProxy: _, ...config }: t.ParsedServerConfig = rawConfig;
+    const operator = this.yamlServerOptions.get(serverName);
+    const own = operator && 'proxy' in operator ? operator.proxy : undefined;
+    const stored = 'proxy' in config && config.proxy != null && config.proxy !== own;
+    return stored ? { ...config, storedProxy: true } : config;
   }
 
   /**
@@ -1661,6 +1701,24 @@ export class MCPServersRegistry {
    * the per-server cache cannot enumerate tenant-scoped keys, so it clears the
    * namespace, and the aggregate map uses its global path.
    */
+  /**
+   * Drops users' cached views of a DB server after their access to it changed outside the
+   * registry (a marketplace grant or revoke), so the change shows on the next read. The merged
+   * view is invalidated once per call, however many users it names.
+   */
+  public async invalidateServerAccess(
+    serverName: string,
+    userIds: string | readonly string[],
+  ): Promise<void> {
+    const users = typeof userIds === 'string' ? [userIds] : [...new Set(userIds)];
+    await Promise.all([
+      this.invalidateServerReadCaches(serverName, undefined, 'DB'),
+      ...users.map((userId) =>
+        this.readThroughCache.delete(this.getReadThroughCacheKey(serverName, userId)),
+      ),
+    ]);
+  }
+
   private async invalidateServerReadCaches(
     serverName: string,
     userId?: string,

@@ -23,6 +23,10 @@ describe('workspace presentation', () => {
     ['/workspace/projects/abc', 'projects'],
     ['/workspace/marketplace', undefined],
     ['/workspace/insights', 'insights'],
+    ['/workspace/artifacts', 'artifacts'],
+    ['/a/6931f0c2', 'artifacts'],
+    ['/a', undefined],
+    ['/agents', undefined],
     ['/c/new', undefined],
     ['/workspace/agents/invalid', undefined],
     ['/skills-other', undefined],
@@ -39,6 +43,7 @@ describe('workspace presentation', () => {
     ['/workspace/agents/invalid', false],
     ['/workspace/projects', false],
     ['/workspace/insights', false],
+    ['/workspace/artifacts', false],
     ['/workspace/marketplace', false],
   ])('identifies workspace-only routes for %s', (pathname, expected) => {
     expect(isWorkspaceRoute(pathname)).toBe(expected);

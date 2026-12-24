@@ -231,6 +231,24 @@ it('recovers deleting parents with no remaining runs after a storage outage', as
   expect(await scope(() => db.getAgentChannelMetadata('channel'))).toBeNull();
 });
 
+it('removes what was stored for an account after its deletion, and nothing of other accounts', async () => {
+  const { run } = await admit();
+  const { ChannelRun, ChannelLane, ResponseScope } = mongoose.models;
+  const lane = { tenantId, channelId: 'channel', laneId: 'other', nextSequence: 1 };
+  await scope(() => ChannelLane.create({ ...lane, userId: 'user-b', unchecked: true }));
+  // The account was deleted while a server was storing the run, and that server stopped.
+  await ResponseScope.updateMany({}, { $set: { closed: true } });
+  allowed = false;
+  await runtime.initialize();
+  expect(retired).toMatchObject([{ runId: run.runId }]);
+  await runAsSystem(async () => {
+    expect(await ChannelRun.countDocuments()).toBe(0);
+    expect(await ChannelLane.find().lean()).toMatchObject([{ userId: 'user-b' }]);
+    expect(await ChannelLane.countDocuments({ unchecked: true })).toBe(0);
+  });
+  expect(deps.onError).not.toHaveBeenCalled();
+});
+
 it('does not convert authority lookup outages into cleanup', async () => {
   const { run } = await admit();
   deps.resolvePrincipal = async () => {

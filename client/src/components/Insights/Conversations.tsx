@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { INSIGHTS_SEARCH_MAX_LENGTH, INSIGHTS_SEARCH_MIN_LENGTH } from 'librechat-data-provider';
 import {
+  SectionIcons,
+  EmptyState,
   Alert,
   Button,
   Skeleton,
@@ -17,8 +19,8 @@ import { useInsightsConversationsQuery } from '~/data-provider';
 import { formatRecentChatDate } from './dates';
 import { compact, exact } from './format';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
 import Truncated from './Truncated';
+import Card from './Card';
 
 const searchDelayMs = 250;
 const pageSize = 10;
@@ -95,7 +97,6 @@ export default function Conversations({
   const query = useInsightsConversationsQuery({ ...params, search, page, pageSize });
   const rows = query.data?.conversations ?? [];
   const pages = query.data?.pages ?? 1;
-  const total = query.data?.total ?? 0;
   /** Placeholders stand in for the rows from the first keystroke that asks for a different
    *  query, through the debounce and the request, until the answer to what is typed arrives;
    *  typing back to the shown query brings its rows straight back. A new page does the same,
@@ -106,9 +107,6 @@ export default function Conversations({
   return (
     <Card
       title={localize('com_insights_latest_conversations')}
-      description={localize('com_insights_latest_conversations_definition', {
-        count: total,
-      })}
       action={
         <FilterInput
           inputId={inputId}
@@ -118,6 +116,8 @@ export default function Conversations({
           onClear={() => setInput('')}
           value={input}
           containerClassName="w-full @xl/insights:w-72"
+          resultCount={loading || query.isError ? undefined : rows.length}
+          hasMoreResults={pages > 1}
         />
       }
       actionClassName="w-full @xl/insights:w-auto"
@@ -166,9 +166,10 @@ export default function Conversations({
         </Alert>
       )}
       {!loading && !query.isError && rows.length === 0 && (
-        <Quiet>
-          {localize(search ? 'com_insights_no_search_results' : 'com_insights_empty_period')}
-        </Quiet>
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize(search ? 'com_insights_no_search_results' : 'com_insights_empty_period')}
+        />
       )}
       {(loading || rows.length > 0) && (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">

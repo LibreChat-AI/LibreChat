@@ -3,8 +3,12 @@ import {
   runGrantFailureReasonSchema,
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
-import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
-import type { Model, QueryFilter } from 'mongoose';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  ScheduleRunStatus,
+} from 'librechat-data-provider';
+import type { Model, QueryFilter, QueryOptions } from 'mongoose';
 import type {
   TriggerRun,
   TriggerRunRef,
@@ -184,6 +188,7 @@ const columns: Record<Field, string> = {
   chatProjectId: 'chatProjectId',
   mcp: 'mcp',
   error: 'error',
+  withheld: 'withheld',
   firedAt: 'firedAt',
   settledAt: 'settledAt',
   revision: 'configRevision',
@@ -218,6 +223,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   chatProjectId: (row) => row.chatProjectId,
   mcp: (row) => row.mcp,
   error: (row) => row.error,
+  withheld: (row) => row.withheld,
   firedAt: (row) => row.firedAt,
   settledAt: (row) => row.settledAt,
   revision: (row) => row.configRevision,
@@ -383,6 +389,8 @@ export type TriggerRuns = {
   ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
+  /** Records why a run goes without tools its agent has. The first reason is kept. */
+  withhold: (ref: TriggerRunRef, reason: RunGrantFailureReason) => Promise<void>;
   /**
    * Records that an abort was requested, without freeing the run's capacity: the run keeps
    * its place until its owner writes a terminal outcome. `false` when no active run is on
@@ -550,6 +558,7 @@ type RecentField =
   | 'status'
   | 'firedAt'
   | 'error'
+  | 'withheld'
   | 'conversationId'
   | 'reply'
   | 'manualAdmitted';
@@ -558,6 +567,7 @@ const RECENT: readonly RecentField[] = [
   'status',
   'firedAt',
   'error',
+  'withheld',
   'conversationId',
   'manualAdmitted',
   'reply',
@@ -870,6 +880,16 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     );
   }
 
+  async function withhold(ref: TriggerRunRef, reason: RunGrantFailureReason): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, withheld: { $exists: false } },
+      { $set: { withheld: reason } },
+      { runValidators: true },
+    );
+  }
+
   /**
    * The stamp is RENEWED per attempt, not first-wins: the fences read
    * `abortRequestedAt` for freshness, and a retry abort signalled against a live
@@ -1028,7 +1048,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             ...(fixed && { fixedResumeAttempt: fixed.attempt }),
           },
         },
-        { new: true, ...(fixed ? resumeWrite : { timestamps: false }) },
+        { returnDocument: 'after', ...(fixed ? resumeWrite : { timestamps: false }) },
       );
       return claimed == null ? { conflict: 'not-paused' } : { capacitySlot };
     } catch (error) {
@@ -1209,7 +1229,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         },
         $unset: { capacitySlot: 1, resumeClaimedAt: 1, ...(fixed && { fixedResumeAttempt: 1 }) },
       },
-      { new: false, ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
+      { returnDocument: 'before', ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
     );
     if (paused == null) return null;
     // The row's own fire time: a pause is repeated every sweep for as long as it waits.
@@ -1373,9 +1393,11 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             }
           : patch;
       };
-      const options = provider
-        ? { new: true, writeConcern: { w: 'majority' as const, j: true } }
-        : { new: true };
+      const options = (
+        provider
+          ? { returnDocument: 'after', writeConcern: { w: 'majority', j: true } }
+          : { returnDocument: 'after' }
+      ) satisfies QueryOptions;
       let row = await Run()
         .findOneAndUpdate(
           { ...match, ...(overridable ? { $nor: refusals() } : {}) },
@@ -1596,7 +1618,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         },
         { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
         {
-          new: true,
+          returnDocument: 'after',
           timestamps: false,
           projection: {
             reply: 1,
@@ -1714,6 +1736,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     confirmManualAdmission,
     declineAdmission,
     detail,
+    withhold,
     abort,
     abortSaved,
     claim,

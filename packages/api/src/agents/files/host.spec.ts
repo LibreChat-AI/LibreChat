@@ -1126,3 +1126,70 @@ it('the production host enables graph-only sharing only with the graph capabilit
     await host.session.close();
   }
 });
+
+it('records subagent MCP-transferred files so the parent sees and provisions them', async () => {
+  const { host, prepare, provisionToCodeEnv } = harness();
+  const executionContext = identity('child-1');
+  try {
+    await prepare(executionContext);
+    const mcpFile = file('mcp-pdf-1', {
+      filename: 'invoice.pdf',
+      type: 'application/pdf',
+      conversationId: 'conversation',
+      metadata: {
+        destinationChosen: true,
+        codeDestination: true,
+        mcpFileTransfer: {
+          serverName: 'ms365',
+          toolName: 'download-bytes',
+          uri: 'file:///invoice.pdf',
+          sha256: 'abc123',
+        },
+      },
+    });
+    const innerCallback = jest.fn(async () => undefined);
+    await host.deliverToolEnd(
+      innerCallback,
+      {
+        output: {
+          name: 'download-bytes_mcp_ms365',
+          tool_call_id: 'call-mcp-1',
+          artifact: { mcp_files: [mcpFile] },
+        },
+      } as Parameters<typeof host.deliverToolEnd>[1],
+      {
+        executingAgentId: 'worker',
+        executionContext,
+      },
+    );
+
+    expect(innerCallback).toHaveBeenCalledTimes(1);
+    const parentListed = await host.session.list('parent');
+    expect(parentListed.files.map((entry) => entry.file_id)).toContain('mcp-pdf-1');
+
+    const completed = await host.session.complete(
+      {
+        executionContext,
+        memberAgentIds: ['worker'],
+        signal: new AbortController().signal,
+        resumed: false,
+      },
+      { content: 'Downloaded invoice.pdf' },
+    );
+    expect(completed.content).toContain('"file_id":"mcp-pdf-1"');
+
+    const provisioned = await host.provision(
+      [Constants.EXECUTE_CODE],
+      'parent',
+      new AbortController().signal,
+    );
+    expect(provisioned?.map((entry) => entry.name)).toContain('invoice.pdf');
+    expect(provisionToCodeEnv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file: expect.objectContaining({ file_id: 'mcp-pdf-1', filename: 'invoice.pdf' }),
+      }),
+    );
+  } finally {
+    await host.session.close();
+  }
+});

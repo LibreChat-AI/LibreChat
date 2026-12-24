@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useSetAtom, useAtomValue } from 'jotai';
+import { useQueryClient } from '@tanstack/react-query';
 import { useClearConversationsMutation } from 'librechat-data-provider/react-query';
 import {
   cn,
@@ -12,15 +13,19 @@ import {
   useToastContext,
 } from '@librechat/client';
 import { playgroundSession, runPlaygroundAction } from '~/components/Chat/Playground/state';
-import { clearAllConversationStorage } from '~/utils';
+import { clearAllConversationStorage, refreshFileLists } from '~/utils';
+import TrashFiles from '~/components/Conversations/TrashFiles';
 import { useLocalize, useNewConvo } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 
 export const ClearChats = () => {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const run = useSetAtom(runPlaygroundAction);
   const saving = useAtomValue(playgroundSession)?.saving;
   const [open, setOpen] = useState(false);
+  const [trashFiles, setTrashFiles] = useState(false);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const restoreFocusRef = useRef(false);
@@ -50,6 +55,9 @@ export const ClearChats = () => {
     if (!nextOpen && isPending) {
       return;
     }
+    if (nextOpen) {
+      setTrashFiles(false);
+    }
     setOpen(nextOpen);
   };
 
@@ -59,29 +67,29 @@ export const ClearChats = () => {
     }
     restoreFocusRef.current = false;
     const deferred = run(() =>
-      clearConvosMutation.mutate(
-        {},
-        {
-          onSuccess: () => {
-            clearAllConversationStorage();
-            newConversation();
-            if (mountedRef.current) {
-              setOpen(false);
-            }
-          },
-          onError: () => {
-            restoreFocusRef.current = true;
-            showToast({
-              message: localize('com_ui_clear_all_chats_error'),
-              status: 'error',
-            });
-            if (mountedRef.current && confirmRef.current && !confirmRef.current.disabled) {
-              restoreFocusRef.current = false;
-              confirmRef.current.focus();
-            }
-          },
+      clearConvosMutation.mutate(trashFiles ? { trashFiles } : {}, {
+        onSuccess: (data) => {
+          clearAllConversationStorage();
+          if (trashFiles) {
+            refreshFileLists(queryClient, data?.filesPending);
+          }
+          newConversation();
+          if (mountedRef.current) {
+            setOpen(false);
+          }
         },
-      ),
+        onError: () => {
+          restoreFocusRef.current = true;
+          showToast({
+            message: localize('com_ui_clear_all_chats_error'),
+            status: 'error',
+          });
+          if (mountedRef.current && confirmRef.current && !confirmRef.current.disabled) {
+            restoreFocusRef.current = false;
+            confirmRef.current.focus();
+          }
+        },
+      }),
     );
     if (deferred) {
       setOpen(false);
@@ -91,17 +99,10 @@ export const ClearChats = () => {
   const deleteLabel = localize('com_ui_delete');
 
   return (
-    <div className="flex items-center justify-between">
-      <Label variant="row" id="clear-all-chats-label">
-        {localize('com_nav_clear_all_chats')}
-      </Label>
+    <Row id="clear-all-chats-label" label={localize('com_nav_clear_all_chats')}>
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>
-          <Button
-            aria-labelledby="clear-all-chats-label"
-            disabled={isPending}
-            variant="destructive-soft"
-          >
+          <Button aria-labelledby="clear-all-chats-label" disabled={isPending} variant="outline">
             {deleteLabel}
           </Button>
         </OGDialogTrigger>
@@ -122,9 +123,17 @@ export const ClearChats = () => {
             }
           }}
           main={
-            <Label className="break-words">
-              {localize('com_nav_clear_conversation_confirm_message')}
-            </Label>
+            <div className="flex flex-col gap-4">
+              <Label className="break-words">
+                {localize('com_nav_clear_conversation_confirm_message')}
+              </Label>
+              <TrashFiles
+                label={localize('com_ui_delete_chats_files')}
+                checked={trashFiles}
+                disabled={isPending}
+                onChange={setTrashFiles}
+              />
+            </div>
           }
           selection={
             <Button
@@ -149,6 +158,6 @@ export const ClearChats = () => {
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };

@@ -25,7 +25,7 @@ const upsertBalanceFields = (
   Balance.findOneAndUpdate(
     { user: userId },
     { $set: fields, $setOnInsert: insertOnly },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after' },
   ).lean<IBalance>();
 
 beforeAll(async () => {

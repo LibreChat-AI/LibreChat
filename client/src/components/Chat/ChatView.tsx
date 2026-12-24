@@ -7,6 +7,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
 import {
   submissionByIndex,
+  useBranchRecall,
   ChatSessionProvider,
   useScrollbarGutterSeed,
   useChatSessionMessages,
@@ -21,6 +22,7 @@ import { ComposerPreferencesContext } from '~/Providers/ComposerPreferencesConte
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
 import { FIXED_RUN_PARAM } from '~/components/Automations/fixed/route';
 import { ConversationFilesProvider } from '~/Providers/MediaContext';
+import useHandsFreeSetting from '~/hooks/Input/useHandsFreeSetting';
 import FixedRunReview from '~/components/Automations/fixed/Review';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
@@ -30,6 +32,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import PlaygroundHost from './Playground/Host';
+import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
 import { useAddedResponse } from '~/hooks';
 import Presentation from './Presentation';
@@ -105,7 +108,15 @@ function ChatViewScreen({
   configuredFooter,
   submission,
 }: ChatViewScreenProps) {
-  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
+  const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  useBranchRecall({
+    conversationId,
+    messages,
+    fileMap,
+    isFetching,
+    isSubmitting,
+    memory: branchMemory,
+  });
   return (
     <ChatScreen
       index={index}
@@ -180,6 +191,8 @@ function ChatViewPane({
   const speechToText = useRecoilValue(store.speechToText);
   const textToSpeech = useRecoilValue(store.textToSpeech);
   const automaticPlayback = useRecoilValue(store.automaticPlayback);
+  const { enabled, missing } = useHandsFreeSetting();
+  const handsFree = enabled && missing.length === 0;
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const slashCommand = useRecoilValue(store.slashCommand);
   const atCommand = useRecoilValue(store.atCommand);
@@ -218,6 +231,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,
@@ -230,6 +244,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,

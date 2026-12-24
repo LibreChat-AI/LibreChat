@@ -11,6 +11,7 @@ import { initializeCustom } from '../custom/initialize';
 import { initializeGoogle } from '../google/initialize';
 import { initializeOpenAI } from '../openai/initialize';
 import { getCustomEndpointConfig } from '~/app/config';
+import { resolveEndpointRuntime } from '~/types';
 
 /**
  * Type for initialize functions
@@ -35,7 +36,9 @@ export function isKnownCustomProvider(provider?: string): boolean {
 const initializeCustomWithReasoning: InitializeFn = (params) =>
   initializeCustom({
     ...params,
-    reasoningCapabilityDeps: params.reasoningCapabilityDeps ?? getReasoningCapabilityDeps(),
+    reasoningCapabilityDeps:
+      params.reasoningCapabilityDeps ??
+      getReasoningCapabilityDeps(resolveEndpointRuntime(params).appConfig),
   });
 
 /**
@@ -122,6 +125,34 @@ export function resolveTitleTiming({
   }
 
   return 'immediate';
+}
+
+/** OpenAI, Anthropic, Google and Bedrock all reject a longer tool name. */
+const DEFAULT_TOOL_NAME_MAX_LENGTH = 64;
+
+/** Resolves the longest tool name an endpoint accepts: its own setting, then `endpoints.all`. */
+export function resolveToolNameMaxLength({
+  appConfig,
+  endpoint,
+}: {
+  appConfig?: AppConfig;
+  endpoint: string;
+}): number {
+  const endpoints = appConfig?.endpoints;
+  if (endpoints == null) {
+    return DEFAULT_TOOL_NAME_MAX_LENGTH;
+  }
+  let config = endpoints[endpoint as keyof typeof endpoints] as Partial<TEndpoint> | undefined;
+  if (config == null) {
+    try {
+      config = getProviderConfig({ provider: endpoint, appConfig }).customEndpointConfig;
+    } catch {
+      // Unsupported providers fall back to the default length.
+    }
+  }
+  return (
+    config?.toolNameMaxLength ?? endpoints.all?.toolNameMaxLength ?? DEFAULT_TOOL_NAME_MAX_LENGTH
+  );
 }
 
 /** The settings conversation title generation reads for one endpoint. */

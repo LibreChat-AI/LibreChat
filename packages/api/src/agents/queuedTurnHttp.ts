@@ -18,7 +18,6 @@ import type {
   AgentQueuedTurnActiveRecord,
   AgentQueuedTurnMethods,
   AgentQueuedTurnRecord,
-  IMongoFile,
 } from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
@@ -34,6 +33,7 @@ import type { SteerRequestUser } from './steering/refs';
 import { buildOwnerFilter, collectFileIds, toSteerFileRef } from './steering/refs';
 import { createQueuedTurnDeliveryReservation } from './queuedTurns';
 import { sanitizeFileForTransmit } from '../utils/message';
+import { sealQueuedSession } from './queuedSession';
 import { getReferencedQuotes } from '~/utils';
 
 const MAX_QUEUED_TURN_LENGTH = MAX_AGENT_QUEUED_TURN_TEXT_LENGTH;
@@ -54,6 +54,8 @@ interface QueuedTurnHttpMethods extends AgentQueuedTurnMethods {
 export interface AgentQueuedTurnHttpDeps {
   /** Internal-only exact target captured by the session approval. */
   sessionTarget?: Parameters<AgentQueuedTurnMethods['enqueueAgentQueuedTurn']>[0]['sessionTarget'];
+  getKey?: () => string | undefined;
+  sealSession?: (conversationId: string, clientRequestId: string) => string | undefined;
   protocolVersion?: 2;
   methods: QueuedTurnHttpMethods;
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
@@ -280,7 +282,7 @@ async function resolveFiles(
     return { error: { status: 400, body: { code: 'INVALID_FILES' } } };
   }
   const docs = (await deps.getFiles(filter, {}, {})) ?? [];
-  const byId = new Map(docs.map((doc: IMongoFile) => [doc.file_id, doc]));
+  const byId = new Map(docs.map((doc) => [doc.file_id, doc]));
   const resolved = ids.flatMap((id): TAgentQueuedTurnFileRef[] => {
     const doc = byId.get(id);
     const ref = doc == null ? null : toSteerFileRef(sanitizeFileForTransmit(doc));
@@ -434,6 +436,7 @@ export async function handleAgentQueuedTurnEnqueue(
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
+      openidSession: deps.sealSession?.(input.conversationId, input.clientRequestId),
       ...((input.codeApprovalMode != null ||
         ephemeralRun != null ||
         deps.sessionTarget != null) && {
@@ -562,8 +565,11 @@ export function createAgentQueuedTurnEnqueueHandlers(
     (protocolVersion?: 2): RequestHandler =>
     async (req, res) => {
       try {
+        const deps = getDependencies(req);
         const result = await handleAgentQueuedTurnEnqueue(req.user ?? {}, req.body ?? {}, {
-          ...getDependencies(req),
+          ...deps,
+          sealSession: (conversationId, clientRequestId) =>
+            sealQueuedSession(req, deps.getKey?.(), conversationId, clientRequestId),
           protocolVersion,
         });
         res.status(result.status).json(result.body);

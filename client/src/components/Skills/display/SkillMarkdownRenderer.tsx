@@ -1,11 +1,10 @@
 import { memo, useMemo } from 'react';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import supersub from 'remark-supersub';
 import { useLocation } from 'react-router-dom';
+import { apiBaseUrl } from 'librechat-data-provider';
+import { toAbsoluteLinkPath } from '@librechat/chat';
+import { MATH_REMARK } from '@librechat/chat/components';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
-import type { PluggableList } from 'unified';
 import type { Element } from 'hast';
 import {
   DETECT_HIGHLIGHT,
@@ -16,14 +15,10 @@ import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComp
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { skillHref } from '~/components/Skills/utils/links';
-
-const REMARK_PLUGINS: PluggableList = [
-  supersub,
-  remarkGfm,
-  [remarkMath, { singleDollarTextMath: false }],
-];
+import remarkLang from '~/components/Skills/utils/lang';
 
 const MARKDOWN_COMPONENTS = { code: codeNoExecution };
+const REMARK_PLUGINS = [remarkLang, ...MATH_REMARK];
 const URI_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
 const TEL_PROTOCOL_PATTERN = /^tel:/i;
 
@@ -124,7 +119,9 @@ function SkillMarkdownLink({
 }
 
 function skillUrlTransform(value: string): string {
-  return TEL_PROTOCOL_PATTERN.test(value) ? value : defaultUrlTransform(value);
+  return TEL_PROTOCOL_PATTERN.test(value)
+    ? value
+    : toAbsoluteLinkPath(defaultUrlTransform(value), apiBaseUrl());
 }
 
 interface SkillMarkdownRendererProps {

@@ -10,6 +10,11 @@ import { ComposerHostProvider } from '../../../react/input';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
 import ComposerPalette from '../Palette';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/apps/chat',
+}));
+
 /**
  * Keyboard and list contract of the package palette. The app host supplies real rows; here the
  * host is a fixture, and the list is the unwindowed fallback so every row is mounted.
@@ -107,6 +112,34 @@ describe('ComposerPalette', () => {
     );
   });
 
+  it('loads saved image thumbnails under the deployment base', () => {
+    const filename = 'photo.png';
+    const filepath = `/images/user/${filename}`;
+    renderPalette(
+      {},
+      hostWith({
+        ...sources,
+        recentFiles: [
+          {
+            user: 'user',
+            file_id: 'saved-image',
+            filename,
+            filepath,
+            type: 'image/png',
+            bytes: 128,
+            embedded: false,
+            object: 'file',
+            usage: 0,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      screen.getByText(filename).closest('[role="row"]')?.querySelector('img'),
+    ).toHaveAttribute('src', `/apps/chat${filepath}`);
+  });
+
   it('chooses the active row on Enter and says when a search matches nothing', () => {
     const onSelect = jest.fn();
     renderPalette({
@@ -134,9 +167,10 @@ describe('ComposerPalette', () => {
   });
 
   it('leaves focus on the text field a press outside moved it to', async () => {
-    const { field } = renderPalette();
+    /* On the page before the palette opens: focus on an element added later leaves it open. */
     const other = document.createElement('input');
     document.body.appendChild(other);
+    const { field } = renderPalette();
     await screen.findByTestId('composer-palette-search');
 
     /* The press as a browser orders it: the popover is dismissed on the press itself, and the

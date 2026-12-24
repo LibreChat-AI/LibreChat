@@ -147,7 +147,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
     }
     return await Key.findOneAndUpdate({ userId, name }, updateQuery, {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
     }).lean();
   }
 
@@ -159,7 +159,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
    * @param params.all - Whether to delete all keys for the user
    * @returns The result of the deletion operation
    * @description This function deletes a specific key or all keys for a user from the database.
-   *              If a name is provided and all is false, it deletes only the key with that name.
+   *              If a name is provided and all is false, it deletes every stored copy of the key with that name.
    *              If all is true, it ignores the name and deletes all keys for the user.
    */
   async function deleteUserKey(params: {
@@ -172,7 +172,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
     if (all) {
       return await Key.deleteMany({ userId });
     }
-    return await Key.findOneAndDelete({ userId, name }).lean();
+    return await Key.deleteMany({ userId, name });
   }
 
   return {

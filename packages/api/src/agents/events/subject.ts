@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import {
   Permissions,
+  grantLifetime,
   PermissionTypes,
   readScheduleMCPOutcomes,
   subscriptionShape,
@@ -64,6 +65,7 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
 import { runSettings } from './settings';
@@ -101,6 +103,17 @@ function once<Args extends unknown[], T>(
     kept.set(name, answer);
     return answer;
   };
+}
+
+/**
+ * A grant's state as a list of subscriptions reads it. An agent with nothing to allow has
+ * nothing withheld from it either, so a grant it lacks is not something to look into.
+ */
+function shownState({ state, targets, tools }: RunGrantView): RunGrantView['state'] {
+  const bare = targets.length === 0 && tools.offered.length === 0 && !tools.servers?.length;
+  return bare && (state === 'missing' || state === 'expired' || state === 'revoked')
+    ? 'unsupported'
+    : state;
 }
 
 /** The subscription a run's context says it acts for, whichever of the run's turns this is. */
@@ -270,7 +283,7 @@ const LEFT: Readonly<Record<string, Pick<Settle, 'status' | 'error'>>> = {
 /** The generation job store, asked for one conversation's current generation. */
 export interface JobSource {
   getJobStore():
-    | { getJob(id: string): Promise<{ status: string; createdAt: number } | null> }
+    | { getJob(id: string): Promise<{ status: string; createdAt: number; error?: string } | null> }
     | null
     | undefined;
 }
@@ -307,6 +320,8 @@ const STOP_ADMISSION_AGE_MS = 18 * 60 * 60_000;
 const STOP_EVENT_CLOCK_SKEW_MS = 6 * 60 * 60_000;
 // Do not let an in-flight request outlive the generation epoch grace (five minutes).
 const STOP_ADMISSION_MS = 60_000;
+// How far apart a save and a run it overlapped may be stamped, on the clocks of two replicas.
+const SAVE_OVERLAP_MS = 60_000;
 
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
   fenceGeneration: (
@@ -412,6 +427,7 @@ export function createSubscriptionHost(deps: {
     | 'count'
     | 'answering'
     | 'answered'
+    | 'withhold'
   >;
   /** The subscription's hourly count and failure streak. */
   usage: Pick<Subscriptions, 'take' | 'takeManual' | 'tally'>;
@@ -541,6 +557,7 @@ export function createSubscriptionHost(deps: {
         const user = await loadOwner(identity, source.findUser);
         return user != null && (await pauses?.(user)) === true;
       },
+      extends: true,
     });
   };
   const service = createService({
@@ -578,7 +595,7 @@ export function createSubscriptionHost(deps: {
     await Promise.all(
       owned.map(async ({ identity }) => {
         try {
-          states[identity.subscriptionId] = (await batch.view(identity)).state;
+          states[identity.subscriptionId] = shownState(await batch.view(identity));
         } catch (error) {
           // A grant its own read would refuse is left out, as that read leaves it unshown.
           if (!(error instanceof RunGrantError)) throw error;
@@ -591,15 +608,20 @@ export function createSubscriptionHost(deps: {
   const granted = createRunGrantExecution<SubscriptionIdentity>({
     storage: {
       ...deps.storage,
-      // A grant made for an earlier revision of the subscription is not one a run can be put
-      // under: the owner has not seen what it would now allow. Read as unusable, it refuses
-      // the run where a missing grant would only leave the run without tools.
+      // A grant made for an earlier revision of the subscription allows nothing: the owner has
+      // not seen what it would now allow. It is read as no grant, so the run goes on with none
+      // of the tools and says so, where refusing it would fail every event until the failures
+      // turned the subscription off.
       async readRunGrant(identity) {
         const snapshot = await deps.storage.readRunGrant(identity);
         if (!snapshot?.enrollment) return snapshot;
-        return snapshot.enrollment.scheduleRevision === snapshot.configRevision
-          ? snapshot
-          : { ...snapshot, compatible: false };
+        if (snapshot.enrollment.scheduleRevision === snapshot.configRevision) return snapshot;
+        const { revoked } = grantLifetime(snapshot.enrollment);
+        return {
+          ...snapshot,
+          enrollment: null,
+          lapsed: revoked ? 'consent_revoked' : 'binding_mismatch',
+        };
       },
     },
     async loadAuthorization(identity) {
@@ -704,8 +726,7 @@ export function createSubscriptionHost(deps: {
   ): Promise<GenerationFence | undefined> {
     const source = context?.source;
     const user = req.user;
-    if (req._isAgentTrigger !== true || source?.type !== 'trigger' || source.resumed || !user)
-      return;
+    if (!isTriggered(req) || source?.type !== 'trigger' || source.resumed || !user) return;
     const ref = recordOf(context);
     const event = source.delivery?.event;
     const item = eventItem(eventDetail(req));
@@ -1029,6 +1050,49 @@ export function createSubscriptionHost(deps: {
         getSafeErrorMetadata(error),
       );
     }
+  }
+
+  /**
+   * Whether a later turn of a run, one that resumes it or reports work it left behind, may
+   * stand under the subscription's grant. A run begun before an edit does not: its text was
+   * read under the old instructions, and the grant for the new ones was not made for it.
+   */
+  async function continues(
+    identity: SubscriptionIdentity,
+    subscription: Subscription,
+    delivery: RecordedRunRef['delivery'] | undefined,
+  ): Promise<boolean> {
+    const grant = (await deps.storage.readRunGrant(identity))?.enrollment;
+    if (!grant) return true;
+    if (grant.scheduleRevision !== subscription.revision) return false;
+    if (delivery?.key == null) return true;
+    const row = await deps.runs.get(
+      { subject: { kind: 'subscription', id: subscription.id }, delivery },
+      ['revision', 'firedAt'],
+    );
+    // Turning it off and on moves the revision and keeps the grant, which is then the older. One
+    // made about when the run began may be a save the run missed, so it does not carry it on.
+    return (
+      row == null ||
+      row.revision === subscription.revision ||
+      row.firedAt == null ||
+      (grant.grantedAtMs ?? Infinity) + SAVE_OVERLAP_MS <= +row.firedAt
+    );
+  }
+
+  /** Puts on record that a run goes without tools, once however often it is told. */
+  function withholding(ref: RunRef): (reason: RunGrantFailureReason) => void {
+    let told = false;
+    return (reason) => {
+      if (told) return;
+      told = true;
+      void deps.runs.withhold(ref, reason).catch((error: unknown) => {
+        logger.warn(
+          '[events] a run without tools could not be put on record',
+          getSafeErrorMetadata(error),
+        );
+      });
+    };
   }
 
   /**
@@ -1378,7 +1442,7 @@ export function createSubscriptionHost(deps: {
         if (
           ref != null &&
           !source.resumed &&
-          req._isAgentTrigger === true &&
+          isTriggered(req) &&
           event != null &&
           typeof event === 'object' &&
           !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
@@ -1392,7 +1456,7 @@ export function createSubscriptionHost(deps: {
         if (
           ref != null &&
           !source.resumed &&
-          req._isAgentTrigger === true &&
+          isTriggered(req) &&
           metadata != null &&
           typeof metadata === 'object' &&
           'watchRecovery' in metadata &&
@@ -1436,6 +1500,12 @@ export function createSubscriptionHost(deps: {
           if (row?.revision !== subscription.revision || row.reply != null)
             return refuse('binding_mismatch');
         }
+        if (
+          !manual &&
+          (source.resumed || source.origin) &&
+          !(await continues(identity, subscription, original))
+        )
+          return refuse('binding_mismatch');
         if (ref != null && !source.resumed) {
           const reason = await admitEventProject(
             req,
@@ -1498,6 +1568,7 @@ export function createSubscriptionHost(deps: {
             }),
           // A turn that reports earlier work is addressed to the agent that began it.
           ...(source.origin && { completion: true }),
+          ...(ref != null && { withheld: withholding(ref) }),
           // Only a resumed run can carry approvals: a fresh delivery has asked nobody yet.
           ...(source.resumed && { approvedToolCalls }),
         },
@@ -1515,7 +1586,7 @@ export function subscriptionGenerationFence(
 ): Promise<GenerationFence | undefined> | undefined {
   const source = context?.source;
   if (
-    req._isAgentTrigger !== true ||
+    !isTriggered(req) ||
     source?.type !== 'trigger' ||
     source.subject?.kind !== 'subscription' ||
     source.origin != null

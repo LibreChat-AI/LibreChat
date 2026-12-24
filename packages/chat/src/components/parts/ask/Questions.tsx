@@ -8,6 +8,8 @@ import { isCancelKey, isReboundSubmitChord, splitOtherOption } from '../../../co
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
+import { getSubmitFailure } from '../../../react/parts/ask';
+import { localizeQuestion } from './remote';
 import { NAV_CLEARANCE } from '../rows';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
@@ -48,6 +50,7 @@ export default function AskUserQuestions({
   const localize = useLocalize();
   const promptId = useId();
   const form = useAskQuestionsForm(actionId, questions, submitAskAnswer);
+  const failure = getSubmitFailure(form.status, 'com_ui_ask_answer_error');
   const composerBindings = useOptionalChatSurface()?.composerBindings;
   const { goToStep, selectOption } = form;
 
@@ -194,7 +197,7 @@ export default function AskUserQuestions({
     firstUnanswered >= 0 &&
     firstUnanswered !== activeIndex;
 
-  const question = questions[activeIndex];
+  const question = localizeQuestion(questions[activeIndex], localize);
   const { choices, otherLabel } = splitOtherOption(question.options);
   const selected = Object.prototype.hasOwnProperty.call(form.state.selected, question.id)
     ? form.state.selected[question.id]
@@ -259,13 +262,7 @@ export default function AskUserQuestions({
   };
 
   return (
-    <div
-      className={cn(
-        'border-border-light bg-surface-primary-alt rounded-theme-surface flex min-h-0 flex-col border',
-        className,
-      )}
-      onKeyDown={handleKeyDown}
-    >
+    <div className={cn('flex min-h-0 flex-col', className)} onKeyDown={handleKeyDown}>
       {/* Only the active step renders, laid out at its final size at once.
           One `AutoHeight` holds everything above the buttons and clips only at
           its bottom edge, so the header and title stay put and the footer
@@ -374,6 +371,7 @@ export default function AskUserQuestions({
             )}
             <Input
               ref={answerRef}
+              variant="tray"
               value={text}
               disabled={form.locked}
               onChange={(event) => form.setText(question, event.target.value)}
@@ -415,12 +413,10 @@ export default function AskUserQuestions({
           </fieldset>
         </div>
         <div className="shrink-0 px-3">
-          {(form.status === 'error' || form.status === 'expired') && (
+          {failure && (
             <div className="text-text-warning flex items-center gap-1.5 pt-2 text-xs">
               <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {form.status === 'expired'
-                ? localize('com_ui_approval_expired')
-                : localize('com_ui_ask_answer_error')}
+              {localize(failure)}
             </div>
           )}
           {showRemaining && (
@@ -452,8 +448,7 @@ export default function AskUserQuestions({
           type="button"
           className="select-none"
           size="compact"
-          shape="round"
-          variant="outline"
+          variant="outline-tray"
           disabled={form.locked}
           onClick={form.skip}
         >
@@ -465,8 +460,7 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
-              variant="outline"
+              variant="outline-tray"
               disabled={navLocked || activeIndex === 0}
               onClick={() => goToStep(activeIndex - 1)}
             >
@@ -478,7 +472,6 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
               variant="submit"
               disabled={!form.canSubmit}
               onClick={form.submit}
@@ -492,7 +485,6 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
               variant="submit"
               disabled={navLocked}
               onClick={() => goToStep(activeIndex + 1)}

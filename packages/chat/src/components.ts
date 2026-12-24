@@ -21,6 +21,7 @@ export type {
   ContentPartsSlots,
   SubagentAttachmentCallsResult,
 } from './components/contentTypes';
+export type { ResourceSlotProps } from './react/parts/resources';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
 export { default as ColumnHeader } from './components/ColumnHeader';
@@ -64,6 +65,8 @@ export type {
   AgentToolCall,
   PartRenderers,
   ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
   ToolInfo,
@@ -191,6 +194,8 @@ export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
+export { EditorSurface } from './components/messages/Editor';
+export type { EditorSurfaceProps } from './components/messages/Editor';
 export { default as ContentRow } from './components/messages/ContentRow';
 export type { ContentRowProps } from './components/messages/ContentRow';
 export { default as MessageFooter } from './components/messages/MessageFooter';
@@ -283,6 +288,11 @@ export type { MarkdownErrorBoundaryProps } from './components/markdown/Boundary'
 export type { ImageProps } from './components/parts/Image';
 export { default as PendingSkillCall } from './components/parts/PendingSkillCall';
 export { default as ToolCallLimitNotice } from './components/parts/ToolCallLimitNotice';
+export {
+  default as ContentFilterNotice,
+  isContentFilteredMessage,
+  isContentFilterFinishReason,
+} from './components/parts/ContentFilterNotice';
 export { default as ToolCall } from './components/parts/ToolCall';
 export type { ToolCallProps } from './components/parts/ToolCall';
 export { default as ProgressText } from './components/parts/ProgressText';
@@ -318,7 +328,17 @@ export {
 export { default as AttachmentImage } from './components/composer/files/Image';
 export { default as ImagePreview } from './components/composer/files/ImagePreview';
 export { default as SendButton } from './components/composer/SendButton';
-export { default as QuoteButton } from './components/composer/QuoteButton';
+export {
+  default as SelectionMenu,
+  /** The menu's name while quoting was all it did. */
+  default as QuoteButton,
+} from './components/composer/selection/Menu';
+export type { Excerpt, SelectionMenuProps } from './components/composer/selection/Menu';
+export type {
+  ReplyField,
+  ReplyDictation,
+  UseReplyDictation,
+} from './components/composer/selection/Reply';
 export { default as ComposerHints } from './components/composer/bar/Hints';
 export { default as ComposerWaveform } from './components/composer/bar/Waveform';
 export {
@@ -485,6 +505,7 @@ export type {
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
 export { default as ApprovalCard } from './components/approval/Card';
+export { default as DiffBand } from './components/parts/DiffBand';
 export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {

@@ -12,6 +12,7 @@ let mockQueriedAgent: t.Agent | undefined;
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAgentCategories: () => ({ categories: [] }),
+  useAuthContext: () => ({ user: { name: 'Ada <Lovelace>' } }),
 }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/agents'),
@@ -70,6 +71,14 @@ describe('VirtualizedAgentGrid', () => {
   });
   afterEach(() => {
     layout.cleanup();
+  });
+
+  it('reads the viewer name into each card description, as text', async () => {
+    const [agent] = makeAgents(1);
+    render(<Harness agents={[{ ...agent, description: '{{user.name}}, ask me anything' }]} />);
+    expect(await screen.findByRole('button', { name: 'Agent 0' })).toHaveAccessibleDescription(
+      'Ada <Lovelace>, ask me anything',
+    );
   });
 
   it('keeps mounted cards bounded while reaching the last of 1,000 agents', async () => {

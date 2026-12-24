@@ -33,7 +33,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       pendingOAuthPrompts: [{ authURL: 'private', serverName: 'hidden' }],
     });
     expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
-      content: 'Needs your input in LibreChat: <' + url + '>',
+      content: 'Respond in LibreChat: <' + url + '>',
     });
     expect(resume).toHaveBeenCalledWith('stream', 20);
   });
@@ -42,7 +42,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     [
       'artifact only',
       [{ type: 'image_url', image_url: 'https://storage.invalid/private' }],
-      'The answer includes a file or image: <' + url + '>',
+      'View file or image in LibreChat: <' + url + '>',
     ],
     [
       'mixed',
@@ -53,7 +53,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
         { type: 'image_file', file: 'private' },
         { type: 'text', text: 'final' },
       ],
-      'final\n\nThe answer includes a file or image: <' + url + '>',
+      'final\n\nView file or image in LibreChat: <' + url + '>',
     ],
   ])('projects %s', async (_name, content, expected) => {
     message.mockResolvedValue({ conversationId, content, isCreatedByUser: false });
@@ -73,7 +73,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       ],
     });
     expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
-      content: 'The report is ready.\n\nThe answer includes a file or image: <' + url + '>',
+      content: 'The report is ready.\n\nView file or image in LibreChat: <' + url + '>',
     });
   });
   it.each(['tool_approval', 'ask_user_question'])(
@@ -85,7 +85,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
         metadata: { userId: 'owner', pendingAction: { type } },
       });
       expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
-        content: 'Needs your input in LibreChat: <' + url + '>',
+        content: 'Respond in LibreChat: <' + url + '>',
       });
       expect(message).not.toHaveBeenCalled();
     },
@@ -93,7 +93,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
   it('lets the same conversation finish after cutoff', async () => {
     job.mockResolvedValueOnce({ status: 'running', createdAt: 20, metadata: { userId: 'owner' } });
     expect(await generation.answer(receipt, 'owner', 'https://chat.test', true)).toEqual({
-      content: 'Continuing in LibreChat: <' + url + '>',
+      content: 'Open the conversation in LibreChat: <' + url + '>',
     });
     message.mockResolvedValue({
       conversationId,
@@ -177,7 +177,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(saved.responseMessageId).toBeUndefined();
     const expectedUrl = 'https://chat.test/c/' + saved.conversationId;
     expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
-      content: 'Continuing in LibreChat: <' + expectedUrl + '>',
+      content: 'Open the conversation in LibreChat: <' + expectedUrl + '>',
     });
     await host.stop(saved, 'owner');
     expect(job).not.toHaveBeenCalled();
@@ -186,10 +186,11 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it('hands off settled replay receipts with the conversation link instead of an empty answer', async () => {
+  it("answers a settled replay from the turn's own response, or links when none is stored", async () => {
     const job = jest.fn();
     const resume = jest.fn();
     const message = jest.fn();
+    const messages = jest.fn().mockResolvedValue([]);
     const stop = jest.fn();
     const dispatch = jest.fn(async (envelope) => ({
       mode: 'fire' as const,
@@ -197,7 +198,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       conversationId: envelope.run.conversationId!,
       generationCreatedAt: 77,
     }));
-    const host = createDiscordAskGeneration({ dispatch, job, message, stop, resume });
+    const host = createDiscordAskGeneration({ dispatch, job, message, messages, stop, resume });
     const event: AdmittedInteraction = {
       applicationId: '123',
       eventId: '456',
@@ -225,8 +226,23 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(saved.responseMessageId).toBeUndefined();
     const expectedUrl = 'https://chat.test/c/' + saved.conversationId;
     expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
-      content: 'Continuing in LibreChat: <' + expectedUrl + '>',
+      content: 'Open the conversation in LibreChat: <' + expectedUrl + '>',
     });
+    messages.mockResolvedValue([
+      {
+        conversationId: saved.conversationId,
+        isCreatedByUser: false,
+        content: [{ type: 'text', text: 'final' }],
+      },
+    ]);
+    expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'final',
+    });
+    expect(messages).toHaveBeenCalledWith(
+      { user: 'owner', conversationId: saved.conversationId, isCreatedByUser: false },
+      undefined,
+      { sort: { createdAt: 1 }, limit: 1 },
+    );
     await host.stop(saved, 'owner');
     expect(job).not.toHaveBeenCalled();
     expect(resume).not.toHaveBeenCalled();

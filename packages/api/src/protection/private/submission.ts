@@ -1,6 +1,6 @@
 import {
   ErrorTypes,
-  ContentTypes,
+  isFailurePart,
   decideDestinationWrite,
   destinationPolicyVersion,
 } from 'librechat-data-provider';
@@ -17,6 +17,7 @@ import type { PrivateTextCipher } from './crypto';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
+import { isTriggered } from '../../agents/chat/origin';
 import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
 
@@ -190,11 +191,10 @@ export function createPrivateTextIngress(options: {
     };
     const request = req as Request & {
       user?: { id?: string; tenantId?: string | null };
-      _isAgentTrigger?: boolean;
     };
     if (
       req.path === '/resume' ||
-      request._isAgentTrigger === true ||
+      isTriggered(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||
@@ -682,7 +682,7 @@ export function settlePrivateTextCompletion(
     run?.Graph?.signal?.aborted ||
     run?.getHaltReason?.() != null ||
     run?.getInterrupt?.() != null ||
-    content.some((part) => part?.type === ContentTypes.ERROR)
+    content.some(isFailurePart)
   ) {
     capture.admit(false);
     cancel?.();

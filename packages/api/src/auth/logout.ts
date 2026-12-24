@@ -39,10 +39,13 @@ export function createLogoutUser(
 ): (req: LogoutRequest, refreshToken?: string) => Promise<LogoutResult> {
   return async (req, refreshToken) => {
     try {
-      const session = await deps.findSession(
-        { userId: req.user._id.toString(), refreshToken },
-        { lean: true, graceMs: getRefreshGraceMs() },
-      );
+      /** A lookup without a token matches on the user alone, so it could end any of their sessions. */
+      const session = refreshToken
+        ? await deps.findSession(
+            { userId: req.user._id.toString(), refreshToken },
+            { lean: true, graceMs: getRefreshGraceMs() },
+          )
+        : null;
 
       if (session) {
         try {

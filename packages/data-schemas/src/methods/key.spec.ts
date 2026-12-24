@@ -85,6 +85,23 @@ describe('user provider keys', () => {
   });
 });
 
+describe('deleteUserKey', () => {
+  it('removes every stored copy of the named key and leaves other keys', async () => {
+    const otherUserId = new mongoose.Types.ObjectId().toString();
+    const copy = { userId, name: 'openAI', value: 'stored' };
+    await mongoose.models.Key.create([copy, copy, { ...copy, userId: otherUserId }]);
+    await methods.updateUserKey({ userId, name: 'google', value: 'sk-test' });
+
+    await methods.deleteUserKey({ userId, name: 'openAI' });
+
+    await expect(methods.getUserKeyExpiry({ userId, name: 'openAI' })).resolves.toEqual({
+      expiresAt: null,
+    });
+    await expect(methods.getUserKey({ userId, name: 'google' })).resolves.toBe('sk-test');
+    expect(await mongoose.models.Key.countDocuments({ userId: otherUserId })).toBe(1);
+  });
+});
+
 describe('user key indexes', () => {
   it('reads a user key by user and name through an index', async () => {
     await mongoose.models.Key.syncIndexes();

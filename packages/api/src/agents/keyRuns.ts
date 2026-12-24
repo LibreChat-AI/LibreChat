@@ -1,5 +1,5 @@
-import { EModelEndpoint } from 'librechat-data-provider';
 import { logger, tenantStorage } from '@librechat/data-schemas';
+import { EModelEndpoint, readScheduleMCPOutcomes } from 'librechat-data-provider';
 import type {
   AgentKeyRunIdentity,
   AgentKeyRunEntry,
@@ -10,6 +10,7 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { NextFunction } from 'express';
 import type { Settle, SettleStatus, SubjectAdapter } from './authority/subject';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { DeliveryRuns } from './events/outcome';
 import type { JobSource } from './events/subject';
 import {
   getSourceKey,
@@ -18,7 +19,9 @@ import {
 } from './authority/context';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
+import { isTriggered } from '~/agents/chat/origin';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -51,6 +54,9 @@ interface KeyRun {
 /** Each request that is a key's run, from the route that admitted it. */
 const runs = new WeakMap<object, KeyRun>();
 
+/** The turn of its event run each resumed request is, as its resume recorded it. */
+const turns = new WeakMap<object, number>();
+
 /**
  * The API key whose run a request is: the key it authenticated with, an integration's key
  * included; the key a background worker's record was created with; or the key that started
@@ -60,7 +66,7 @@ export function getRunKeyId(req: KeyRunRequest): string | undefined {
   if (req.apiKeyId) return req.apiKeyId;
   const worker = getBackgroundResponseWorkerRecord(req)?.sourceKeyId;
   if (worker) return worker;
-  if (req._isAgentTrigger !== true) return;
+  if (!isTriggered(req)) return;
   try {
     return getSourceKey(createTriggerExecutionContext(req));
   } catch {
@@ -139,6 +145,8 @@ export interface KeyRunRecorderDeps {
   endAgentKeyRun: (run: AgentKeyRunIdentity, end: AgentKeyRunEnd, expiresAt: Date) => Promise<void>;
   /** Where a resumed turn that reports no outcome left its generation. */
   jobs?: JobSource;
+  /** Where the delivery that started an event run reports how the run went. */
+  deliveries?: Pick<DeliveryRuns, 'record' | 'resume'>;
 }
 
 export interface KeyRunRecorder {
@@ -148,13 +156,17 @@ export interface KeyRunRecorder {
     run: { runId: string; agentId?: string; entry: AgentKeyRunEntry; background: boolean },
   ): KeyRunRecord | undefined;
   /** Records how a turn of a key's event run ended, for the first-turn and resume settlers. */
-  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle' | 'close'>;
+  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle' | 'close' | 'resumed'>;
 }
 
 function reasonOf(error: unknown): string {
   if (error != null && typeof error === 'object' && 'code' in error) {
     const { code } = error;
     if (typeof code === 'string' && CODE.test(code)) return code;
+    // A run refused because an MCP server it needs did not load settles with the readiness
+    // error's text, which begins with its code.
+    if (typeof code === 'string' && readScheduleMCPOutcomes(code).length > 0)
+      return code.slice(0, code.indexOf(':'));
   }
   return 'run_failed';
 }
@@ -205,35 +217,63 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     const { inputTokens, outputTokens } = run.spend;
     run.spend.inputTokens = 0;
     run.spend.outputTokens = 0;
+    // The MCP servers this turn went without, or was refused for, as its check found them.
+    const mcp = getMCPLoad(run.request);
     try {
-      await deps.endAgentKeyRun(identity, { ...ended, inputTokens, outputTokens }, expiresAt(run));
+      await deps.endAgentKeyRun(
+        identity,
+        { ...ended, inputTokens, outputTokens, ...(mcp?.length ? { mcp } : {}) },
+        expiresAt(run),
+      );
     } catch (error) {
       logger.error('[agents] could not record how a key run ended', getSafeErrorMetadata(error));
     }
   };
 
-  async function settle({ request, executionContext, status, error }: Settle): Promise<boolean> {
+  async function settle({
+    request,
+    executionContext,
+    status,
+    error,
+    conversationId,
+    jobCreatedAt,
+  }: Settle): Promise<boolean> {
     const run = request ? runs.get(request) : undefined;
     const source = executionContext?.source;
     const ended = SETTLED[status];
-    if (!run || source?.type !== 'trigger' || !source.delivery || !ended) return true;
+    if (source?.type !== 'trigger' || !source.delivery || !ended) return true;
     const reason =
       ended.reason ?? (ended.state === 'failed' ? reasonOf({ code: error }) : undefined);
-    await end(
-      run,
-      {
-        // The trigger queue's key for the delivery, which a retry and a resume keep. Two
-        // deliveries of one event, to two agents or from two keys, have their own.
-        runId: source.delivery.key ?? source.delivery.event.id,
-        keyId: run.keyId,
-        user: run.user,
-        ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
-        entry: 'events',
-        background: false,
-        startedAt: run.startedAt,
-      },
-      { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
-    );
+    // The trigger queue's key for the delivery, which a retry and a resume keep. Two
+    // deliveries of one event, to two agents or from two keys, have their own.
+    const key = source.delivery.key;
+    await Promise.all([
+      key != null &&
+        deps.deliveries?.record({
+          deliveryKey: key,
+          status: ended.state,
+          ...(reason ? { reason } : {}),
+          ...(conversationId ? { conversationId } : {}),
+          ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
+          turn: (request && turns.get(request)) ?? 0,
+          // What this turn's tool load went without; a turn that knows clears an earlier list.
+          ...(request != null && { mcp: getMCPLoad(request) ?? [] }),
+        }),
+      run != null &&
+        end(
+          run,
+          {
+            runId: key ?? source.delivery.event.id,
+            keyId: run.keyId,
+            user: run.user,
+            ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
+            entry: 'events',
+            background: false,
+            startedAt: run.startedAt,
+          },
+          { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
+        ),
+    ]);
     return true;
   }
 
@@ -271,8 +311,8 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       // and a run's record is not a reason to stop the run.
       settle,
       async close(run) {
-        const { request, conversationId, jobCreatedAt } = run;
-        if (!request || !runs.get(request) || !conversationId || jobCreatedAt == null) return true;
+        const { conversationId, jobCreatedAt } = run;
+        if (!conversationId || jobCreatedAt == null) return true;
         try {
           const job = await deps.jobs?.getJobStore()?.getJob(conversationId);
           // Gone, or another generation's: nothing here knows how it went. Still running, it
@@ -287,6 +327,14 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           );
           return true;
         }
+      },
+      async resumed(run) {
+        const { executionContext } = run;
+        const source = executionContext?.source;
+        const key = source?.type === 'trigger' ? source.delivery?.key : undefined;
+        if (key == null || deps.deliveries == null) return;
+        const turn = await deps.deliveries.resume(key);
+        if (turn != null && run.request != null) turns.set(run.request, turn);
       },
     },
   };

@@ -5,15 +5,30 @@ import {
   getModelMaxTokens,
   getReportedContext,
   getModelTokenValue,
+  maxTokensMap,
   findMatchingPattern,
   processReportedContexts,
 } from './tokens';
+
+it('resolves the full Gemini Helium context window', () => {
+  expect(getModelMaxTokens('gemini-helium', EModelEndpoint.google)).toBe(1_048_576);
+});
+
+it('matches prefixed Helium ahead of generic Gemini without changing neighboring models', () => {
+  expect(matchModelName('models/gemini-helium-preview', EModelEndpoint.google)).toBe(
+    'gemini-helium',
+  );
+  expect(matchModelName('models/gemini-4-neon', EModelEndpoint.google)).toBe('gemini-4-neon');
+  expect(matchModelName('gemini-pro', EModelEndpoint.google)).toBe('gemini');
+});
 
 describe('Bedrock OpenAI context windows', () => {
   const models = [
     'gpt-6-sol',
     'gpt-6-luna',
     'gpt-6-astra',
+    'gpt-6.2-astra',
+    'gpt-6.3-astra',
     'gpt-5.6-sol',
     'gpt-5.6-terra',
     'gpt-5.6-luna',
@@ -335,10 +350,68 @@ describe('Qwen3.5 and later generations', () => {
   });
 });
 
+/** Each window is the maker's published one; the PR that added a row links its page. */
+describe('current open models', () => {
+  it.each([
+    ['deepseek/deepseek-v4.1-flash-1214', 1048576],
+    ['deepseek-v4.1-flash:1214-cloud', 1048576],
+    ['moonshotai/kimi-k3.1-pro', 1048576],
+    ['kimi-k3.1-pro-highspeed', 1048576],
+    ['kimi-k3.2-flash', 1048576],
+    ['moonshotai/kimi-k2.7-code', 262144],
+    ['z-ai/glm-5.4', 1048576],
+    ['zai-org/GLM-5.4', 1048576],
+    ['z-ai/glm-5.3-flashx-legal', 1048576],
+    ['z-ai/glm-4.6v', 128000],
+    ['minimax/minimax-m4', 1000000],
+    ['MiniMax-M4-Highspeed', 1000000],
+    ['minimax/minimax-m3.1-flash', 1048576],
+    ['qwen/qwen4-max', 1000000],
+    ['Qwen/Qwen4-35B-A3B', 1048576],
+    ['qwen4:35b-a3b-q4_K_M', 1048576],
+    ['qwen4', 1000000],
+    ['qwen/qwen3.8-max-0902', 1000000],
+    ['qwen/qwen3.7-max', 1000000],
+    ['Qwen/Qwen3.8-27B', 262144],
+    ['meta/muse-wonder', 1048576],
+    ['meta/muse-ember-1.1', 1048576],
+    ['meta/muse-spark-open', 1048576],
+    ['meta-models/Muse-Glimmer-1.5-30B', 1048576],
+    ['muse-glimmer:30b', 131072],
+    ['mistralai/mistral-large-4-0', 1000000],
+    ['mistral-large-latest', 1000000],
+    ['mistralai/mistral-small-2603', 256000],
+    ['mistral-small-latest', 256000],
+    ['google/gemma-4-12B-it', 256000],
+    ['gemma4:12b-it-qat', 256000],
+  ])('resolves %s to its published window', (model, context) => {
+    expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(context);
+  });
+
+  it.each([
+    ['mistral-small-2402', 31990],
+    ['mistralai/mistral-small-24b-instruct-2501', 31990],
+    ['mistral-large-2407', 127500],
+    ['mistral-large-2411', 131000],
+    ['mistralai/mistral-large-2512', 255000],
+    ['qwen/qwen3.8-2.4t-a95b', 262144],
+    ['qwen3:4b', 40960],
+    ['z-ai/glm-4.6', 200000],
+    ['z-ai/glm-5', 204800],
+    ['z-ai/glm-5.1', 204800],
+    ['google/gemma-4-E4B-it', 128000],
+    ['minimax/minimax-m2.7', 204800],
+    ['moonshotai/kimi-k2', 262144],
+  ])('keeps %s on its own window', (model, context) => {
+    expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(context);
+  });
+});
+
 describe('Meta Muse and Llama 4', () => {
+  /** https://dev.meta.ai/docs/models */
   it('resolves the 1M Muse Spark window across id spellings', () => {
-    for (const model of ['muse-spark-1.1', 'meta/muse-spark-1.2', 'musespark']) {
-      expect(getModelMaxTokens(model, EModelEndpoint.openAI)).toBe(1000000);
+    for (const model of ['muse-spark-1.1', 'meta/muse-spark-1.2', 'muse-spark-1.3', 'musespark']) {
+      expect(getModelMaxTokens(model, EModelEndpoint.openAI)).toBe(1048576);
     }
   });
 
@@ -374,6 +447,9 @@ describe('newer windows for existing families', () => {
     ['kimi-k2.7-code', 262144],
     ['minimax-m3', 1048576],
     ['mistral-medium-3-5', 262144],
+    ['mistral-5-flash', 1000000],
+    ['mistral-5-0-nano', 1000000],
+    ['mistralai/mistral-5-nano', 1000000],
     ['nova-2-lite', 995000],
   ])('resolves %s to %i tokens', (model, expected) => {
     expect(getModelMaxTokens(model, EModelEndpoint.openAI)).toBe(expected);
@@ -453,6 +529,32 @@ describe('Opus 5.5 token limits', () => {
   });
 });
 
+/** https://platform.claude.com/docs/en/about-claude/models/overview */
+describe.each(['opus', 'sonnet'])('Claude %s 5.6 token limits', (family) => {
+  it.each([
+    [`claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`anthropic/claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`global.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`us.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+  ])('resolves %s through its own key', (model, key) => {
+    for (const endpoint of [
+      EModelEndpoint.anthropic,
+      EModelEndpoint.bedrock,
+      EModelEndpoint.custom,
+    ]) {
+      expect(getModelMaxTokens(model, endpoint)).toBe(1000000);
+      expect(findMatchingPattern(model, maxTokensMap[endpoint])).toBe(key);
+    }
+  });
+
+  it('leaves earlier releases on their own keys', () => {
+    for (const release of [`claude-${family}-5`, `claude-${family}-5-5`]) {
+      expect(findMatchingPattern(release, maxTokensMap[EModelEndpoint.anthropic])).toBe(release);
+    }
+  });
+});
+
 describe('Haiku 5.5 token limits', () => {
   it.each([
     'claude-haiku-5-5',
@@ -481,16 +583,20 @@ describe('Sonnet 5.5 token limits', () => {
   });
 });
 
-describe.each(['gpt-6-sol', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
-  '%s token limits',
-  (model) => {
-    it('resolves exact, snapshot, and provider-prefixed IDs', () => {
-      for (const name of [model, `${model}-2026-09-22`, `openai/${model}`]) {
-        expect(getModelMaxTokens(name, EModelEndpoint.openAI)).toBe(1050000);
-      }
-    });
-  },
-);
+describe.each([
+  'gpt-6-sol',
+  'gpt-6.2-sol',
+  'gpt-6.1-terra',
+  'gpt-6-luna',
+  'gpt-6.2-astra',
+  'gpt-6.3-astra',
+])('%s token limits', (model) => {
+  it('resolves exact, snapshot, and provider-prefixed IDs', () => {
+    for (const name of [model, `${model}-2026-09-22`, `openai/${model}`]) {
+      expect(getModelMaxTokens(name, EModelEndpoint.openAI)).toBe(1050000);
+    }
+  });
+});
 
 describe('Terra context overrides', () => {
   const model = 'gpt-6.1-terra';
@@ -569,8 +675,15 @@ describe('Claude Mythos version boundaries', () => {
   );
 });
 describe('GPT-6 Cyber', () => {
-  it('resolves the published context window for configured models', () => {
-    expect(getModelMaxTokens('gpt-6-cyber', EModelEndpoint.openAI)).toBe(1050000);
+  it.each(['gpt-6-cyber', 'gpt-6.2-cyber'])('resolves the published window of %s', (model) => {
+    expect(getModelMaxTokens(model, EModelEndpoint.openAI)).toBe(1050000);
+    expect(findMatchingPattern(model, maxTokensMap[EModelEndpoint.openAI])).toBe(model);
+  });
+
+  /** https://developers.openai.com/api/docs/models/gpt-5.6-cyber */
+  it('resolves the smaller GPT-5.6 Cyber context window', () => {
+    expect(getModelMaxTokens('gpt-5.6-cyber', EModelEndpoint.openAI)).toBe(400000);
+    expect(getModelMaxTokens('gpt-5.6-sol', EModelEndpoint.openAI)).toBe(1050000);
   });
 });
 
@@ -579,6 +692,7 @@ describe('GPT-6 and Gemini 4 context defaults', () => {
     ['gemini-4-carbon', EModelEndpoint.google, 1048576],
     ['gemini-4-neon', EModelEndpoint.google, 1048576],
     ['models/gemini-4-carbon', EModelEndpoint.google, 1048576],
+    ['gemini-4-carbon-cyber-permissive', EModelEndpoint.google, 1048576],
     ['gemini-4-neon-2026-11-01', EModelEndpoint.google, 1048576],
     ['google/gemini-4-neon', EModelEndpoint.custom, 1048576],
     ['gemini-4', EModelEndpoint.agents, 1048576],

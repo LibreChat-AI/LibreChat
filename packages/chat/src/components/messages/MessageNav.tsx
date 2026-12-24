@@ -12,6 +12,7 @@ import {
 } from '@librechat/client';
 import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
+import { withoutMarkers } from '../../core/markdown/markers';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
@@ -54,6 +55,8 @@ export function extractPreviewFromContent(content?: StoredContentPart[]): string
 }
 
 const PREVIEW_LIMIT = 80;
+/** How much of a reply is read for its preview, so a long one costs no more than a short one. */
+const PREVIEW_SOURCE = 2000;
 
 function truncatePreview(text: string): string {
   return text.slice(0, PREVIEW_LIMIT) + (text.length > PREVIEW_LIMIT ? '...' : '');
@@ -77,7 +80,9 @@ export function buildEntry(id: string, msg: TMessage, node?: HTMLElement): Messa
     node?.querySelector('[data-system-turn]') != null ||
     parseWakeupMessage(msg)?.kind === 'background_tool';
   const raw = msg.text?.trim() ? msg.text : extractPreviewFromContent(msg.content);
-  const trimmed = raw.trim();
+  const trimmed = (
+    msg.isCreatedByUser ? raw : withoutMarkers(raw.trimStart().slice(0, PREVIEW_SOURCE))
+  ).trim();
   /** Image-, tool-call- and reasoning-only messages carry no text part at all,
    *  so the message alone yields nothing to say. Their rendered body does say
    *  something, and reading it is what keeps a settled message from being
@@ -277,7 +282,7 @@ const RIB_CURRENT: RibDims = { baseW: 21, baseH: 3, peakW: 39, peakH: 6 };
  *  with a CSS transform inside their fixed row, so staying within the row keeps
  *  neighbouring ribs from colliding visually and keeps the measured centres aligned
  *  with the click targets. */
-const RIB_ROW_HEIGHT = 6;
+const RIB_ROW_HEIGHT = 12;
 
 /** Vertical falloff radius, in baseline px, over which neighbouring ribs magnify. */
 const MAG_INFLUENCE = 50;
@@ -304,9 +309,12 @@ export function magnifyFalloff(distance: number, influence: number): number {
 /** `shrink-0` is load-bearing: the ribs are flex items in a scrolling column, so
  *  without it every row compresses to its content the moment the rail overflows —
  *  halving the hit target of every rib in exactly the long conversations the rail
- *  exists to navigate. */
+ *  exists to navigate.
+ *
+ *  The rail lies over the end of the text at most widths, so a rib takes the pointer only where
+ *  the marks rest, and the space a magnified one grows into belongs to the text. */
 const indicatorButtonClasses = [
-  'flex w-full shrink-0 items-center justify-end rounded-sm transition-opacity duration-300 motion-reduce:transition-none',
+  'pointer-events-auto flex w-6 shrink-0 items-center justify-end self-end rounded-sm transition-opacity duration-300 motion-reduce:transition-none',
   'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-xheavy',
 ].join(' ');
 
@@ -360,7 +368,7 @@ const MessageIndicator = memo(function MessageIndicator({
     >
       <span
         className={cn(
-          'dir-rtl:origin-left block origin-right rounded-full',
+          'dir-rtl:origin-left pointer-events-none block origin-right rounded-full',
           entry.isEnd === true || entry.isStart === true ? 'me-[0.28125rem]' : '',
           tone,
         )}
@@ -424,7 +432,7 @@ const MessageRibs = memo(function MessageRibs({
 /** Built on call: this module must not read `@librechat/client` while it loads. */
 const chevronButtonClasses = (): string =>
   cn(
-    '-me-1 rounded-md p-0.5 text-text-tertiary opacity-40 transition-reveal duration-300 motion-reduce:transition-none high-contrast:opacity-50',
+    'pointer-events-auto -me-1 rounded-md p-0.5 text-text-tertiary opacity-40 transition-reveal duration-300 motion-reduce:transition-none high-contrast:opacity-50',
     'group-hover/nav:text-text-secondary group-hover/nav:opacity-100',
     'group-focus-within/nav:text-text-secondary group-focus-within/nav:opacity-100',
     'group-hover/nav:hover:text-text-primary',
@@ -1816,7 +1824,7 @@ function MessageNav({
       aria-label={localize('com_ui_message_nav')}
       aria-keyshortcuts="Shift+Alt+M"
       className={cn(
-        'group/nav absolute inset-e-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
+        'group/nav pointer-events-none absolute inset-e-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
         '-translate-y-1/2 flex-col items-end gap-1.5 px-1.5 py-2 md:flex',
       )}
     >
@@ -1832,7 +1840,7 @@ function MessageNav({
 
       {startEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="-my-0.75 flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleStartPointerEnter}
           onPointerLeave={clearTooltip}
@@ -1862,7 +1870,7 @@ function MessageNav({
         onKeyDown={handleColumnKeyDown}
         onScroll={handleColumnScroll}
         data-message-nav-column=""
-        className="hide-scrollbar relative flex min-h-0 w-14 cursor-pointer touch-none flex-col items-stretch gap-1.5 overflow-y-auto select-none [&::-webkit-scrollbar]:hidden"
+        className="hide-scrollbar relative -my-0.75 flex min-h-0 w-14 cursor-pointer touch-none flex-col items-stretch overflow-y-auto select-none [&::-webkit-scrollbar]:hidden"
       >
         <MessageRibs
           entries={messageEntries}
@@ -1877,7 +1885,7 @@ function MessageNav({
 
       {endEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="-my-0.75 flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleEndPointerEnter}
           onPointerLeave={clearTooltip}

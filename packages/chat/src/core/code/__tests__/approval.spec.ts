@@ -88,6 +88,27 @@ describe('resolveCodeApprovalModes', () => {
     ).toBe('ask');
   });
 
+  it('carries no more than an attached run shows', () => {
+    expect(resolveCodeApprovalModes(inputs({ running: 'ask' })).selected).toBe('ask');
+    const fresh = { ...conversation, codeApprovalMode: undefined };
+    expect(
+      resolveCodeApprovalModes(
+        inputs({ conversation: fresh, running: 'ask', preferred: 'acceptEdits' }),
+      ).selected,
+    ).toBe('ask');
+  });
+
+  it('does not carry a mode that only an attached run reports', () => {
+    const chosen: TConversation = { ...conversation, codeApprovalMode: 'ask' };
+    expect(
+      resolveCodeApprovalModes(inputs({ conversation: chosen, running: 'acceptEdits' })).selected,
+    ).toBe('ask');
+    const fresh = { ...conversation, codeApprovalMode: undefined };
+    expect(
+      resolveCodeApprovalModes(inputs({ conversation: fresh, running: 'acceptEdits' })).selected,
+    ).toBe('ask');
+  });
+
   it('selects nothing when approvals are not supported', () => {
     const result = resolveCodeApprovalModes(
       inputs({ statefulCodeSessions: { ...statefulCodeSessions, approvalsEnabled: false } }),

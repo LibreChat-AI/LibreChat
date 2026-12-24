@@ -7,6 +7,8 @@ export type ConversationRenderProps = {
    *  owning list can act on it, so a change here has to reach the DOM. */
   keyShortcuts?: string;
   showProjectBadge?: boolean;
+  /** The date a workspace page row shows, already formatted for the list's clock. */
+  date?: { raw: string; label: string };
 };
 
 export function areConversationIconFieldsEqual(
@@ -33,6 +35,7 @@ export function areConversationListItemFieldsEqual(
     areConversationIconFieldsEqual(prevConversation, nextConversation) &&
     prevConversation.conversationId === nextConversation.conversationId &&
     prevConversation.title === nextConversation.title &&
+    prevConversation.titleSetByUser === nextConversation.titleSetByUser &&
     prevConversation.chatProjectId === nextConversation.chatProjectId &&
     prevConversation.pinned === nextConversation.pinned &&
     prevConversation.isArchived === nextConversation.isArchived &&
@@ -49,7 +52,10 @@ export function areConversationListItemFieldsEqual(
        the row asks for a pull request, so it has to reach the render. */
     prevConversation.codeDecisionListed === nextConversation.codeDecisionListed &&
     prevConversation.codeEnvironmentMode === nextConversation.codeEnvironmentMode &&
-    prevConversation.codeWorkspaces?.length === nextConversation.codeWorkspaces?.length
+    prevConversation.codeWorkspaces?.length === nextConversation.codeWorkspaces?.length &&
+    /* The Slack mark is stamped without touching `updatedAt`. */
+    prevConversation.channel?.channelId === nextConversation.channel?.channelId &&
+    prevConversation.channel?.name === nextConversation.channel?.name
   );
 }
 
@@ -61,6 +67,8 @@ export function areConversationRenderPropsEqual(
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.keyShortcuts === nextProps.keyShortcuts &&
-    prevProps.showProjectBadge === nextProps.showProjectBadge
+    prevProps.showProjectBadge === nextProps.showProjectBadge &&
+    prevProps.date?.raw === nextProps.date?.raw &&
+    prevProps.date?.label === nextProps.date?.label
   );
 }

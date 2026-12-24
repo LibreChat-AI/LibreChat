@@ -9,6 +9,8 @@ type SendButtonProps = {
   text: string;
   /** Number of attached files; attachments allow sending without text */
   fileCount?: number;
+  /** Replies to quoted passages are staged, which are text of the message by themselves. */
+  hasReplies?: boolean;
 };
 
 const SubmitButton = React.memo(
@@ -41,7 +43,8 @@ const SendButton: React.MemoExoticComponent<
   ForwardRefExoticComponent<SendButtonProps & RefAttributes<HTMLButtonElement>>
 > = React.memo(
   forwardRef((props: SendButtonProps, ref: React.ForwardedRef<HTMLButtonElement>) => {
-    const canSubmit = isSubmittableMessage(props.text, props.fileCount);
+    const canSubmit =
+      props.hasReplies === true || isSubmittableMessage(props.text, props.fileCount);
     return <SubmitButton ref={ref} disabled={props.disabled || !canSubmit} />;
   }),
 );

@@ -25,12 +25,19 @@ jest.mock('@librechat/api', () => ({
     resolve: mockResolveBinding,
   }),
   createAgentTriggerIngressHandlers: mockCreateAgentTriggerIngressHandlers,
+  createStoredChatReader: jest.requireActual('@librechat/api').createStoredChatReader,
+  createChatContinuationCheck: jest.requireActual('@librechat/api').createChatContinuationCheck,
   createMessageFilterPii: () => (_req, _res, next) => next(),
+  createRemoteModeration: () => (_req, _res, next) => next(),
 }));
 
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({
   getAgent: jest.fn(),
   getConvo: jest.fn(),
+  getMessages: jest.fn(),
   getAgentEventBinding: jest.fn(),
   reserveSubagentThread: jest.fn(),
 }));

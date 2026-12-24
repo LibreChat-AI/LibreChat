@@ -27,8 +27,30 @@ import {
   textMimeTypes,
   defaultTextMimeTypes,
 } from './file-config';
-import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
+import { canToolResourceConsume, resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
+import { EToolResources } from './types/tools';
 import { EModelEndpoint } from './schemas';
+
+describe('opt-in document containers', () => {
+  it.each([
+    ['.zfo', 'application/vnd.software602.filler.form-xml-zip'],
+    ['.asice', 'application/vnd.etsi.asic-e+zip'],
+    ['.asics', 'application/vnd.etsi.asic-s+zip'],
+  ])('recognizes %s but only allows it when configured', (ext, mimeType) => {
+    expect(inferMimeType(`document${ext}`, '')).toBe(mimeType);
+    expect(inferMimeType(`document${ext.toUpperCase()}`, 'application/octet-stream')).toBe(
+      mimeType,
+    );
+    expect(getDocumentFileExtension(mimeType)).toBe(ext);
+    expect(baseFileConfig.checkType(mimeType)).toBe(false);
+
+    const escaped = mimeType.replace(/[.+]/g, '\\$&');
+    const optedIn = convertStringsToRegex([`^${escaped}$`]);
+    expect(baseFileConfig.checkType(mimeType, optedIn)).toBe(true);
+    const accept = getConfiguredMimeAccept(optedIn, { categories: ['document'] });
+    expect(new Set(accept?.split(','))).toEqual(new Set([ext, mimeType]));
+  });
+});
 
 describe('inferMimeType', () => {
   it('should normalize text/x-python-script to text/x-python', () => {
@@ -139,6 +161,26 @@ describe('inferMimeType', () => {
       const inferred = inferMimeType('figure.typ', browserType);
       expect(inferred).toBe('text/plain');
       expect(baseFileConfig.checkType(inferred)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['GeneralProfile_boot_modified.wprp', '', 'application/xml'],
+    ['GeneralProfile_boot_modified.wprp', 'application/octet-stream', 'application/xml'],
+    [
+      'GENERALPROFILE_BOOT_MODIFIED.WPRP',
+      'APPLICATION/OCTET-STREAM; charset=binary',
+      'application/xml',
+    ],
+    ['GeneralProfile_boot_modified.wprp', 'application/xml', 'application/xml'],
+    ['GeneralProfile_boot_modified.wprp', 'text/xml', 'text/xml'],
+  ])(
+    'should infer and accept %s reported as "%s" as %s for file search',
+    (fileName, browserType, expected) => {
+      const inferred = inferMimeType(fileName, browserType);
+      expect(inferred).toBe(expected);
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(canToolResourceConsume(EToolResources.file_search, inferred)).toBe(true);
     },
   );
 
@@ -432,6 +474,13 @@ describe('defaultOCRMimeTypes', () => {
   ])('matches configured OCR type: %s', (mimeType) => {
     expect(checkOCRType(mimeType)).toBe(true);
   });
+
+  it.each([
+    'application/msword', // legacy .doc
+    'application/vnd.ms-powerpoint', // legacy .ppt
+  ])('matches legacy Office type for OCR: %s', (mimeType) => {
+    expect(checkOCRType(mimeType)).toBe(true);
+  });
 });
 
 describe('supportedMimeTypes', () => {
@@ -623,7 +672,7 @@ describe('getEndpointFileConfig', () => {
       expect(result.fileLimit).toBe(8);
     });
 
-    it('should use base agents config when only default is dynamically configured', () => {
+    it('should fall back to user-configured default for custom endpoints when agents is not configured', () => {
       const dynamicConfig = {
         endpoints: {
           default: {
@@ -640,12 +689,8 @@ describe('getEndpointFileConfig', () => {
         endpointType: EModelEndpoint.custom,
       });
 
-      /**
-       * Should use base agents config (fileLimit: 10) since it exists in baseFileConfig
-       * and custom endpoints fall back to agents
-       */
       expect(result.disabled).toBe(false);
-      expect(result.fileLimit).toBe(10); /** From baseFileConfig.endpoints.agents */
+      expect(result.fileLimit).toBe(12);
     });
 
     it('should prioritize specific custom endpoint over generic custom config', () => {
@@ -1248,10 +1293,14 @@ describe('getEndpointFileConfig', () => {
     });
 
     it('should not mutate base fileConfig during merge', () => {
-      const originalBaseAgentsConfig = { ...baseFileConfig.endpoints.agents };
+      const originalBaseDefaultConfig = { ...baseFileConfig.endpoints.default };
 
       const dynamicConfig = {
         endpoints: {
+          default: {
+            disabled: true,
+            fileLimit: 1,
+          },
           [EModelEndpoint.agents]: {
             disabled: true,
             fileLimit: 1,
@@ -1262,7 +1311,8 @@ describe('getEndpointFileConfig', () => {
       mergeFileConfig(dynamicConfig);
 
       /** Base config should not be mutated */
-      expect(baseFileConfig.endpoints.agents).toEqual(originalBaseAgentsConfig);
+      expect(baseFileConfig.endpoints.default).toEqual(originalBaseDefaultConfig);
+      expect(Object.keys(baseFileConfig.endpoints)).toEqual(['default']);
     });
   });
 
@@ -1617,16 +1667,21 @@ describe('getEndpointFileConfig', () => {
       };
 
       const merged = mergeFileConfig(dynamicConfig);
-      const result = getEndpointFileConfig({
-        fileConfig: merged,
-      });
+      for (const params of [
+        {},
+        { endpoint: EModelEndpoint.agents },
+        { endpoint: EModelEndpoint.anthropic },
+        { endpoint: 'MyCustom', endpointType: EModelEndpoint.custom },
+      ]) {
+        const result = getEndpointFileConfig({ fileConfig: merged, ...params });
 
-      /** Only text/plain should be allowed */
-      expect(result.supportedMimeTypes).toBeDefined();
-      expect(result.supportedMimeTypes!.length).toBe(1);
-      const [onlyRegex] = result.supportedMimeTypes as RegExp[];
-      expect(onlyRegex.test('text/plain')).toBe(true);
-      expect(onlyRegex.test('image/png')).toBe(false);
+        /** Only text/plain should be allowed */
+        expect(result.supportedMimeTypes).toBeDefined();
+        expect(result.supportedMimeTypes!.length).toBe(1);
+        const [onlyRegex] = result.supportedMimeTypes as RegExp[];
+        expect(onlyRegex.test('text/plain')).toBe(true);
+        expect(onlyRegex.test('image/png')).toBe(false);
+      }
     });
 
     it('should propagate disabled from user default across fallbacks', () => {
@@ -1639,16 +1694,164 @@ describe('getEndpointFileConfig', () => {
       };
 
       const merged = mergeFileConfig(dynamicConfig);
-      const result = getEndpointFileConfig({
-        fileConfig: merged,
-        endpoint: EModelEndpoint.google,
+      for (const params of [
+        { endpoint: EModelEndpoint.google },
+        { endpoint: EModelEndpoint.anthropic },
+        { endpoint: EModelEndpoint.agents },
+        { endpoint: 'unknownCustomEndpoint', endpointType: EModelEndpoint.custom },
+      ]) {
+        const result = getEndpointFileConfig({ fileConfig: merged, ...params });
+        expect(result.disabled).toBe(true);
+        expect(result.fileLimit).toBe(0);
+        expect(result.fileSizeLimit).toBe(0);
+        expect(result.totalSizeLimit).toBe(0);
+        expect(result.supportedMimeTypes).toEqual([]);
+      }
+    });
+
+    it.each([
+      { label: 'agents', endpoint: EModelEndpoint.agents },
+      { label: 'anthropic', endpoint: EModelEndpoint.anthropic },
+      {
+        label: 'anthropic agent provider',
+        endpoint: EModelEndpoint.anthropic,
+        endpointType: EModelEndpoint.anthropic,
+      },
+      { label: 'custom', endpoint: 'MyCustom', endpointType: EModelEndpoint.custom },
+      { label: 'openAI', endpoint: EModelEndpoint.openAI },
+      { label: 'google', endpoint: EModelEndpoint.google },
+    ])(
+      'applies admin default limits per field to $label without altering unset limits',
+      ({ endpoint, endpointType }) => {
+        const defaultBytes = 512 * 1024 * 1024;
+
+        const unconfigured = getEndpointFileConfig({
+          fileConfig: mergeFileConfig(undefined),
+          endpoint,
+          endpointType,
+        });
+        expect(unconfigured).toMatchObject({
+          fileLimit: 10,
+          fileSizeLimit: defaultBytes,
+          totalSizeLimit: defaultBytes,
+          disabled: false,
+        });
+        expect(unconfigured.supportedMimeTypes).toBe(supportedMimeTypes);
+
+        const limitOnly = getEndpointFileConfig({
+          fileConfig: mergeFileConfig({ endpoints: { default: { fileLimit: 50 } } }),
+          endpoint,
+          endpointType,
+        });
+        expect(limitOnly).toMatchObject({
+          fileLimit: 50,
+          fileSizeLimit: defaultBytes,
+          totalSizeLimit: defaultBytes,
+          disabled: false,
+        });
+        expect(limitOnly.supportedMimeTypes).toBe(supportedMimeTypes);
+
+        const fileSizeOnly = getEndpointFileConfig({
+          fileConfig: mergeFileConfig({ endpoints: { default: { fileSizeLimit: 20 } } }),
+          endpoint,
+          endpointType,
+        });
+        expect(fileSizeOnly).toMatchObject({
+          fileLimit: 10,
+          fileSizeLimit: 20 * 1024 * 1024,
+          totalSizeLimit: defaultBytes,
+          disabled: false,
+        });
+
+        const totalSizeOnly = getEndpointFileConfig({
+          fileConfig: mergeFileConfig({ endpoints: { default: { totalSizeLimit: 200 } } }),
+          endpoint,
+          endpointType,
+        });
+        expect(totalSizeOnly).toMatchObject({
+          fileLimit: 10,
+          fileSizeLimit: defaultBytes,
+          totalSizeLimit: 200 * 1024 * 1024,
+          disabled: false,
+        });
+
+        const zeroLimit = getEndpointFileConfig({
+          fileConfig: mergeFileConfig({ endpoints: { default: { fileLimit: 0 } } }),
+          endpoint,
+          endpointType,
+        });
+        expect(zeroLimit.fileLimit).toBe(0);
+      },
+    );
+
+    it('merges partial agents and anthropic configs over admin default per field', () => {
+      const merged = mergeFileConfig({
+        endpoints: {
+          default: {
+            fileLimit: 50,
+            fileSizeLimit: 20,
+            totalSizeLimit: 200,
+          },
+          agents: {
+            fileSizeLimit: 10,
+          },
+          anthropic: {
+            fileLimit: 25,
+          },
+        },
       });
 
-      expect(result.disabled).toBe(true);
-      expect(result.fileLimit).toBe(0);
-      expect(result.fileSizeLimit).toBe(0);
-      expect(result.totalSizeLimit).toBe(0);
-      expect(result.supportedMimeTypes).toEqual([]);
+      const anthropic = getEndpointFileConfig({
+        fileConfig: merged,
+        endpoint: EModelEndpoint.anthropic,
+        endpointType: EModelEndpoint.anthropic,
+      });
+      expect(anthropic).toMatchObject({
+        fileLimit: 25,
+        fileSizeLimit: 20 * 1024 * 1024,
+        totalSizeLimit: 200 * 1024 * 1024,
+        disabled: false,
+      });
+
+      const agents = getEndpointFileConfig({
+        fileConfig: merged,
+        endpoint: EModelEndpoint.agents,
+      });
+      expect(agents).toMatchObject({
+        fileLimit: 50,
+        fileSizeLimit: 10 * 1024 * 1024,
+        totalSizeLimit: 200 * 1024 * 1024,
+        disabled: false,
+      });
+
+      const custom = getEndpointFileConfig({
+        fileConfig: merged,
+        endpoint: 'MyCustom',
+        endpointType: EModelEndpoint.custom,
+      });
+      expect(custom).toMatchObject({
+        fileLimit: 50,
+        fileSizeLimit: 10 * 1024 * 1024,
+        totalSizeLimit: 200 * 1024 * 1024,
+        disabled: false,
+      });
+    });
+
+    it('applies admin default to anthropic even when agents is also configured', () => {
+      const merged = mergeFileConfig({
+        endpoints: {
+          default: { fileLimit: 50 },
+          agents: { fileLimit: 50 },
+        },
+      });
+
+      expect(
+        getEndpointFileConfig({
+          fileConfig: merged,
+          endpoint: EModelEndpoint.anthropic,
+          endpointType: EModelEndpoint.anthropic,
+        }).fileLimit,
+      ).toBe(50);
     });
   });
 });
@@ -2370,10 +2573,28 @@ describe('textFallbackWithoutTools config merging', () => {
   });
 });
 
+describe('text.allowWindows1252Fallback config merging', () => {
+  it('defaults to true and allows disabling through YAML config', () => {
+    expect(mergeFileConfig(undefined).text?.allowWindows1252Fallback).toBe(true);
+    expect(
+      mergeFileConfig({ text: { allowWindows1252Fallback: false } }).text?.allowWindows1252Fallback,
+    ).toBe(false);
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: false } }).success).toBe(
+      true,
+    );
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: 'no' } }).success).toBe(
+      false,
+    );
+  });
+});
+
 describe('agent attachment context limits', () => {
   it('keeps the turn-memory ceiling separate from agent upload storage', () => {
     expect(baseFileConfig.fileContextSizeLimit).toBe(128 * 1024 * 1024);
-    expect(baseFileConfig.endpoints[EModelEndpoint.agents].totalSizeLimit).toBe(512 * 1024 * 1024);
+    expect(
+      getEndpointFileConfig({ fileConfig: baseFileConfig, endpoint: EModelEndpoint.agents })
+        .totalSizeLimit,
+    ).toBe(512 * 1024 * 1024);
   });
 
   it('validates and merges an aggregate model-context size limit in MB', () => {

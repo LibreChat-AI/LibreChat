@@ -3,13 +3,14 @@ import type { ClearFileCodeEnvRefsParams } from '@librechat/data-schemas';
 import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { AxiosRequestConfig } from 'axios';
 import type {
+  CodeEnvironmentConfig,
   getCodeExecutionBaseUrl,
   createCodeExecutionRouteKey,
   codeExecutionHeaders,
 } from '~/agents/execution';
 import type { getCodeApiAuthHeaders } from '~/auth/codeapi';
 import type { buildCodeEnvDownloadQuery } from './identity';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { getSafeErrorMetadata } from '../../utils/errors';
 
 /** Deletes and reconciles each confirmed copy before another route can fail. */
@@ -36,7 +37,7 @@ export function createCodeFileDeleter({
   httpAgent?: AxiosRequestConfig['httpAgent'];
   httpsAgent?: AxiosRequestConfig['httpsAgent'];
 }): (
-  req: ServerRequest,
+  req: TurnCaller,
   file: {
     file_id?: string;
     context?: string;
@@ -68,7 +69,7 @@ export function createCodeFileDeleter({
       const executionProfile = ref.executionProfile ?? 'default';
       const environments =
         req.config?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments;
-      const environment = environments?.find(
+      const environment: CodeEnvironmentConfig | undefined = environments?.find(
         (candidate) => routeKey(executionProfile, candidate) === executionRouteKey,
       );
       if (
@@ -76,6 +77,10 @@ export function createCodeFileDeleter({
         executionRouteKey !== executionProfile &&
         !environment
       ) {
+        skipped = true;
+        continue;
+      }
+      if (environment?.refused) {
         skipped = true;
         continue;
       }

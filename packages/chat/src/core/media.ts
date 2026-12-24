@@ -1,19 +1,14 @@
-import { imageExtRegex } from 'librechat-data-provider';
-import type { TAttachment, TMessage } from 'librechat-data-provider';
+import { imageExtRegex, isAppPagePath } from 'librechat-data-provider';
+import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
+import { addResources } from './apps';
 
 /** Sources the browser already resolves on its own. */
 const ABSOLUTE_SOURCE_PATTERN = /^(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
 
-/**
- * Root-relative paths this app serves itself. One constant because two
- * questions depend on the same answer: which paths need the API base
- * (`toAbsoluteFilePath`), and which markdown sources are already an explicit
- * address rather than a name to look up (`mediaKeyFromSource`). Letting those
- * drift apart is how a source the author addressed exactly gets reduced to its
- * basename and resolved to a different attachment that shares the leaf.
- */
-const SERVED_PATH_PATTERN = /^\/(?:images|api)\//i;
+/** Other `/api/` paths can belong to a different app, but still name an explicit address. */
+const FILE_PATH_PATTERN = /^\/(?:images|api\/(?:files|share|skills|projects|artifacts))\//i;
+const ADDRESSED_PATH_PATTERN = /^\/(?:images|api)\//i;
 
 /** Only owner-scoped local image paths may carry host authentication headers. */
 export function isLocalImagePath(path: string): boolean {
@@ -173,9 +168,14 @@ export function buildConversationFilesByName(
  * only its ancestors (nearest first) so later messages and inactive sibling
  * branches cannot replace its target. Falls back to `byName` when no parent
  * chain is present.
+ *
+ * `resources` is filled with the UI resources of every message, by id, in the same pass: this runs
+ * over the whole conversation each time a reply grows. An id is derived from the resource, so two
+ * branches that share one share the resource, and ancestry does not matter.
  */
 export function buildConversationFilesIndex(
   messages: ReadonlyArray<TMessage> | null | undefined,
+  resources?: Map<string, UIResource>,
 ): ConversationFilesIndex {
   if (!messages?.length) {
     return EMPTY_CONVERSATION_FILES_INDEX;
@@ -195,6 +195,9 @@ export function buildConversationFilesIndex(
       const own = buildFilesByName(message.attachments);
       if (own.size > 0) {
         filesByMessageId.set(message.messageId, own);
+      }
+      if (resources) {
+        addResources(resources, message.attachments);
       }
     }
   }
@@ -282,6 +285,31 @@ function indexByName(
   return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
 }
 
+function prefixMatchingPath(
+  path: string,
+  baseUrl: string,
+  matches: (candidate: string) => boolean,
+): string {
+  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
+    return path;
+  }
+  let prefix = baseUrl.replace(/\/+$/, '');
+  let origin = '';
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      const base = new URL(baseUrl);
+      prefix = base.pathname.replace(/\/+$/, '');
+      origin = base.origin;
+    } catch {
+      return path;
+    }
+  }
+  if (prefix && path.startsWith(prefix) && matches(path.slice(prefix.length))) {
+    return `${origin}${path}`;
+  }
+  return matches(path) ? `${origin}${prefix}${path}` : path;
+}
+
 /**
  * Absolute URL for a stored file path.
  *
@@ -293,21 +321,20 @@ function indexByName(
  * about which paths need the prefix.
  */
 export function toAbsoluteFilePath(path: string, baseUrl: string): string {
-  if (!path || path.startsWith('http') || path.startsWith('data:')) {
-    return path;
-  }
-  if (/^https?:\/\//i.test(baseUrl) && path.startsWith('/') && !path.startsWith('//')) {
-    const { origin, pathname } = new URL(baseUrl);
-    const prefix = pathname.replace(/\/+$/, '');
-    if (
-      prefix &&
-      path.startsWith(`${prefix}/`) &&
-      SERVED_PATH_PATTERN.test(path.slice(prefix.length))
-    ) {
-      return `${origin}${path}`;
-    }
-  }
-  return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
+  return prefixMatchingPath(path, baseUrl, (candidate) => FILE_PATH_PATTERN.test(candidate));
+}
+
+/**
+ * Absolute URL for a link destination: the file routes of `toAbsoluteFilePath` plus the pages
+ * the client router serves (`/c/new`, `/login`, ...). Other root paths may belong to another
+ * app on the same origin, so they are left alone.
+ */
+export function toAbsoluteLinkPath(path: string, baseUrl: string): string {
+  return prefixMatchingPath(
+    path,
+    baseUrl,
+    (candidate) => FILE_PATH_PATTERN.test(candidate) || isAppPagePath(candidate),
+  );
 }
 
 /**
@@ -323,7 +350,7 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
  * display the wrong image.
  */
 function mediaKeyFromSource(src: string): string {
-  if (ABSOLUTE_SOURCE_PATTERN.test(src) || SERVED_PATH_PATTERN.test(src)) {
+  if (ABSOLUTE_SOURCE_PATTERN.test(src) || ADDRESSED_PATH_PATTERN.test(src)) {
     return '';
   }
   let decoded = src;

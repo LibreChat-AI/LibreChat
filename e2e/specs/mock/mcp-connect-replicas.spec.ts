@@ -50,7 +50,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     expect(await (await response).json()).toMatchObject({ success: true });
     await expect(card).toContainText(/\bConnected\b/);
     await expect(
-      page.getByText("MCP server 'e2e-status' initialized successfully", { exact: true }),
+      page.getByText('E2E Connection State is connected', { exact: true }),
     ).toBeVisible();
     evidence.push({ stage: 'connect-on-A', fixture: await state() });
     const agentName = uniqueAgentName('Replica MCP');
@@ -85,7 +85,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
       connectionStateSource: 'unobserved',
     });
     evidence.push({ stage: 'cold-B-status', status: coldStatus, fixture: await state() });
-    await expect(card).not.toContainText(/Connected|Disconnected/);
+    await expect(card).not.toContainText(/Connected|Not connected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
     await expect(card.getByRole('status')).toHaveCount(0);
@@ -97,7 +97,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     const settings = page.getByRole('button', { name: 'MCP Servers', exact: true });
     await expect(settings).toBeVisible();
     if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
-    await expect(card).not.toContainText(/Connected|Disconnected/);
+    await expect(card).not.toContainText(/Connected|Not connected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     expect((await state()).initializations).toBe(1);
@@ -127,7 +127,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Reconnect', exact: true }).click();
     expect(await (await failed).json()).toMatchObject({ success: false });
-    await expect(card).toContainText(/\bError\b/);
+    await expect(card).toContainText("Couldn't connect");
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('failed-reconnect-retry.png') });
     evidence.push({ stage: 'failed-reconnect', fixture: await state() });

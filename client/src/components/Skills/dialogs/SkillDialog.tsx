@@ -1,16 +1,19 @@
 import { useRef, useState } from 'react';
 import { FormProvider } from 'react-hook-form';
-import { ResourceType } from 'librechat-data-provider';
 import { Alert, Button, Skeleton, Spinner, TrashIcon } from '@librechat/client';
+import { ResourceType, isUserEditableSkillSource } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import EditorDialog, { EditorOpener, useEditorFocus } from '~/components/Workspace/Editor/Dialog';
 import useSkillForm, { SKILL_FORM_ID } from '~/components/Skills/page/form';
+import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import SkillState from '~/components/Skills/display/SkillState';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Suggestions from '~/components/Skills/page/Suggestions';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import { useLocalize, useSkillPermissions } from '~/hooks';
 import Settings from '~/components/Skills/page/Settings';
+import Learned from '~/components/Skills/page/Learned';
 import Details from '~/components/Skills/page/Details';
+import History from '~/components/Skills/page/History';
 import Fields from '~/components/Skills/page/Fields';
 import { useGetSkillQuery } from '~/data-provider';
 import Body from '~/components/Skills/page/Body';
@@ -109,6 +112,7 @@ function SkillDialogForm({
   onRefetch: () => void;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const [deleting, setDeleting] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const f = useSkillForm({ skill, permissions, onOpen, onRefetch });
@@ -116,7 +120,6 @@ function SkillDialogForm({
   useEditorFocus('skill-name', !readOnly);
 
   const title = localize(isNew ? 'com_ui_skill_new' : 'com_ui_skill_edit_title');
-  const footerActions = skill != null && (permissions.canDelete || f.canShare);
 
   return (
     <EditorDialog
@@ -165,7 +168,7 @@ function SkillDialogForm({
                   key={openFile}
                   skillId={skill._id}
                   path={openFile}
-                  canEdit={permissions.canEdit && skill.source === 'inline'}
+                  canEdit={permissions.canEdit && isUserEditableSkillSource(skill.source)}
                   onBack={() => f.setFile(null)}
                 />
               ) : (
@@ -174,45 +177,49 @@ function SkillDialogForm({
             </div>
             <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
+            {skill != null && permissions.isOwner && !readOnly && (
+              <>
+                <Suggestions skill={skill} hour12={hour12} />
+                <History skill={skill} hour12={hour12} />
+              </>
+            )}
           </form>
         </FormProvider>
       }
+      headerAction={
+        skill != null && f.canShare ? (
+          <GenericGrantAccessDialog
+            resourceDbId={skill._id}
+            resourceName={skill.name}
+            resourceType={ResourceType.SKILL}
+            notice={<Learned skill={skill} />}
+          />
+        ) : null
+      }
       leftButtons={
-        footerActions ? (
-          <div className="flex items-center gap-2">
-            {permissions.canDelete && (
-              <Button
-                ref={deleteRef}
-                type="button"
-                variant="destructive-soft"
-                size="icon"
-                aria-label={localize('com_ui_delete')}
-                onClick={() => setDeleting(true)}
-                disabled={saving}
-              >
-                <TrashIcon aria-hidden="true" />
-              </Button>
-            )}
+        skill != null && permissions.canDelete ? (
+          <>
+            <Button
+              ref={deleteRef}
+              type="button"
+              variant="destructive-soft"
+              size="icon"
+              aria-label={localize('com_ui_delete')}
+              onClick={() => setDeleting(true)}
+              disabled={saving}
+            >
+              <TrashIcon aria-hidden="true" />
+            </Button>
             {/* Inside the editor, so the confirm stacks above it and dims it. */}
-            {skill != null && permissions.canDelete && (
-              <DeleteSkill
-                open={deleting}
-                onOpenChange={setDeleting}
-                triggerRef={deleteRef}
-                skillId={skill._id}
-                skillName={skill.name}
-                onDelete={onClose}
-              />
-            )}
-            {f.canShare && (
-              <GenericGrantAccessDialog
-                resourceDbId={skill._id}
-                resourceName={skill.name}
-                resourceType={ResourceType.SKILL}
-                buttonClassName="h-theme-button"
-              />
-            )}
-          </div>
+            <DeleteSkill
+              open={deleting}
+              onOpenChange={setDeleting}
+              triggerRef={deleteRef}
+              skillId={skill._id}
+              skillName={skill.name}
+              onDelete={onClose}
+            />
+          </>
         ) : null
       }
       buttons={
@@ -225,7 +232,11 @@ function SkillDialogForm({
           aria-label={f.saveLabel}
           aria-keyshortcuts="Control+S Meta+S"
         >
-          {saving ? <Spinner className="size-4" /> : f.saveLabel}
+          {saving ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+          ) : (
+            f.saveLabel
+          )}
         </Button>
       }
     />

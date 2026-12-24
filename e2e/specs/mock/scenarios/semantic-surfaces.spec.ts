@@ -294,6 +294,28 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
     await page.goto('/c/new');
     const name = uniqueAgentName('Theme Share Avatar');
     const agentId = await createAgent(page, name, []);
+    /** The dialog lists the people an agent is shared with, not its sole owner, so serve one. */
+    await page.route(/\/api\/permissions\/agent\/[0-9a-f]{24}(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          principals: [
+            {
+              type: 'user',
+              id: 'theme-user',
+              name: 'Theme Reviewer',
+              accessRoleId: 'agent_viewer',
+            },
+          ],
+          public: false,
+        }),
+      });
+    });
 
     try {
       for (const mode of MODES) {

@@ -163,7 +163,7 @@ test.describe('core chat loop', () => {
     await expect(codeBlock).toHaveClass(/language-javascript/);
   });
 
-  test('can switch back to the previous branch after regenerating an earlier response', async ({
+  test('can switch back to the previous branch after regenerating an earlier response, and a reload keeps it @scenario:viewed-branch-survives-reload', async ({
     page,
   }) => {
     test.setTimeout(90000);
@@ -198,6 +198,16 @@ test.describe('core chat loop', () => {
     await page.getByRole('button', { name: 'Previous sibling message' }).click();
     await expect(page.getByText('1 / 2')).toBeVisible();
     await expect(page.getByText(followUpMessage)).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText('1 / 2')).toBeVisible();
+    await expect(page.getByText(followUpMessage)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Next sibling message' }).click();
+    await expect(page.getByText('2 / 2')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('2 / 2')).toBeVisible();
+    await expect(page.getByText(followUpMessage)).toBeHidden();
   });
 
   test('keeps the viewed branch when regenerating its latest response with an earlier branch present', async ({
@@ -433,6 +443,44 @@ test.describe('core chat loop', () => {
     await expect(listed('taken-back', filename)).toBeVisible();
   });
 
+  test('moves the files of a deleted chat to Trash when asked to @scenario:delete-chat-moves-files-to-trash', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    const upload = await uploadProviderFile(page, {
+      name: 'deleted-with-chat.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('name,value\nalpha,1\n'),
+    });
+    const { file_id: fileId } = (await upload.json()) as { file_id: string };
+    const response = await sendMessageAndWaitForCompletion(page, replyPrompt('delete-with-files'));
+    expect(response.ok()).toBeTruthy();
+    await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
+
+    /** The header menu, which phones have under another name: the sidebar is closed there. */
+    await page
+      .getByRole('button', { name: 'Chat options' })
+      .or(page.getByTestId('header-overflow-menu'))
+      .click();
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete chat?' });
+    const box = dialog.getByRole('checkbox', { name: 'Also move its files to Trash' });
+    await expect(box).not.toBeChecked();
+    await box.click();
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(page).toHaveURL(/\/c\/new$/);
+
+    const token = await getAccessToken(page);
+    const trash = await page.request.get('/api/files/trash', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const { files } = (await trash.json()) as { files: { file_id: string }[] };
+    expect(files.map((file) => file.file_id)).toContain(fileId);
+  });
+
   test('lists a chat’s files in the session rail and stops sending one switched off there @scenario:session-rail-files', async ({
     page,
   }, testInfo) => {
@@ -601,7 +649,7 @@ test.describe('core chat loop', () => {
 
     await uploadProviderFile(page, imageFixture);
     await expect(
-      composer(page).getByRole('button', { name: 'View Preview image in full size' }),
+      composer(page).getByRole('button', { name: `View ${imageFixture.name} in full size` }),
     ).toBeVisible();
 
     await uploadProviderFile(page, textFixture);

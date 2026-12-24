@@ -12,6 +12,9 @@ export const SCHEDULE_APPROVAL_REASON = 'schedule_owner_approval';
 /** The same, for an approval that the owner of an event subscription asked for. */
 export const SUBSCRIPTION_APPROVAL_REASON = 'subscription_owner_approval';
 
+/** The same, when a tool-approval policy hook fails to load or run and fails closed. */
+export const HOOK_FAILURE_APPROVAL_REASON = 'tool_approval_hook_failed';
+
 const identifier = z.string().trim().min(1).max(256);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const safeUrl = z
@@ -360,6 +363,25 @@ export const scheduleOfferRequestSchema = z
   })
   .strict();
 
+/**
+ * Sent with an edit whose Save renews the grant the subject already holds. It chooses nothing:
+ * it names the offer and the grant the owner was shown, and the server renews what that grant
+ * allows and is still on offer.
+ */
+export const renewRunGrantSchema = consentChoice
+  .pick({ offerDigest: true, workspaceDigest: true })
+  .extend({ expectedRevision: identifier })
+  .strict();
+export type RenewRunGrant = z.infer<typeof renewRunGrantSchema>;
+
+/** What a Save would renew: never more than the stored grant allows, or for longer. */
+export interface RunGrantRenewal {
+  lifetimeHours: number;
+  everything: boolean;
+  /** As `tools.allowed`. Empty for the whole agent. */
+  tools: string[];
+}
+
 export const revokeRunGrantSchema = z.object({ expectedRevision: identifier }).strict();
 
 export interface RunGrantView {
@@ -403,5 +425,7 @@ export interface RunGrantView {
     everything?: true;
     workspaceDigest?: string;
   } | null;
+  /** What saving the subject renews. Absent where a Save renews nothing. */
+  renewal?: RunGrantRenewal;
   codeWorkspaces?: import('../code/workspace').CodeWorkspaceSelection[] | null;
 }

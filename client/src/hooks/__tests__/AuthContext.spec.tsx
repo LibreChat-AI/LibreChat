@@ -14,6 +14,7 @@ import {
   SystemRoles,
   QueryKeys,
   dataService,
+  LocalStorageKeys,
   DEFAULT_CLIENT_LIMITS,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
@@ -39,6 +40,7 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
+import { useCodeApprovalModePreference } from '../Agents/codeApprovalPreference';
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
@@ -113,8 +115,12 @@ jest.mock('~/data-provider', () => ({
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
 
-/** A failed logout persists a mark that would keep every later provider signed out. */
-afterEach(clearLogoutPending);
+/** A failed logout persists a mark that would keep every later provider signed out, and a sign-in
+ * records its account as the owner of the stored choices. */
+afterEach(() => {
+  clearLogoutPending();
+  localStorage.clear();
+});
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -548,6 +554,9 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
         oauthUrl: 'https://auth.example.test',
         oauthStartTime: Date.now(),
         connectionDeferred: false,
+        failure: null,
+        attempt: null,
+        removing: null,
       },
     });
     renderProvider();
@@ -1347,6 +1356,76 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
   });
 });
 
+describe('AuthContextProvider: stored choices belong to one account', () => {
+  const setup = `${LocalStorageKeys.LAST_CONVO_SETUP}_0`;
+  const approval = LocalStorageKeys.LAST_CODE_APPROVAL_MODE;
+  const search = `${LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_}new`;
+
+  function Approval() {
+    return <span data-testid="approval">{useCodeApprovalModePreference().get() ?? 'none'}</span>;
+  }
+
+  /** Signs in through the page-load refresh, the way a social or passkey sign-in arrives. That
+   * answer names the account by `_id` only. */
+  const refreshAs = async (_id: string) => {
+    mockRefreshMutate.mockClear();
+    const view = renderProviderLive();
+    const [, options] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onSuccess: (data: unknown) => void },
+    ];
+    await act(async () =>
+      options.onSuccess({ user: { _id, role: 'USER' }, token: `${_id}-token` }),
+    );
+    view.unmount();
+  };
+
+  const seed = () => {
+    localStorage.setItem(setup, JSON.stringify({ promptPrefix: 'Answer in French' }));
+    localStorage.setItem(search, 'true');
+    localStorage.setItem(approval, JSON.stringify('fullAccess'));
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('adopts storage without an owner and keeps it when the same account returns', async () => {
+    seed();
+    await refreshAs('first');
+    await refreshAs('first');
+
+    expect(localStorage.getItem(setup)).not.toBeNull();
+    expect(localStorage.getItem(search)).toBe('true');
+    expect(localStorage.getItem(approval)).not.toBeNull();
+  });
+
+  it('starts a different account with its own choices after a page-load sign-in', async () => {
+    await refreshAs('first');
+    seed();
+    await refreshAs('second');
+
+    expect(localStorage.getItem(setup)).toBeNull();
+    expect(localStorage.getItem(search)).toBeNull();
+    expect(localStorage.getItem(approval)).toBeNull();
+  });
+
+  it('resets a choice already on screen when a different account completes sign-in', async () => {
+    renderProvider();
+    act(() => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'first' } as never);
+    });
+    seed();
+    render(<Approval />);
+    expect(screen.getByTestId('approval')).toHaveTextContent('fullAccess');
+
+    await act(async () => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'second' } as never);
+    });
+
+    expect(screen.getByTestId('approval')).toHaveTextContent('none');
+    expect(localStorage.getItem(setup)).toBeNull();
+  });
+});
+
 describe('AuthContextProvider: browser setup destination', () => {
   const destination = '/code/setup/browser-attempt';
   const authenticated = { token: 'auth-token', user: { id: 'setup-user', role: 'USER' } };
@@ -1982,7 +2061,7 @@ describe('AuthContextProvider — session check unavailable', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(screen.queryByTestId('consumer')).not.toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+      screen.getByRole('heading', { name: 'Couldn’t check your session' }),
     ).toBeInTheDocument();
   });
 
@@ -2003,7 +2082,7 @@ describe('AuthContextProvider — session check unavailable', () => {
 
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(
-      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+      screen.getByRole('heading', { name: 'Couldn’t check your session' }),
     ).toBeInTheDocument();
   });
 
@@ -2025,7 +2104,7 @@ describe('AuthContextProvider — session check unavailable', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(request.getAuthGeneration()).toBe(generation);
     expect(
-      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+      screen.getByRole('heading', { name: 'Couldn’t check your session' }),
     ).toBeInTheDocument();
   });
 
@@ -2056,7 +2135,7 @@ describe('AuthContextProvider — session check unavailable', () => {
 
     expect(mockNavigate).toHaveBeenCalledWith('/login');
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
   });
 
@@ -2070,10 +2149,10 @@ describe('AuthContextProvider — session check unavailable', () => {
       });
     });
     expect(
-      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+      screen.getByRole('heading', { name: 'Couldn’t check your session' }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
 
     act(() => {
@@ -2087,7 +2166,7 @@ describe('AuthContextProvider — session check unavailable', () => {
     });
 
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
     jest.useRealTimers();
@@ -2135,7 +2214,7 @@ describe('AuthContextProvider — session check unavailable', () => {
         response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
       });
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     act(() => {
       (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
         user: { id: 'user-1', role: 'USER' },
@@ -2145,7 +2224,7 @@ describe('AuthContextProvider — session check unavailable', () => {
 
     expect(screen.queryByTestId('login-page')).not.toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+      screen.getByRole('heading', { name: 'Couldn’t check your session' }),
     ).toBeInTheDocument();
 
     act(() => {
@@ -2224,7 +2303,7 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
     expect(request.getAuthGeneration()).toBe(generationBefore + 1);
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
   });
@@ -2234,7 +2313,7 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     const mockSetTokenHeader = jest.requireMock('librechat-data-provider').setTokenHeader;
     window.history.replaceState({}, '', '/c/convo-1');
     showRetry();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     act(() => {
       (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
         user: { id: 'user-1', role: 'USER' },
@@ -2414,7 +2493,7 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     jest.useFakeTimers();
     showRetry();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
 
     act(() => {
@@ -2478,7 +2557,7 @@ describe('AuthContextProvider — userQuery session check unavailable', () => {
     expect(loginNavigations()).toHaveLength(0);
     expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     jest.useRealTimers();
   });
@@ -2492,7 +2571,7 @@ describe('AuthContextProvider — userQuery session check unavailable', () => {
 
     expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     jest.useRealTimers();
   });
@@ -2509,8 +2588,7 @@ describe('AuthContextProvider — session-unavailable reset', () => {
     window.history.replaceState({}, '', '/');
   });
 
-  const retryHeading = () =>
-    screen.queryByRole('heading', { name: "We couldn't verify your session" });
+  const retryHeading = () => screen.queryByRole('heading', { name: 'Couldn’t check your session' });
 
   const showRetry = () => {
     renderProviderLive();
@@ -2577,9 +2655,7 @@ describe('AuthContextProvider — session-unavailable reset', () => {
       </QueryClientProvider>,
     );
 
-    expect(
-      screen.getAllByRole('heading', { name: "We couldn't verify your session" }),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole('heading', { name: 'Couldn’t check your session' })).toHaveLength(1);
     expect(screen.getByTestId('second-provider')).toBeInTheDocument();
   });
 });
@@ -2638,7 +2714,7 @@ describe('AuthContextProvider — stale auth generation', () => {
     });
 
     expect(
-      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+      screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('consumer')).toBeInTheDocument();
   });

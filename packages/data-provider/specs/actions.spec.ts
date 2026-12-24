@@ -235,6 +235,97 @@ describe('ActionRequest', () => {
       });
     });
 
+    describe.each([
+      ['with parameter locations', { group: 'path', item: 'path' } as const],
+      ['without parameter locations', undefined],
+    ])('path parameter values %s', (_label, locations) => {
+      const build = (path: string) =>
+        new ActionRequest(
+          'https://example.com/v1',
+          path,
+          'GET',
+          'readItem',
+          false,
+          'application/json',
+          locations,
+        );
+
+      it.each([
+        ['/groups/{group}/items/{item}', { group: 'a', item: '..' }],
+        ['/groups/{group}/items/{item}', { group: '.', item: 'b' }],
+        ['/groups/{group}{item}', { group: '.', item: '.' }],
+        ['/groups/{group}?view=full', { group: '..' }],
+      ])('rejects a dot segment in %s', (path, params) => {
+        expect(() => build(path).setParams(params)).toThrow('Invalid path parameter');
+      });
+
+      it.each([
+        ['/groups/{group}/items/{item}', { group: 'a', item: '' }],
+        ['/groups/{group}/items', { group: '' }],
+      ])('rejects an empty value in %s', (path, params) => {
+        expect(() => build(path).setParams(params)).toThrow('Invalid path parameter');
+      });
+
+      it('keeps an empty value that leaves its segment non-empty', async () => {
+        await build('/files/{group}.json').setParams({ group: '' }).execute();
+        expect(mockedAxios.get).toHaveBeenCalledWith(
+          'https://example.com/v1/files/.json',
+          expect.anything(),
+        );
+      });
+
+      it('checks a long path segment without stalling', () => {
+        const path = `/files/${'a'.repeat(50_000)}{group}`;
+        const start = performance.now();
+        build(path).setParams({ group: 'b' });
+        expect(performance.now() - start).toBeLessThan(1_000);
+      });
+
+      it('sends an empty value the spec allows', async () => {
+        const { requestBuilders } = openapiToFunction({
+          openapi: '3.0.0',
+          info: { title: 'Files', version: '1' },
+          servers: [{ url: 'https://example.com' }],
+          paths: {
+            '/files/{folder}': {
+              get: {
+                operationId: 'listFiles',
+                parameters: [
+                  {
+                    name: 'folder',
+                    in: 'path',
+                    required: true,
+                    allowEmptyValue: true,
+                    schema: { type: 'string' },
+                  },
+                ],
+                responses: {},
+              },
+            },
+          },
+        });
+
+        await requestBuilders.listFiles.setParams({ folder: '' }).execute();
+        expect(mockedAxios.get).toHaveBeenCalledWith(
+          'https://example.com/files/',
+          expect.anything(),
+        );
+      });
+
+      it.each([
+        ['v1.2', 'v1.2'],
+        ['file.txt', 'file.txt'],
+        ['...', '...'],
+        ['a/../b', 'a%2F..%2Fb'],
+      ])('keeps %s inside its segment', async (item, encoded) => {
+        await build('/groups/{group}/items/{item}').setParams({ group: 'a', item }).execute();
+        expect(mockedAxios.get).toHaveBeenCalledWith(
+          `https://example.com/v1/groups/a/items/${encoded}`,
+          expect.anything(),
+        );
+      });
+    });
+
     it('handles GET requests with header and query parameters', async () => {
       mockedAxios.get.mockResolvedValue({ data: { success: true } });
 

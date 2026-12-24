@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
-import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import {
   AgentCapabilities,
   defaultAgentCapabilities,
@@ -13,12 +13,14 @@ import type { GenericTool, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentQueuedTurnHttpDeps } from '../queuedTurnHttp';
+import type { TurnSource } from '~/agents/scope';
 import type { SessionSend } from './contract';
-import type { ServerRequest } from '~/types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isSessionSpendProtected } from './budget';
 import { toToolParameters } from '~/tools/schema';
@@ -81,18 +83,15 @@ type Deps = {
   moderationEnabled?: boolean;
   getConfig: (user: {
     id: string;
-    tenantId: string;
+    tenantId?: string;
     role: string;
     idOnTheSource: string | null;
-  }) => Promise<ServerRequest['config']>;
+  }) => Promise<TurnSource['config']>;
 };
 type Request = Pick<
-  ServerRequest,
+  TurnSource,
   'user' | 'config' | 'body' | 'resolvedConversation' | 'authStrategy'
-> & {
-  _isAgentTrigger?: boolean;
-  _isScheduledFire?: boolean;
-};
+>;
 
 function sendTool(
   execute: (input: z.infer<typeof schema>, call: string, signal?: AbortSignal) => Promise<string>,
@@ -118,9 +117,9 @@ function sameTarget(current: Intent | undefined, intent: Intent): boolean {
 }
 
 export function sessionWritePolicyAllows(
-  config: ServerRequest['config'],
+  config: TurnSource['config'],
   name: string = SEND_MESSAGE,
-): config is NonNullable<ServerRequest['config']> {
+): config is NonNullable<TurnSource['config']> {
   return (
     config != null &&
     (name === SEND_MESSAGE
@@ -152,34 +151,31 @@ export function createSessionSend(
 ): SessionSend | undefined {
   const { user, config } = req;
   const { agentId, conversationId, createdAt } = source;
-  const tenantId = user?.tenantId;
+  const owner = getSessionOwner(user);
   if (
     !source.selected ||
     source.triggered ||
     req.resolvedConversation?.sessionStarted === true ||
     createdAt == null ||
-    !user?.id ||
-    !tenantId ||
-    tenantId === SYSTEM_TENANT_ID ||
-    tenantId === '_' ||
+    !owner ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     !sessionWritePolicyAllows(config) ||
     deps.moderationEnabled
   )
     return;
-  const id = user.id;
+  const { id, tenantId } = owner;
   const { db, jobs } = deps;
   const reader = db.createSessionReader(config.endpoints?.agents?.sessionReadBudgets);
   const sourceAllowed = async () => {
-    if (getUserId() !== id || getTenantId() !== tenantId) return false;
+    if (!isSessionOwner(owner)) return false;
     const job = await jobs.getJobStore().getJob(conversationId);
     return (
       job?.createdAt === createdAt &&
       job.userId === id &&
-      job.tenantId === tenantId &&
+      (job.tenantId || undefined) === tenantId &&
       job.agent_id === agentId &&
       job.status === 'running' &&
       !job.trigger &&
@@ -190,7 +186,7 @@ export function createSessionSend(
     const current = await db.getUserById(id, 'role tenantId idOnTheSource');
     if (
       !current?.role ||
-      current.tenantId !== tenantId ||
+      (current.tenantId || undefined) !== tenantId ||
       !(await db.isAgentTriggerPrincipalActive(id))
     )
       return;
@@ -231,12 +227,13 @@ export function createSessionSend(
       !allowed ||
       !record ||
       record.agent_id !== allowed.agentId ||
-      record.tenantId !== tenantId ||
+      (record.tenantId || undefined) !== tenantId ||
       record.user !== id ||
       record.endpoint !== EModelEndpoint.agents ||
       record.isTemporary ||
       record.subagentThread ||
-      (job && (job.userId !== id || job.tenantId !== tenantId || job.createdAt !== epoch))
+      (job &&
+        (job.userId !== id || (job.tenantId || undefined) !== tenantId || job.createdAt !== epoch))
     )
       return;
     const running = job?.status === 'running';

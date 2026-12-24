@@ -4,7 +4,11 @@ import type { ClientOptions } from '@librechat/agents';
 import type * as t from '~/types';
 import { knownOpenAIParams, applyResponsesTextFormat } from './llm';
 
-const anthropicExcludeParams = new Set(['anthropicApiUrl', 'outputConfig']);
+const anthropicExcludeParams = new Set([
+  'anthropicApiUrl',
+  'outputConfig',
+  'dropMismatchedThinkingBlocks',
+]);
 const googleExcludeParams = new Set([
   'safetySettings',
   'location',
@@ -166,6 +170,8 @@ export function transformToOpenAIConfig({
     hasModelKwargs = true;
   }
 
+  // These custom gateways always use a different provider's cache contract.
+  delete modelKwargs.prompt_cache_options;
   if (hasModelKwargs) {
     openAIConfig.modelKwargs = modelKwargs;
   }

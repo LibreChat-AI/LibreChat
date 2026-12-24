@@ -68,6 +68,16 @@ function renderDialog(initialPath = '/workspace/projects/proj-1') {
 }
 
 describe('ProjectDeleteDialog', () => {
+  it('says what it means for the people it is shared with, as a sentence of its own', async () => {
+    jest.spyOn(axios, 'get').mockResolvedValue({
+      data: { principals: [{ id: 'me' }, { id: 'olga' }], public: false },
+    });
+    renderDialog();
+    const sentence = await screen.findByText(/The people it is shared with lose the project/);
+    expect(sentence).not.toHaveTextContent('Its 2 chats stay');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Its 2 chats stay');
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -98,6 +108,10 @@ describe('ProjectDeleteDialog', () => {
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
     expect(screen.getByTestId('active-project-id')).toHaveTextContent('proj-1');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Alpha Project"?');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      'Its 2 chats stay in your chat list.',
+    );
     const confirm = screen.getByRole('button', { name: 'Delete' });
     const cancel = screen.getByRole('button', { name: 'Cancel' });
 
@@ -111,7 +125,7 @@ describe('ProjectDeleteDialog', () => {
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
 
     // Pressing Escape or clicking again while pending does not close or double-submit.
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
     fireEvent.click(confirm);
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(deleteSpy).toHaveBeenCalledTimes(1);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
-import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
@@ -11,10 +11,15 @@ import {
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
+import {
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
+  GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS,
+} from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
-import { getGeminiForegroundLimits } from './gemini';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
@@ -477,6 +482,8 @@ export const defaultAgentFormValues = {
   instructions: '',
   model: '',
   model_parameters: {},
+  /** A remote agent or SDK runtime to run on. `null` runs the model above. */
+  sdk_runtime: null as SdkRuntimeBinding | null,
   tools: [],
   tool_options: {},
   provider: {},
@@ -508,6 +515,8 @@ export const defaultAgentFormValues = {
   /** Enables runtime skill creation without exposing an existing skill catalog. */
   skill_authoring_enabled: undefined as boolean | undefined,
   text_only: undefined as boolean | undefined,
+  allow_parameter_overrides: undefined as boolean | null | undefined,
+  allow_caller_instructions: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
@@ -521,6 +530,7 @@ export const defaultAgentFormValues = {
     | undefined,
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope: undefined as MemoryScope | undefined,
+  memory_access: undefined as MemoryAccess | null | undefined,
 };
 
 export const ImageVisionTool: FunctionTool = {
@@ -585,22 +595,14 @@ export const openAISettings = {
   },
 };
 
-/**
- * `65535` (not 65536) is the value valid on both Google AI Studio and Vertex AI:
- * Vertex caps current Gemini text models at 65,535 output tokens, so defaulting to
- * 65,536 would make otherwise-default Vertex requests fail validation.
- */
-const GOOGLE_MAX_OUTPUT = 65535 as const;
 const GOOGLE_IMAGE_MAX_OUTPUT = 32768 as const;
 const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
 
 /**
- * Resolves the documented max output-token limit for a Google/Gemini model.
- * Current Gemini text models (2.5 and 3+) support 64K output tokens; their image
- * variants (e.g. `gemini-2.5-flash-image`) cap at 32K; legacy/deprecated models
- * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
+ * Resolves the current default output-token count for a Google/Gemini model. Helium, Hydrogen,
+ * and Neon default to one foreground segment.
  */
-const getGoogleMaxOutputTokens = (modelName: string): number => {
+const getGoogleDefaultOutputTokens = (modelName: string): number => {
   const limits = getGeminiForegroundLimits(modelName);
   if (limits) {
     return limits.output;
@@ -609,10 +611,16 @@ const getGoogleMaxOutputTokens = (modelName: string): number => {
     if (/image/i.test(modelName)) {
       return GOOGLE_IMAGE_MAX_OUTPUT;
     }
-    return GOOGLE_MAX_OUTPUT;
+    return GEMINI_STANDARD_MAX_OUTPUT_TOKENS;
   }
   return GOOGLE_LEGACY_MAX_OUTPUT;
 };
+
+/** Resolves the request limit independently from the default output budget. */
+const getGoogleMaxOutputTokens = (modelName: string): number =>
+  isGeminiLongDecodeModel(modelName)
+    ? GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS
+    : getGoogleDefaultOutputTokens(modelName);
 
 /**
  * Per-model thinking budget bounds, documented in
@@ -662,10 +670,11 @@ export const googleSettings = {
   },
   maxOutputTokens: {
     min: 1 as const,
-    max: GOOGLE_MAX_OUTPUT,
+    max: GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
     step: 1 as const,
     default: GOOGLE_LEGACY_MAX_OUTPUT,
-    reset: (modelName: string): number => getGoogleMaxOutputTokens(modelName),
+    reset: (modelName: string): number => getGoogleDefaultOutputTokens(modelName),
+    limit: (modelName: string): number => getGoogleMaxOutputTokens(modelName),
     set: (value: number, modelName: string): number => {
       const max = getGoogleMaxOutputTokens(modelName);
       return value > max ? max : value;
@@ -1210,6 +1219,10 @@ export const tMessageSchema = z.object({
         .array(agentFadingTierSchema.extend({ agentId: z.string().min(1) }))
         .optional()
         .describe('Latched context-fading tiers keyed by agent ID, stored as entries'),
+      a2a: z
+        .object({ runtimeId: z.string(), contextId: z.string() })
+        .optional()
+        .describe("Ties the conversation to a remote A2A agent's memory of it; server-side only"),
     })
     .optional(),
   /**
@@ -1240,6 +1253,13 @@ export const tMessageSchema = z.object({
   /** Request-scoped reasoning selection that produced this user turn. */
   reasoningOverride: reasoningOverrideSchema.optional(),
 });
+
+/** What an agent does with a person's memories when it has no memory tool. Without a value, the
+ *  entry point of the run decides. */
+export enum MemoryAccess {
+  read = 'read',
+  none = 'none',
+}
 
 /**
  * Which memory partition an agent reads/writes.
@@ -1398,7 +1418,21 @@ export const subagentThreadLineageSchema = z.object({
 
 export type TSubagentThreadLineage = z.infer<typeof subagentThreadLineageSchema>;
 
+/** Where a channel run started a conversation. Written once by the server, never by a client. */
+export const conversationChannelSchema = z.object({
+  provider: z.literal('slack'),
+  teamId: z.string(),
+  channelId: z.string(),
+  threadTs: z.string().optional(),
+  name: z.string().optional(),
+  /** The thread's Slack permalink, from `chat.getPermalink`; opens the thread, not just the channel. */
+  url: z.string().optional(),
+});
+
+export type TConversationChannel = z.infer<typeof conversationChannelSchema>;
+
 export const tConversationSchema = z.object({
+  channel: conversationChannelSchema.optional(),
   conversationId: z.string().nullable(),
   endpoint: conversationEndpointSchema.nullable(),
   endpointType: conversationEndpointSchema.nullable().optional(),
@@ -1719,6 +1753,11 @@ export const tModelSpecPresetSchema = tPresetSchema
 export type TModelSpecPreset = z.infer<typeof tModelSpecPresetSchema>;
 
 export type TPreset = z.infer<typeof tPresetSchema>;
+
+/** Preset update payload; `null` explicitly unsets a cleared optional field on the server. */
+export type TPresetUpdate = {
+  [K in keyof TPreset]?: TPreset[K] | null;
+} & Pick<TPreset, 'endpoint'>;
 
 export type TSetOption = (
   param: number | string,

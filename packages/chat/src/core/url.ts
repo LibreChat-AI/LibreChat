@@ -21,3 +21,19 @@ export const isSafeUrl = (url: string): boolean => {
     return false;
   }
 };
+
+/**
+ * `url` when it is an absolute `http` or `https` address, else undefined: what a link to a page
+ * somebody else named (a search result, a citation) may point at.
+ */
+export const toWebUrl = (url?: string): string | undefined => {
+  if (!url) {
+    return undefined;
+  }
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+};

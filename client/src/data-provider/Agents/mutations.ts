@@ -4,12 +4,14 @@ import {
   MutationKeys,
   PermissionBits,
   QueryKeys,
+  DynamicQueryKeys,
   hasSubagentReference,
   pruneSubagentReferences,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import { getAgentListQueryData, setAgentListQueryData } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 /**
  * AGENTS
@@ -235,6 +237,9 @@ export const useDeleteAgentMutation = (
 
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id]);
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id, 'expanded']);
+        /** The server moved this agent's unused uploads to Trash. */
+        queryClient.removeQueries({ queryKey: DynamicQueryKeys.agentFiles(variables.agent_id) });
+        refreshFileLists(queryClient);
         /** Mirror server cleanup while affected agent details refetch. */
         queryClient.invalidateQueries({
           queryKey: [QueryKeys.agent],

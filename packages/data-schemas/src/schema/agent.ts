@@ -97,6 +97,12 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     text_only: {
       type: Boolean,
     },
+    allow_parameter_overrides: {
+      type: Boolean,
+    },
+    allow_caller_instructions: {
+      type: Boolean,
+    },
     stateful_code_sessions: {
       type: Boolean,
     },
@@ -211,6 +217,12 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: ['user', 'agent'],
       default: undefined,
     },
+    /** What the agent does with a person's memories: 'read' or 'none'; unset, the entry point decides */
+    memory_access: {
+      type: String,
+      enum: ['read', 'none', null],
+      default: undefined,
+    },
     /**
      * Distinct users of this agent's tenant whose favourites name it, kept in step by the
      * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular
@@ -231,6 +243,17 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Date,
       select: false,
     },
+    /** Set on a Marketplace copy; `disabled` is a takedown that chat honors at load. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     tenantId: {
       type: String,
       index: true,
@@ -243,6 +266,7 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
 
 agentSchema.index({ id: 1, tenantId: 1 }, { unique: true });
 agentSchema.index({ mcpServerNames: 1, tenantId: 1 });
+agentSchema.index({ 'tool_resources.file_search.file_ids': 1, tenantId: 1 });
 agentSchema.index({ updatedAt: -1, _id: 1 });
 agentSchema.index({ tenantId: 1, updatedAt: -1, _id: 1 });
 // Supports newest and oldest scans; oldest reverses the complete key pattern.
@@ -261,6 +285,11 @@ agentSchema.index(
   { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
 );
 agentSchema.index({ 'edges.to': 1 });
+/** Takedown finds a listing's copies by id order. */
+agentSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 /** Reference checks before code environment removal match either field; each `$or` branch needs its own index. */
 agentSchema.index(
   { code_environment_id: 1 },

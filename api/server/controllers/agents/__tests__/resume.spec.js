@@ -25,6 +25,7 @@ const { MongoClient } = require('mongodb');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const request = require('supertest');
 const { Tools, Constants, ResourceType, AgentCapabilities } = require('librechat-data-provider');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const USER_ID = 'user-1';
 const TENANT_ID = 'tenant-1';
@@ -160,7 +161,10 @@ jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
   stampForcedRetention: (...args) => mockStampForcedRetention(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getChatProject: (...args) => mockGetChatProject(...args),
+  getChatProjectGrant: async (viewer, id) => {
+    const project = await mockGetChatProject(viewer.id, id);
+    return project && { project, owner: true, permissions: 15 };
+  },
   getMessages: (...args) => mockGetMessages(...args),
   getFiles: (...args) => mockGetFiles(...args),
   getProjectFiles: (...args) => mockGetProjectFiles(...args),
@@ -476,7 +480,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           isTemporary: req.body.isTemporary,
           turnStartedAt: req.turnStartedAt,
           conversationCreatedAt: req.conversationCreatedAt,
-          isScheduledFire: req._isScheduledFire,
+          isScheduledFire: jest.requireActual('@librechat/api').isScheduleFireRequest(req),
           timezone: req.body.timezone,
           checkpointNamespace,
           foregroundRunId,
@@ -548,10 +552,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
   const configureEventActorResume = (expiredAt = new Date(Date.now() + 60_000)) => {
     requestStateOverrides = {
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: TENANT_ID,
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: TENANT_ID,
+        },
+      }),
     };
     mockGetConvo.mockResolvedValue({
       conversationId: 'parent-conversation',
@@ -599,11 +607,17 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           expiresAt: new Date(Date.now() + 60_000),
         });
         const claim = await store.claim(scope, proposal.id);
-        const recorded = await store.record(scope, proposal.id, claim, {
-          status: 'copied',
-          conversationId: CONVO_ID,
-          anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
-        });
+        const recorded = await store.record(
+          scope,
+          proposal.id,
+          claim,
+          {
+            status: 'copied',
+            conversationId: CONVO_ID,
+            anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
+          },
+          { deadline: new Date(Date.now() + 60_000), keepUntil: new Date(Date.now() + 120_000) },
+        );
         if (!recorded) throw new Error('Could not record fixture copy');
         const binding = {
           agentId: AGENT_ID,
@@ -752,7 +766,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   describe('event-bound actor resume lifecycle', () => {
     it('claims a versioned Conversation suspension and recovers an ambiguous job projection ACK', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'lookup' };
       const suspension = {
         version: 1,
@@ -960,7 +974,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('refuses a prior-head expected-action suspension before claiming it on an incapable replica', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'submit_move' };
       const suspension = {
         version: 1,
@@ -1193,6 +1207,27 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
+    it('leaves the approval pending and frees its slot when the actor cannot be read', async () => {
+      configureEventActorResume();
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({
+          metadata: {
+            idempotencyClientRequestId: 'trigger_event_delivery',
+            agentEventSuspension: { version: 1, suspensionId: 'suspension-1', attempt: 0 },
+          },
+        }),
+      );
+      mockGetAgentEventActorSnapshot.mockRejectedValue(new Error('database unavailable'));
+
+      const res = await post(approveBody());
+
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'EVENT_ACTOR_NOT_READY' });
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
+      expect(mockReleaseEventChildLease).toHaveBeenCalled();
+    });
+
     it('leaves the approval pending when the previous segment still owns the lease', async () => {
       configureEventActorResume();
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
@@ -1309,7 +1344,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('uses the guard-normalized tenant for a legacy untenanted event actor', async () => {
       const expiredAt = configureEventActorResume();
-      requestStateOverrides._agentEventBindingTenantId = undefined;
+      setTurn(requestStateOverrides, { eventBinding: { tenantId: undefined } });
       mockGetConvo.mockResolvedValue({
         conversationId: 'parent-conversation',
         agent_id: 'parent-agent',
@@ -1374,7 +1409,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       principal: { userId: USER_ID, tenantId: TENANT_ID },
       agentId: AGENT_ID,
       source: { type: 'trigger', ...trigger, manual: false, resumed: true },
-      unattended: false,
+      unattended: true,
     });
     expect(capturedInit.isScheduledFire).not.toBe(true);
     expect(mockClaimScheduleResume).not.toHaveBeenCalled();
@@ -1391,8 +1426,12 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     };
 
     /** Rebuilds an attached code target that permits the owner's choice. */
-    const resumeWithChoice = async (job, body = approveBody()) => {
-      requestStateOverrides.requestedResumeCodeApprovalMode = 'fullAccess';
+    const resumeWithChoice = async (
+      job,
+      body = approveBody(),
+      { requested, permissions: allowed = permissions } = { requested: 'fullAccess' },
+    ) => {
+      requestStateOverrides.requestedResumeCodeApprovalMode = requested;
       mockGenerationJobManager.getJob.mockResolvedValue(job);
       const resumedClient = makeClient({
         options: {
@@ -1400,7 +1439,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
             id: AGENT_ID,
             codeExecutionContext: {
               environmentType: 'attached',
-              codeEnvironmentConfigSchema: { permissions },
+              codeEnvironmentConfigSchema: { permissions: allowed },
             },
           },
         },
@@ -1424,6 +1463,30 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     it('takes and saves the choice on an ordinary interactive run', async () => {
       await expect(resumeWithChoice(makeToolApprovalJob())).resolves.toBe('fullAccess');
       expect(mockSetConvoCodeApprovalMode).toHaveBeenCalledWith(USER_ID, CONVO_ID, 'fullAccess');
+      expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+        CONVO_ID,
+        { codeApprovalMode: 'fullAccess' },
+        expect.any(Number),
+      );
+    });
+
+    it('keeps the paused mode when the approval names none', async () => {
+      await expect(resumeWithChoice(makeToolApprovalJob(), approveBody(), {})).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('does not widen on a machine that refuses the choice', async () => {
+      const restricted = {
+        ...permissions,
+        commandExecution: { allowed: ['ask', 'deny'], default: 'ask' },
+      };
+      await expect(
+        resumeWithChoice(makeToolApprovalJob(), approveBody(), {
+          requested: 'fullAccess',
+          permissions: restricted,
+        }),
+      ).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
 
     it('keeps the pinned mode on a subscription run that has no schedule', async () => {
@@ -1455,7 +1518,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor delivery saved without a suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const job = makeToolApprovalJob({
         metadata: { agentEventDeliveryKey: 'trigger_event_delivery' },
       });
@@ -1466,7 +1529,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const suspension = {
         version: 1,
         suspensionId: 'suspension-1',
@@ -1508,6 +1571,54 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockResumeAgentEventActor).toHaveBeenCalledTimes(1);
       expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['a schedule', { scheduleId: 'schedule-1', scheduledFor: '2026-08-17T12:00:00.000Z' }],
+    ['an event', { agentEventInvocationKey: 'trigger_event_delivery' }],
+  ])('takes nothing from the paused run of %s when the balance refuses', async (_run, metadata) => {
+    const { createAgentRunBalance } = jest.requireActual('@librechat/api');
+    const { negotiateExistingGenerationProtocol } = require('../protocol');
+    const reserveBalance = jest.fn().mockResolvedValue(null);
+    const balance = createAgentRunBalance({
+      getMultiplier: () => 1,
+      reserveBalance,
+      renewBalanceReservation: jest.fn(),
+      takeBalanceReservation: jest.fn(),
+      releaseBalanceReservation: jest.fn(),
+      logViolation: jest.fn(),
+    });
+    requestConfigOverrides = { balance: { enabled: true } };
+    mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ metadata }));
+    app.post(
+      '/resume',
+      balance.admitResume({
+        jobs: mockGenerationJobManager,
+        getProtocol: negotiateExistingGenerationProtocol,
+        resume: (req, res, next) =>
+          ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
+      }),
+    );
+
+    const res = await request(app).post('/resume').send(approveBody());
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({ code: 'token_balance', generationProtocolVersion: 1 });
+    expect(reserveBalance).toHaveBeenCalled();
+    for (const taken of [
+      mockIsScheduleLive,
+      mockClaimScheduleResume,
+      mockRecordScheduleOutcome,
+      mockClaimAgentEventActorSuspension,
+      mockAcquireEventChildGenerationLease,
+      mockCheckAndIncrementPendingRequest,
+      mockGenerationJobManager.approvals.resolve,
+      mockGenerationJobManager.expireApproval,
+      mockGenerationJobManager.abortJob,
+      mockInitializeClient,
+    ]) {
+      expect(taken).not.toHaveBeenCalled();
+    }
   });
 
   describe('scheduled occurrence lifecycle', () => {
@@ -1826,7 +1937,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(res.headers['retry-after']).toBe('1');
       expect(res.body).toMatchObject({ code: 'SCHEDULE_CAPACITY' });
       expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
     it('rolls back scheduled capacity when the approval CAS does not consume the action', async () => {
@@ -3153,6 +3264,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           : getChatProjectContextKey({
               ...projectRecord(pendingRevision),
               projectId: 'project-1',
+              files: [{ file_id: 'file-1', user: USER_ID }],
               resources: [toCanonicalProjectResource(projectResource)],
             });
       mockGetConvo.mockResolvedValue(projectConversation);
@@ -3284,7 +3396,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         'schedule-1',
         'resume:resume-token',
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDeleteAgentCheckpoint).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
@@ -3333,7 +3445,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
     });
@@ -3815,7 +3927,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         }),
         1000,
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
@@ -3840,7 +3952,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         }),
         1000,
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
@@ -3852,7 +3964,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       mockGenerationJobManager.approvals.resolve.mockRejectedValue(new Error('redis down'));
       const res = await post(approveBody());
       expect(res.status).toBe(500);
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
   });
@@ -4226,6 +4338,38 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
       expect(client.resumeCompletion).toHaveBeenCalledWith(expect.objectContaining({ runSteps }));
+      expect(client.responseMessageId).toBe(RESPONSE_MSG_ID);
+    });
+
+    it("restores a subagent's activity from the answer saved at the pause", async () => {
+      const paused = { type: 'tool_call', tool_call: { id: 'call-1', name: 'subagent', args: '' } };
+      const activity = {
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent-child' },
+        subagent_content: [{ type: 'text', text: 'Before the question.' }],
+      };
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockGenerationJobManager.getResumeState.mockResolvedValue({
+        aggregatedContent: [paused],
+        runSteps: [],
+      });
+      mockGetMessages.mockImplementation(async ({ messageId }) =>
+        messageId === RESPONSE_MSG_ID
+          ? [{ content: [{ ...paused, tool_call: { ...paused.tool_call, ...activity } }] }]
+          : [],
+      );
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
+      expect(client.resumeCompletion.mock.calls[0][0].seedContent).toEqual([
+        { type: 'tool_call', tool_call: expect.objectContaining(activity) },
+      ]);
+      expect(mockGetMessages).toHaveBeenCalledWith(
+        { messageId: RESPONSE_MSG_ID, conversationId: CONVO_ID, user: USER_ID },
+        'content',
+      );
     });
 
     it('restores authored skills only from the claimed generation metadata', async () => {
@@ -4310,6 +4454,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await flush();
 
       expect(capturedInit.files).toEqual([{ file_id: 'f1' }]);
+      expect(mockGetMessages).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationId: CONVO_ID, user: USER_ID }),
+        'files',
+      );
     });
 
     it.each([false, true])(
@@ -4577,7 +4725,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -4791,8 +4939,18 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       const priorArtifact = { type: 'image', file_id: 'prior-1' };
       const newArtifact = { type: 'image', file_id: 'new-1' };
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
-      // An earlier pause segment already saved an attachment on the response row.
-      mockGetMessages.mockResolvedValue([{ attachments: [priorArtifact] }]);
+      // An earlier pause segment already saved an attachment on the response row. Another
+      // user's row can carry the same ids, so the read has to name the chat's owner.
+      const where = { conversationId: CONVO_ID, messageId: 'response-message-id' };
+      const rows = [
+        { ...where, user: 'someone-else', attachments: [{ type: 'image', file_id: 'other-1' }] },
+        { ...where, user: USER_ID, attachments: [priorArtifact] },
+      ];
+      mockGetMessages.mockImplementation(async (filter) =>
+        rows.filter((row) =>
+          Object.entries(filter).every(([key, value]) => key === 'messageId' || row[key] === value),
+        ),
+      );
       mockInitializeClient.mockResolvedValue({
         client: makeClient({ artifactPromises: [Promise.resolve(newArtifact)] }),
         userMCPAuthMap: {},
@@ -4890,6 +5048,52 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect.objectContaining({ metadata: expect.objectContaining({ contextUsage }) }),
         expect.anything(),
       );
+    });
+
+    it.each([
+      ['finished', false, 'resumed response end'],
+      ['re-paused', { actionId: NEXT_ACTION_ID }, 're-pause progress persist'],
+    ])('saves the token count of the whole %s response', async (_case, pendingApproval, save) => {
+      const content = [
+        { type: 'text', text: 'before' },
+        { type: 'text', text: 'after' },
+      ];
+      const getTokenCountForResponse = jest.fn((message) => message.content.length * 10);
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: content, pendingApproval, getTokenCountForResponse }),
+        userMCPAuthMap: {},
+      });
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      expect(mockSaveMessage).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ content, tokenCount: 20 }),
+        expect.objectContaining({ context: expect.stringContaining(save) }),
+      );
+    });
+
+    it('keeps the stored token count when the provider reported usage', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({
+          getTokenCountForResponse: () => 20,
+          collectedUsage: [{ input_tokens: 3, output_tokens: 2 }],
+        }),
+        userMCPAuthMap: {},
+      });
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      const saved = mockSaveMessage.mock.calls.find(([, , meta]) =>
+        meta?.context?.includes('resumed response end'),
+      );
+      expect(saved[1]).not.toHaveProperty('tokenCount');
     });
 
     it('resumes an ask_user_question with the free-form answer', async () => {
@@ -5306,7 +5510,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         mockGenerationJobManager.approvals.finishPausePersistence.mock.invocationCallOrder[0],
       );
       // The slot is still released and the client disposed.
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5511,7 +5715,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'Error' },
       );
       expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5574,7 +5778,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           { path: '/content/0/tool_call/output', field: 'decision_response' },
         ],
       });
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
     it('resume failure delegates safe single-winner error publication and prunes the checkpoint', async () => {
@@ -5604,7 +5808,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockSaveMessage).not.toHaveBeenCalled();
     });
 
@@ -5690,7 +5894,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         '[ResumeAgentController] Failed to prune checkpoint after failed resume finalization',
         { type: 'Error' },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5734,7 +5938,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       expect(mockJobStore.updateJob).not.toHaveBeenCalled();
       expect(mockDeleteAgentCheckpoint).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
   });
 });

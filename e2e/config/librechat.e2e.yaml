@@ -59,6 +59,17 @@ rateLimits:
 
 # __E2E_MCP_APP_SANDBOX__
 
+# The library of artifacts, shown from a host of its own. Browsers resolve every name under
+# `localhost` to this machine. exhibit.spec.ts opens one in a chat.
+exhibits:
+  enabled: true
+  react:
+    enabled: true
+  publicLinks:
+    enabled: true
+  origin:
+    url: http://artifacts.localhost:3180
+
 mcpSettings:
   # __E2E_MCP_APPS_SETTING__
   # Deliberately excludes the e2e-http origin below, so that server is blocked
@@ -71,6 +82,8 @@ mcpSettings:
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
   allowedAddresses:
+    # The fixture has deployment permission to use loopback, but still needs an allowed domain.
+    - 127.0.0.1:8765
     - 127.0.0.1:8767
     # __E2E_MCP_ALLOWED_ADDRESSES__
 
@@ -78,6 +91,10 @@ actions:
   allowedDomains:
     - example.com
     - example.org
+  # Saving an Action looks up its host; exempt hosts keep the suite independent of DNS.
+  allowedAddresses:
+    - example.com:443
+    - example.org:443
 
 mcpServers:
   e2e-memory:
@@ -123,6 +140,20 @@ mcpServers:
     startup: false
     title: E2E OAuth
     description: Protected MCP fixture used to verify resumable OAuth prompts.
+    timeout: 30000
+    requiresOAuth: true
+    oauth:
+      authorization_url: http://127.0.0.1:8767/authorize
+      token_url: http://127.0.0.1:8767/token
+      client_id: e2e-oauth-client
+  e2e-oauth-second:
+    type: streamable-http
+    url: http://127.0.0.1:8767/mcp
+    startup: false
+    title: E2E OAuth Second
+    description: A second protected MCP fixture that asks to sign in when the turn starts.
+    # Reached through agent tools only; kept out of the composer so palette specs keep their layout.
+    chatMenu: false
     timeout: 30000
     requiresOAuth: true
     oauth:
@@ -192,6 +223,11 @@ endpoints:
   agents:
     sessionSend: true
     remoteApi:
+      background:
+        enabled: true
+      a2a:
+        enabled: true
+        provider: { organization: LibreChat E2E, url: https://example.com }
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.
         mode: delegated
@@ -202,6 +238,12 @@ endpoints:
             issuer: null
             audience: null
             scopes: []
+    # Skill learning is on so the skill-learning spec can exercise review and automatic
+    # modes. Every skill defaults to `off`, which this gate leaves untouched.
+    skills:
+      learning:
+        enabled: true
+        maxMode: automatic
     sdkHostFiles: {}
     sdkRuntimes:
       remote-example:
@@ -216,6 +258,37 @@ endpoints:
           secret: e2e-remote-sdk-fixture-secret-not-a-production-key
           recovery: {}
         roles: [ADMIN, USER]
+      # Started by e2e/specs/mock/scenarios/a2a-agent.spec.ts
+      a2a-example:
+        label: Travel desk
+        a2a:
+          card: http://127.0.0.1:8815/card.json
+          allowedAddresses: ['127.0.0.1:8815']
+          sendFiles: true
+        roles: [ADMIN, USER]
+      # This server's own agents, through the gateway of
+      # e2e/specs/mock/scenarios/a2a-serving.spec.ts
+      a2a-self:
+        label: Own desk
+        a2a:
+          card: http://127.0.0.1:8817/card.json
+          allowedAddresses: ['127.0.0.1:8817']
+          cardTtlMs: 1000
+        roles: [ADMIN, USER]
+      # Nothing answers there.
+      a2a-offline:
+        label: Night desk
+        a2a:
+          card: http://127.0.0.1:8816/card.json
+          allowedAddresses: ['127.0.0.1:8816']
+        roles: [ADMIN, USER]
+      # For a role that no user of the suite has.
+      a2a-staff:
+        label: Staff desk
+        a2a:
+          card: http://127.0.0.1:8815/card.json
+          allowedAddresses: ['127.0.0.1:8815']
+        roles: [STAFF]
       e2e-sdk:
         module: ./e2e/setup/sdk-runtime.cjs
         roles: [ADMIN]
@@ -230,6 +303,7 @@ endpoints:
       - file_search
       - web_search
       - artifacts
+      - artifact_tools
       - subagents
       - subagent_graphs
       - actions
@@ -295,6 +369,15 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Run Files'
+    - name: 'Mock Responses Transport'
+      apiKey: 'e2e-native-fixture'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default: ['mock-native']
+        fetch: false
+      titleConvo: false
+      addParams:
+        useResponsesApi: true
     - name: 'Mock Provider A'
       apiKey: 'e2e-mock-key-a'
       baseURL: 'http://127.0.0.1:8889/v1'
@@ -343,6 +426,8 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Provider B'
+      customParams:
+        includeReasoningHistory: true
 
     # No model spec mirrors this endpoint's label, so it stays unambiguous in the
     # selector and gives e2e tests a real ephemeral endpoint → model option.
@@ -543,6 +628,24 @@ modelSpecs:
     - name: 'e2e-hitl'
       label: 'E2E HITL'
       askUserQuestion: true
+      preset:
+        endpoint: 'Mock Provider A'
+        model: 'mock-model-a'
+
+    # `deferLoading` leaves an `on_use` server's sign-in to its first tool call, and no other
+    # server's (mcp-oauth-spec-on-use.spec.ts).
+    - name: 'e2e-oauth-on-use'
+      label: 'E2E OAuth On Use'
+      deferLoading: true
+      mcpServers: ['e2e-oauth-deferred']
+      preset:
+        endpoint: 'Mock Provider A'
+        model: 'mock-model-a'
+
+    - name: 'e2e-oauth-turn-start'
+      label: 'E2E OAuth Turn Start'
+      deferLoading: true
+      mcpServers: ['e2e-oauth']
       preset:
         endpoint: 'Mock Provider A'
         model: 'mock-model-a'

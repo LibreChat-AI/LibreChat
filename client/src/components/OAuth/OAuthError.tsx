@@ -18,8 +18,6 @@ export default function OAuthError() {
 
   const getErrorMessage = (error: string): string => {
     switch (error) {
-      case 'slack_transactions_unavailable':
-        return localize('com_ui_channels_transaction_required');
       case 'slack_workspace_in_use':
         return localize('com_ui_slack_workspaces_in_use');
       case 'slack_forbidden':
@@ -32,7 +30,7 @@ export default function OAuthError() {
         return localize('com_ui_slack_workspaces_changed');
       case 'slack_stale_install':
       case 'slack_invalid_install':
-        return localize('com_ui_slack_workspaces_restart');
+        return localize('com_ui_slack_workspaces_start_again');
       case 'missing_code':
         return localize('com_ui_oauth_error_missing_code');
       case 'missing_state':
@@ -41,6 +39,26 @@ export default function OAuthError() {
         return localize('com_ui_oauth_error_invalid_state');
       case 'callback_failed':
         return localize('com_ui_oauth_error_callback_failed');
+      case 'access_denied':
+        return localize('com_ui_oauth_error_access_denied');
+      case 'invalid_scope':
+        return localize('com_ui_oauth_error_invalid_scope');
+      case 'invalid_client':
+        return localize('com_ui_oauth_error_invalid_client');
+      case 'unauthorized_client':
+        return localize('com_ui_oauth_error_unauthorized_client');
+      case 'invalid_grant':
+        return localize('com_ui_oauth_error_invalid_grant');
+      case 'invalid_request':
+        return localize('com_ui_oauth_error_invalid_request');
+      case 'invalid_target':
+        return localize('com_ui_oauth_error_invalid_target');
+      case 'unsupported_grant_type':
+        return localize('com_ui_oauth_error_unsupported_grant_type');
+      case 'server_error':
+        return localize('com_ui_oauth_error_server_error');
+      case 'temporarily_unavailable':
+        return localize('com_ui_oauth_error_temporarily_unavailable');
       default:
         return localize('com_ui_oauth_error_generic');
     }

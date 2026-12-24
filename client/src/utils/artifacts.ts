@@ -158,7 +158,7 @@ export function getArtifactDownloadFilename(
       '',
     );
     const heading = fromMarkdown(markdown, {
-      extensions: [gfm()],
+      extensions: [gfm({ singleTilde: false })],
       mdastExtensions: [gfmFromMarkdown()],
     }).children.find((node) => node.type === 'heading');
     if (heading?.type === 'heading') {

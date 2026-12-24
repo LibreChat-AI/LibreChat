@@ -1,3 +1,5 @@
+import { HumanMessage } from '@langchain/core/messages';
+import { Providers, getChatModelClass } from '@librechat/agents';
 import { AuthType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
@@ -28,7 +30,7 @@ jest.mock('~/endpoints/models', () => ({
 
 jest.mock('~/cache', () => ({
   standardCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null) })),
-  tokenConfigCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null) })),
+  tokenConfigCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null), set: jest.fn() })),
 }));
 
 jest.mock('~/utils', () => ({
@@ -401,6 +403,34 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     fetchModels.mockReset().mockResolvedValue([]);
   });
 
+  it('remembers a failed fetch, and uses the config a later success stores', async () => {
+    const { tokenConfigCache } = jest.requireMock('~/cache');
+    const entries = new Map<string, unknown>();
+    tokenConfigCache.mockReturnValue({
+      get: async (key: string) => entries.get(key),
+      set: async (key: string, value: unknown) => entries.set(key, value),
+    });
+    const { signal } = new AbortController();
+    const params = () => ({ ...createTokenConfigParams({}), signal });
+
+    await initializeCustom(params());
+    await initializeCustom(params());
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+
+    const config = { 'gpt-4': { prompt: 1, completion: 2, context: 1000 } };
+    entries.set(fetchModels.mock.calls[0][0].tokenKey, config);
+
+    await expect(initializeCustom(params())).resolves.toMatchObject({
+      endpointTokenConfig: config,
+    });
+    tokenConfigCache.mockImplementation(() => ({
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn(),
+    }));
+  });
+
   it('forwards the native provider to token-config discovery', async () => {
     await initializeCustom(
       createTokenConfigParams({
@@ -600,18 +630,20 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('sets wildcard zero rates without context when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'LocalOllama',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { default: ['llama3'] },
       freeOfCharge: true,
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'LocalOllama',
       model_parameters: { model: 'llama3' },
@@ -642,7 +674,8 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('preserves static tokenConfig context limits while zeroing rates when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'openrouter',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { fetch: true },
@@ -650,13 +683,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       tokenConfig: {
         'llama3-custom': { prompt: 1, completion: 2, context: 131072 },
       },
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'openrouter',
       model_parameters: { model: 'llama3-custom' },
@@ -1037,6 +1071,91 @@ describe('initializeCustom – native Anthropic provider', () => {
     expect(options.useLegacyContent).toBe(true);
     expect(options.provider).toBeUndefined();
   });
+
+  it('sends the user-selected key as x-api-key when bearerAuth is off and as Bearer when bearerAuth is true', async () => {
+    const captureHeaders = async (bearerAuth?: boolean) => {
+      const params = createAnthropicParams({
+        provider: 'anthropic',
+        apiKey: AuthType.USER_PROVIDED,
+        baseURL: 'https://gateway.example.com',
+        bearerAuth,
+        models: { default: ['claude-sonnet-4-5'] },
+      });
+
+      const options = await initializeCustom(params);
+      let capturedHeaders: Headers | undefined;
+      const mockFetch = jest.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedHeaders = new Headers(init?.headers);
+        return new Response(
+          JSON.stringify({
+            id: 'msg_custom_auth',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      const AnthropicModel = getChatModelClass(Providers.ANTHROPIC);
+      const llmConfig = options.llmConfig as Record<string, unknown> & {
+        clientOptions?: Record<string, unknown>;
+      };
+      const llm = new AnthropicModel({
+        ...llmConfig,
+        streaming: false,
+        maxTokens: 256,
+        clientOptions: { ...llmConfig.clientOptions, fetch: mockFetch },
+      });
+      await llm.invoke([new HumanMessage('Hello')]);
+      return capturedHeaders!;
+    };
+
+    const defaultHeaders = await captureHeaders(undefined);
+    expect(defaultHeaders.get('x-api-key')).toBe('sk-user-key');
+    expect(defaultHeaders.get('authorization')).toBeNull();
+
+    const bearerHeaders = await captureHeaders(true);
+    expect(bearerHeaders.get('authorization')).toBe('Bearer sk-user-key');
+    expect(bearerHeaders.get('x-api-key')).toBeNull();
+  });
+
+  it('preserves user-provided baseURL SSRF protection and withholds operator headers under bearerAuth', async () => {
+    const params = createAnthropicParams({
+      provider: 'anthropic',
+      apiKey: AuthType.USER_PROVIDED,
+      baseURL: AuthType.USER_PROVIDED,
+      bearerAuth: true,
+      headers: { 'X-Secret': 'operator-only' },
+      models: { default: ['claude-sonnet-4-5'] },
+    });
+
+    const options = await initializeCustom(params);
+
+    expect(options.llmConfig).not.toHaveProperty('apiKey');
+    expect(options.llmConfig).toHaveProperty(
+      'anthropicApiUrl',
+      'https://user-controlled.example.com',
+    );
+    const clientOptions = (
+      options.llmConfig as {
+        clientOptions?: {
+          defaultHeaders?: Record<string, string>;
+          fetchOptions?: { dispatcher?: unknown; redirect?: string };
+        };
+      }
+    ).clientOptions;
+    expect(clientOptions?.defaultHeaders?.['X-Secret']).toBeUndefined();
+    expect(clientOptions?.fetchOptions).toEqual(
+      expect.objectContaining({
+        dispatcher: expect.any(Object),
+        redirect: 'error',
+      }),
+    );
+  });
 });
 
 describe('initializeCustom: stored reasoning effort', () => {
@@ -1168,16 +1287,19 @@ describe('initializeCustom – models.fetchTokenConfig', () => {
   const reported = { 'Qwen4-35B-A3B-Q5_K_S': { context: 262144 } };
 
   function createLocalParams(models: Record<string, unknown>): BaseInitializeParams {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'llama.cpp',
       apiKey: 'sk-local',
       baseURL: 'http://llama.local:8080/v1',
       models,
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
     return {
       req: {
         user: { id: 'user-1' },
         body: {},
-        config: {},
+        /** Declared in librechat.yaml, so its private address is allowed */
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'llama.cpp',
       model_parameters: { model: 'Qwen4-35B-A3B-Q5_K_S' },
@@ -1204,8 +1326,12 @@ describe('initializeCustom – models.fetchTokenConfig', () => {
   });
 
   it('fetches the model list with reported contexts when nothing is cached', async () => {
-    const get = jest.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(reported);
-    tokenConfigCache.mockReturnValueOnce({ get });
+    const entries = new Map<string, unknown>();
+    tokenConfigCache.mockReturnValueOnce({ get: async (key: string) => entries.get(key) });
+    fetchModels.mockImplementationOnce(async ({ tokenKey }: { tokenKey: string }) => {
+      entries.set(tokenKey, reported);
+      return Object.keys(reported);
+    });
 
     const result = await initializeCustom(
       createLocalParams({ default: ['m'], fetch: true, fetchTokenConfig: true }),
@@ -1219,6 +1345,21 @@ describe('initializeCustom – models.fetchTokenConfig', () => {
       }),
     );
     expect(result.endpointTokenConfig).toEqual(reported);
+  });
+
+  it('does not retry a recently failed fetch on the next turn', async () => {
+    const entries = new Map<string, unknown>();
+    const cache = {
+      get: async (key: string) => entries.get(key),
+      set: async (key: string, value: unknown) => entries.set(key, value),
+    };
+    tokenConfigCache.mockReturnValueOnce(cache).mockReturnValueOnce(cache);
+    const models = { default: ['m'], fetch: true, fetchTokenConfig: true };
+
+    await initializeCustom(createLocalParams(models));
+    await initializeCustom(createLocalParams(models));
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
   });
 
   it('keeps ignoring fetched token config for endpoints that do not opt in', async () => {

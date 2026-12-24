@@ -9,6 +9,7 @@ import {
   PermissionBits,
   EToolResources,
   SkillsScope,
+  MemoryAccess,
   Constants,
   actionDelimiter,
 } from 'librechat-data-provider';
@@ -27,6 +28,7 @@ import {
   EDGE_CLEANUP_BATCH,
   EDGE_CLEANUP_MAX_SWEEPS,
   AgentRevisionConflictError,
+  AgentDocumentTooLargeError,
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
@@ -133,7 +135,14 @@ beforeAll(async () => {
   getAgentManagementListByAccess = methods.getAgentManagementListByAccess;
   generateActionMetadataHash = methods.generateActionMetadataHash;
 
-  await mongoose.connect(mongoUri);
+  /** Connecting builds the indexes of all registered models, over 500, which keeps a busy
+   * machine occupied past the hook timeouts. Only the models used here get theirs. */
+  await mongoose.connect(mongoUri, { autoIndex: false });
+  await Promise.all(
+    ['User', 'File', 'Agent', 'Skill', 'AclEntry', 'AccessRole', 'CodeEnvironment'].map((name) =>
+      mongoose.models[name].createIndexes(),
+    ),
+  );
 
   await AccessRole.create({
     accessRoleId: String(AccessRoleIds.AGENT_OWNER),
@@ -791,7 +800,7 @@ describe('Agent Methods', () => {
         provider: 'test',
       });
       expect(Object.keys(summaries[0]).sort()).toEqual(
-        ['_id', 'author', 'createdAt', 'description', 'id', 'name', 'provider'].sort(),
+        ['_id', 'createdAt', 'description', 'id', 'name', 'provider'].sort(),
       );
     });
 
@@ -870,7 +879,7 @@ describe('Agent Methods', () => {
         expect(inB.map((agent) => agent._id.toString())).toEqual([agentB._id.toString()]);
       });
 
-      test('getAgentIdsByMCPServerName returns ids of agents referencing the server', async () => {
+      test('getAgentsByMCPServerName returns the agents referencing the server', async () => {
         const { agentId, authorId } = createTestIds();
         const withServer = await createAgent({
           id: agentId,
@@ -897,13 +906,15 @@ describe('Agent Methods', () => {
           mcpServerNames: ['not-gitlab'],
         });
 
-        const ids = (await methods.getAgentIdsByMCPServerName('gitlab')).map((id) => id.toString());
+        const ids = (await methods.getAgentsByMCPServerName('gitlab')).map(({ _id }) =>
+          _id.toString(),
+        );
 
         expect(ids).toHaveLength(2);
         expect(ids).toContain(withServer._id.toString());
       });
 
-      test('getAgentIdsByMCPServerName returns empty when no agent references the server', async () => {
+      test('getAgentsByMCPServerName returns empty when no agent references the server', async () => {
         const { agentId, authorId } = createTestIds();
         await createAgent({
           id: agentId,
@@ -914,7 +925,7 @@ describe('Agent Methods', () => {
           mcpServerNames: ['other-server'],
         });
 
-        expect(await methods.getAgentIdsByMCPServerName('gitlab')).toEqual([]);
+        expect(await methods.getAgentsByMCPServerName('gitlab')).toEqual([]);
       });
     });
 
@@ -1014,7 +1025,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write preserves existing MCP access without adding a new server', async () => {
@@ -1041,7 +1052,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([server]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write fails closed for a legacy agent without an MCP index', async () => {
@@ -2942,6 +2953,154 @@ describe('Agent Methods', () => {
       await Agent.deleteMany({});
     });
 
+    describe('restoring a version', () => {
+      const userId = new mongoose.Types.ObjectId();
+
+      const attach = (agentId: string, file_id: string) =>
+        addAgentResourceFile({ agent_id: agentId, tool_resource: 'file_search', file_id });
+
+      const fileIds = (state: unknown) =>
+        (state as IAgent | VersionEntry | null | undefined)?.tool_resources?.file_search?.file_ids;
+
+      const restore = (agentId: string, index: number) =>
+        revertAgentVersion({ id: agentId }, index, { updatingUserId: userId.toString() });
+
+      /** Version 1 holds file `one`; `two` and `three` are attached after it, so in no version. */
+      const createWithFiles = async () => {
+        const agentId = `agent_${uuidv4()}`;
+        await createAgent({
+          id: agentId,
+          provider: 'test',
+          model: 'test-model',
+          author: userId,
+          model_parameters: {},
+          tools: [],
+        });
+        await attach(agentId, 'one');
+        await updateAgent({ id: agentId }, { name: 'With one file' });
+        await attach(agentId, 'two');
+        await attach(agentId, 'three');
+        return agentId;
+      };
+
+      test('restores nothing when the actions of the state to save cannot be read', async () => {
+        const agentId = await createWithFiles();
+        await updateAgent(
+          { id: agentId },
+          { actions: ['example.com_action_abc'] },
+          { skipVersioning: true },
+        );
+        getActions.mockRejectedValueOnce(new Error('actions unavailable'));
+
+        await expect(restore(agentId, 1)).rejects.toThrow('actions unavailable');
+
+        expect(fileIds(await getAgent({ id: agentId }))).toEqual(['one', 'two', 'three']);
+        expect(await getAgentVersions({ id: agentId })).toHaveLength(2);
+      });
+
+      /** Holds the first two restores at their write until both have read the agent. */
+      const writeTogether = () => {
+        const Agent = mongoose.models.Agent as Model<IAgent>;
+        const write = Agent.findOneAndUpdate.bind(Agent);
+        let waiting = 0;
+        let release = () => {};
+        const both = new Promise<void>((resolve) => (release = resolve));
+        return jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+          ...args: Parameters<typeof write>
+        ) => ({
+          lean: async () => {
+            if (++waiting === 2) {
+              release();
+            }
+            await both;
+            return write(...args).lean();
+          },
+        })) as unknown as typeof Agent.findOneAndUpdate);
+      };
+
+      test('saves the replaced state first, so its files can be brought back', async () => {
+        const agentId = await createWithFiles();
+
+        const older = await restore(agentId, 1);
+
+        expect(fileIds(older)).toEqual(['one']);
+        expect(older.versions).toHaveLength(3);
+        const saved = older.versions![2] as VersionEntry;
+        expect(fileIds(saved)).toEqual(['one', 'two', 'three']);
+        expect(String(saved.updatedBy)).toBe(userId.toString());
+
+        const back = await restore(agentId, 2);
+
+        expect(fileIds(back)).toEqual(['one', 'two', 'three']);
+      });
+
+      test.each([0, 1])('adds one version when version %i is restored twice', async (index) => {
+        const agentId = await createWithFiles();
+
+        await restore(agentId, index);
+        const again = await restore(agentId, index);
+
+        expect(again.versions).toHaveLength(3);
+      });
+
+      test('adds no version when the newest one already holds the state', async () => {
+        const agentId = await createWithFiles();
+        await updateAgent({ id: agentId }, { name: 'With three files' });
+
+        const older = await restore(agentId, 1);
+
+        expect(older.versions).toHaveLength(3);
+      });
+
+      test('lets one of two simultaneous restores through and adds one version', async () => {
+        const agentId = await createWithFiles();
+        const spy = writeTogether();
+
+        const results = await Promise.allSettled([restore(agentId, 1), restore(agentId, 0)]);
+        spy.mockRestore();
+
+        const refused = results.filter((result) => result.status === 'rejected');
+        expect(refused).toHaveLength(1);
+        expect(refused[0]).toMatchObject({ reason: expect.any(AgentRevisionConflictError) });
+        expect((await getAgent({ id: agentId }, {}))!.versions).toHaveLength(3);
+      });
+
+      test('is refused when a file is attached while it runs, and keeps that file', async () => {
+        const agentId = await createWithFiles();
+        const Agent = mongoose.models.Agent as Model<IAgent>;
+        const write = Agent.findOneAndUpdate.bind(Agent);
+        const spy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+          ...args: Parameters<typeof write>
+        ) => ({
+          lean: async () => {
+            await attach(agentId, 'four');
+            return write(...args).lean();
+          },
+        })) as unknown as typeof Agent.findOneAndUpdate);
+
+        await expect(restore(agentId, 1)).rejects.toThrow(AgentRevisionConflictError);
+        spy.mockRestore();
+
+        const agent = await getAgent({ id: agentId }, {});
+        expect(fileIds(agent)).toEqual(['one', 'two', 'three', 'four']);
+        expect(agent!.versions).toHaveLength(2);
+      });
+
+      test('changes nothing when the saved state does not fit in the document', async () => {
+        const agentId = `agent_${uuidv4()}`;
+        const large = (letter: string) => letter.repeat(7 * 1024 * 1024);
+        await createAgent({ id: agentId, provider: 'test', model: 'test-model', author: userId });
+        await updateAgent({ id: agentId }, { instructions: large('x') });
+        await updateAgent({ id: agentId }, { instructions: large('y') }, { skipVersioning: true });
+
+        await expect(restore(agentId, 1)).rejects.toThrow(AgentDocumentTooLargeError);
+
+        const agent = await getAgent({ id: agentId }, {});
+        expect(agent!.instructions).toBe(large('y'));
+        expect(agent!.versions).toHaveLength(2);
+      });
+    });
+
     test('should create an agent with a single entry in versions array', async () => {
       const agent = await createBasicAgent();
 
@@ -3315,8 +3474,7 @@ describe('Agent Methods', () => {
       });
 
       /** Atomic-operator updates snapshot the pre-update state as the new version, so the
-       *  document and `versions[versions.length - 1]` legitimately diverge. This is the
-       *  same shape `addAgentResourceFile` produces when it attaches a file. */
+       *  document and `versions[versions.length - 1]` legitimately diverge. */
       await updateAgent({ id: agentId }, { $addToSet: { tools: 'file_search' } });
 
       const afterAdd = await getAgent({ id: agentId }, {});
@@ -3336,7 +3494,41 @@ describe('Agent Methods', () => {
       expect(reloaded!.versions).toHaveLength(2);
     });
 
-    test('should persist a resource file attached to an agent carrying actions', async () => {
+    const addFileId = (id: string, file_id: string) =>
+      updateAgent(
+        { id },
+        {
+          $addToSet: { tools: 'file_search', 'tool_resources.file_search.file_ids': file_id },
+        },
+      );
+
+    test('should not record a version when a resource file is attached', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+        tools: [],
+      });
+
+      for (const file_id of ['f1', 'f2', 'f3']) {
+        await addAgentResourceFile({ agent_id: agentId, tool_resource: 'file_search', file_id });
+      }
+
+      const attached = await getAgent({ id: agentId }, {});
+      expect(attached!.tools).toEqual(['file_search']);
+      expect(attached!.tool_resources?.file_search?.file_ids).toEqual(['f1', 'f2', 'f3']);
+      expect(attached!.versions).toHaveLength(1);
+
+      /** The next saved edit still records the files the agent holds. */
+      const saved = await updateAgent({ id: agentId }, { name: 'Saved' });
+      expect(saved!.versions).toHaveLength(2);
+      expect((saved!.versions![1] as VersionEntry).tool_resources).toEqual(saved!.tool_resources);
+    });
+
+    test('should persist a resource file added to an agent carrying actions', async () => {
       const agentId = `agent_${uuidv4()}`;
       const fileIdsOf = (agent: IAgent | null) =>
         (agent?.tool_resources as Record<string, { file_ids?: string[] }> | undefined)?.file_search
@@ -3352,31 +3544,19 @@ describe('Agent Methods', () => {
       });
 
       /** `isDuplicateVersion` only skips operator-only updates while `actionsHash` is
-       *  falsy, so an agent with actions reaches the comparison on every file attach. */
+       *  falsy, so an agent with actions reaches the comparison on every operator update. */
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
-      /** The re-attach snapshots the current state, so the document now equals the newest
-       *  version and the next attach is judged a duplicate. */
+      /** The re-add snapshots the current state, so the document now equals the newest
+       *  version and the next add is judged a duplicate. */
       const settled = await getAgent({ id: agentId }, {});
       const newestVersion = settled!.versions![settled!.versions!.length - 1] as VersionEntry;
       expect(fileIdsOf(settled)).toEqual(['f1']);
       expect(newestVersion.tool_resources).toEqual(settled!.tool_resources);
 
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f2',
-      });
+      await addFileId(agentId, 'f2');
 
       expect(fileIdsOf(await getAgent({ id: agentId }))).toEqual(['f1', 'f2']);
     });
@@ -3394,29 +3574,17 @@ describe('Agent Methods', () => {
       });
 
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
       /** The document now equals its newest version, so the snapshot is a duplicate and
        *  only the operator can justify recording an entry. */
       const settled = await getAgent({ id: agentId }, {});
       const versionCount = settled!.versions!.length;
 
-      /** Re-attaching an id the agent already holds makes `$addToSet` a Mongo no-op. An
+      /** Re-adding an id the agent already holds makes `$addToSet` a Mongo no-op. An
        *  entry here would record a change the document never took. */
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
 
       const after = await getAgent({ id: agentId }, {});
       expect(after!.versions).toHaveLength(versionCount);
@@ -3439,16 +3607,8 @@ describe('Agent Methods', () => {
       });
 
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
       const settled = await getAgent({ id: agentId }, {});
       const versionCount = settled!.versions!.length;
@@ -3460,11 +3620,7 @@ describe('Agent Methods', () => {
       const Agent = mongoose.models.Agent as Model<IAgent>;
       const spy = jest.spyOn(Agent, 'findOneAndUpdate');
 
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
 
       const suppressedUpdate = spy.mock.calls[spy.mock.calls.length - 1][1] as UpdateQuery<IAgent>;
       spy.mockRestore();
@@ -3995,6 +4151,35 @@ describe('Agent Methods', () => {
       const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
 
       expect(revertedAgent.text_only).toBeUndefined();
+    });
+
+    test('clears what callers may change and the choice for memories when the restored version predates it', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        name: 'Closed Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      const closed = await updateAgent(
+        { id: agentId },
+        {
+          allow_parameter_overrides: false,
+          allow_caller_instructions: false,
+          memory_access: MemoryAccess.none,
+        },
+      );
+      expect(closed?.allow_parameter_overrides).toBe(false);
+      expect(closed?.allow_caller_instructions).toBe(false);
+      expect(closed?.memory_access).toBe(MemoryAccess.none);
+
+      const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
+
+      expect(revertedAgent.allow_parameter_overrides).toBeUndefined();
+      expect(revertedAgent.allow_caller_instructions).toBeUndefined();
+      expect(revertedAgent.memory_access).toBeUndefined();
     });
 
     test('renews a code environment reference until the guarded write settles', async () => {
@@ -6278,6 +6463,18 @@ describe('Support Contact Field', () => {
         model: 'gpt-4',
         author: userA,
       });
+    });
+
+    test('tells which runtime an agent is bound to only when asked', async () => {
+      const sdk_runtime = { id: 'secret-runtime', protocolVersion: 1 };
+      await Agent.updateOne({ id: agentA1.id }, { sdk_runtime });
+      const listed = await getListAgentsByAccess({ accessibleIds: null });
+      expect(JSON.stringify(listed.data)).not.toMatch(/sdk_runtime|secret-runtime/);
+      const { data } = await getListAgentsByAccess({ accessibleIds: null, includeRuntime: true });
+      const bound = data.filter((agent) => agent.sdk_runtime != null);
+      expect(bound).toEqual([
+        expect.objectContaining({ id: agentA1.id, sdk_runtime: { id: 'secret-runtime' } }),
+      ]);
     });
 
     test('unrestricted listing still applies filters and paginates without overlap', async () => {

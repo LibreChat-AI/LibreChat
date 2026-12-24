@@ -40,6 +40,21 @@ it('defaults approved Cyber requests to Responses without a guessed reasoning ef
   ).not.toHaveProperty('reasoning');
 });
 
+it('sends GPT-6.2 Cyber with the same access program and identity', () => {
+  const result = config({
+    modelOptions: { model: 'gpt-6.2-cyber', reasoning_effort: ReasoningEffort.high },
+  });
+  expect(result).toMatchObject({
+    model: 'gpt-6.2-cyber',
+    useResponsesApi: true,
+    modelKwargs: {
+      access_programs: { cyber: 'daybreak_red' },
+      safety_identifier: safetyId(),
+    },
+  });
+  expect(result).not.toHaveProperty('reasoning');
+});
+
 it('derives identity from the authenticated principal rather than overrideable wire parameters', () => {
   const addParams = { user: 'spoofed', safety_identifier: 'shared-literal' };
   const result = config({ modelOptions: { model, user: 'request-user' }, addParams });
@@ -86,6 +101,7 @@ it('preserves explicit administrator access-program and routing selections', () 
 it.each([
   { modelOptions: { model: 'gpt-6-sol' } },
   { modelOptions: { model: 'gpt-6-cyber-other' } },
+  { modelOptions: { model: 'gpt-6.1-cyber' } },
   { baseURL: 'https://gateway.example/v1' },
   { baseURL: 'https://api.openai.com.evil.example/v1' },
   { useOpenRouter: true },

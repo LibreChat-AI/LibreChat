@@ -1,5 +1,9 @@
 import { performance } from 'node:perf_hooks';
-import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
+import {
+  tenantStorage,
+  createChatExpirationDate,
+  createFallbackRetentionDate,
+} from '@librechat/data-schemas';
 import type {
   IUser,
   AppConfig,
@@ -9,11 +13,12 @@ import type {
   ConversationMethods,
 } from '@librechat/data-schemas';
 import type { ResponseReviewView } from 'librechat-data-provider';
-import type { Request, RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from './decision';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
@@ -21,6 +26,7 @@ import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
 import type { ServerRequest } from '~/types/http';
+import type { AgentRunBalance } from '../balance';
 import type { BoundAddress } from '~/app/origin';
 import {
   createResponseCompletion,
@@ -41,11 +47,16 @@ import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
+import { getLimitedKeyId } from '~/apiKeys/chats';
+import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
+import { isTriggered } from '../chat/origin';
 import { responseTenantId } from './scope';
+import { REVIEW_EXPIRED } from './expiry';
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -71,6 +82,8 @@ export interface BackgroundResponsesHostDependencies
   fetch?: BackgroundResponseTransportDependencies['fetch'];
   /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
   runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
+  /** Holds the cost of a decision before it is saved, or refuses it. */
+  balance: Pick<AgentRunBalance, 'holdDecision' | 'releaseDecision'>;
   decisions?: Pick<ResponseDecisionDependencies, 'validate' | 'enqueue'>;
   /** Install together: owner validation, durable dispatch, and same-checkpoint worker admission. */
   interactive?: {
@@ -80,6 +93,11 @@ export interface BackgroundResponsesHostDependencies
 }
 
 export interface BackgroundResponsesHost {
+  /** For another protocol whose runs are background responses, behind the same checks. */
+  responses: {
+    isReady: () => boolean;
+    service: (req?: Request) => ReturnType<typeof createBackgroundResponseService>;
+  };
   /** Trusted transports must derive this owner from current actor/source authority. Never expose directly as service-token authority. */
   readInteractiveReview: (
     owner: ResponseOwner,
@@ -107,7 +125,7 @@ export interface BackgroundResponsesHost {
 function ownerReviewUser(req: Request): IUser | undefined {
   if (
     getBackgroundResponseWorkerRecord(req) ||
-    ('_isAgentTrigger' in req && req._isAgentTrigger === true) ||
+    isTriggered(req) ||
     ('apiKeyId' in req && req.apiKeyId != null)
   )
     return;
@@ -126,6 +144,7 @@ export function createBackgroundResponsesHost(
     Boolean(await resolveAuthority(...args));
   const review = createResponseReview(deps);
   const completion = createResponseCompletion({
+    getFileCipher: deps.getFileCipher,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
@@ -137,6 +156,16 @@ export function createBackgroundResponsesHost(
     now: deps.now,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     recoverTerminal: completion.finish,
+    releaseDecision: (record) =>
+      tenantStorage.run(
+        { userId: record.userId, tenantId: responseTenantId(record.tenantId) },
+        () => deps.balance.releaseDecision(record),
+      ),
+  });
+  const refuse = createResponseRefusal({
+    retire,
+    release: deps.runs?.release,
+    onError: deps.onError,
   });
   const transportDependencies: BackgroundResponseTransportDependencies = {
     storage: deps.storage,
@@ -163,6 +192,7 @@ export function createBackgroundResponsesHost(
     enqueue: deps.enqueue,
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     execute: transport,
+    refuse,
   });
   const resumeQueue = deps.interactive
     ? createResponseResumeQueue({
@@ -170,6 +200,7 @@ export function createBackgroundResponsesHost(
         enqueue: deps.enqueue,
         authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
+        refuse,
       })
     : undefined;
   const decisions =
@@ -184,8 +215,32 @@ export function createBackgroundResponsesHost(
     resume: resumeQueue ?? (decisions ? { enqueue: decisions.enqueue } : undefined),
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
+    finish: completion.finish,
+    expire: (record) =>
+      retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
     onError: deps.onError,
   });
+
+  /** `request` is the browser's; a trusted transport has none to log a refusal against. */
+  const hold =
+    (request?: { req: Request; res: Response }): ResponseDecisionDependencies['hold'] =>
+    async (record, intentId, appConfig) => {
+      const { userId } = record;
+      const scope = { userId, tenantId: responseTenantId(record.tenantId) };
+      const held = await tenantStorage.run(scope, () =>
+        deps.balance.holdDecision({
+          ...(request ?? {
+            req: { user: { id: userId, tenantId: scope.tenantId }, config: appConfig },
+            res: undefined,
+          }),
+          user: userId,
+          appConfig,
+          record,
+          intentId,
+        }),
+      );
+      return held.ok ? { ok: true, release: () => tenantStorage.run(scope, held.release) } : held;
+    };
 
   const submitInteractiveReview: ResponseDecisionSubmission = async (owner, responseId, input) => {
     if (!decisions) return { ok: false, status: 409, code: 'response_decision_unavailable' };
@@ -201,7 +256,8 @@ export function createBackgroundResponsesHost(
       now: deps.now,
       onDispatchError: deps.onError,
       ...decisions,
-      authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+      hold: hold(),
+      authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId),
     })(owner, responseId, input);
   };
 
@@ -220,13 +276,16 @@ export function createBackgroundResponsesHost(
 
   function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
+    const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
+      getFileCipher: deps.getFileCipher,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,
       deliveryKey: queue.deliveryKey,
       authorize: (owner, agentId, keyId) => authorize(owner, agentId, keyId, user),
+      ...(limited && { reaches: (record) => record.sourceKeyId === limited }),
       resolveContinuation: async (owner, previous) => {
         const continuation =
           storedToolContinuationReference(req, owner, previous) ??
@@ -271,6 +330,7 @@ export function createBackgroundResponsesHost(
   }
 
   return {
+    responses: { isReady: isAdmissionReady, service: (req) => service(req) },
     submitInteractiveReview,
     readInteractiveReview: async (owner, responseId) => {
       const record = await deps.storage.read(owner, responseId);
@@ -322,7 +382,8 @@ export function createBackgroundResponsesHost(
         now: deps.now,
         onDispatchError: deps.onError,
         ...decisions,
-        authorize: (record) => authorize(record, record.agentId, record.sourceKeyId, user),
+        hold: hold({ req, res }),
+        authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId, user),
       });
       try {
         const result = await submit(
@@ -369,6 +430,7 @@ export function createBackgroundResponsesHost(
     authenticate: (ordinary: RequestHandler) =>
       createBackgroundResponseWorkerAuth(
         {
+          getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           signingSecret: deps.signingSecret,
           findUser: deps.findUser,

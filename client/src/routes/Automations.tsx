@@ -5,11 +5,12 @@ import { useOpenEventConnections } from '~/components/Events/state';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { activityHref } from '~/components/Workspace/paths';
+import { isProvider } from '~/components/Events/pending';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 import { useGetStartupConfig } from '~/data-provider';
+import { useLocalize, usePageTitle } from '~/hooks';
 import Event from '~/components/Automations/Event';
-import { useLocalize } from '~/hooks';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -37,6 +38,7 @@ export default function Automations() {
   const { data: config, isSuccess, isError } = useGetStartupConfig();
   const localize = useLocalize();
   const mobile = useDrawerViewport();
+  usePageTitle(localize('com_ui_automations'));
   if (isSuccess && config.automationsUnavailable !== 'clustered') {
     return <AvailableAutomations />;
   }
@@ -72,16 +74,18 @@ function AvailableAutomations() {
     if (tab !== 'connections') {
       return;
     }
-    openEventConnections({ openDialog: true });
+    const provider = params.get('provider') ?? undefined;
+    openEventConnections({ provider: isProvider(provider) ? provider : undefined });
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         next.delete('tab');
+        next.delete('provider');
         return next;
       },
       { replace: true },
     );
-  }, [tab, openEventConnections, setParams]);
+  }, [tab, params, openEventConnections, setParams]);
 
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);

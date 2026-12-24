@@ -1,10 +1,15 @@
 import {
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
+import {
   sanitizeFilename,
   sanitizeArtifactPath,
   flattenArtifactPath,
   resolveUploadErrorMessage,
 } from './files';
-import { UnsupportedProviderAudioError } from '~/files/upload/errors';
+import { wrapCodeApiUploadError } from './axios';
 
 jest.mock('node:crypto', () => {
   const actualModule = jest.requireActual('node:crypto');
@@ -510,6 +515,23 @@ describe('resolveUploadErrorMessage', () => {
       expect(
         resolveUploadErrorMessage(new UnsupportedProviderAudioError(), undefined, redact),
       ).toBe('com_error_files_provider_audio_format');
+    },
+  );
+  it.each([false, true])(
+    'preserves the localized unsupported text encoding error (redaction=%s)',
+    (redact) => {
+      expect(
+        resolveUploadErrorMessage(new UnsupportedTextEncodingError('UTF-32'), undefined, redact),
+      ).toBe('com_error_files_unsupported_text_encoding');
+    },
+  );
+  it.each([false, true])(
+    'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
+    (redact) => {
+      const wrapped = wrapCodeApiUploadError(new CodeUploadsNotConfiguredError(), 'Upload failed');
+      expect(resolveUploadErrorMessage(wrapped, undefined, redact)).toBe(
+        'com_error_files_code_not_configured',
+      );
     },
   );
   test('returns default message for null error', () => {

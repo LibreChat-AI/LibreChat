@@ -131,15 +131,18 @@ const ScrollingInputsContext = createContext<ScrollingInputs>(createContextValue
 
 /** The hook's report of content added above the reader, as the mounting thread makes it. */
 let insertAbove: (height: number) => void = () => undefined;
+let cancelGlide: () => void = () => undefined;
+let isGliding: () => boolean = () => false;
+let followBottom: (behavior?: ScrollBehavior) => void = () => undefined;
 
 function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }) {
   const inputs = useContext(ScrollingInputsContext);
-  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll, handleInsertAbove } =
-    useMessageScrolling({
-      ...inputs,
-      messagesTree,
-    });
-  insertAbove = handleInsertAbove;
+  const scrolling = useMessageScrolling({ ...inputs, messagesTree });
+  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll } = scrolling;
+  insertAbove = scrolling.handleInsertAbove;
+  cancelGlide = scrolling.cancelGlide;
+  isGliding = scrolling.isGliding;
+  followBottom = scrolling.followBottom;
 
   return (
     <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
@@ -208,6 +211,48 @@ describe('useMessageScrolling resize reconciliation', () => {
      *  scrollIntoView helper, so an answer arriving a few pixels at a time flows
      *  instead of lurching once every throttle window. */
     expect(scrollable.scrollTop).toBe(800);
+  });
+
+  it('leaves the view where it is while a response grows with following off', () => {
+    renderScrolling({ contextOverrides: { followResponse: false }, messagesTree: [message] });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 700;
+
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(700);
+  });
+
+  it('brings a sent message into view with following off, once it is drawn', () => {
+    const inputs = createContextValue({ followResponse: false });
+    const view = (sentMessageId: string | null) => (
+      <ScrollingInputsContext.Provider value={{ ...inputs, sentMessageId }}>
+        <ScrollingHarness messagesTree={[{ ...message }]} />
+      </ScrollingInputsContext.Provider>
+    );
+    const { rerender } = render(view(null));
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTo = jest.fn();
+    scrollable.scrollTop = 100;
+
+    rerender(view('sent-message'));
+    expect(scrollable.scrollTo).not.toHaveBeenCalled();
+
+    const row = document.createElement('div');
+    row.id = 'sent-message';
+    screen.getByTestId('content').appendChild(row);
+    rerender(view('sent-message'));
+    rerender(view('sent-message'));
+
+    expect(scrollable.scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollable.scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
   });
 
   it('reconciles message layout after an explicit scroll to bottom', () => {
@@ -391,6 +436,144 @@ describe('useMessageScrolling resize reconciliation', () => {
     });
 
     expect(scrollable.scrollTop).toBe(800);
+  });
+
+  describe('with a finger on the thread', () => {
+    /** A thread of 1000px in a 200px pane, standing at its end while a reply is written. */
+    function standAtEnd(setAbortScroll = jest.fn()) {
+      renderScrolling({ contextOverrides: { setAbortScroll } });
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      grow(1000);
+      expect(scrollable.scrollTop).toBe(800);
+      return scrollable;
+    }
+
+    /** The reply grows the thread to `height`, and the browser reports it. */
+    function grow(height: number) {
+      Object.defineProperty(screen.getByTestId('scrollable'), 'scrollHeight', {
+        value: height,
+        configurable: true,
+      });
+      act(() => MockResizeObserver.last()?.trigger());
+    }
+
+    /** The finger goes down and moves `by` pixels each time, taking the thread with it. */
+    function drag(...by: number[]) {
+      const scrollable = screen.getByTestId('scrollable');
+      const content = screen.getByTestId('content');
+      let y = 300;
+      fireEvent.pointerDown(content, { pointerType: 'touch' });
+      fireEvent.touchStart(content, { touches: [{ clientY: y }] });
+      for (const move of by) {
+        y += move;
+        fireEvent.touchMove(content, { touches: [{ clientY: y }] });
+        scrollable.scrollTop -= move;
+        fireEvent.scroll(scrollable);
+      }
+      fireEvent.touchEnd(content, { touches: [] });
+    }
+
+    it.each([3, 20, 60, 110])('lets go of the reply on a drag of %ipx up', (distance) => {
+      const scrollable = standAtEnd();
+      drag(distance);
+      grow(1028);
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(800 - distance);
+    });
+
+    it('stays let go when the reader touches the thread again near its end', () => {
+      const scrollable = standAtEnd();
+      drag(40);
+      grow(1028);
+      fireEvent.pointerDown(screen.getByTestId('content'), { pointerType: 'touch' });
+      grow(1040);
+      grow(1068);
+      expect(scrollable.scrollTop).toBe(760);
+    });
+
+    it('stays let go when the finger settles back a little', () => {
+      const scrollable = standAtEnd();
+      drag(60, -10);
+      grow(1028);
+      grow(1056);
+      expect(scrollable.scrollTop).toBe(750);
+    });
+
+    it('lets go when the reply grows before the browser reports the drag', () => {
+      const scrollable = standAtEnd();
+      const content = screen.getByTestId('content');
+      fireEvent.touchStart(content, { touches: [{ clientY: 300 }] });
+      fireEvent.touchMove(content, { touches: [{ clientY: 312 }] });
+      scrollable.scrollTop = 788;
+      grow(1028);
+      expect(scrollable.scrollTop).toBe(788);
+    });
+
+    it('lets a drag up during the trip to a sent message win', () => {
+      const scrollable = standAtEnd();
+      scrollable.scrollTo = jest.fn();
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1300, configurable: true });
+      act(() => followBottom('smooth'));
+      scrollable.scrollTop = 1095;
+      fireEvent.scroll(scrollable);
+      drag(5);
+      fireEvent(scrollable, new Event('scrollend'));
+      grow(1328);
+      expect(scrollable.scrollTop).toBe(1090);
+    });
+
+    it('follows again once the finger brings the thread to its end', () => {
+      const setAbortScroll = jest.fn();
+      const scrollable = standAtEnd(setAbortScroll);
+      drag(80);
+      grow(1028);
+      expect(scrollable.scrollTop).toBe(720);
+
+      setAbortScroll.mockClear();
+      drag(-108);
+      expect(setAbortScroll).toHaveBeenCalledWith(false);
+      /** The touch itself is credited with one resize, as any press in the thread is. */
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(884);
+    });
+
+    it('counts reaching the end the reader could see, though the reply has grown since', () => {
+      const scrollable = standAtEnd();
+      drag(80);
+      grow(1028);
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1056, configurable: true });
+      drag(-108);
+      grow(1084);
+      grow(1112);
+      expect(scrollable.scrollTop).toBe(912);
+    });
+
+    it('keeps following through a tap and a touch that moves nothing', () => {
+      const scrollable = standAtEnd();
+      drag();
+      const content = screen.getByTestId('content');
+      fireEvent.touchStart(content, { touches: [{ clientY: 300 }] });
+      fireEvent.touchMove(content, { touches: [{ clientY: 304 }] });
+      fireEvent.touchEnd(content, { touches: [] });
+      grow(1028);
+      grow(1056);
+      expect(scrollable.scrollTop).toBe(856);
+    });
+
+    it('leaves the wheel its wider reach for the end after a touch', () => {
+      const scrollable = standAtEnd();
+      drag(300);
+      grow(1028);
+      fireEvent.wheel(scrollable, { deltaY: 200 });
+      scrollable.scrollTop = 700;
+      fireEvent.scroll(scrollable);
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(884);
+    });
   });
 
   /**
@@ -578,6 +761,51 @@ describe('useMessageScrolling resize reconciliation', () => {
     }
   });
 
+  it('leaves the reader where they are once the glide is cancelled', () => {
+    jest.useFakeTimers();
+    try {
+      const view = renderScrolling({
+        contextOverrides: { isSubmitting: false },
+        messagesTree: [message],
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      const scrollTo = jest.fn();
+      Object.defineProperties(scrollable, {
+        scrollTo: { value: scrollTo },
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 200 },
+      });
+      view.rerender(
+        <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+          <ScrollingHarness messagesTree={[message]} />
+        </ScrollingInputsContext.Provider>,
+      );
+      expect(scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+
+      scrollable.scrollTop = 40;
+      act(() => cancelGlide());
+      act(() => {
+        jest.advanceTimersByTime(glideWindow);
+        MockResizeObserver.last()?.trigger();
+      });
+      expect(scrollable.scrollTop).toBe(40);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a reader on the end there when there is no glide to cancel', () => {
+    renderScrolling({ messagesTree: [message] });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperties(scrollable, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    act(() => cancelGlide());
+    act(() => MockResizeObserver.last()?.trigger());
+    expect(scrollable.scrollTop).toBe(800);
+  });
+
   /**
    * A reader who scrolls away during one answer leaves the abort flag raised, and
    * nothing lowers it until the next connection opens, which is after the send has
@@ -683,11 +911,71 @@ describe('useMessageScrolling resize reconciliation', () => {
 
     /** The whole answer arrives before the glide reports that it landed. */
     Object.defineProperty(scrollable, 'scrollHeight', { value: 1400, configurable: true });
+    scrollable.scrollTop = 800;
     act(() => {
       fireEvent(scrollable, new Event('scrollend'));
     });
 
     expect(scrollable.scrollTop).toBe(1200);
+  });
+
+  /**
+   * A chat opens on its end with a jump, and its rows then grow. The glide sets off before the
+   * browser has sent the events it owes for the jump: a scroll to where a shrinking thread was
+   * clamped, and the end of that scroll. Neither says anything of the glide or of the reader.
+   */
+  it('keeps gliding, and keeps the reader on the reply, through the events of an earlier jump', () => {
+    const view = renderScrolling({
+      contextOverrides: { isSubmitting: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    (scrollable as unknown as { scrollTo: jest.Mock }).scrollTo = jest.fn();
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 230, configurable: true });
+    scrollable.scrollTop = 0;
+    fireEvent.scroll(scrollable);
+    scrollable.scrollTop = 30;
+    fireEvent.scroll(scrollable);
+
+    scrollable.scrollTop = 6;
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    view.rerender(
+      <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+        <ScrollingHarness messagesTree={[message]} />
+      </ScrollingInputsContext.Provider>,
+    );
+    expect(isGliding()).toBe(true);
+    fireEvent.scroll(scrollable);
+    fireEvent(scrollable, new Event('scrollend'));
+    expect(isGliding()).toBe(true);
+
+    /** The reply outgrew the glide's target by more than arriving forgives. */
+    scrollable.scrollTop = 800;
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1400, configurable: true });
+    act(() => {
+      fireEvent(scrollable, new Event('scrollend'));
+    });
+    expect(scrollable.scrollTop).toBe(1200);
+    expect(isGliding()).toBe(false);
+  });
+
+  it('leaves a second glide alone when the first one it replaced reports its end late', () => {
+    renderScrolling();
+    const scrollable = screen.getByTestId('scrollable');
+    (scrollable as unknown as { scrollTo: jest.Mock }).scrollTo = jest.fn();
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 0;
+    act(() => followBottom('smooth'));
+    act(() => cancelGlide());
+
+    scrollable.scrollTop = 100;
+    act(() => followBottom('smooth'));
+    fireEvent(scrollable, new Event('scrollend'));
+
+    expect(isGliding()).toBe(true);
+    expect(scrollable.scrollTop).toBe(100);
   });
 
   it('does not clamp to rendered content bottom during general resize reconciliation', () => {

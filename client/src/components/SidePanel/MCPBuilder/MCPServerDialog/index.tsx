@@ -77,7 +77,11 @@ export default function MCPServerDialog({
               aria-live="polite"
               aria-label={isDeleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
             >
-              {isDeleting ? <Spinner /> : localize('com_ui_delete')}
+              {isDeleting ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />
@@ -107,31 +111,38 @@ export default function MCPServerDialog({
           }
           showCloseButton={false}
           className="w-11/12 md:max-w-3xl"
+          /* Left to itself the dialog would start on the share button, not in the form. */
+          onOpenAutoFocus={(event) => {
+            const field = document.getElementById('mcp-title');
+            if (isEditMode && field != null) {
+              event.preventDefault();
+              field.focus();
+            }
+          }}
           main={<MCPServerForm formHook={formHook} />}
           footerClassName="sm:justify-between"
+          headerAction={
+            isEditMode && shouldShowShareButton && server ? (
+              <GenericGrantAccessDialog
+                resourceDbId={server.dbId}
+                resourceName={server.config.title || ''}
+                resourceType={ResourceType.MCPSERVER}
+              />
+            ) : null
+          }
           leftButtons={
             isEditMode ? (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="destructive-soft"
-                  size="icon"
-                  aria-label={localize('com_ui_delete_mcp_server_name', {
-                    0: server?.config?.title || server?.serverName || '',
-                  })}
-                  onClick={() => setShowDeleteConfirm(true)}
-                  disabled={isSubmitting || isDeleting}
-                >
-                  <TrashIcon aria-hidden="true" />
-                </Button>
-                {shouldShowShareButton && server && (
-                  <GenericGrantAccessDialog
-                    resourceDbId={server.dbId}
-                    resourceName={server.config.title || ''}
-                    resourceType={ResourceType.MCPSERVER}
-                    buttonClassName="h-theme-button"
-                  />
-                )}
-              </div>
+              <Button
+                variant="destructive-soft"
+                size="icon"
+                aria-label={localize('com_ui_delete_mcp_server_name', {
+                  0: server?.config?.title || server?.serverName || '',
+                })}
+                onClick={() => setShowDeleteConfirm(true)}
+                disabled={isSubmitting || isDeleting}
+              >
+                <TrashIcon aria-hidden="true" />
+              </Button>
             ) : null
           }
           buttons={
@@ -148,7 +159,7 @@ export default function MCPServerDialog({
               }
             >
               {isSubmitting ? (
-                <Spinner className="size-4" />
+                <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
               ) : (
                 localize(isEditMode ? 'com_ui_update' : 'com_ui_create')
               )}

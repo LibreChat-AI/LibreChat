@@ -1,7 +1,17 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCreateAgentApiKeyMutation } from 'librechat-data-provider/react-query';
-import { cn, Button, Input, Label, Radio, Spinner, useToastContext } from '@librechat/client';
+import {
+  cn,
+  Button,
+  OGDialogFooter,
+  Checkbox,
+  Input,
+  Label,
+  Radio,
+  Spinner,
+  useToastContext,
+} from '@librechat/client';
 import type { TAgentApiKeyCreateResponse } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import { computeExpiresAt, formatDate, DEFAULT_EXPIRY, EXPIRY_OPTIONS } from './utils';
@@ -20,6 +30,8 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
   const [name, setName] = useState('');
   const [nameError, setNameError] = useState(false);
   const [expiry, setExpiry] = useState(DEFAULT_EXPIRY);
+  const [mcpStrict, setMCPStrict] = useState(false);
+  const [ownChatsOnly, setOwnChatsOnly] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const createMutation = useCreateAgentApiKeyMutation();
 
@@ -39,6 +51,9 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
       const result = await createMutation.mutateAsync({
         name: name.trim(),
         expiresAt: computeExpiresAt(expiry),
+        // Unchecked leaves the choice to the deployment's default.
+        ...(mcpStrict && { mcpStrict: true }),
+        ...(ownChatsOnly && { ownChatsOnly: true }),
       });
       onCreated(result);
     } catch {
@@ -90,7 +105,49 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
             : localize('com_ui_api_key_expires_on', { 0: formatDate(expiresAt, locale) })}
         </p>
       </div>
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id="api-key-mcp-strict"
+          checked={mcpStrict}
+          aria-labelledby="api-key-mcp-strict-label"
+          aria-describedby="api-key-mcp-strict-note"
+          onCheckedChange={(checked) => setMCPStrict(checked === true)}
+        />
+        <div className="space-y-1">
+          <Label
+            id="api-key-mcp-strict-label"
+            htmlFor="api-key-mcp-strict"
+            className="text-sm font-medium"
+          >
+            {localize('com_ui_api_key_mcp_strict')}
+          </Label>
+          <p id="api-key-mcp-strict-note" className="text-text-secondary text-xs">
+            {localize('com_ui_api_key_mcp_strict_note')}
+          </p>
+        </div>
+      </div>
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id="api-key-own-chats"
+          checked={ownChatsOnly}
+          aria-labelledby="api-key-own-chats-label"
+          aria-describedby="api-key-own-chats-note"
+          onCheckedChange={(checked) => setOwnChatsOnly(checked === true)}
+        />
+        <div className="space-y-1">
+          <Label
+            id="api-key-own-chats-label"
+            htmlFor="api-key-own-chats"
+            className="text-sm font-medium"
+          >
+            {localize('com_ui_api_key_own_chats')}
+          </Label>
+          <p id="api-key-own-chats-note" className="text-text-secondary text-xs">
+            {localize('com_ui_api_key_own_chats_note')}
+          </p>
+        </div>
+      </div>
+      <OGDialogFooter>
         <Button
           type="button"
           variant="outline"
@@ -118,7 +175,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
             )}
           </span>
         </Button>
-      </div>
+      </OGDialogFooter>
     </form>
   );
 }

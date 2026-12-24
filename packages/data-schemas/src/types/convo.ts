@@ -2,17 +2,21 @@ import type {
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  TConversationChannel,
   TSubagentThreadLineage,
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
 import type { ManagedLane } from '~/methods/restoreAdmission';
+import type { IContextEntry } from './context';
 
 export const MAX_AGENT_EVENT_ACTOR_SKILLS = 64;
 export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;
 export const MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH = 512;
 export const MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH = 1_000_000;
 export const MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH = 128;
+/** The longest id of a remote A2A agent, or of its context, that is stored. */
+export const MAX_A2A_ID_LENGTH = 512;
 /**
  * Provenance of a stored event-actor summary. States written before this
  * version kept only `{ text, tokenCount }`, so a round that failed or never
@@ -106,6 +110,13 @@ export interface IAgentFadingTierEntry extends IAgentFadingTier {
  * latched fading tiers. Messages themselves are never part of it; the SDK keeps
  * graph history canonical and derives a provider-only projection per run.
  */
+/** Ties a conversation to a remote A2A agent's own memory of it. */
+export interface IAgentA2AContext {
+  /** The configured runtime the id came from. Another one must never be sent it. */
+  runtimeId: string;
+  contextId: string;
+}
+
 export interface IAgentEventActorContextMeta {
   calibrationRatio: number;
   encoding?: string;
@@ -113,6 +124,8 @@ export interface IAgentEventActorContextMeta {
   fading?: IAgentFadingTier;
   /** Tiers keyed by agent ID, stored as entries so agent IDs never become field names. */
   fadingTiers?: IAgentFadingTierEntry[];
+  /** Server-side only: stripped from what a browser receives. */
+  a2a?: IAgentA2AContext;
 }
 
 /** Private committed checkpoint state for one event-bound child actor. */
@@ -277,6 +290,11 @@ export interface PlaygroundPublication {
 // @ts-ignore
 export interface IConversation extends Document {
   sessionStarted?: boolean;
+  importState?: 'pending' | 'cleaning';
+  importDigest?: string;
+  chatWriteReservations?: string[];
+  chatPublishedTickets?: string[];
+  chatMembershipRevision?: number;
   generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
@@ -338,6 +356,8 @@ export interface IConversation extends Document {
   toolApprovalAllows?: string[];
   /** Last lane branch and head a command reported; server-written only and excluded from reads. */
   laneGit?: IConversationLaneGit;
+  /** Server-written anchor of the conversation's first context segment; excluded from reads. */
+  contextAnchor?: IContextEntry[];
   /** Counter behind `laneGit.seq`; server-written only and excluded from reads. */
   laneGitSeq?: number;
   /** Moves and detaches of the workspace; fences lane reports from an earlier attachment. */
@@ -352,6 +372,8 @@ export interface IConversation extends Document {
   subagentThread?: TSubagentThreadLineage;
   /** Internal execution fence. Excluded from ordinary conversation reads. */
   subagentThreadLease?: ISubagentThreadLease;
+  /** Where a channel run started the conversation. Only the channel service writes it. */
+  channel?: TConversationChannel;
   /** Internal event-source identity. Excluded from ordinary conversation reads. */
   agentEventBinding?: IAgentEventBinding;
   /** Internal event-actor checkpoint head. Excluded from ordinary conversation reads. */
@@ -418,3 +440,10 @@ export interface IConversation extends Document {
   /** Read acknowledgement; epoch is the explicit unseen-reply watermark. */
   lastSeenAt?: Date;
 }
+
+/**
+ * A stored conversation's own fields as plain data, without Mongoose document members or its
+ * message references. New contracts take and return this rather than the `IConversation` document
+ * type. `model` is named by both and is the conversation's.
+ */
+export type ConversationRecord = Omit<IConversation, Exclude<keyof Document, 'model'> | 'messages'>;

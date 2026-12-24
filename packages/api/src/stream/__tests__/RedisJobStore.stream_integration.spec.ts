@@ -1,7 +1,7 @@
 import { StandardGraph } from '@librechat/agents';
 import { StepTypes, readScheduleMCPReceipts } from 'librechat-data-provider';
+import type { Agents, TMessageContentParts } from 'librechat-data-provider';
 import type { RedisClientType, RedisClusterType } from '@redis/client';
-import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type { SteerQueueItem, SteerReceipt } from '../interfaces/IJobStore';
 import {
@@ -588,7 +588,7 @@ describe('RedisJobStore Integration Tests', () => {
             from: 'running',
             to: 'complete',
             expectCreatedAt: job.createdAt,
-            patch: { terminalPersistencePending: true },
+            patch: { terminalPersistencePending: true, completedAt: job.createdAt + 4200 },
           }),
         ).toBe(true);
         expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toBeUndefined();
@@ -606,6 +606,7 @@ describe('RedisJobStore Integration Tests', () => {
         await store.deleteJob(id, job.createdAt);
         expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toMatchObject({
           createdAt: job.createdAt,
+          completedAt: job.createdAt + 4200,
           status: 'error',
           userMessageId: 'question',
           responseMessageId: 'reply',
@@ -1619,6 +1620,84 @@ describe('RedisJobStore Integration Tests', () => {
       await store.destroy();
     });
 
+    test('keeps its own copy of a paused run only until another server goes on with it', async () => {
+      if (!ioredisClient) {
+        return;
+      }
+
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const starter = new RedisJobStore(ioredisClient);
+      const other = new RedisJobStore(ioredisClient);
+      const streamId = `paused-twice-${Date.now()}`;
+      const action = (actionId: string) => ({ ...buildPendingAction(streamId), actionId });
+      const toolCall = { id: 'call-1', name: 'search', args: '{}', type: 'tool_call' as const };
+      const copy: Agents.MessageContentComplex[] = [{ type: 'tool_call', tool_call: toolCall }];
+      const graph = {
+        getContentParts: () => copy,
+        getRunSteps: () => [],
+      } as Partial<StandardGraph> as StandardGraph;
+
+      const { createdAt } = await starter.createJob(streamId, 'user-1', streamId);
+      const read = async (store: typeof starter) => {
+        await store.getJob(streamId);
+        return (await store.getContentParts(streamId, createdAt))?.content;
+      };
+      const pause = (store: typeof starter, actionId: string) =>
+        store.transitionStatus(streamId, {
+          from: 'running',
+          to: 'requires_action',
+          patch: { pendingAction: action(actionId) },
+          expectCreatedAt: createdAt,
+        });
+
+      starter.setGraph(streamId, graph, createdAt);
+      starter.setContentParts(streamId, copy, createdAt);
+      await starter.appendChunk(streamId, {
+        event: 'on_run_step',
+        data: {
+          id: 'step-1',
+          runId: 'run-1',
+          index: 0,
+          type: StepTypes.TOOL_CALLS,
+          stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: [toolCall] },
+        },
+      });
+      expect(await pause(starter, 'first')).toBe(true);
+      expect(await read(starter)).toBe(copy);
+
+      await other.transitionStatus(streamId, {
+        from: 'requires_action',
+        to: 'running',
+        clear: ['pendingAction'],
+      });
+      await other.appendChunk(streamId, {
+        event: 'on_run_step_completed',
+        data: {
+          result: {
+            id: 'step-1',
+            index: 0,
+            type: 'tool_call',
+            tool_call: { ...toolCall, output: 'found', progress: 1 },
+          },
+        },
+      });
+      const answered = [
+        expect.objectContaining({
+          tool_call: expect.objectContaining({ output: 'found', stepId: 'step-1' }),
+        }),
+      ];
+      expect(await read(other)).toEqual(answered);
+      expect(await pause(other, 'second')).toBe(true);
+      expect(await read(starter)).toEqual(answered);
+
+      const resumed: Agents.MessageContentComplex[] = [{ type: 'text', text: 'resumed' }];
+      starter.setContentParts(streamId, resumed, createdAt);
+      expect(await read(starter)).toBe(resumed);
+
+      await starter.destroy();
+      await other.destroy();
+    });
+
     test('releasing a pause-persistence barrier preserves an explicit long approval TTL', async () => {
       if (!ioredisClient) {
         return;
@@ -2048,6 +2127,52 @@ describe('RedisJobStore Integration Tests', () => {
         await expect(store.createJob(streamId, 'user-1', streamId)).resolves.toMatchObject({
           status: 'running',
         });
+      } finally {
+        await store.destroy();
+      }
+    });
+
+    test('a zero-TTL terminal retry keeps its claim after a lost reply', async () => {
+      if (!ioredisClient) return;
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const store = new RedisJobStore(ioredisClient, { completedTtl: 0 });
+      const streamId = `terminal-lost-reply-zero-ttl-${Date.now()}`;
+      const userId = 'lost-reply-user';
+      const evaluate = ioredisClient.eval.bind(ioredisClient);
+      const end = (createdAt: number) =>
+        store.transitionStatusAndDrainSteers(streamId, {
+          from: 'running',
+          to: 'error',
+          expectCreatedAt: createdAt,
+          patch: { completedAt: Date.now() },
+          redisRecovery: { timeoutMs: 1_000 },
+        });
+      try {
+        const job = await store.createJob(streamId, userId, streamId);
+        await store.enqueueSteer(streamId, {
+          steerId: 's1',
+          text: 'kept through the retry',
+          userId,
+          createdAt: Date.now(),
+        });
+        const spy = jest.spyOn(ioredisClient, 'eval').mockImplementationOnce(async (...args) => {
+          await evaluate(...args);
+          throw new Error('Connection is closed.');
+        });
+        await expect(end(job.createdAt)).resolves.toEqual([
+          expect.objectContaining({ steerId: 's1', text: 'kept through the retry' }),
+        ]);
+        spy.mockRestore();
+
+        await expect(ioredisClient.exists(`stream:{${streamId}}:job`)).resolves.toBe(0);
+        await expect(
+          ioredisClient.sismember(`stream:user:{${userId}}:jobs`, streamId),
+        ).resolves.toBe(0);
+        await expect(
+          ioredisClient.ttl(`stream:{${streamId}}:terminal-attempt`),
+        ).resolves.toBeGreaterThan(0);
+        // Another attempt on the ended job is not the one that won.
+        await expect(end(job.createdAt)).resolves.toBeNull();
       } finally {
         await store.destroy();
       }
@@ -2656,6 +2781,51 @@ describe('RedisJobStore Integration Tests', () => {
 
       await instance1.destroy();
       await instance2.destroy();
+    });
+
+    test("gives a subagent's text back to an instance that rebuilds the paused answer", async () => {
+      expect(ioredisClient).not.toBeNull();
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const { restoreSubagentContent } = await import('../../agents/aggregation');
+      const [host, other] = [new RedisJobStore(ioredisClient!), new RedisJobStore(ioredisClient!)];
+      await Promise.all([host.initialize(), other.initialize()]);
+      try {
+        const streamId = `subagent-content-${Date.now()}`;
+        await host.createJob(streamId, 'user-1', streamId);
+        const call = { id: 'call-1', name: 'subagent', args: '{}' };
+        await host.appendChunk(streamId, {
+          event: 'on_run_step',
+          data: {
+            id: 'step-1',
+            runId: 'run-1',
+            index: 0,
+            stepDetails: { type: 'tool_calls', tool_calls: [call] },
+          },
+        });
+
+        const content = (await other.getContentParts(streamId))?.content ?? [];
+        expect(content).toEqual([
+          { type: 'tool_call', tool_call: expect.objectContaining({ id: 'call-1' }) },
+        ]);
+        expect(content[0]).not.toHaveProperty('tool_call.subagent_content');
+
+        const activity = [{ type: 'text', text: 'Before the question.' }];
+        const restored = await restoreSubagentContent(
+          { aggregatedContent: content as TMessageContentParts[] },
+          { messageId: 'answer', conversationId: streamId, user: 'user-1' },
+          async () => [
+            {
+              content: [{ type: 'tool_call', tool_call: { ...call, subagent_content: activity } }],
+            },
+          ],
+        );
+        expect(restored?.aggregatedContent?.[0]).toHaveProperty(
+          'tool_call.subagent_content',
+          activity,
+        );
+      } finally {
+        await Promise.all([host.destroy(), other.destroy()]);
+      }
     });
 
     test('reports the generation-wide durable count after chunk trimming', async () => {
@@ -3326,6 +3496,100 @@ describe('RedisJobStore Integration Tests', () => {
       await store.destroy();
     });
 
+    describe('when another replica changes the job after the poll reads it', () => {
+      /** Counts the set removals sent through the shared client, alone or in a pipeline. */
+      function countRemovals(client: Redis | Cluster): () => number {
+        const removals: { mock: { calls: unknown[][] } }[] = [jest.spyOn(client, 'srem')];
+        const build = client.pipeline.bind(client);
+        jest.spyOn(client, 'pipeline').mockImplementation((...args) => {
+          const pipeline = build(...args);
+          removals.push(jest.spyOn(pipeline, 'srem'));
+          return pipeline;
+        });
+        return () => removals.reduce((total, spy) => total + spy.mock.calls.length, 0);
+      }
+
+      /** A finished job its owner's set still lists, as a turn leaves it until the job is deleted. */
+      async function finish(drained: boolean) {
+        const { RedisJobStore } = await import('../implementations/RedisJobStore');
+        const poll = new RedisJobStore(ioredisClient!);
+        const replica = new RedisJobStore(ioredisClient!);
+        const user = `poll-user-${Date.now()}`;
+        const id = `poll-stream-${Date.now()}`;
+        const job = await replica.createJob(id, user, id, undefined, {
+          providerExecutionId: 'run',
+        });
+        expect(await replica.beginProviderExecution(id, job.createdAt, 'run')).toBe(true);
+        await replica.updateJob(id, { status: 'complete', completedAt: Date.now() });
+        if (drained) {
+          expect(await replica.markProviderExecutionDrained(id, job.createdAt, 'run')).toBe(true);
+        }
+        const owned = `stream:user:{${user}}:jobs`;
+        expect(await ioredisClient!.smembers(owned)).toEqual([id]);
+
+        /** Runs `change` between the poll's read of the job and its tidying. */
+        const interleave = (change: () => Promise<unknown>) => {
+          const read = poll.getJob.bind(poll);
+          jest.spyOn(poll, 'getJob').mockImplementationOnce(async (streamId) => {
+            const found = await read(streamId);
+            await change();
+            return found;
+          });
+        };
+        return { poll, replica, user, id, job, owned, interleave };
+      }
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+        jest.spyOn(console, 'log').mockImplementation();
+      });
+
+      test('tidies once for a finished job deleted meanwhile', async () => {
+        const { poll, replica, user, id, job, owned, interleave } = await finish(true);
+        let removals = () => 0;
+        interleave(async () => {
+          expect(await replica.deleteJob(id, job.createdAt)).toBe(true);
+          removals = countRemovals(ioredisClient!);
+        });
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(removals()).toBe(5);
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+        expect(await ioredisClient!.sismember('stream:running', id)).toBe(0);
+      });
+
+      test('tidies once for a finished job that still exists', async () => {
+        const { poll, user, id, owned } = await finish(true);
+        const removals = countRemovals(ioredisClient!);
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(removals()).toBe(5);
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+        expect(await poll.getJob(id)).toMatchObject({ status: 'complete' });
+      });
+
+      test('keeps the memberships of a job that replaced the finished one', async () => {
+        const { poll, replica, user, id, owned, interleave } = await finish(true);
+        interleave(() => replica.createJob(id, user, id));
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([id]);
+
+        expect(await ioredisClient!.smembers(owned)).toEqual([id]);
+        expect(await ioredisClient!.sismember('stream:running', id)).toBe(1);
+      });
+
+      test('removes the owner membership it wrote for an undrained job deleted meanwhile', async () => {
+        const { poll, replica, user, id, job, owned, interleave } = await finish(false);
+        interleave(() => replica.deleteJob(id, job.createdAt));
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+      });
+    });
+
     test('should isolate jobs between different users', async () => {
       if (!ioredisClient) {
         return;
@@ -3934,6 +4198,76 @@ describe('RedisJobStore Integration Tests', () => {
         expect(await ioredisClient.ttl(chunkKey)).toBeGreaterThan(300);
         expect(await store.cleanup()).toBe(0);
         expect(await store.hasJob(streamId)).toBe(true);
+      } finally {
+        await store.destroy();
+      }
+    });
+
+    test('should extend the steering, generation and run step keys of a silent running job', async () => {
+      if (!ioredisClient) {
+        return;
+      }
+
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const store = new RedisJobStore(ioredisClient, { runningTtl: 120 });
+      await store.initialize();
+
+      const streamId = `touch-keys-${Date.now()}`;
+      const steer = (clientSteerId: string) =>
+        store.enqueueSteerWithReceipt(
+          streamId,
+          {
+            steerId: `server-${clientSteerId}`,
+            clientSteerId,
+            text: 'Look here',
+            userId: 'user-1',
+            createdAt: Date.now(),
+          },
+          {
+            clientSteerId,
+            fingerprint: clientSteerId,
+            userId: 'user-1',
+            generationCreatedAt: job.createdAt,
+          },
+          false,
+          job.createdAt,
+        );
+      const job = await store.createJob(streamId, 'user-1', streamId);
+      try {
+        await steer('first');
+        await store.drainSteers(streamId, job.createdAt);
+        await steer('second');
+        await store.saveRunSteps(
+          streamId,
+          [
+            {
+              id: 'step-1',
+              index: 0,
+              type: StepTypes.TOOL_CALLS,
+              stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: [] },
+              usage: null,
+            },
+          ],
+          job.createdAt,
+        );
+
+        const keys = [
+          'steers',
+          'steers-claimed',
+          'steer-receipts',
+          'steer-receipt-order',
+          'generation-epoch',
+          'runsteps',
+        ].map((name) => `stream:{${streamId}}:${name}`);
+        for (const key of keys) {
+          expect([key, await ioredisClient.expire(key, 5)]).toEqual([key, 1]);
+        }
+
+        await expect(store.touchJob(streamId, job.createdAt)).resolves.toBe(true);
+
+        for (const key of keys) {
+          expect([key, (await ioredisClient.ttl(key)) > 300]).toEqual([key, true]);
+        }
       } finally {
         await store.destroy();
       }

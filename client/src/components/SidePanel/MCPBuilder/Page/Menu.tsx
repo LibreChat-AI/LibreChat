@@ -4,8 +4,9 @@ import { ResourceType } from 'librechat-data-provider';
 import { Button, OGDialog, OGDialogTemplate, Spinner, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '~/common/menus';
 import type { MCPServerDefinition } from '~/hooks';
-import More, { hasItems } from '~/components/Workspace/Page/More';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { Actions } from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 
 /** What can be done to a stored server besides editing it. Delete and Share sit in the bar as
@@ -30,8 +31,15 @@ export default function Menu({
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const name = server.config?.title || server.serverName;
+  const publish = usePublishEntry({
+    kind: 'mcpServer',
+    sourceId: server.dbId,
+    name,
+    summary: server.config?.description,
+  });
 
   const items: MenuItemProps[] = [
+    ...(publish.item ? [publish.item] : []),
     {
       label: localize('com_agents_editor_leave_discard'),
       icon: <RotateCcw className="text-text-secondary size-4" aria-hidden="true" />,
@@ -42,7 +50,8 @@ export default function Menu({
 
   return (
     <>
-      {hasItems(items) && <More items={items} />}
+      <Actions items={items} />
+      {publish.dialog}
       <TooltipAnchor
         description={localize('com_ui_delete')}
         render={
@@ -71,7 +80,11 @@ export default function Menu({
               aria-live="polite"
               aria-label={deleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
             >
-              {deleting ? <Spinner /> : localize('com_ui_delete')}
+              {deleting ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />

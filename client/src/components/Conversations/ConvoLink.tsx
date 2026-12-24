@@ -12,12 +12,17 @@ interface ConvoLinkProps {
   isUnseen: boolean;
   /** The avatar's ring is decorative, so the label carries the running state. */
   isGenerating?: boolean;
+  /** The chat's own address, so the row can be opened in a new tab. */
+  href: string;
   title: string | null;
   subtitle?: string;
-  /** A line under the subtitle, such as the date, on a page tile. */
-  meta?: React.ReactNode;
-  /** Lays the link out as the body of a workspace page tile. */
+  /** Short context shown on the title's line, after it, such as where the chat came from. */
+  caption?: React.ReactNode;
+  /** Lays the link out as the body of a workspace page row. */
   tile?: boolean;
+  /** Reserves a compact leading gutter when conversation icons are hidden so
+   *  unread/generating status overlays never shift titles sideways. */
+  reserveStatusGutter?: boolean;
   onRename: () => void;
   isSmallScreen: boolean;
   localize: (key: TranslationKeys, options?: TOptions) => string;
@@ -53,10 +58,12 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   isSharedBadgeVisible,
   isUnseen,
   isGenerating = false,
+  href,
   title,
   subtitle,
-  meta,
+  caption,
   tile = false,
+  reserveStatusGutter = false,
   onRename,
   isSmallScreen,
   localize,
@@ -182,6 +189,11 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       : 'from-surface-primary-alt group-hover:from-surface-hover';
   }
 
+  let spacingClass = tile ? 'gap-3 px-3' : 'gap-2 px-2';
+  if (reserveStatusGutter) {
+    spacingClass = tile ? 'gap-3 ps-3.5 pe-3' : 'gap-2 ps-3.5 pe-2';
+  }
+
   return (
     <TooltipAnchor
       description={displayTitle}
@@ -193,16 +205,29 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
         }
       }}
       render={
-        <button
-          type="button"
+        <a
+          href={href}
+          /* The row is the drag source; a link would otherwise start its own drag. */
+          draggable={false}
           data-conversation-link=""
           className={cn(
-            'focus-visible:ring-text-primary flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-            tile
-              ? 'items-start gap-3 rounded-2xl px-3.5 py-3'
-              : 'items-center gap-2 rounded-lg px-2',
+            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+            'items-center rounded-lg',
+            /* A project's chats are list items, where `li a` styles a link as inline text. */
+            'text-text-primary font-normal no-underline',
+            spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
+          /* A click is left to the row, which navigates in place, with shift held too: over the
+             sidebar that key reveals the quick actions. A ctrl or cmd click is the browser's: it
+             opens a tab, and the row must not act on it as well. */
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey) {
+              event.stopPropagation();
+              return;
+            }
+            event.preventDefault();
+          }}
           aria-current={isActiveConvo ? 'page' : undefined}
           aria-keyshortcuts={keyShortcuts}
           aria-describedby={describedBy}
@@ -219,13 +244,14 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           }
         >
           {children}
-          <span className="min-w-0 flex-1">
+          <span className={cn('min-w-0 flex-1', caption != null && 'flex items-center gap-2')}>
             <span
               ref={titleRef}
               className={cn(
                 isUnseen && !isGenerating && 'font-semibold',
-                tile && 'text-sm font-medium',
-                'relative block min-w-0 flex-1 overflow-hidden [text-align:start] whitespace-nowrap',
+                tile && 'text-sm',
+                'relative block min-w-0 overflow-hidden [text-align:start] whitespace-nowrap',
+                caption == null && 'flex-1',
               )}
               onDoubleClick={(e) => {
                 if (isSmallScreen) {
@@ -249,16 +275,14 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
                 )}
               />
             </span>
+            {caption}
             {subtitle && (
               <span className="text-text-secondary mt-1 block truncate text-xs font-normal">
                 {subtitle}
               </span>
             )}
-            {meta != null && (
-              <span className="text-text-tertiary mt-1 block text-xs font-normal">{meta}</span>
-            )}
           </span>
-        </button>
+        </a>
       }
     />
   );

@@ -13,6 +13,7 @@ export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
   'data-icon-motion'?: 'off';
+  'data-icon-motion-scope'?: string;
   children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
@@ -59,11 +60,14 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   ...props
 }) => {
   const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen, focusLoop });
+  /** A menu that mounts as it opens withdraws the focus its trigger asked for, so it is asked for
+   *  again once the menu is there. */
+  const takesFocus = autoFocusOnShow ?? mountByState;
   useEffect(() => {
-    if (isOpen && autoFocusOnShow === true) {
+    if (isOpen && takesFocus === true) {
       menu.setAutoFocusOnShow(true);
     }
-  }, [isOpen, autoFocusOnShow, menu]);
+  }, [isOpen, takesFocus, menu]);
   const hideAll = () => menu.hide();
   if (mountByState) {
     return (
@@ -86,6 +90,7 @@ const hasSubmenu = (item: t.MenuItemProps): boolean =>
 
 const Menu: React.FC<MenuProps> = ({
   'data-icon-motion': iconMotion,
+  'data-icon-motion-scope': motionScope,
   items,
   children,
   menuId,
@@ -214,6 +219,11 @@ const Menu: React.FC<MenuProps> = ({
             ⌘{item.kbd}
           </kbd>
         )}
+        {item.shortcut != null && (
+          <kbd className="text-text-secondary ms-auto hidden ps-6 font-sans text-xs [@media(hover:hover)]:inline">
+            <span dir="ltr">{item.shortcut}</span>
+          </kbd>
+        )}
       </Ariakit.MenuItem>
     );
   }
@@ -222,6 +232,7 @@ const Menu: React.FC<MenuProps> = ({
     .map((item, index) => renderItem(item, index, menuId));
   const popup = (
     <Ariakit.Menu
+      data-icon-motion-scope={motionScope}
       data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}

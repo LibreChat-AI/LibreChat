@@ -448,12 +448,12 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
   expect(desktopGeometry.firstConvoH).toBe(36);
 
   // 2. Focus on a virtualized row survives a background refetch.
-  const firstRowButton = page.locator('[data-testid="convo-list-row"] button').first();
-  await firstRowButton.focus();
-  await expect(firstRowButton).toBeFocused();
+  const firstRowLink = page.locator('[data-testid="convo-list-row"] a').first();
+  await firstRowLink.focus();
+  await expect(firstRowLink).toBeFocused();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForTimeout(200);
-  await expect(firstRowButton).toBeFocused();
+  await expect(firstRowLink).toBeFocused();
 
   // 3. RTL collapsed disclosure chevrons in both Pinned and Chats rotate inward (+90deg).
   await page.evaluate(() => {
@@ -466,25 +466,19 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
     document.documentElement.setAttribute('dir', 'rtl');
   });
   await expect(page.locator('aside button[aria-expanded="false"]').first()).toBeVisible();
-  await page.waitForTimeout(300);
 
-  const rtlChevrons = await page.evaluate(() => {
-    const buttons = Array.from(document.querySelectorAll('aside button[aria-expanded="false"]'));
-    return buttons
-      .map((btn) => {
-        const span = btn.querySelector('span[aria-hidden="true"]');
-        if (!span || !span.className.includes('rtl:rotate-90')) {
-          return null;
-        }
-        return {
-          text: btn.textContent?.trim() ?? '',
-          rotate: getComputedStyle(span).rotate,
-        };
-      })
-      .filter((item): item is { text: string; rotate: string } => item !== null);
-  });
-  expect(rtlChevrons.length).toBeGreaterThanOrEqual(2);
-  for (const chevron of rtlChevrons) {
-    expect(chevron.rotate).toBe('90deg');
-  }
+  /** Changing the direction turns the chevrons over a transition, so they are read until it ends. */
+  const rtlRotations = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll('aside button[aria-expanded="false"]'))
+        .map((button) => button.querySelector('span[aria-hidden="true"]'))
+        .filter((span) => span?.className.includes('rtl:rotate-90'))
+        .map((span) => (span ? getComputedStyle(span).rotate : '')),
+    );
+  await expect
+    .poll(async () => {
+      const rotations = await rtlRotations();
+      return { several: rotations.length >= 2, rotations: [...new Set(rotations)] };
+    })
+    .toEqual({ several: true, rotations: ['90deg'] });
 });

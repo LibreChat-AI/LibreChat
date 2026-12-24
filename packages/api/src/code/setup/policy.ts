@@ -6,6 +6,7 @@ import { resolveCodeWorkerEnrollmentLimit } from '../enrollment';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getCodeApiTenantIdForUser } from '~/auth/codeapi';
+import { findPairedControlPlane } from '../revocation';
 import { isEnabled } from '~/utils/common';
 
 export type SetupUser = BrowserSetupUser;
@@ -64,6 +65,19 @@ export function readSetupConfig(config: AppConfig, requireEnabled = true): Setup
   return settings;
 }
 
+/** The address people set a computer up against, or undefined when they cannot approve one here. */
+export function resolveSetupInstance(base: AppConfig, effective: AppConfig): string | undefined {
+  const withdrawn = sessions(effective)?.principalWorkers?.browserSetup?.enabled === false;
+  const allowed = new Set(planes(effective).map((plane) => plane.id));
+  if (withdrawn || !planes(base).some((plane) => allowed.has(plane.id))) return undefined;
+  try {
+    return readSetupConfig(base).instance;
+  } catch {
+    /** The setup routes refuse the same configuration, so there is nothing to offer. */
+    return undefined;
+  }
+}
+
 /** Identity and authorization are reloaded independently of browser middleware. */
 export function createSetupPolicy(deps: SetupPolicyDependencies): {
   deployment: (options?: { existing?: boolean; refresh?: boolean }) => Promise<SetupPolicy>;
@@ -72,6 +86,7 @@ export function createSetupPolicy(deps: SetupPolicyDependencies): {
     session: BrowserSetupSession,
     options?: { completed?: boolean },
   ) => Promise<ExistingSetupPolicy>;
+  hasPlane: (session: BrowserSetupSession) => Promise<boolean>;
 } {
   async function deployment(
     options: { existing?: boolean; refresh?: boolean } = {},
@@ -202,6 +217,12 @@ export function createSetupPolicy(deps: SetupPolicyDependencies): {
       throw new SetupPolicyError('POLICY_WITHDRAWN');
     return resolved;
   }
-  return { deployment, user, frozen };
+  /** Whether librechat.yaml still has the control plane of an approved setup at its address. */
+  async function hasPlane({ baseURL, planeId }: BrowserSetupSession): Promise<boolean> {
+    if (baseURL == null || planeId == null) return false;
+    const base = await deps.getAppConfig({ baseOnly: true, refresh: true, failClosed: true });
+    return findPairedControlPlane(base, { baseURL, controlPlaneId: planeId }) != null;
+  }
+  return { deployment, user, frozen, hasPlane };
 }
 export type SetupPolicyReader = ReturnType<typeof createSetupPolicy>;

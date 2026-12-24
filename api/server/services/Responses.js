@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createInteractiveResponsesHost,
+  createPrivateTextCipher,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
   getRemoteAgentPermissions,
@@ -8,11 +9,13 @@ const {
   checkAccess,
   reportLocatorTraversalFailure,
   GenerationJobManager,
+  withSourceIdentity,
   getSafeErrorMetadata,
 } = require('@librechat/api');
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
 const { decryptMetadata } = require('./ActionService');
+const balance = require('./Agents/balance');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
 
@@ -23,9 +26,10 @@ const dependencies = {
     getMCPAppMessageBudget: db.getMCPAppMessageBudget,
   }),
   jobs: GenerationJobManager,
+  balance,
   getDeploymentConfig: getAppConfig,
   publicBaseURL: process.env.DOMAIN_CLIENT,
-  findUser: (userId) => db.findUser({ _id: userId }),
+  findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
   getKey: db.getAgentApiKeyById,
   authorizeBinding: (...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
@@ -42,6 +46,7 @@ const dependencies = {
       userId: String(user._id),
       tenantId: user.tenantId,
       role: user.role,
+      idOnTheSource: user.idOnTheSource,
       failClosed: true,
     }),
   getAgentPermissions: (agentId, user) =>
@@ -49,6 +54,7 @@ const dependencies = {
       agentId,
       userId: user.id,
       role: user.role,
+      idOnTheSource: user.idOnTheSource,
       getAgent: db.getAgent,
       getEffectivePermissions,
     }).then((result) => result.permissions),
@@ -58,6 +64,7 @@ const dependencies = {
   enqueue: producer.enqueue,
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
+  getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
 };
@@ -66,7 +73,7 @@ const host = createInteractiveResponsesHost({
   getRemotePermissions: getRemoteAgentPermissions.bind(null, { getEffectivePermissions }),
   projects: {
     getConvo: db.getConvo,
-    getChatProject: db.getChatProject,
+    getChatProjectGrant: db.getChatProjectGrant,
     getProjectFiles: db.getProjectFiles,
   },
   content: {
@@ -84,6 +91,7 @@ const host = createInteractiveResponsesHost({
 });
 
 module.exports = {
+  backgroundResponses: host.responses,
   configureBackgroundResponseQueue: producer.bind,
   readInteractiveReview: host.readInteractiveReview,
   submitInteractiveReview: host.submitInteractiveReview,

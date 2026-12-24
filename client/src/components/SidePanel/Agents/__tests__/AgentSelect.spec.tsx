@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryAccess } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useForm, useWatch, Controller, FormProvider } from 'react-hook-form';
 import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-query';
@@ -21,26 +22,34 @@ jest.mock('~/hooks', () => ({
   useAgentDefaultPermissionLevel: () => 1,
 }));
 
-jest.mock('@librechat/client', () => ({
-  ControlCombobox: ({
-    searchActions,
-    items,
-  }: {
-    searchActions?: React.ReactNode;
-    items: { label: string; value: string }[];
-  }) => (
-    <div data-testid="agent-select-combobox">
-      {searchActions}
-      {items.map((item) => (
-        <span key={item.value}>{item.label}</span>
-      ))}
-    </div>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
+jest.mock('@librechat/client', () => {
+  const { createMorphIconMock } = jest.requireActual('~/../test/mockMorphIcon');
+  const { UserRound, UserRoundCheck } = jest.requireActual('lucide');
+  return {
+    ControlCombobox: ({
+      searchActions,
+      items,
+    }: {
+      searchActions?: React.ReactNode;
+      items: { label: string; value: string }[];
+    }) => (
+      <div data-testid="agent-select-combobox">
+        {searchActions}
+        {items.map((item) => (
+          <span key={item.value}>{item.label}</span>
+        ))}
+      </div>
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    MorphIcon: createMorphIconMock([
+      [UserRound, 'user-round'],
+      [UserRoundCheck, 'user-round-check'],
+    ]),
+    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  };
+});
 
 /**
  * Renders `AgentSelect` with an already-successful `agentQuery`, which drives its
@@ -152,6 +161,42 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('text_only')).toBe(textOnly);
   });
 
+  it.each([false, undefined])('loads what callers may change as %s', async (allowed) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+    const other = { allow_parameter_overrides: true, allow_caller_instructions: true };
+    const switches = { allow_parameter_overrides: allowed, allow_caller_instructions: allowed };
+
+    render(
+      <Harness
+        agent={createAgent(switches)}
+        defaultValues={other}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('allow_parameter_overrides')).toBe(allowed);
+    expect(methods?.getValues('allow_caller_instructions')).toBe(allowed);
+  });
+
+  it.each([undefined, null, MemoryAccess.read])(
+    'does not carry "never" over to an agent with the memory choice %s',
+    async (access) => {
+      let methods: UseFormReturn<AgentForm> | undefined;
+
+      render(
+        <Harness
+          agent={createAgent({ memory_access: access })}
+          defaultValues={{ memory_access: MemoryAccess.none }}
+          onMethods={(m) => (methods = m)}
+        />,
+      );
+
+      await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+      expect(methods?.getValues('memory_access') ?? undefined).toBe(access ?? undefined);
+    },
+  );
+
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
 
@@ -218,7 +263,7 @@ describe('AgentSelect ownership filter', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });
     fireEvent.click(toggle);
-    expect(toggle.querySelector('.lucide-user-round-check')).toBeInTheDocument();
+    expect(toggle.querySelector('[data-icon="user-round-check"]')).toBeInTheDocument();
   });
 
   it('defaults to the original query and an unpressed filter', () => {

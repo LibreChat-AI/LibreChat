@@ -1,12 +1,14 @@
 const { logger } = require('@librechat/data-schemas');
-const { errorsToString } = require('librechat-data-provider');
+const { ErrorTypes, errorsToString } = require('librechat-data-provider');
 const { Strategy: PassportLocalStrategy } = require('passport-local');
 const {
   isEnabled,
   comparePassword,
+  hasLocalPassword,
   grandfatherLegacyEmailVerification,
   compareSecret,
 } = require('@librechat/api');
+const accountIsBanned = require('~/cache/accountBan');
 const { findUser, updateUser } = require('~/models');
 const { loginSchema } = require('./validators');
 
@@ -31,8 +33,8 @@ async function passportLogin(req, email, password, done) {
       return done(null, false, { message: 'Email does not exist.' });
     }
 
-    if (!user.password) {
-      logError('Passport Local Strategy - User has no password', { email });
+    if (!hasLocalPassword(user)) {
+      logError('Passport Local Strategy - User has no local password', { email });
       logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
       return done(null, false, { message: 'Email does not exist.' });
     }
@@ -42,6 +44,10 @@ async function passportLogin(req, email, password, done) {
       logError('Passport Local Strategy - Password does not match', { isMatch });
       logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
       return done(null, false, { message: 'Incorrect password.' });
+    }
+
+    if (await accountIsBanned(user._id)) {
+      return done(null, false, { message: ErrorTypes.AUTH_BANNED });
     }
 
     await grandfatherLegacyEmailVerification({ updateUser }, user);

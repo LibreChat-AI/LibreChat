@@ -20,6 +20,7 @@ let spendTokens: ReturnType<typeof createSpendTokensMethods>['spendTokens'];
 let spendStructuredTokens: ReturnType<typeof createSpendTokensMethods>['spendStructuredTokens'];
 let createTransaction: ReturnType<typeof createTransactionMethods>['createTransaction'];
 let updateBalance: ReturnType<typeof createTransactionMethods>['updateBalance'];
+let reserveBalance: ReturnType<typeof createTransactionMethods>['reserveBalance'];
 let getCacheMultiplier: ReturnType<typeof createTxMethods>['getCacheMultiplier'];
 
 describe('spendTokens', () => {
@@ -46,6 +47,7 @@ describe('spendTokens', () => {
     });
     createTransaction = transactionMethods.createTransaction;
     updateBalance = transactionMethods.updateBalance;
+    reserveBalance = transactionMethods.reserveBalance;
 
     const spendMethods = createSpendTokensMethods(mongoose, {
       createTransaction: transactionMethods.createTransaction,
@@ -608,6 +610,81 @@ describe('spendTokens', () => {
     expect(finalBalance!.tokenCredits).toBe(initialBalance + numberOfIncrements * incrementValue);
   });
 
+  it('applies every concurrent charge, keeps a refill made among them, and stops at zero', async () => {
+    const user = userId.toString();
+    const charges = 200;
+    const cost = 1000;
+    const refillAmount = 500_000;
+    await Balance.create({
+      user: userId,
+      tokenCredits: 1_000_000,
+      autoRefillEnabled: true,
+      refillAmount,
+      refillIntervalValue: 1,
+      refillIntervalUnit: 'days',
+      lastRefill: new Date('2020-01-01'),
+    });
+    const chargeAll = () =>
+      Promise.allSettled(
+        Array.from({ length: charges }, () => updateBalance({ user, incrementValue: -cost })),
+      );
+
+    /** Another process charges one credit between the read and the write of every attempt. */
+    const write = Balance.findOneAndUpdate.bind(Balance);
+    const writes = jest.spyOn(Balance, 'findOneAndUpdate').mockImplementation(((
+      ...args: Parameters<typeof Balance.findOneAndUpdate>
+    ) => ({
+      lean: async () => {
+        await Balance.updateOne({ user: userId }, { $inc: { tokenCredits: -1 } });
+        return write(...args).lean();
+      },
+    })) as unknown as typeof Balance.findOneAndUpdate);
+
+    const [funded] = await Promise.all([
+      chargeAll(),
+      reserveBalance({
+        user,
+        reservationId: 'refill',
+        amount: 10_000_000,
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+    ]);
+    const otherCharges = writes.mock.calls.length;
+    writes.mockRestore();
+
+    expect(funded.filter(({ status }) => status === 'rejected')).toHaveLength(0);
+    expect((await Balance.findOne({ user: userId }).lean())?.tokenCredits).toBe(
+      1_000_000 + refillAmount - charges * cost - otherCharges,
+    );
+
+    await Balance.updateOne({ user: userId }, { $set: { tokenCredits: 50.5 * cost } });
+    const drained = await chargeAll();
+    const balances = drained.map((result) =>
+      result.status === 'fulfilled' ? result.value.tokenCredits : NaN,
+    );
+
+    expect(Math.min(...balances)).toBe(0);
+    expect(balances.filter((credits) => credits > 0)).toHaveLength(50);
+    expect((await Balance.findOne({ user: userId }).lean())?.tokenCredits).toBe(0);
+  });
+
+  it('deducts from a refill that lands just before an uncovered charge sets zero', async () => {
+    await Balance.create({ user: userId, tokenCredits: 100 });
+    const write = Balance.findOneAndUpdate.bind(Balance);
+    jest.spyOn(Balance, 'findOneAndUpdate').mockImplementationOnce(((
+      ...args: Parameters<typeof Balance.findOneAndUpdate>
+    ) => ({
+      lean: async () => {
+        await Balance.updateOne({ user: userId }, { $inc: { tokenCredits: 1000 } });
+        return write(...args).lean();
+      },
+    })) as unknown as typeof Balance.findOneAndUpdate);
+
+    const updated = await updateBalance({ user: userId.toString(), incrementValue: -300 });
+
+    expect(updated.tokenCredits).toBe(800);
+  });
+
   it('should create structured transactions for both prompt and completion tokens', async () => {
     // Create a balance for the user
     await Balance.create({
@@ -986,8 +1063,8 @@ describe('spendTokens', () => {
 
       const premiumPromptRate = premiumTokenValues['gemini-3.1'].prompt;
       const premiumCompletionRate = premiumTokenValues['gemini-3.1'].completion;
-      const writeRate = getCacheMultiplier({ model, cacheType: 'write' });
-      const readRate = getCacheMultiplier({ model, cacheType: 'read' });
+      const writeRate = getCacheMultiplier({ model, cacheType: 'write', inputTokenCount: 215000 });
+      const readRate = getCacheMultiplier({ model, cacheType: 'read', inputTokenCount: 215000 });
 
       const expectedPromptCost =
         tokenUsage.promptTokens.input * premiumPromptRate +

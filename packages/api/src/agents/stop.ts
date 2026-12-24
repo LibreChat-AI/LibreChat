@@ -14,7 +14,7 @@ import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
-import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/resume';
+import { attachResolvedDecisions, attachAskUserQuestionArgs } from './hitl/resume';
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
@@ -296,8 +296,7 @@ export async function stopGeneration(
             tool_call_id?: string;
           }
         | undefined;
-      const resolvedAskUserQuestions = abortJobData.resolvedAskUserQuestions ?? [];
-      const answeredContent = attachAskUserQuestionAnswers(content, resolvedAskUserQuestions);
+      const answeredContent = attachResolvedDecisions(content, abortJobData);
       return abortedAskPayload?.type === 'ask_user_question'
         ? attachAskUserQuestionArgs(
             answeredContent,
@@ -599,6 +598,7 @@ async function persistStoppedTurn(
   }
   if (canWrite && jobData?.userMessage && jobData.responseMessageId) {
     const requestMessage = {
+      model: jobData.model,
       ...jobData.userMessage,
       conversationId: jobData.conversationId,
       sender: 'User',

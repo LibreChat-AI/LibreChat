@@ -6,12 +6,12 @@ const openIdClient = require('openid-client');
 const { CacheKeys } = require('librechat-data-provider');
 const {
   logger,
-  DEFAULT_SESSION_EXPIRY,
   SystemCapabilities,
   getTenantId,
   tenantStorage,
 } = require('@librechat/data-schemas');
 const {
+  getSessionExpiry,
   isEnabled,
   TENANT_CONTEXT_REQUIRED,
   createPreAuthTenantGuard,
@@ -25,9 +25,12 @@ const {
   preAuthTenantMiddleware,
   applyAdminRefresh,
   applyGoogleAdminRefresh,
+  applyGoogleOfflineAuth,
+  serializeUserForExchange,
   AdminRefreshError,
   buildOpenIDRefreshParams,
   isEmailDomainAllowed,
+  runBanCheck,
 } = require('@librechat/api');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
@@ -182,9 +185,7 @@ router.post(
 );
 
 router.get('/verify', middleware.requireJwtAuth, requireAdminAccess, (req, res) => {
-  const { password: _p, totpSecret: _t, __v, ...user } = req.user;
-  user.id = user._id.toString();
-  res.status(200).json({ user });
+  res.status(200).json({ user: serializeUserForExchange(req.user) });
 });
 
 router.get('/oauth/openid/check', (req, res) => {
@@ -360,13 +361,14 @@ router.get(
       );
     }
 
-    return passport.authenticate('googleAdmin', {
-      scope: ['openid', 'profile', 'email'],
-      session: false,
-      state,
-      accessType: 'offline',
-      prompt: 'consent',
-    })(req, res, next);
+    return passport.authenticate(
+      'googleAdmin',
+      applyGoogleOfflineAuth({
+        scope: ['openid', 'profile', 'email'],
+        session: false,
+        state,
+      }),
+    )(req, res, next);
   },
 );
 
@@ -718,7 +720,7 @@ router.post(
         });
       }
 
-      const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;
+      const sessionExpiry = getSessionExpiry(process.env.SESSION_EXPIRY);
       const normalizedUserId = typeof userId === 'string' && userId.length > 0 ? userId : undefined;
       const tenantId = getTenantId();
 
@@ -732,7 +734,7 @@ router.post(
             clientSecret: process.env.GOOGLE_CLIENT_SECRET,
           });
           req.user = { id: result.user._id };
-          await middleware.checkBan(req, res, () => {});
+          await runBanCheck(middleware.checkBan, req, res);
           if (req.banned || res.headersSent) return;
           return res.json(result);
         } catch (err) {
@@ -803,7 +805,7 @@ router.post(
           },
         );
         req.user = { id: result.user._id };
-        await middleware.checkBan(req, res, () => {});
+        await runBanCheck(middleware.checkBan, req, res);
         if (req.banned || res.headersSent) return;
         return res.json(result);
       } catch (err) {

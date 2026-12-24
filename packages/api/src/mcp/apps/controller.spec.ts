@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { MCPOptions, TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { RequestHandler, Response } from 'express';
 import type { MCPAppsControllerDependencies } from './controller';
 import type { MCPAppsProxyManager } from '../apps';
@@ -21,7 +21,7 @@ type MockRequest = EventEmitter & {
   user?: { id: string; role?: string };
   config?: {
     mcpAppSandbox?: {
-      operationLimits?: Partial<{ maxBytes: number; timeoutMs: number; maxActive: number }>;
+      operationLimits?: Partial<TMCPAppOperationLimits>;
     };
     mcpSettings?: {
       apps?: boolean;
@@ -501,6 +501,33 @@ describe('createMCPAppsController', () => {
     expect(dependencies.logger.error).not.toHaveBeenCalled();
   });
 
+  it('logs the kind of a failed tool call without the words of the server', async () => {
+    const manager = makeManager();
+    const words = 'No row for customer 4711';
+    manager.appToolCall.mockRejectedValue(new McpError(ErrorCode.InternalError, words, { words }));
+    const { dependencies } = makeDependencies(manager);
+    const response = makeResponse();
+
+    await createMCPAppsController(dependencies).appToolCall(
+      asHandlerRequest(
+        makeRequest({
+          body: { serverName: 'srv', serverBinding: 'binding', toolName: 'find' },
+          config: {
+            mcpSettings: { apps: true },
+            mcpConfig: { srv: { type: 'stdio', command: 'test', args: [] } },
+          },
+        }),
+      ),
+      asHandlerResponse(response),
+      jest.fn(),
+    );
+
+    expect(response.status).toHaveBeenCalledWith(500);
+    expect(jest.mocked(dependencies.logger.error).mock.calls).toEqual([
+      ['[appToolCall] Error:', { type: 'Error', code: ErrorCode.InternalError }],
+    ]);
+  });
+
   it('stops before registry and manager work when strict admission config fails', async () => {
     const manager = makeManager();
     const { dependencies } = makeDependencies(manager);
@@ -852,9 +879,7 @@ describe('createMCPAppsController', () => {
 });
 
 describe('App operation budgets at the authenticated HTTP boundary', () => {
-  const admitted = (
-    operationLimits: Partial<{ maxBytes: number; timeoutMs: number; maxActive: number }> = {},
-  ) =>
+  const admitted = (operationLimits: Partial<TMCPAppOperationLimits> = {}) =>
     makeRequest({
       config: {
         mcpSettings: { apps: true },
@@ -969,6 +994,45 @@ describe('App operation budgets at the authenticated HTTP boundary', () => {
     expect(manager.readResource).toHaveBeenCalledTimes(2);
     expect(allowed.json).toHaveBeenCalledWith({ contents: [] });
   });
+
+  it.each(['readMCPResource', 'validateMCPApp'] as const)(
+    'refuses %s past one user share while another user is served',
+    async (name) => {
+      const manager = makeManager();
+      manager.readResource.mockResolvedValue({ contents: [] });
+      manager.validateAppBinding.mockResolvedValue({ valid: true });
+      const operationBudget = new MCPAppOperationBudget();
+      const { dependencies } = makeDependencies(manager);
+      dependencies.getOperationBudget = () => operationBudget;
+      const handler = createMCPAppsController(dependencies)[name];
+      const send = async (id?: string) => {
+        const request = admitted({ maxActive: 4, maxActivePerUser: 1 });
+        if (id && request.user) {
+          request.user = { ...request.user, id };
+        }
+        const response = makeResponse();
+        await handler(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
+        return response;
+      };
+      let finish!: () => void;
+      const holding = operationBudget.run(
+        new AbortController().signal,
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        undefined,
+        admitted().user,
+      );
+
+      expect((await send()).status).toHaveBeenCalledWith(503);
+      expect((await send('another-user')).status).not.toHaveBeenCalled();
+
+      finish();
+      await holding;
+      expect((await send()).status).not.toHaveBeenCalled();
+    },
+  );
 
   it('returns 504 when upstream ignores the deadline and does not write its late reply', async () => {
     const manager = makeManager();

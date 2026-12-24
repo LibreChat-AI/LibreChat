@@ -19,9 +19,9 @@ export default function SandboxArtifactTabs({
   previewRef: React.MutableRefObject<SandpackPreviewRef>;
   isSharedConvo?: boolean;
 }) {
-  const { shareId } = useShareContext();
+  const { shareId, projectId } = useShareContext();
   const shouldUseSharedConfig =
-    isSharedConvo === true && typeof shareId === 'string' && shareId.length > 0;
+    isSharedConvo === true && typeof shareId === 'string' && shareId.length > 0 && !projectId;
   const { data: startupConfig } = useGetStartupConfig({ enabled: !shouldUseSharedConfig });
   const { data: sharedStartupConfig } = useGetSharedStartupConfig(shareId, {
     enabled: shouldUseSharedConfig,
@@ -32,7 +32,7 @@ export default function SandboxArtifactTabs({
   /* The buffer belongs to whichever artifact last wrote it, so a pane that
    * remounted for another host keeps this artifact's unsaved text; a copy
    * another artifact displaced is just as much this artifact's text. */
-  const editedCode = useArtifactCode(artifact.id);
+  const editedCode = useArtifactCode(artifact);
 
   const { files, fileKey, template, sharedProps, deriveFiles } = useArtifactProps({ artifact });
 

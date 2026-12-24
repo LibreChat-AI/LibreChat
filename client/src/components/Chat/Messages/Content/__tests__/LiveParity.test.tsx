@@ -34,6 +34,7 @@ jest.mock('~/hooks/MCP', () => {
     __esModule: true,
     useMCPIconMap: () => new Map(),
     useMCPServerNames: () => mcpServerNames,
+    useMCPTitleMap: () => new Map(),
   };
 });
 

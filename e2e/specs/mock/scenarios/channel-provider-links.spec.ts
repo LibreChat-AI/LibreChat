@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page, TestInfo } from '@playwright/test';
-import { openAccount, routeLinks, seedLinks } from './channel-provider-links.helpers';
+import { openIntegrations, routeLinks, seedLinks } from './channel-provider-links.helpers';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -34,7 +34,7 @@ async function start(page: Page, size: { width: number; height: number }) {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await page.setViewportSize(size);
   const calls = await routeLinks(page, seedLinks());
-  const settings = await openAccount(page);
+  const settings = await openIntegrations(page);
   const section = settings.locator(SECTION);
   await section.scrollIntoViewIfNeeded();
   return { calls, settings, section };
@@ -55,7 +55,9 @@ test('groups Slack and Discord links into one row per provider @scenario:provide
     await expect(rows.nth(1).getByRole('heading')).toHaveText('Discord');
     await expect(rows.nth(1)).toContainText('3 connections');
     await expect(rows.nth(1)).toContainText('1 connection needs attention');
-    await expect(rows.nth(1).getByText('Needs attention', { exact: true })).toBeVisible();
+    await expect(
+      rows.nth(1).getByText('1 connection needs attention', { exact: true }),
+    ).toBeVisible();
     await expect(
       rows.nth(1).getByRole('button', { name: 'Manage Discord connections' }),
     ).toBeVisible();
@@ -65,7 +67,7 @@ test('groups Slack and Discord links into one row per provider @scenario:provide
   }
 });
 
-test('manages Discord links: pages, disconnects one inline by keyboard, and the count drops @scenario:provider-links-manage-disconnect', async ({
+test('manages Discord links: pages, unlinks one by keyboard, and the count drops @scenario:provider-links-manage-disconnect', async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -83,9 +85,18 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await page.keyboard.press('Enter');
     await expect(dialog.getByRole('listitem')).toHaveCount(7);
     await expect(dialog.getByRole('button', { name: 'Load more' })).toHaveCount(0);
-    await expect(dialog.getByPlaceholder('Filter connections')).toBeVisible();
-    await expect(dialog.getByText('Server unavailable')).toBeVisible();
-    await expect(dialog.getByText('#support only')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Filter connections' }).click();
+    const search = dialog.getByPlaceholder('Filter connections');
+    await expect(search).toBeFocused();
+    await search.fill('no matching channel');
+    await expect(dialog.getByRole('button', { name: /^Disconnect all active links/ })).toHaveCount(
+      0,
+    );
+    await expect(dialog.getByText('No results found')).toBeVisible();
+    await search.clear();
+    await expect(search).toBeFocused();
+    await expect(dialog.getByText('Discord channel', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('#support', { exact: true })).toBeVisible();
     await axe(page, DIALOG);
     await shot(page, testInfo, `after-manage-${name}`);
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -93,22 +104,20 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await axe(page, DIALOG);
     await page.emulateMedia({ colorScheme: 'light' });
 
-    const ask = dialog.getByRole('button', { name: 'Disconnect Example Guild, #support only' });
+    const ask = dialog.getByRole('button', { name: /^Unlink #support, Example Guild/ });
     await ask.focus();
     await page.keyboard.press('Enter');
-    const confirm = dialog.getByRole('button', {
-      name: 'Confirm disconnecting Example Guild, #support only',
-    });
-    await expect(confirm).toBeFocused();
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Unlink' });
+    await expect(confirm).toBeVisible();
     if (name === 'desktop') await shot(page, testInfo, 'after-confirm-desktop');
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
     await expect(ask).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(confirm).toBeFocused();
+    await confirm.focus();
     await page.keyboard.press('Enter');
     await expect(
-      dialog.getByRole('button', { name: 'Disconnect Design Guild, #general only' }),
+      dialog.getByRole('button', { name: /^Unlink #general, Design Guild/ }),
     ).toBeFocused();
     expect(calls.revoke).toEqual([{ provider: 'discord', linkId: 'd1', revision: 'd1-r1' }]);
     await expect(dialog.getByRole('listitem').first()).toContainText('Revoked');
@@ -128,18 +137,20 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     const discord = section.getByRole('listitem').filter({ hasText: 'Discord' });
     await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
     const dialog = page.getByRole('dialog', { name: 'Discord connections' });
-    await dialog.getByRole('button', { name: 'Disconnect all' }).click();
+    await dialog.getByRole('button', { name: 'Disconnect all active links (3)' }).click();
     const group = dialog.getByRole('group', { name: 'Disconnect all 3 Discord connections?' });
     await expect(group).toBeVisible();
-    await expect(group.getByRole('button', { name: 'Confirm' })).toBeFocused();
+    await expect(group.getByRole('button', { name: 'Disconnect', exact: true })).toBeFocused();
     expect(calls.revokeAll).toEqual([]);
     await axe(page, DIALOG);
     await shot(page, testInfo, `disconnect-all-confirm-${name}`);
-    await group.getByRole('button', { name: 'Confirm' }).click();
+    await group.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Discord connections' })).toBeFocused();
     expect(calls.revokeAll).toEqual([{ provider: 'discord', expectedActiveCount: 3 }]);
-    await expect(dialog.getByRole('button', { name: 'Disconnect all' })).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: /^Disconnect / })).toHaveCount(1);
+    await expect(
+      dialog.getByRole('button', { name: 'Disconnect all active links (3)' }),
+    ).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: /^Unlink / })).toHaveCount(1);
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
     await expect(discord).toContainText('0 connections');

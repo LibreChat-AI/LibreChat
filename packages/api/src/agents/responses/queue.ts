@@ -4,6 +4,7 @@ import {
 } from '@librechat/data-schemas';
 import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerService, AgentTriggerSourceDispatcher } from '../triggers/service';
+import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { AgentTriggerExecutionHost } from '../triggers/host';
 import type { AgentTriggerEnvelope } from '../triggers/envelope';
 import {
@@ -17,6 +18,28 @@ import { AgentTriggerExecutionError } from '../triggers/host';
 
 export const BACKGROUND_RESPONSE_SOURCE = 'responses';
 export const BACKGROUND_RESPONSE_RESUME_SOURCE = 'responses.resume';
+
+const ENDED: StoredResponseRecord['status'][] = ['completed', 'failed', 'incomplete', 'cancelled'];
+
+type SettleBeforeDeadLetter = NonNullable<AgentTriggerSourceDispatcher['settleBeforeDeadLetter']>;
+
+/** Ends a response whose delivery is given up, if the delivery is the one its record expects. */
+function createDeliverySettlement(
+  { storage, refuse }: Pick<BackgroundResponseQueueDependencies, 'storage' | 'refuse'>,
+  expected: (record: StoredResponseRecord) => AgentTriggerEnvelope | undefined,
+): SettleBeforeDeadLetter {
+  return async (envelope, failure) => {
+    const record = await storage.read(envelope.principal, envelope.event.source.id);
+    if (!record || ENDED.includes(record.status) || record.pendingTerminal) return;
+    const own = expected(record);
+    if (
+      own &&
+      prepareAgentTriggerDelivery(envelope).fingerprint ===
+        prepareAgentTriggerDelivery(own).fingerprint
+    )
+      await refuse(record, failure);
+  };
+}
 
 /** A saved decision selects this identity once; HTTP/queue retries reuse it verbatim. */
 export function createResponseResumeEnvelope(record: StoredResponseRecord): AgentTriggerEnvelope {
@@ -98,6 +121,10 @@ export function createResponseResumeQueue(
         {
           workerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
           dispatch,
+          settleBeforeDeadLetter: createDeliverySettlement(
+            deps,
+            (record) => record.resume && createResponseResumeEnvelope(record),
+          ),
         },
       ],
     ]),
@@ -155,6 +182,8 @@ export interface BackgroundResponseQueueDependencies {
     status: 'started' | 'resumed' | 'settled';
     generationCreatedAt?: number;
   }>;
+  /** Ends a response that no delivery will start any more. */
+  refuse: (record: StoredResponseRecord, failure: AgentTriggerDeliveryFailure) => Promise<void>;
 }
 
 export interface BackgroundResponseQueue {
@@ -215,6 +244,12 @@ export function createBackgroundResponseQueue(
         {
           workerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
           dispatch,
+          // An enrolled run settles its own response.
+          settleBeforeDeadLetter: createDeliverySettlement(deps, (record) =>
+            record.generationCreatedAt == null
+              ? createBackgroundResponseEnvelope(record)
+              : undefined,
+          ),
         },
       ],
     ]),

@@ -1100,4 +1100,35 @@ describe('primeWorkspaceAttachments', () => {
       path: '.librechat/attachments/chart.png',
     });
   });
+
+  it('reports too_large when code provisioning skips a file with HTTP 413', async () => {
+    const worker = createFakeWorker();
+    const { deps } = createDeps(worker);
+    const oversized = chatFile('scan.pdf', 'big', worker.objects);
+    const agent = {
+      id: 'agent-1',
+      codeExecutionContext: attachedContext(),
+      fileConsumers: { executeCode: true, fileSearch: false },
+      provisionState: {
+        codeEnvFiles: [oversized.file],
+        vectorDBFiles: [],
+        aliveFileIds: new Set<string>(),
+        agentScopedFileIds: new Set<string>(),
+      },
+      dynamicToolContextMap: {} as Record<string, unknown>,
+    };
+    const provisionFiles = jest.fn(async () => {
+      agent.provisionState.codeEnvFiles = [];
+      (agent.provisionState as { tooLargeCodeFiles?: TFile[] }).tooLargeCodeFiles = [
+        oversized.file,
+      ];
+      return [];
+    });
+
+    await primeWorkspaceAttachments({ agents: [agent], provisionFiles, deps });
+
+    expect(agent.dynamicToolContextMap[Tools.execute_code]).toContain(
+      "scan.pdf (attached by user): it is larger than this machine's file size limit",
+    );
+  });
 });

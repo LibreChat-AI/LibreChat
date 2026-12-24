@@ -104,7 +104,7 @@ the saved agent, run, user, tenant, and conversation identities. The worker must
 identity against its deployment policy. The worker never receives a browser session or database
 credentials. Keep secrets separate per trusted runtime deployment and restrict network access.
 
-The `@librechat/api/sdk` entry exports `createRemoteSdkServer` and `createRemoteSdkRun`. The server
+The `@librechat/agents/runtime` entry exports `createRemoteSdkServer` and `createRemoteSdkRun`. The server
 factory must return an actual `@librechat/agents` Run with the supplied run and saved-agent IDs,
 and preserve supplied handlers, hooks, checkpointer, and cancellation signal. Workers own their
 installed tools and custom graph. Model configuration and credentials remain worker-owned unless the operator enables saved-agent host models or the caller supplies the explicit host model binding below. Host model callbacks,
@@ -125,8 +125,8 @@ memory is insufficient. Checkpoint access is scoped to the signed thread and hos
 generation; detached child threads and live steering/preemption are not supported by this first bridge.
 Worker deployments must use a compatible SDK and host bridge release.
 
-Graph state must be plain data or supported tagged values: LangChain messages, LangGraph Send,
-bytes, dates, maps, sets, big integers, and nonfinite numbers. Functions and unknown classes fail
+Graph state must be plain data or supported tagged values: LangChain messages, LangGraph Send
+and Overwrite, bytes, dates, maps, sets, big integers, and nonfinite numbers. Functions and unknown classes fail
 instead of silently losing state.
 
 Transport limits on each `remote` registration are `connectTimeoutMs` (10000), `rpcTimeoutMs`
@@ -224,7 +224,7 @@ Native Responses execution without a remote SDK binding retains its existing beh
 ## Host provider-text service
 
 Programmatic hosts can pass `hostServices.providerText` to `createRemoteSdkRun` from
-`@librechat/api/sdk`. This is the exact binding returned by the SDK's
+`@librechat/agents/runtime`. This is the exact binding returned by the SDK's
 `createHostProviderTextService({ identity, policy, admission, inspectionTimeoutMs })`.
 Create the binding from authenticated identity and a trusted host policy. Reuse a
 `ProviderTextAdmission` object across all runs belonging to the host-selected quota
@@ -235,7 +235,7 @@ and is supplied by the host integration, not reconstructed from YAML or worker d
 
 ```js
 const { ProviderTextAdmission, createHostProviderTextService } = require('@librechat/agents');
-const { createRemoteSdkRun } = require('@librechat/api/sdk');
+const { createRemoteSdkRun } = require('@librechat/agents/runtime');
 
 // Retain with the host tenant/runtime registry, outside per-request code.
 const admission = new ProviderTextAdmission({
@@ -388,8 +388,8 @@ One admission owner is created at server startup and shared across chat, resume,
 OpenAI-compatible routes. Cancellation does not free capacity until retained provider work settles.
 These budgets are per server process, not a cluster quota or per-tenant fairness mechanism. Restart
 is required to change the process-wide budgets. Existing transport frame and buffer limits also
-apply; the model byte budgets do not enlarge them. Embedders using `createRun` or
-`createAgentChatCompletion` inject the same long-lived `sdkModelHost` dependency into every caller.
+apply; the model byte budgets do not enlarge them. Embedders using `createRun` inject
+the same long-lived `sdkModelHost` dependency into every caller.
 
 ### Initial model admission and protected chat
 
@@ -487,7 +487,7 @@ staging, publication receipts/events, previews, retention, and browser downloads
 that next adapter slice. This transport does not establish file/artifact UI parity, sandbox mounts, rich UI
 artifacts, or production restart-safe publication. No policy gate is bypassed to enable files.
 
-Run `node examples/sdk-runtime/files.cjs` after building `@librechat/api` for a key-free example.
+Run `node examples/sdk-runtime/files.cjs` for a key-free example.
 It starts a separate worker process, runs a transform → publish → SDK reply graph, validates the
 result digest, and reports bytes, publication count, message events, and loopback completion time.
 Temporary filesystem storage and in-memory mutation receipts are fixtures; they are not a

@@ -87,7 +87,7 @@ export default function useChatOptions({
   const { conversationId: routeConversationId } = useParams();
   /** A request outlives the click: the chat that matters is the one open when it resolves. */
   const getOpenConversationId = useOpenConversationId();
-  const exportShare = useExportShare({ isSharedButtonEnabled });
+  const exportShare = useExportShare({ isSharedButtonEnabled, isMenuOpen });
   const conversation = useRecoilValue(store.conversationByIndex(0));
 
   const conversationId = conversation?.conversationId ?? '';
@@ -171,15 +171,28 @@ export default function useChatOptions({
   const archiveMutation = useArchiveConvoMutation();
   const run = useSetAtom(runPlaygroundAction);
   const duplicateMutation = useDuplicateConversationMutation({
-    onSuccess: (data) => {
+    onSuccess: (data, { conversationId: id }) => {
       navigateToConvo(data.conversation);
-      showToast({ message: localize('com_ui_duplication_success'), status: 'success' });
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_success'),
+        status: 'success',
+      });
     },
-    onMutate: () => {
-      showToast({ message: localize('com_ui_duplication_processing'), status: 'info' });
+    onMutate: ({ conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_processing'),
+        status: 'loading',
+        duration: 60000,
+      });
     },
-    onError: () => {
-      showToast({ message: localize('com_ui_duplication_error'), status: 'error' });
+    onError: (_error, { conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_error'),
+        status: 'error',
+      });
     },
   });
 
@@ -261,6 +274,17 @@ export default function useChatOptions({
 
   const items: t.MenuItemProps[] = [
     ...sharedItems,
+    {
+      id: 'conversation-playground',
+      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      label: localize('com_ui_playground'),
+      show: canOfferPlayground,
+      ariaChecked: playground.active,
+      // Keep the menu geometry fixed when eligibility resolves after opening.
+      className: playground.offered ? undefined : 'invisible',
+      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
+      onClick: playground.toggle,
+    },
     { separate: true },
     {
       label: localize('com_ui_rename'),
@@ -307,17 +331,6 @@ export default function useChatOptions({
       hideOnClick: false,
       ref: deleteRef,
       render: (props) => <button {...props} />,
-    },
-    {
-      id: 'conversation-playground',
-      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
-      label: localize('com_ui_playground'),
-      show: canOfferPlayground,
-      ariaChecked: playground.active,
-      // Keep the menu geometry fixed when eligibility resolves after opening.
-      className: playground.offered ? undefined : 'invisible',
-      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
-      onClick: playground.toggle,
     },
   ];
 

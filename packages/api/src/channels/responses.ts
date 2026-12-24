@@ -1,19 +1,51 @@
+import { logger } from '@librechat/data-schemas';
+import { isFailedToolOutput } from 'librechat-data-provider';
+import type {
+  ChannelRunIncomplete,
+  ChannelRunSnapshot,
+  ChannelRunLiveTask,
+  ChannelRunLive,
+} from 'librechat-data-provider';
 import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseStorage,
   ResponseOwner,
 } from '@librechat/data-schemas';
-import type { ChannelRunSnapshot } from 'librechat-data-provider';
+import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
-import type { Response } from '~/agents/responses/types';
+import type { GenerationJobMetadata } from '~/types';
+import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
+import { responseOutputText } from '~/agents/responses/segments';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { ownsGeneration } from '~/stream/metadata';
 import { ChannelExecutionError } from './errors';
+
+/** What a projection reads from a run's generation job: who owns it and the answer so far. */
+export interface ChannelGenerationJob {
+  createdAt: number;
+  metadata: Pick<
+    GenerationJobMetadata,
+    'userId' | 'tenantId' | 'preview' | 'previewLength' | 'previewActivity' | 'previewTasks'
+  >;
+}
+
+export interface ChannelResponseProjection {
+  snapshot: ChannelRunSnapshot;
+  generationCreatedAt?: number;
+  /** The answer so far while the response runs; for the gateway only, never stored. */
+  live?: ChannelRunLive;
+  /** Terminal tool-call outcomes projected from response.output; for the gateway only, never stored. */
+  tasks?: ChannelRunLiveTask[];
+}
 
 export interface ChannelResponseProjectionDependencies {
   storage: Pick<ResponseStorage, 'read'>;
   /** Reads through live source-key, owner, tenant, role and Agent authorization. */
   readResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
   cancelResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
+  /** The run's generation job, where its answer so far is published; absent: no answer so far. */
+  readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>;
   now?: () => number;
 }
 
@@ -21,6 +53,8 @@ export interface ChannelResponseProjectionDependencies {
 export function createChannelResponseRetirement(deps: {
   storage: Pick<ResponseStorage, 'readCleanupIdentity'>;
   recovery: Pick<ChannelRunStorage, 'recoverResponse'>;
+  /** Whether the run's key can still start a response; absent: it is assumed to. */
+  isCredentialCurrent?: (run: ChannelRunRecord) => Promise<boolean>;
   retireResponse: (owner: ResponseOwner, responseId: string) => Promise<'stopped' | 'pending'>;
   now?: () => number;
 }): (run: ChannelRunRecord) => Promise<'stopped' | 'pending'> {
@@ -33,12 +67,14 @@ export function createChannelResponseRetirement(deps: {
       throw new ChannelExecutionError('execution_identity_changed');
     if (!run.execution.responseId) {
       if (!run.leaseOwner) throw new ChannelExecutionError('execution_identity_changed');
+      // The key first: a response stored while it could still start one is then found.
+      const usable = (await deps.isCredentialCurrent?.(run)) ?? true;
       const recovered = await deps.recovery.recoverResponse(
         run.tenantId,
         { runId: run.runId, owner: run.leaseOwner, epoch: run.leaseEpoch },
         (deps.now ?? Date.now)(),
       );
-      if (!recovered) return 'pending';
+      if (!recovered) return usable ? 'pending' : 'stopped';
       run = recovered;
     }
     const responseId = run.execution?.responseId;
@@ -66,25 +102,96 @@ export function createChannelResponseRetirement(deps: {
   };
 }
 
+const transientFailures = new Set(['server_error', 'model_error', 'too_many_requests']);
+
+function retryableFailure(response: Response): boolean {
+  if (response.status === 'failed') {
+    return !response.error || transientFailures.has(response.error.type);
+  }
+  if (response.status === 'incomplete') {
+    return !response.incomplete_details || response.incomplete_details.reason === 'other';
+  }
+  return false;
+}
+
+/** The limit that ended an answer early. Such a run is answered: a retry would end there again. */
+function reachedLimit(response: Response): ChannelRunIncomplete | undefined {
+  const reason = response.status === 'incomplete' && response.incomplete_details?.reason;
+  return reason && reason !== 'other' ? reason : undefined;
+}
+
 function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   switch (response.status) {
     case 'completed':
       return 'completed';
     case 'cancelled':
       return 'cancelled';
-    case 'failed':
     case 'incomplete':
+      return reachedLimit(response) ? 'completed' : 'failed';
+    case 'failed':
       return 'failed';
     default:
       return response.required_action ? 'requires_action' : 'running';
   }
 }
 
+/** Projects terminal tool-call outcomes from `response.output` without reading the job store. */
+function responseTasks(response: Response): ChannelRunLiveTask[] {
+  const outputs = new Map<string, FunctionCallOutputItem>();
+  for (const item of response.output) {
+    if (item.type === 'function_call_output') outputs.set(item.call_id, item);
+  }
+  const tasks: ChannelRunLiveTask[] = [];
+  let index = 0;
+  for (const item of response.output) {
+    if (item.type !== 'function_call') continue;
+    index++;
+    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, index);
+    if (!identity) continue;
+    const result = outputs.get(item.call_id);
+    const succeeded =
+      result != null &&
+      item.status === 'completed' &&
+      result.status === 'completed' &&
+      !isFailedToolOutput(result.output);
+    tasks.push({ ...identity, status: succeeded ? 'complete' : 'error' });
+  }
+  return tasks;
+}
+
 /** Delivery projection only: never starts an Agent, rebuilds a transcript or infers completion. */
 export function createChannelResponseProjection(deps: ChannelResponseProjectionDependencies) {
-  return async (
-    run: ChannelRunRecord,
-  ): Promise<{ snapshot: ChannelRunSnapshot; generationCreatedAt?: number }> => {
+  /** What the run does and has written, only from its own recorded generation and for its owner. */
+  async function live(
+    responseId: string,
+    owner: { userId: string; tenantId?: string },
+    createdAt: number | undefined,
+  ): Promise<ChannelRunLive | undefined> {
+    if (!deps.readJob || createdAt == null) return;
+    let job: ChannelGenerationJob | undefined;
+    try {
+      job = await deps.readJob(responseId);
+    } catch (error) {
+      // Optional: an unreadable job store hides the answer so far, never the run's state.
+      logger.warn('[Channels] The answer so far is unavailable', getSafeErrorMetadata(error));
+      return;
+    }
+    if (!job || !ownsGeneration(job, { ...owner, createdAt })) return;
+    const {
+      preview: text = '',
+      previewLength = 0,
+      previewActivity: activity,
+      previewTasks: tasks,
+    } = job.metadata;
+    if (!text && !activity && !tasks?.length) return;
+    return {
+      text,
+      length: Math.max(previewLength, text.length),
+      ...(activity ? { activity } : {}),
+      ...(tasks?.length ? { tasks } : {}),
+    };
+  }
+  return async (run: ChannelRunRecord): Promise<ChannelResponseProjection> => {
     const execution = run.execution;
     if (execution?.protocol !== 'responses' || !execution.responseId)
       throw new ChannelExecutionError('execution_not_prepared');
@@ -117,23 +224,26 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       !response.store
     )
       throw new ChannelExecutionError('execution_identity_changed');
-    const text: string[] = [];
-    for (const item of response.output) {
-      if (item.type !== 'message' || item.role !== 'assistant') continue;
-      for (const content of item.content) {
-        if (content.type === 'output_text') text.push(content.text);
-      }
-    }
     const terminal = ['completed', 'failed', 'incomplete', 'cancelled'].includes(response.status);
     const status = snapshotStatus(response);
     const action = response.required_action;
+    const preview =
+      status === 'running' && !run.cancellationRequested
+        ? await live(response.id, owner, stored.generationCreatedAt)
+        : undefined;
+    const tasks = terminal ? responseTasks(response) : undefined;
+    const incomplete = reachedLimit(response);
     return {
       generationCreatedAt: stored.generationCreatedAt,
+      ...(preview ? { live: preview } : {}),
+      ...(tasks?.length ? { tasks } : {}),
       snapshot: {
         responseId: response.id,
         status,
+        ...(incomplete && { incomplete }),
+        ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
         ...(response.recovery ? { recovery: response.recovery } : {}),
-        text: terminal ? text.join('') : '',
+        text: terminal ? responseOutputText(response) : '',
         elapsedMs: Math.max(
           0,
           (response.completed_at == null

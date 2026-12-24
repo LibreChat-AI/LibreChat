@@ -65,22 +65,16 @@ describe('SecretInput', () => {
     expect(field).not.toHaveClass('h-10');
   });
 
-  /** The sign-in form's field carries its edge, label and controls with it, so a form names the
-   *  variant rather than restating them. */
-  it('draws the floating variant with its label and show control', () => {
+  it('keeps the floating password label and value when revealing and hiding the password', () => {
     render(<SecretInput id="pw" variant="floating" label="Password" />);
-    const field = document.getElementById('pw');
+    const field = screen.getByLabelText('Password');
+    fireEvent.change(field, { target: { value: 'sample' } });
 
-    expect(field).toHaveClass('peer', 'rounded-theme-auth-control', 'pe-11');
-    expect(field).toHaveAttribute('placeholder', ' ');
-    expect(screen.getByText('Password')).toHaveClass(
-      'top-1/2',
-      'peer-placeholder-shown:-translate-y-1/2',
-    );
-    expect(screen.getByRole('button', { name: 'Show secret' })).toHaveClass(
-      'size-theme-auth-field-action',
-      'rounded-xl',
-    );
-    expect(screen.getByRole('button', { name: 'Show secret' })).not.toHaveClass('size-7');
+    fireEvent.click(screen.getByRole('button', { name: 'Show secret' }));
+    expect(screen.getByRole('textbox', { name: 'Password' })).toHaveValue('sample');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide secret' }));
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+    expect(field).toHaveValue('sample');
   });
 });

@@ -43,6 +43,8 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
   default: () => ({ loaded: true, canUse: true, canCreate: true }),
 }));
 
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
+
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   __esModule: true,
   default: () => ({ 'agent-1': { name: 'PR Reviewer' } }),
@@ -93,7 +95,12 @@ const subscription: Subscription = {
   revision: 3,
 };
 
-const grant = (state: RunGrantView['state']) => ({ state }) as RunGrantView;
+const grant = (state: RunGrantView['state']) =>
+  ({
+    state,
+    targets: [],
+    tools: { offered: ['web_search'], allowed: [] },
+  }) as Partial<RunGrantView> as RunGrantView;
 
 const newClient = () =>
   new QueryClient({

@@ -7,6 +7,7 @@ import type { MorphOffset } from './morph';
 import { computeCardOffset, MORPH_CLOSE_MS, ZERO_MORPH_OFFSET } from './morph';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import AgentDetailContent from './AgentDetailContent';
+import { useAuthContext } from '~/hooks';
 import AgentCard from './AgentCard';
 
 const isAgentUnavailableError = (error: unknown): boolean => {
@@ -48,6 +49,8 @@ interface VirtualizedAgentGridProps {
    * under it, which is the case for a row the reader had already scrolled past.
    */
   placeholderInset?: number;
+  /** The scroll frame is shared with other content: never reset or re-anchor its scroll. */
+  embedded?: boolean;
 }
 
 const OVERSCAN_ROWS = 2;
@@ -65,10 +68,12 @@ export default function VirtualizedAgentGrid({
   onSelectAgent,
   placeholder,
   placeholderInset = 0,
+  embedded,
 }: VirtualizedAgentGridProps) {
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState({ columns: 1, width: 0, gap: 20, margin: 0, estimate: 300 });
+  const viewerName = useAuthContext().user?.name;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
@@ -195,7 +200,9 @@ export default function VirtualizedAgentGrid({
     if (!listElement || !frame) {
       return;
     }
-    frame.scrollTop = 0;
+    if (!embedded) {
+      frame.scrollTop = 0;
+    }
     const updateLayout = () => {
       const rect = listElement.getBoundingClientRect();
       if (rect.width === 0) {
@@ -227,12 +234,23 @@ export default function VirtualizedAgentGrid({
       layoutRef.current = next;
       setLayout(next);
     };
-    updateLayout();
     const observer = new ResizeObserver(updateLayout);
-    observer.observe(listElement);
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [listElement, scrollElementRef, virtualizer]);
+    /* Content above the grid (a banner, a rail) moves it without resizing it or the frame. */
+    const observeChildren = () => {
+      observer.disconnect();
+      observer.observe(listElement);
+      observer.observe(frame);
+      Array.from(frame.children).forEach((child) => observer.observe(child));
+      updateLayout();
+    };
+    observeChildren();
+    const mutations = new MutationObserver(observeChildren);
+    mutations.observe(frame, { childList: true });
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [listElement, scrollElementRef, virtualizer, embedded]);
 
   useLayoutEffect(() => {
     const anchor = resizeAnchorRef.current;
@@ -240,10 +258,13 @@ export default function VirtualizedAgentGrid({
       return;
     }
     resizeAnchorRef.current = null;
+    if (embedded) {
+      return;
+    }
     virtualizer.scrollToIndex(Math.min(rowCount - 1, Math.floor(anchor / layout.columns)), {
       align: 'start',
     });
-  }, [layout.columns, rowCount, virtualizer]);
+  }, [layout.columns, rowCount, virtualizer, embedded]);
 
   const virtualRows = virtualizer.getVirtualItems();
   const visibleEnd = virtualizer.range?.endIndex;
@@ -477,6 +498,7 @@ export default function VirtualizedAgentGrid({
                   >
                     <AgentCard
                       agent={agent}
+                      viewerName={viewerName}
                       onSelect={handleSelect}
                       expanded={selected && selection.phase === 'open'}
                       ref={selected ? selectedTriggerRef : undefined}
@@ -515,6 +537,7 @@ export default function VirtualizedAgentGrid({
         <AgentDetailContent
           key={selectedAgent.id}
           agent={selectedAgent}
+          viewerName={viewerName}
           morph={selection.phase}
           originOffset={selection.origin}
           actionsUnavailable={selectedAgentUnavailable}

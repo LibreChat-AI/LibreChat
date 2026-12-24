@@ -14,6 +14,7 @@ import type {
   EventServicesParams,
   ConversationCacheServices,
   FileServices,
+  ArtifactServices,
 } from '@librechat/chat/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -43,7 +44,9 @@ import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedRespons
 import { recoverDraftApproval, settleDraftApproval } from '~/utils/draftApproval';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import useDisplayAnswer from '~/components/Exhibit/useDisplayAnswer';
 import { updateAttachmentCaches } from './useAttachmentHandler';
+import { followResponseAtom } from '~/store/autoScroll';
 import { useApplyAgentTemplate } from '~/hooks/Agents';
 import { useLiveAnnouncer } from '~/Providers';
 import { getConvoTitle } from './turns';
@@ -127,9 +130,14 @@ export default function useEventServices({
       announce: announcePolite,
       showRegenerated,
       focusComposer: () => requestChatFocus(),
-      scrollToEnd: () => scrollToEnd(),
+      /* A reader who turned following off is moved by the message list alone. */
+      scrollToEnd: () => {
+        if (jotai.get(followResponseAtom)) {
+          scrollToEnd();
+        }
+      },
     }),
-    [announcePolite, showRegenerated],
+    [announcePolite, showRegenerated, jotai],
   );
   const templates = useMemo<TemplateServices>(
     () => ({
@@ -158,9 +166,12 @@ export default function useEventServices({
     }),
     [applyAgentTemplate, getConversation, reconcileCodeDecision, queryClient],
   );
+  const onVersion = useDisplayAnswer();
+  const artifacts = useMemo<ArtifactServices>(() => ({ onVersion }), [onVersion]);
   const files = useMemo<FileServices>(
     () => ({
-      onAttachment: (attachment) => updateAttachmentCaches(queryClient, attachment),
+      onAttachment: (attachment, replayed) =>
+        updateAttachmentCaches(queryClient, attachment, replayed),
     }),
     [queryClient],
   );
@@ -173,8 +184,9 @@ export default function useEventServices({
       focus,
       templates,
       files,
+      artifacts,
       logger,
     }),
-    [conversations, drafts, navigation, focus, templates, files],
+    [conversations, drafts, navigation, focus, templates, files, artifacts],
   );
 }

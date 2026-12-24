@@ -3,10 +3,13 @@ import {
   Tools,
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
   ToolCallTypes,
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
   isActionTool,
+  isArtifactLocked,
+  isArtifactIncluded,
   imageGenTools,
   hasToolCallErrorPrefix,
   stripToolCallErrorPrefix,
@@ -35,6 +38,7 @@ import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
 import { AttachmentGroup } from './parts/Attachment';
+import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -42,11 +46,14 @@ import ErrorMessage from './errors/ErrorMessage';
 import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
+import ArtifactCall from './parts/ArtifactCall';
+import { ReadLink } from './parts/ArtifactLink';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
 import CodeAnalyze from './parts/CodeAnalyze';
 import MemoryCall from './parts/MemoryCall';
+import RemoteStep from './parts/RemoteStep';
 import SkillCall from './parts/SkillCall';
 import SteerPart from './parts/SteerPart';
 import Container from './parts/Container';
@@ -159,9 +166,45 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      skillLearning={toolCall.skillLearning}
       onExpand={onToolExpand}
     />
   );
+
+const renderArtifact =
+  (toolName: 'create_artifact' | 'update_artifact'): ToolRenderer =>
+  ({ toolCall, isSubmitting, hideAttachments, onToolExpand }) => (
+    <ArtifactCall
+      callId={toolCall.id}
+      toolName={toolName}
+      args={toolCall.args}
+      output={toolCall.output ?? ''}
+      initialProgress={toolCall.progress ?? 0.1}
+      isSubmitting={isSubmitting}
+      runStepStatus={toolCall.runStepStatus}
+      hideLink={hideAttachments}
+      onExpand={onToolExpand}
+    />
+  );
+
+/** A shared chat holds calls of which only the row is left to draw. */
+const orLocked =
+  (render: ToolRenderer): ToolRenderer =>
+  (props) => {
+    const { name = '', output, progress, runStepStatus } = props.toolCall;
+    return isArtifactLocked(output) || isArtifactIncluded(output) ? (
+      <LockedArtifact
+        name={name}
+        output={output ?? ''}
+        initialProgress={progress}
+        isSubmitting={props.isSubmitting}
+        runStepStatus={runStepStatus}
+        hideLink={props.hideAttachments}
+      />
+    ) : (
+      render(props)
+    );
+  };
 
 const renderRetrieval: ToolRenderer = ({ toolCall, attachments, isSubmitting, onToolExpand }) => (
   <RetrievalCall
@@ -340,6 +383,16 @@ const buildTools = (): Record<string, ToolRenderer> => ({
       onExpand={onToolExpand}
     />
   ),
+  create_artifact: orLocked(renderArtifact('create_artifact')),
+  update_artifact: orLocked(renderArtifact('update_artifact')),
+  list_artifacts: orLocked((props) => renderDefaultTool(props)),
+  inspect_artifact: orLocked((props) => renderDefaultTool(props)),
+  read_artifact: orLocked((props) => (
+    <>
+      {renderDefaultTool(props)}
+      {!props.hideAttachments && <ReadLink output={props.toolCall.output ?? ''} />}
+    </>
+  )),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({
@@ -371,6 +424,9 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   retrieval: renderRetrieval,
   [Tools.web_search]: renderWebSearch,
   [Constants.SUBAGENT]: renderSubagent,
+  [A2A_STEP_TOOL]: ({ part: _part, info: _info, matchInfo: _matchInfo, ...props }) => (
+    <RemoteStep {...props} />
+  ),
 });
 
 const renderDefaultTool: ToolRenderer = ({
@@ -382,12 +438,14 @@ const renderDefaultTool: ToolRenderer = ({
   hideAttachments,
   onToolExpand,
   info,
+  matchInfo,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
     info={info}
+    matchInfo={matchInfo}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
@@ -443,10 +501,12 @@ const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
 /**
  * A host notice is the whole message of a failed host tool call, in either envelope the call can
  * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
- * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ * run. MCP, action and client tools and the steps of a remote agent never carry one, so their
+ * output cannot impersonate it.
  */
 function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
   if (clientToolCall || output == null || name == null) return undefined;
+  if (name === A2A_STEP_TOOL) return undefined;
   if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
   if (hasToolCallErrorPrefix(output))
     return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));

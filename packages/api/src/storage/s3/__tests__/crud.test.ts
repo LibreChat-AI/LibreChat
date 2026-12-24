@@ -1,3 +1,8 @@
+jest.mock('undici', () => ({
+  ...jest.requireActual('undici'),
+  fetch: (...args: Parameters<typeof fetch>) => global.fetch(...args),
+}));
+
 import fs from 'fs';
 import { Readable } from 'stream';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -6,6 +11,7 @@ import { FileSources } from 'librechat-data-provider';
 import {
   S3Client,
   UploadPartCommand,
+  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -1392,6 +1398,17 @@ describe('S3 CRUD', () => {
       );
     });
 
+    it('leaves the query string of a stored URL out of the key', async () => {
+      const { getS3FileStream } = await import('../crud');
+      await getS3FileStream(
+        {} as ServerRequest,
+        'https://test-bucket.s3.amazonaws.com/images/user123/file.pdf?X-Amz-Signature=abc',
+      );
+
+      const [call] = s3Mock.commandCalls(GetObjectCommand);
+      expect(call.args[0].input.Key).toBe('images/user123/file.pdf');
+    });
+
     it('streams by the recorded key even when the stored URL no longer parses', async () => {
       const { getS3FileStream } = await import('../crud');
       const { resolveDownloadPath } = await import('~/storage/path');
@@ -1723,6 +1740,117 @@ describe('S3 CRUD', () => {
 
       expect(result).toBe(fileObj.filepath);
       expect(logger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('refreshAgentS3AvatarUrl', () => {
+    it('refreshes the scoped avatar even when an editor uploaded it', async () => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      const result = await refreshAgentS3AvatarUrl(
+        {
+          source: FileSources.s3,
+          filepath:
+            'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-agent-1-avatar-123.png?X-Amz-Signature=abc',
+        },
+        60,
+        'agent-1',
+        'tenant-1',
+      );
+
+      expect(result).toContain('signed=true');
+      expect(getSignedUrl).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({
+            Key: 't/tenant-1/avatars/editor/agent-agent-1-avatar-123.png',
+          }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      't/tenant-1/images/editor/agent-agent-1-avatar-123.png',
+      't/tenant-2/avatars/editor/agent-agent-1-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-2-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-1-avatar-nested/123.png',
+    ])('does not sign an unrelated key (%s)', async (key) => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      await expect(
+        refreshAgentS3AvatarUrl(
+          {
+            source: FileSources.s3,
+            filepath: `https://bucket.s3.amazonaws.com/${key}?X-Amz-Signature=abc`,
+          },
+          60,
+          'agent-1',
+          'tenant-1',
+        ),
+      ).resolves.toBeUndefined();
+      expect(getSignedUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('persistAgentWithCopiedS3Avatar', () => {
+    const input = {
+      avatar: {
+        source: FileSources.s3,
+        filepath:
+          'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
+      },
+      sourceAgentId: 'original',
+      agentId: 'copy',
+      userId: 'new-owner',
+      tenantId: 'tenant-1',
+    };
+
+    it('persists the signed URL for the new agent key', async () => {
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+      s3Mock.on(CopyObjectCommand).resolves({});
+      const persist = jest.fn(async (avatar) => avatar);
+
+      await expect(persistAgentWithCopiedS3Avatar(input, persist)).resolves.toEqual(
+        expect.objectContaining({ filepath: expect.stringContaining('signed=true') }),
+      );
+      expect(s3Mock.commandCalls(CopyObjectCommand)[0]?.args[0].input).toEqual({
+        Bucket: 'test-bucket',
+        CopySource: 'test-bucket/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
+        Key: 't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
+      });
+      expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0);
+    });
+
+    it.each(['copy', 'persistence'])(
+      'cleans up after a %s failure and propagates the error',
+      async (stage) => {
+        const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+        const error = new Error('fixture failure');
+        const persist = jest.fn(async () => {
+          throw error;
+        });
+        if (stage === 'copy') s3Mock.on(CopyObjectCommand).rejects(error);
+        else s3Mock.on(CopyObjectCommand).resolves({});
+
+        await expect(persistAgentWithCopiedS3Avatar(input, persist)).rejects.toBe(error);
+
+        expect(persist).toHaveBeenCalledTimes(stage === 'copy' ? 0 : 1);
+        expect(s3Mock.commandCalls(DeleteObjectCommand)[0]?.args[0].input.Key).toBe(
+          't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
+        );
+      },
+    );
+
+    it('never copies an avatar from an unrelated agent', async () => {
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+      const persist = jest.fn(async (avatar) => avatar);
+
+      await expect(
+        persistAgentWithCopiedS3Avatar({ ...input, sourceAgentId: 'unrelated' }, persist),
+      ).resolves.toEqual(input.avatar);
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+      expect(getSignedUrl).not.toHaveBeenCalled();
     });
   });
 

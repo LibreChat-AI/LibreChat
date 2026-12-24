@@ -27,6 +27,7 @@ const mockShowToast = jest.fn();
 const mockSetMCPValues = jest.fn();
 const mockReinitialize = jest.fn();
 const mockCancelOAuth = jest.fn();
+const mockSave = jest.fn();
 const mockGetOAuthStatus = jest.fn();
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -53,8 +54,11 @@ jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
+/** Set by a test that has to read what a message was interpolated with. */
+let mockEchoValues = false;
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    mockEchoValues && values ? `${key}:${values[0]}` : key,
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => true,
   useCatalogReady: () => true,
@@ -71,7 +75,7 @@ jest.mock('~/data-provider', () => ({
 jest.mock('librechat-data-provider/react-query', () => ({
   useReinitializeMCPServerMutation: () => ({ mutateAsync: mockReinitialize }),
   useCancelMCPOAuthMutation: () => ({ mutate: mockCancelOAuth }),
-  useUpdateUserPluginsMutation: () => ({}),
+  useUpdateUserPluginsMutation: () => ({ mutateAsync: mockSave }),
   useGetAllEffectivePermissionsQuery: () => ({ data: {} }),
 }));
 
@@ -120,7 +124,7 @@ describe('useMCPServerManager initialization', () => {
         expect(mockOpenInNewTab).not.toHaveBeenCalled();
         expect(mockSetMCPValues).not.toHaveBeenCalled();
         expect(mockShowToast).toHaveBeenLastCalledWith({
-          message: 'com_ui_mcp_init_failed',
+          message: 'com_ui_mcp_error_connect',
           status: 'error',
         });
 
@@ -137,7 +141,7 @@ describe('useMCPServerManager initialization', () => {
         expect(mockOpenInNewTab).not.toHaveBeenCalled();
         expect(mockSetMCPValues).toHaveBeenCalledWith(['test-server']);
         expect(mockShowToast).toHaveBeenLastCalledWith({
-          message: 'com_ui_mcp_initialized_success',
+          message: 'com_ui_mcp_connected_success',
           status: 'success',
         });
       } finally {
@@ -147,6 +151,53 @@ describe('useMCPServerManager initialization', () => {
       }
     },
   );
+
+  it('names a titled server by its title in toasts and by its key in requests', async () => {
+    mockReinitialize.mockReset();
+    mockShowToast.mockClear();
+    const original = mockServers;
+    mockServers = { 'test-server': { ...original['test-server'], title: 'Team Calendar' } };
+    mockEchoValues = true;
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <Provider>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+    const { result, unmount } = renderHook(() => useMCPServerManager(), { wrapper });
+    try {
+      mockReinitialize.mockResolvedValueOnce({
+        success: false,
+        serverName: 'test-server',
+        oauthRequired: false,
+        failureReason: 'credentials_rejected',
+      });
+      await act(async () => {
+        await result.current.initializeServer('test-server');
+      });
+      expect(mockShowToast).toHaveBeenLastCalledWith({
+        message: 'com_ui_mcp_credentials_rejected:Team Calendar',
+        status: 'error',
+      });
+
+      mockReinitialize.mockResolvedValueOnce({ success: true, serverName: 'test-server' });
+      await act(async () => {
+        await result.current.initializeServer('test-server');
+      });
+      expect(mockShowToast).toHaveBeenLastCalledWith({
+        message: 'com_ui_mcp_connected_success:Team Calendar',
+        status: 'success',
+      });
+      expect(mockReinitialize).toHaveBeenLastCalledWith('test-server');
+    } finally {
+      mockServers = original;
+      mockEchoValues = false;
+      consoleError.mockRestore();
+      unmount();
+      queryClient.clear();
+    }
+  });
 
   it('keeps passive authorization observers opt-in for shared hook callers', () => {
     const queryClient = new QueryClient();
@@ -207,7 +258,7 @@ describe('useMCPServerManager initialization', () => {
         expect(initialized).toHaveBeenCalledWith(response);
         expect(mockSetMCPValues).toHaveBeenCalledWith(['test-server']);
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_ui_mcp_initialized_success',
+          message: 'com_ui_mcp_connected_success',
           status: 'success',
         });
         for (const key of [
@@ -784,4 +835,167 @@ describe('OAuth polling ownership across managers', () => {
       hook.cleanup();
     }
   });
+});
+
+describe('useMCPServerManager ordering', () => {
+  it('sorts available and selectable servers by display title, falling back to key, naturally and case-insensitively', () => {
+    const previousServers = mockServers;
+    mockServers = {
+      'server-10': { type: 'streamable-http', url: 'https://mcp.example/10' },
+      'zeta-key': { type: 'streamable-http', url: 'https://mcp.example/a', title: 'alpha' },
+      'dup-b': { type: 'streamable-http', url: 'https://mcp.example/b', title: 'Beta' },
+      'server-2': { type: 'streamable-http', url: 'https://mcp.example/2' },
+      'dup-a': { type: 'streamable-http', url: 'https://mcp.example/c', title: 'beta' },
+      'hidden-chat': {
+        type: 'streamable-http',
+        url: 'https://mcp.example/h',
+        title: 'aardvark',
+        chatMenu: false,
+      },
+    } as typeof mockServers;
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <Provider>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+    const { result, unmount } = renderHook(() => useMCPServerManager(), { wrapper });
+    try {
+      expect(result.current.availableMCPServers.map((s) => s.serverName)).toEqual([
+        'hidden-chat',
+        'zeta-key',
+        'dup-a',
+        'dup-b',
+        'server-2',
+        'server-10',
+      ]);
+      expect(result.current.selectableServers.map((s) => s.serverName)).toEqual([
+        'zeta-key',
+        'dup-a',
+        'dup-b',
+        'server-2',
+        'server-10',
+      ]);
+    } finally {
+      unmount();
+      queryClient.clear();
+      mockServers = previousServers;
+    }
+  });
+});
+
+describe('useMCPServerManager saved values', () => {
+  const key = [QueryKeys.mcpAuthValues, 'test-server'];
+  const connected: MCPReinitializeResponse = {
+    success: true,
+    message: '',
+    serverName: 'test-server',
+  };
+
+  function setup() {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const mock of [mockSave, mockReinitialize, mockShowToast]) mock.mockReset();
+    mockReinitialize.mockResolvedValue(connected);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(key, { authValueFlags: { KEY: true }, authValues: {}, signedIn: false });
+    const store = createStore();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <Provider store={store}>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </Provider>
+    );
+    return { client, store, ...renderHook(() => useMCPServerManager(), { wrapper }) };
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('connects only once the values are stored, and ignores a second press meanwhile', async () => {
+    const { client, result } = setup();
+    const save = deferred<unknown>();
+    mockSave.mockReturnValue(save.promise);
+
+    act(() => {
+      void result.current.connectServer('test-server', { KEY: 'new' });
+      void result.current.connectServer('test-server', { KEY: 'again' });
+    });
+    expect(result.current.isInitializing('test-server')).toBe(true);
+    expect(mockReinitialize).not.toHaveBeenCalled();
+
+    await act(async () => save.resolve({}));
+    await waitFor(() => expect(mockReinitialize).toHaveBeenCalledWith('test-server'));
+    expect(mockSave.mock.calls.map(([payload]) => payload.auth)).toEqual([{ KEY: 'new' }]);
+    expect(JSON.stringify(client.getQueryData(key))).not.toContain('new');
+  });
+
+  it('never connects after a failed save, and can be tried again', async () => {
+    const { result } = setup();
+    mockSave.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
+
+    await act(async () => void (await result.current.connectServer('test-server', { KEY: 'a' })));
+    expect(mockReinitialize).not.toHaveBeenCalled();
+    expect(result.current.getFailure('test-server')).toBe('save');
+    expect(result.current.isInitializing('test-server')).toBe(false);
+
+    await act(async () => void (await result.current.connectServer('test-server', { KEY: 'a' })));
+    expect(mockReinitialize).toHaveBeenCalledTimes(1);
+    expect(result.current.getFailure('test-server')).toBeNull();
+  });
+
+  it('does not remove access while a save could still bring the values back', async () => {
+    const { client, result } = setup();
+    const save = deferred<unknown>();
+    mockSave.mockReturnValueOnce(save.promise).mockResolvedValueOnce({});
+    const actions = () => mockSave.mock.calls.map(([payload]) => payload.action);
+
+    act(() => void result.current.connectServer('test-server', { KEY: 'new' }));
+    await act(async () => void (await result.current.disconnectServer('test-server')));
+    expect(actions()).toEqual(['install']);
+
+    await act(async () => save.resolve({}));
+    await waitFor(() => expect(result.current.isInitializing('test-server')).toBe(false));
+    await act(async () => void (await result.current.disconnectServer('test-server')));
+    expect(actions()).toEqual(['install', 'uninstall']);
+    expect(client.getQueryData(key)).toEqual({
+      authValueFlags: {},
+      authValues: {},
+      signedIn: false,
+    });
+  });
+
+  it('does not connect when the session ended during the save', async () => {
+    const { result, store } = setup();
+    const save = deferred<unknown>();
+    mockSave.mockReturnValueOnce(save.promise);
+
+    act(() => void result.current.connectServer('test-server', { KEY: 'new' }));
+    act(() => store.set(resetMCPStateAtom));
+    await act(async () => save.resolve({}));
+
+    expect(mockReinitialize).not.toHaveBeenCalled();
+  });
+
+  it.each(['stored', 'failed'])(
+    'leaves the next session alone when a removal of the last one has %s',
+    async (outcome) => {
+      const { client, result, store } = setup();
+      const removal = deferred<unknown>();
+      mockSave.mockReturnValueOnce(removal.promise);
+
+      act(() => void result.current.disconnectServer('test-server'));
+      act(() => store.set(resetMCPStateAtom));
+      mockSetMCPValues.mockClear();
+      const saved = { authValueFlags: { KEY: true }, authValues: {}, signedIn: true };
+      client.setQueryData(key, saved);
+      await act(async () =>
+        outcome === 'stored' ? removal.resolve({}) : removal.reject(new Error('offline')),
+      );
+
+      expect(client.getQueryData(key)).toEqual(saved);
+      expect(mockSetMCPValues).not.toHaveBeenCalled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(result.current.getFailure('test-server')).toBeNull();
+    },
+  );
 });

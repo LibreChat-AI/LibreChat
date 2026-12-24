@@ -1,11 +1,18 @@
 import { useRef, useMemo, useEffect, useCallback } from 'react';
-import { QueryKeys, dataService, EModelEndpoint, PermissionBits } from 'librechat-data-provider';
 import {
   useQuery,
   useInfiniteQuery,
   useQueryClient,
   replaceEqualDeep,
 } from '@tanstack/react-query';
+import {
+  QueryKeys,
+  dataService,
+  Permissions,
+  PermissionBits,
+  EModelEndpoint,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import type {
   QueryObserverResult,
   UseQueryOptions,
@@ -16,6 +23,7 @@ import type {
   QueryKey,
 } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { retryTransientQuery } from '../retry';
 import { isEphemeralAgent } from '~/common';
 
@@ -26,6 +34,14 @@ export const useModelSpecHandoffsQuery = (enabled = true) =>
   useQuery([QueryKeys.modelSpecHandoffs], dataService.getModelSpecHandoffs, {
     enabled,
     refetchOnWindowFocus: true,
+  });
+
+/** What a remote agent says of itself. Asked again each time it is picked, unless just asked. */
+export const useA2AAgentQuery = (id: string) =>
+  useQuery([QueryKeys.a2aAgent, id], () => dataService.getA2AAgent(id), {
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
 export const defaultAgentParams: t.AgentListParams = {
@@ -140,6 +156,12 @@ export const useListAgentsInfiniteQuery = (
     () => dataService.getAIEndpoints(),
     { enabled: false },
   );
+  /** `GET /api/agents` requires AGENTS.USE: without it every mount and focus refetch
+   * only earns a 403. */
+  const canUseAgents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
   return useInfiniteQuery<t.AgentListResponse>({
     staleTime: 1000 * 5,
     refetchOnWindowFocus: true,
@@ -158,7 +180,8 @@ export const useListAgentsInfiniteQuery = (
       });
     },
     getNextPageParam: (lastPage) => lastPage?.after || undefined,
-    enabled: !!endpointsConfig?.[EModelEndpoint.agents] && (config?.enabled ?? true),
+    enabled:
+      !!endpointsConfig?.[EModelEndpoint.agents] && canUseAgents && (config?.enabled ?? true),
   });
 };
 

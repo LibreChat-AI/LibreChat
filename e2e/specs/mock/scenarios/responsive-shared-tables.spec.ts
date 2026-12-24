@@ -220,7 +220,10 @@ async function settledBox(locator: ReturnType<Page['locator']>) {
 
 async function openArchivedChatsDialog(page: Page) {
   await openUserMenu(page);
-  await page.getByRole('menuitem', { name: 'Archived chats' }).click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  const settingsDialog = page.getByRole('dialog', { name: 'Settings' });
+  await settingsDialog.getByRole('tab', { name: 'Data controls' }).click();
+  await settingsDialog.getByRole('button', { name: 'Archived chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Archived chats' });
   await expect(dialog).toBeVisible({ timeout: 15_000 });
   return dialog;
@@ -447,6 +450,7 @@ test.describe('Responsive Shared Links, Archived Chats, and My Files tables', ()
     const dialog = await openMyFilesDialog(page);
     await expect(dialog.locator('tbody tr[aria-rowindex="2"]')).toBeVisible();
 
+    await settledBox(dialog);
     const narrowMetrics = await dialog.evaluate((node) => {
       const list = node.querySelector('#my-files-list') as HTMLElement;
       const firstRow = node.querySelector('tbody tr[data-index="0"]') as HTMLElement;

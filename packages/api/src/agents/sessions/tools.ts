@@ -1,8 +1,8 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type {
   SessionReadMethods,
   SessionReaderScope,
@@ -10,9 +10,11 @@ import type {
   SessionReadStorage,
 } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { createPatternContentInspector } from '~/protection/detectors/pattern';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 const position = z
@@ -46,12 +48,10 @@ export interface SessionTools {
   tools: GenericTool[];
 }
 
-type Request = Pick<ServerRequest, 'user' | 'resolvedConversation' | 'authStrategy'> & {
+type Request = Pick<TurnSource, 'user' | 'resolvedConversation' | 'authStrategy'> & {
   body?: { isTemporary?: boolean };
-  config?: Pick<NonNullable<ServerRequest['config']>, 'config' | 'endpoints' | 'interfaceConfig'>;
+  config?: Pick<NonNullable<TurnSource['config']>, 'config' | 'endpoints' | 'interfaceConfig'>;
   tenantId?: string;
-  _isAgentTrigger?: boolean;
-  _isScheduledFire?: boolean;
 };
 
 function scrub(text: string): string {
@@ -95,7 +95,7 @@ function usage(result: NonNullable<Awaited<ReturnType<SessionReadMethods['readSe
   };
 }
 
-/** Host-only capability for a signed-in tenant request. Construction never reads storage. */
+/** Host-only capability for a signed-in owner's request. Construction never reads storage. */
 export function createSessionReadTools(
   req: Request,
   agentId: string,
@@ -108,28 +108,24 @@ export function createSessionReadTools(
     !key ||
     (req.authStrategy !== 'jwt' && req.authStrategy !== 'openidJwt') ||
     isEphemeralAgentId(agentId) ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     req.config?.config?.outputProtection != null
   )
     return;
   const user = req.user;
-  const tenantId = user?.tenantId;
+  const owner = getSessionOwner(user);
   if (
-    !user?.id ||
-    !user.role ||
-    !tenantId ||
-    tenantId === SYSTEM_TENANT_ID ||
-    tenantId === '_' ||
-    (req.tenantId != null && req.tenantId !== tenantId) ||
-    getUserId() !== user.id ||
-    getTenantId() !== tenantId
+    !owner ||
+    !user?.role ||
+    (req.tenantId != null && req.tenantId !== owner.tenantId) ||
+    !isSessionOwner(owner)
   )
     return;
   const scope: SessionReaderScope = {
-    userId: user.id,
-    tenantId,
+    userId: owner.id,
+    tenantId: owner.tenantId,
     role: user.role,
     idOnTheSource: user.idOnTheSource ?? null,
   };
@@ -169,8 +165,7 @@ export function createSessionReadTools(
   ) => {
     const after = input.cursor == null ? undefined : decode(base, input.cursor, needsDate);
     if (input.cursor != null && !after) return JSON.stringify({ error: 'invalid_cursor' });
-    if (getUserId() !== scope.userId || getTenantId() !== scope.tenantId)
-      return JSON.stringify({ error: 'not_available' });
+    if (!isSessionOwner(owner)) return JSON.stringify({ error: 'not_available' });
     try {
       if (!(await deps.canReadAgentSessions(scope)))
         return JSON.stringify({ error: 'not_available' });

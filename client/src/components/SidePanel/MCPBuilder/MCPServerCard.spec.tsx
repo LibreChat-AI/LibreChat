@@ -8,14 +8,18 @@ import { WorkspaceContext } from '~/components/Workspace/presentation';
 import MCPServerCard from './MCPServerCard';
 
 const mockInitializeServer = jest.fn();
-const mockGetOAuthUrl = jest.fn();
+
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<number, string>) =>
+    [key, values?.[0]].filter(Boolean).join(' '),
   useMCPServerManager: () => ({
     initializeServer: mockInitializeServer,
-    revokeOAuthForServer: jest.fn(),
-    getOAuthUrl: mockGetOAuthUrl,
+    disconnectServer: jest.fn(),
   }),
 }));
 
@@ -23,7 +27,6 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
-    MCPIcon: () => <span />,
     CustomIcon: () => null,
   };
 });
@@ -38,10 +41,16 @@ jest.mock('./MCPCardActions', () => ({
 }));
 
 jest.mock('./MCPServerDialog', () => ({ __esModule: true, default: () => null }));
-jest.mock('~/components/MCP/McpOAuthDialog', () => ({
+jest.mock('~/components/MCP/MCPConfigDialog', () => ({
   __esModule: true,
-  default: ({ open, oauthUrl }: { open: boolean; oauthUrl: string }) =>
-    open ? <div role="dialog">{oauthUrl}</div> : null,
+  default: ({ isOpen, onCancel }: { isOpen: boolean; onCancel: () => void }) =>
+    isOpen ? (
+      <div role="dialog">
+        <button type="button" onClick={onCancel}>
+          {'com_ui_cancel'}
+        </button>
+      </div>
+    ) : null,
 }));
 
 const server = {
@@ -50,15 +59,14 @@ const server = {
   effectivePermissions: 0,
 } as unknown as MCPServerDefinition;
 
-/** Mirrors the manager's shared state: the flow URL exists only while initializing. */
-const renderCard = (isInitializing: boolean, sharedOAuthUrl: string | null = null) => {
-  mockGetOAuthUrl.mockReturnValue(sharedOAuthUrl);
+const renderCard = (state: 'disconnected' | 'connecting' | 'connected' | 'error') => {
+  const isInitializing = state === 'connecting';
   const statusProps = {
     serverName: 'clickhouse',
-    serverStatus: { connectionState: 'disconnected', requiresOAuth: true },
+    serverStatus: { connectionState: state, requiresOAuth: true },
     onConfigClick: jest.fn(),
     isInitializing,
-    canCancel: true,
+    canCancel: isInitializing,
     onCancel: jest.fn(),
     hasCustomUserVars: false,
   } as unknown as MCPServerStatusIconProps;
@@ -71,86 +79,80 @@ const renderCard = (isInitializing: boolean, sharedOAuthUrl: string | null = nul
   );
 };
 
-const firstUrl = 'https://auth.example/authorize?flow=1';
+const needsSignIn = {
+  success: true,
+  oauthRequired: true,
+  oauthUrl: 'https://auth.example/authorize?flow=1',
+};
 
 describe('MCPServerCard', () => {
   afterEach(() => {
     jest.clearAllMocks();
   });
 
-  test('surfaces the authorization URL in the OAuth dialog instead of opening a tab', async () => {
+  test.each([
+    ['titled', { title: 'Support Desk' }, 'Support Desk'],
+    ['untitled', {}, 'clickhouse'],
+  ])('names a %s server in the card status', (_case, config, name) => {
+    const statusProps = {
+      serverName: 'clickhouse',
+      serverStatus: { connectionState: 'connecting', requiresOAuth: false },
+      isInitializing: false,
+    } as unknown as MCPServerStatusIconProps;
+    render(
+      <MCPServerCard
+        server={{ ...server, config } as unknown as MCPServerDefinition}
+        getServerStatusIconProps={() => statusProps}
+        canCreateEditMCPs={false}
+      />,
+    );
+
+    expect(screen.getByRole('group', { name: `${name} - com_ui_connecting` })).toBeInTheDocument();
+  });
+
+  test('opens the sign-in step instead of a tab, and closes it once connected', async () => {
     const open = jest.spyOn(window, 'open').mockImplementation(() => null);
-    mockInitializeServer.mockResolvedValue({
-      success: true,
-      oauthRequired: true,
-      oauthUrl: firstUrl,
-    });
-    const { rerender } = render(renderCard(false));
+    mockInitializeServer.mockResolvedValue(needsSignIn);
+    const { rerender } = render(renderCard('disconnected'));
 
     fireEvent.click(screen.getByText('com_nav_mcp_connect'));
-    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('clickhouse', false));
-    rerender(renderCard(true, firstUrl));
-
-    expect(await screen.findByRole('dialog')).toHaveTextContent(firstUrl);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    rerender(renderCard('connecting'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(open).not.toHaveBeenCalled();
 
-    rerender(renderCard(false));
+    rerender(renderCard('connected'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     open.mockRestore();
   });
 
-  test('keeps the OAuth dialog closed when connecting needs no authorization', async () => {
+  test('keeps the dialog closed when connecting needs no sign-in', async () => {
     mockInitializeServer.mockResolvedValue({ success: true, oauthRequired: false });
-    const { rerender } = render(renderCard(false));
+    const { rerender } = render(renderCard('disconnected'));
 
     fireEvent.click(screen.getByText('com_nav_mcp_connect'));
     await waitFor(() => expect(mockInitializeServer).toHaveBeenCalled());
-    rerender(renderCard(true));
+    rerender(renderCard('connecting'));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  test('stays closed for flows it did not start once its own flow ended', async () => {
-    mockInitializeServer.mockResolvedValueOnce({
-      success: true,
-      oauthRequired: true,
-      oauthUrl: firstUrl,
-    });
-    const { rerender } = render(renderCard(false));
+  test('keeps the dialog open after a failed sign-in, which it explains', async () => {
+    mockInitializeServer.mockResolvedValue(needsSignIn);
+    const { rerender } = render(renderCard('disconnected'));
     fireEvent.click(screen.getByText('com_nav_mcp_connect'));
-    rerender(renderCard(true, firstUrl));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    rerender(renderCard(false));
-
-    /** Another surface, such as the chat's MCP menu, initializes the same server. */
-    rerender(renderCard(true, 'https://auth.example/authorize?flow=2'));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    rerender(renderCard('connecting'));
+    rerender(renderCard('error'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  test('does not reopen a previous flow while the next connect is pending', async () => {
-    mockInitializeServer.mockResolvedValueOnce({
-      success: true,
-      oauthRequired: true,
-      oauthUrl: firstUrl,
-    });
-    const { rerender } = render(renderCard(false));
+  test('stays closed after a cancelled sign-in when another surface connects', async () => {
+    mockInitializeServer.mockResolvedValue(needsSignIn);
+    const { rerender } = render(renderCard('disconnected'));
     fireEvent.click(screen.getByText('com_nav_mcp_connect'));
-    rerender(renderCard(true, firstUrl));
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    rerender(renderCard(false));
-
-    let finishSecond: ((value: { success: boolean; oauthRequired: boolean }) => void) | undefined;
-    mockInitializeServer.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finishSecond = resolve;
-      }),
-    );
-    fireEvent.click(screen.getByText('com_nav_mcp_connect'));
-    rerender(renderCard(true));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    finishSecond!({ success: true, oauthRequired: false });
-    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByText('com_ui_cancel'));
+    rerender(renderCard('connecting'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -173,7 +175,10 @@ describe('MCPServerCard', () => {
 
         observe(target: Element) {
           resizeCallbacks.push(() =>
-            this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver),
+            this.callback(
+              [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            ),
           );
         }
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { mergeFileConfig } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { EModelEndpoint, getEndpointFileConfig, mergeFileConfig } from 'librechat-data-provider';
 import {
   GENERIC_MIME_TYPE,
   getMimeTypeFromFileName,
@@ -164,6 +164,10 @@ describe('useSharePointBatchDownload', () => {
     ]);
 
     const mergedConfig = mergeFileConfig(undefined);
+    const endpointFileConfig = getEndpointFileConfig({
+      fileConfig: mergedConfig,
+      endpoint: EModelEndpoint.agents,
+    });
     const setError = jest.fn();
 
     expect(
@@ -171,7 +175,7 @@ describe('useSharePointBatchDownload', () => {
         files: new Map(),
         fileList: downloaded.slice(0, 2),
         setError,
-        endpointFileConfig: mergedConfig.endpoints.agents,
+        endpointFileConfig,
         fileConfig: mergedConfig,
       }),
     ).toBe(true);
@@ -182,10 +186,12 @@ describe('useSharePointBatchDownload', () => {
         files: new Map(),
         fileList: [downloaded[2]],
         setError,
-        endpointFileConfig: mergedConfig.endpoints.agents,
+        endpointFileConfig,
         fileConfig: mergedConfig,
       }),
     ).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`Unsupported file type: ${GENERIC_MIME_TYPE}`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+      0: GENERIC_MIME_TYPE,
+    });
   });
 });

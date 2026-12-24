@@ -828,6 +828,11 @@ export class RedisEventTransport implements IEventTransport {
     }
   }
 
+  async readSequence(streamId: string): Promise<number> {
+    const parsed = parseInt((await this.publisher.get(KEYS.sequence(streamId))) ?? '', 10);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
   /**
    * Advance subscriber reorder buffer to the authoritative Redis sequence counter
    * (cross-replica safe).
@@ -1394,6 +1399,9 @@ export class RedisEventTransport implements IEventTransport {
     });
     const ready = this.ensureChannelSubscription(streamId)
       .then(async () => {
+        /** A listener that left while attaching may have taken the channel with it, so no
+         * marker would arrive. */
+        if (closed || this.streams.get(streamId) !== state) return;
         const snapshot = await this.captureSubscriptionFrontier(streamId, true);
         if (closed || this.streams.get(streamId) !== state) return;
         const messages = snapshot.events.map((raw) => JSON.parse(raw) as PubSubMessage);
@@ -1442,6 +1450,7 @@ export class RedisEventTransport implements IEventTransport {
       deferSequenceDelivery?: boolean;
       replay?: ReplayLimits;
       captureSequenceFrontier?: boolean;
+      startSequence?: number;
       /** @deprecated Use deferSequenceDelivery. */
       deferDeliveryUntilSynchronized?: boolean;
     },
@@ -1463,6 +1472,9 @@ export class RedisEventTransport implements IEventTransport {
       this.resetReorderBuffer(streamId);
       streamState.reorderBuffer.deliveryDeferred =
         options?.deferSequenceDelivery === true || options?.deferDeliveryUntilSynchronized === true;
+      /** Under Cluster, a frame published before this subscription can still reach it through
+       * the cluster bus. Starting here drops it, as a standalone server never delivers it. */
+      streamState.reorderBuffer.nextSeq = options?.startSequence ?? 0;
     }
     if (getProtectedTelemetryScope() != null) streamState.protectedReplay = true;
     streamState.count++;

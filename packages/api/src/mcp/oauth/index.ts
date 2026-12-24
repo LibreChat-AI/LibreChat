@@ -12,4 +12,6 @@ export * from './cleanup';
 export * from './target';
 export * from './access';
 export * from './publication';
+export * from './durable';
 export * from './callback';
+export * from './errors';

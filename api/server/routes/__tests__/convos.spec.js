@@ -3,6 +3,7 @@ const request = require('supertest');
 
 const MOCKS = '../__test-utils__/convos-route-mocks';
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
+jest.mock('~/server/services/Integrations', () => ({ service: null }));
 const {
   archiveAllHandler,
   generationJobManager,
@@ -46,6 +47,12 @@ jest.mock('~/models', () => ({ ...require(MOCKS).sharedModels(), getConvoForDisp
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
 jest.mock('~/server/middleware/requireJwtAuth', () => require(MOCKS).requireJwtAuth());
 jest.mock('~/server/middleware', () => require(MOCKS).middlewarePassthrough());
+jest.mock('../imports', () => ({
+  status: jest.fn(),
+  upload: jest.fn(),
+  inspect: jest.fn(),
+  update: jest.fn(),
+}));
 jest.mock('~/server/utils/import/fork', () => require(MOCKS).forkUtils());
 jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/cache/getLogStores', () => require(MOCKS).logStores());
@@ -96,6 +103,7 @@ describe('Convos Routes', () => {
         req.user.tenantId = tenantId;
       }
       req.config = {
+        config: { conversationImports: { maxNodes: 5000 } },
         messageFilter: {
           pii: {
             starterPatterns: ['sk_prefix'],
@@ -350,7 +358,7 @@ describe('Convos Routes', () => {
   describe('POST /import', () => {
     const { importConversations } = require('~/server/utils/import');
 
-    it('passes source-aware filters into conversation import', async () => {
+    it('passes source-aware filters and configured limits into conversation import', async () => {
       importConversations.mockResolvedValue();
 
       const response = await request(app).post('/api/convos/import');
@@ -361,6 +369,7 @@ describe('Convos Routes', () => {
         requestUserId: 'test-user-123',
         userRole: 'USER',
         interfaceConfig: undefined,
+        limits: { maxNodes: 5000 },
         filters: {
           messages: {
             pii: {
@@ -372,6 +381,19 @@ describe('Convos Routes', () => {
         legacyPii: {
           starterPatterns: ['sk_prefix'],
         },
+      });
+    });
+
+    it('reports imported and failed counts from the importer summary', async () => {
+      importConversations.mockResolvedValue({ imported: 12, failed: 2 });
+
+      const response = await request(app).post('/api/convos/import');
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        message: 'Conversation(s) imported successfully',
+        imported: 12,
+        failed: 2,
       });
     });
 

@@ -3,7 +3,12 @@ import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
-import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-provider';
+import {
+  apiBaseUrl,
+  FileSources,
+  resolveAppUrl,
+  checkOpenAIStorage,
+} from 'librechat-data-provider';
 import {
   Button,
   DropdownPopup,
@@ -19,8 +24,8 @@ import { isLocallyStoredSource } from '~/components/Chat/Messages/Content/Parts/
 import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { formatFileSize, getDownloadFilename, triggerDownload } from '~/utils';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
+import { fileLabel, indexState } from './labels';
 import { useLocalize } from '~/hooks';
-import { fileLabel } from './labels';
 import Confirm from './Confirm';
 
 const EMPTY_ITEMS: MenuItemProps[] = [];
@@ -98,12 +103,14 @@ const Actions = memo(function Actions({
     [setActivated, setMenu],
   );
 
-  const prefix = apiBaseUrl() + '/api/files/code/download/';
+  const base = apiBaseUrl();
+  const prefix = `${base}/api/files/code/download/`;
+  const resolvedPath =
+    file.source === FileSources.execute_code ? resolveAppUrl(file.filepath, base) : undefined;
   const codePath =
-    file.source === FileSources.execute_code &&
-    file.filepath?.startsWith(prefix) &&
-    /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\?[^#]*)?$/.test(file.filepath.slice(prefix.length))
-      ? file.filepath
+    resolvedPath?.startsWith(prefix) &&
+    /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\?[^#]*)?$/.test(resolvedPath.slice(prefix.length))
+      ? resolvedPath
       : undefined;
   const original =
     isLocallyStoredSource(file.source) ||
@@ -201,7 +208,7 @@ const Actions = memo(function Actions({
       />
       {dialog === 'details' && (
         <OGDialog open onOpenChange={(open) => !open && setDialog(undefined)} triggerRef={details}>
-          <OGDialogContent title={localize('com_ui_details')} className="w-11/12 max-w-md">
+          <OGDialogContent className="w-11/12 max-w-md">
             <OGDialogHeader>
               <OGDialogTitle>{localize('com_ui_details')}</OGDialogTitle>
             </OGDialogHeader>
@@ -211,6 +218,7 @@ const Actions = memo(function Actions({
                 [localize('com_ui_size'), formatFileSize(file.bytes)],
                 [localize('com_ui_storage'), localize(fileLabel('source', file.source))],
                 [localize('com_ui_context'), localize(fileLabel('context', file.context))],
+                [localize('com_ui_tool_name_file_search'), localize(indexState(file).label)],
               ].map(([label, value]) => (
                 <div className="contents" key={label}>
                   <dt className="text-text-secondary">{label}</dt>

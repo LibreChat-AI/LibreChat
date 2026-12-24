@@ -1,7 +1,11 @@
 import os from 'os';
 import path from 'path';
+import express from 'express';
+import request from 'supertest';
 import { Types } from 'mongoose';
+import { Readable } from 'stream';
 import { promises as fs } from 'fs';
+import { SKILL_LEARNING_AUTHOR_ONLY } from 'librechat-data-provider';
 import type { ISkillFile } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { SkillDeletionProgress } from './deletion';
@@ -12,6 +16,7 @@ import {
   extractAzureBlobPath,
   extractFirebaseBlobPath,
 } from '~/storage/ownedBlobDelete';
+import { getContentDisposition } from '~/api/server/utils/files';
 import { createLocalFileDeleter } from '~/storage/local';
 import { createSkillsHandlers } from './handlers';
 
@@ -21,6 +26,36 @@ function mockResponse(): Response {
   res.json = jest.fn(() => res) as Response['json'];
   return res;
 }
+
+describe('skill file raw download', () => {
+  it.each([
+    ['отчёт.txt', 'text/plain', 'attachment'],
+    ['报告.pdf', 'application/pdf', 'attachment'],
+    ['схема.png', 'image/png', 'inline'],
+    ['é "quoted".txt', 'text/plain', 'attachment'],
+  ])('serves %s', async (filename, mimeType, disposition) => {
+    const handlers = createSkillsHandlers({
+      getContentDisposition,
+      getSkillFileByPath: async () => ({
+        filename,
+        mimeType,
+        source: 'local',
+        filepath: '/uploads/file',
+      }),
+      getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from(['body']) }),
+    } as unknown as SkillsHandlersDeps);
+    const app = express();
+    app.get('/skills/:id/files/:relativePath', async (req, res) => {
+      await handlers.downloadFile(req as ServerRequest, res);
+    });
+
+    const response = await request(app).get('/skills/id/files/file?raw=true').expect(200);
+
+    const header = response.headers['content-disposition'];
+    expect(header.startsWith(`${disposition}; filename="`)).toBe(true);
+    expect(decodeURIComponent(header.split("filename*=UTF-8''")[1])).toBe(filename);
+  });
+});
 
 describe('skill delete handler', () => {
   function deletionHarness() {
@@ -69,6 +104,31 @@ describe('skill delete handler', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ id, deleted: true, cleanupComplete: false });
+  });
+
+  it('says when cleanup is turned off rather than unfinished', async () => {
+    const { id, deps } = deletionHarness();
+    deps.deleteSkillById.mockResolvedValueOnce({
+      found: true,
+      deleted: false,
+      skillAbsent: false,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+      failedSteps: [],
+    });
+    const handlers = createSkillsHandlers(deps as unknown as SkillsHandlersDeps);
+    const req = { params: { id } } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.delete(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      id,
+      deleted: true,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+    });
   });
 
   it('reports pending cleanup when another worker holds the claim', async () => {
@@ -385,5 +445,85 @@ describe('skill file delete handler', () => {
     expect(deleteBlob).toHaveBeenCalledTimes(1);
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({ error: 'SKILL_DELETING' });
+  });
+});
+
+describe('skill patch handler learning mode', () => {
+  const author = new Types.ObjectId();
+  const skill = {
+    _id: new Types.ObjectId(),
+    name: 'learner',
+    description: 'A skill whose learning mode is under test.',
+    body: 'Instructions',
+    author,
+    authorName: 'Author',
+    version: 3,
+    source: 'inline',
+    fileCount: 0,
+    alwaysApply: false,
+    tenantId: 'tenant-1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  function patch(user: { id: string; tenantId?: string }, body: Record<string, unknown>) {
+    const updateSkill = jest.fn(async ({ update }) => ({
+      status: 'updated' as const,
+      skill: { ...skill, ...update, version: 4 },
+      warnings: [],
+    }));
+    const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => skill),
+      hasPublicPermission: jest.fn(async () => false),
+      updateSkill,
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skill._id.toString() },
+      body: { expectedVersion: 3, ...body },
+      user,
+    } as unknown as ServerRequest;
+    const res = mockResponse();
+    return { updateSkill, res, run: () => handlers.patch(req, res) };
+  }
+
+  it('lets the author choose a mode', async () => {
+    const { res, run } = patch(
+      { id: author.toString(), tenantId: 'tenant-1' },
+      { learning: 'review' },
+    );
+
+    await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ learning: 'review' }));
+  });
+
+  it.each([
+    [
+      'an editor who is not the author',
+      { id: new Types.ObjectId().toString(), tenantId: 'tenant-1' },
+    ],
+    ['the author id in another tenant', { id: author.toString(), tenantId: 'tenant-2' }],
+  ])('refuses the whole request from %s', async (_label, user) => {
+    const { updateSkill, res, run } = patch(user, { learning: 'automatic', body: 'Rewritten' });
+
+    await run();
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: SKILL_LEARNING_AUTHOR_ONLY }),
+    );
+    expect(updateSkill).not.toHaveBeenCalled();
+  });
+
+  it('leaves an editor free to make ordinary edits', async () => {
+    const { res, run } = patch(
+      { id: new Types.ObjectId().toString(), tenantId: 'tenant-1' },
+      { body: 'Rewritten' },
+    );
+
+    await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

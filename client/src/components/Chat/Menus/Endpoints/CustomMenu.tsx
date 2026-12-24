@@ -12,6 +12,9 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
   onSearch?: (value: string) => void;
   combobox?: Ariakit.ComboboxProps['render'];
   comboboxLabel?: string;
+  /** What the searchable list is. An option cannot expand, so a list with rows that open a
+   *  submenu is a `tree`; Ariakit gives the rows and the search field the matching roles. */
+  listRole?: 'listbox' | 'tree';
   trigger?: Ariakit.MenuButtonProps['render'];
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -32,6 +35,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     onSearch,
     combobox,
     comboboxLabel,
+    listRole = 'listbox',
     trigger,
     defaultOpen,
     onOpenChange,
@@ -116,13 +120,15 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                       )}
                     />
                     {comboboxLabel && (
-                      <label className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
+                      <Ariakit.ComboboxLabel className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
                         {comboboxLabel}
-                      </label>
+                      </Ariakit.ComboboxLabel>
                     )}
                   </div>
                 </div>
-                <Ariakit.ComboboxList className="p-0.5 pt-0">{children}</Ariakit.ComboboxList>
+                <Ariakit.ComboboxList role={listRole} className="p-0.5 pt-0">
+                  {children}
+                </Ariakit.ComboboxList>
               </>
             ) : (
               children

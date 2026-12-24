@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Plug, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, TooltipAnchor } from '@librechat/client';
+import { Button, Chip, TooltipAnchor } from '@librechat/client';
 import type { TAgentApiKeyListItem } from 'librechat-data-provider';
 import { formatDate, formatRelativeTime, getExpiryStatus, parseValidDate } from './utils';
 import DeleteKeyDialog from './DeleteKeyDialog';
@@ -32,21 +32,19 @@ export default function Item({ apiKey, grants = false }: ItemProps) {
   const hasExpiry = apiKey.expiresAt != null && apiKey.expiresAt.trim() !== '';
 
   return (
-    <li className="group hover:bg-surface-secondary/50 flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-3 py-3 transition-colors first:rounded-t-xl last:rounded-b-xl sm:flex-nowrap sm:px-4">
+    <li className="group flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-3 py-3 first:rounded-t-xl last:rounded-b-xl sm:flex-nowrap sm:px-4">
       <div className="min-w-0 flex-1 basis-[min(100%,11rem)] space-y-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-text-primary min-w-0 font-medium wrap-anywhere">{apiKey.name}</span>
           {status?.state === 'expired' && (
-            <span className="border-status-error-border bg-status-error-subtle text-status-error max-w-full rounded-full border px-2 py-0.5 text-xs font-medium">
-              {localize('com_ui_api_key_expired')}
-            </span>
+            <Chip tone="error">{localize('com_ui_api_key_expired')}</Chip>
           )}
           {status?.state === 'expiring' && (
-            <span className="border-status-warning-border bg-status-warning-subtle text-status-warning max-w-full rounded-full border px-2 py-0.5 text-xs font-medium">
+            <Chip tone="warning">
               {status.days === 1
                 ? localize('com_ui_api_key_expires_in_day')
                 : localize('com_ui_api_key_expires_in_days', { 0: status.days })}
-            </span>
+            </Chip>
           )}
         </div>
         <div className="text-text-secondary flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
@@ -69,6 +67,9 @@ export default function Item({ apiKey, grants = false }: ItemProps) {
                 { 0: formattedExpiry },
               )}
             </time>
+          )}
+          {apiKey.ownChatsOnly === true && (
+            <span>{localize('com_ui_api_key_own_chats_label')}</span>
           )}
         </div>
       </div>

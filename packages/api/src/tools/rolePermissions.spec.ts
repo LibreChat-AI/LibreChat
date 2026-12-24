@@ -16,6 +16,7 @@ const buildRole = (overrides: Record<string, unknown> = {}) =>
       [PermissionTypes.FILE_SEARCH]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
+      [PermissionTypes.SKILLS]: { [Permissions.USE]: true },
       ...overrides,
     },
   }) as unknown as IRole;
@@ -178,13 +179,14 @@ describe('checkToolResourceUploadPermission', () => {
 });
 
 describe('resolveToolRoleGrants', () => {
-  it('reports all three grants from one role read', async () => {
+  it('reports every grant from one role read', async () => {
     const getRoleByName = jest.fn().mockResolvedValue(buildRole());
 
     await expect(resolveToolRoleGrants({ req: buildReq(), getRoleByName })).resolves.toEqual({
       runCode: true,
       fileSearch: true,
       webSearch: true,
+      skills: true,
     });
     expect(getRoleByName).toHaveBeenCalledTimes(1);
   });
@@ -198,10 +200,11 @@ describe('resolveToolRoleGrants', () => {
       runCode: false,
       fileSearch: true,
       webSearch: true,
+      skills: true,
     });
   });
 
-  it('denies web search independently of the other two grants', async () => {
+  it('denies web search independently of the other grants', async () => {
     const getRoleByName = jest
       .fn()
       .mockResolvedValue(buildRole({ [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: false } }));
@@ -210,6 +213,7 @@ describe('resolveToolRoleGrants', () => {
       runCode: true,
       fileSearch: true,
       webSearch: false,
+      skills: true,
     });
   });
 
@@ -229,13 +233,14 @@ describe('resolveToolRoleGrants', () => {
     expect(getRoleByName).toHaveBeenCalledTimes(1);
   });
 
-  it('fails all three grants closed when the role lookup throws', async () => {
+  it('fails every grant closed when the role lookup throws', async () => {
     const getRoleByName = jest.fn().mockRejectedValue(new Error('unreachable'));
 
     await expect(resolveToolRoleGrants({ req: buildReq(), getRoleByName })).resolves.toEqual({
       runCode: false,
       fileSearch: false,
       webSearch: false,
+      skills: false,
     });
   });
 });

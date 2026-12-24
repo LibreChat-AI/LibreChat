@@ -26,6 +26,7 @@ jest.mock(
   () => {
     const shouldUseSecureCookie = jest.fn(() => false);
     return {
+      checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
       isEnabled: jest.fn((val) => val === 'true' || val === true),
       /** Real bcrypt on the test thread; the worker pool has its own spec in packages/api. */
       hashSecret: jest.fn((plain) => require('bcryptjs').hash(plain, 4)),
@@ -152,6 +153,11 @@ jest.mock('~/strategies/validators', () => ({
     })),
   },
 }));
+const mockReadBan = jest.fn();
+jest.mock('~/cache', () => ({
+  getLogStores: () => ({ get: mockReadBan, opts: { ttl: 60_000 } }),
+}));
+
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/utils', () => ({ sendEmail: jest.fn() }));
 
@@ -1025,6 +1031,45 @@ describe('requestPasswordReset', () => {
     });
   });
 
+  it('returns the generic response without issuing a reset for a banned account', async () => {
+    const enabled = process.env.BAN_VIOLATIONS;
+    process.env.BAN_VIOLATIONS = 'true';
+    try {
+      findUser.mockResolvedValue({ _id: 'banned-user', email: 'user@example.com' });
+      mockReadBan.mockResolvedValueOnce({ expiresAt: Date.now() + 60_000 });
+      const result = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      expect(result.message).toContain('If an account with that email exists');
+      expect(mockReadBan).toHaveBeenCalledWith('banned-user');
+      expect(createToken).not.toHaveBeenCalled();
+      expect(deleteTokens).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+    } finally {
+      if (enabled === undefined) delete process.env.BAN_VIOLATIONS;
+      else process.env.BAN_VIOLATIONS = enabled;
+    }
+  });
+
+  it('propagates a ban lookup failure without issuing a reset', async () => {
+    const enabled = process.env.BAN_VIOLATIONS;
+    process.env.BAN_VIOLATIONS = 'true';
+    try {
+      findUser.mockResolvedValueOnce({ _id: 'known-user', email: 'user@example.com' });
+      const cause = new Error('database unavailable');
+      mockReadBan.mockRejectedValueOnce(cause);
+      await expect(
+        requestPasswordReset({ body: { email: 'user@example.com' } }),
+      ).rejects.toMatchObject({
+        name: 'PasswordResetBanLookupError',
+        cause,
+      });
+      expect(createToken).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+    } finally {
+      if (enabled === undefined) delete process.env.BAN_VIOLATIONS;
+      else process.env.BAN_VIOLATIONS = enabled;
+    }
+  });
+
   it.each([false, true])(
     'never returns recovery credentials (email enabled: %s)',
     async (enabled) => {
@@ -1160,6 +1205,21 @@ describe('requestPasswordReset', () => {
 
     expect(result).not.toBeInstanceOf(Error);
     expect(result.message).toContain('If an account with that email exists');
+  });
+
+  it('gives an account with another sign-in method the generic reply and no link', async () => {
+    const stored = { _id: 'user-sso', email: 'user@example.com', provider: 'openid' };
+    findUser.mockImplementation(async (_query, fields) =>
+      Object.fromEntries(Object.entries(stored).filter(([key]) => fields.split(' ').includes(key))),
+    );
+
+    const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+    findUser.mockReset().mockResolvedValue(null);
+    const unknown = await requestPasswordReset({ body: { email: 'nobody@example.com' } });
+
+    expect(known).toEqual(unknown);
+    expect(createToken).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it('should only delete existing password reset tokens when issuing a new reset link', async () => {

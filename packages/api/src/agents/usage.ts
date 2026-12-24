@@ -45,6 +45,7 @@ import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
+import { getWithheldCredential } from './withheld';
 
 type SpendTokensFn = (txData: TxMetadata, tokenUsage: TokenUsage) => Promise<unknown>;
 type SpendStructuredTokensFn = (
@@ -98,6 +99,8 @@ interface RawProviderUsage {
 interface ModelEndOutput {
   usage_metadata?: UsageMetadata;
   response_metadata?: {
+    model_provider?: string;
+    initial_prompt_token_count?: number;
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
     metadata?: { usage?: RawProviderUsage | null } | null;
@@ -119,6 +122,75 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
     }
   }
   return total;
+}
+
+/** Initial prompt size for context tracking after a multi-segment response.
+ * Aggregate usage remains untouched for billing and output reconciliation. */
+export function getModelEndContextInputTokens(output?: ModelEndOutput | null): number | undefined {
+  const input = output?.response_metadata?.initial_prompt_token_count;
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return undefined;
+  }
+  const normalized = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(input));
+  return normalized > 0 ? normalized : undefined;
+}
+
+export interface ModelEndUsageEvent extends Omit<TTokenUsageEvent, 'usage_type'> {
+  usage_type?: UsageMetadata['usage_type'];
+  agentId?: string;
+}
+
+/**
+ * Builds the per-call usage payload emitted on `on_chat_model_end`. Normalizes
+ * Anthropic/Bedrock top-level and OpenAI GPT-5.6 `cache_write_tokens` fields
+ * into `input_token_details` so emitted and persisted cost matches billing,
+ * and attaches `context_input_tokens` from `initial_prompt_token_count` for
+ * continued responses without altering aggregate counts.
+ */
+export function buildModelEndUsageEvent({
+  usage,
+  output,
+  runId,
+  seq,
+}: {
+  usage: UsageMetadata;
+  output?: ModelEndOutput | null;
+  runId?: string;
+  seq: number;
+}): ModelEndUsageEvent {
+  const cache_creation =
+    usage.input_token_details?.cache_creation ??
+    usage.input_token_details?.cache_write_tokens ??
+    usage.cache_creation_input_tokens ??
+    usage.cache_write_tokens;
+  const cache_read = usage.input_token_details?.cache_read ?? usage.cache_read_input_tokens;
+  const context_input_tokens = getModelEndContextInputTokens(output);
+
+  return {
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    total_tokens: usage.total_tokens,
+    ...(context_input_tokens != null && { context_input_tokens }),
+    input_token_details:
+      cache_creation != null || cache_read != null
+        ? {
+            cache_creation,
+            cache_creation_1h: usage.input_token_details?.cache_creation_1h,
+            cache_creation_12h: usage.input_token_details?.cache_creation_12h,
+            cache_read,
+          }
+        : undefined,
+    model: usage.model,
+    provider: usage.provider,
+    usage_type: usage.usage_type,
+    /** Producing agent for per-endpoint pricing; consumed by the emit
+     *  cost resolver and not included in the emitted/persisted payload. */
+    agentId: usage.agentId,
+    runId,
+    /** Per-run sequence so identical payloads from distinct calls
+     *  stay distinguishable during resume dedupe */
+    seq,
+  };
 }
 
 /**
@@ -185,7 +257,7 @@ interface CollectorMessage extends ModelEndOutput {
 
 interface CollectorOutput {
   generations?: ReadonlyArray<
-    ReadonlyArray<{ message?: CollectorMessage } | undefined> | undefined
+    ReadonlyArray<{ text?: string; message?: CollectorMessage } | undefined> | undefined
   >;
 }
 
@@ -206,7 +278,7 @@ export function createUsageCollector(provider?: string): {
     const usage =
       getModelEndUsage(message) ??
       (message?.response_metadata != null
-        ? mapCollectedMetadataToUsage([message.response_metadata])[0]
+        ? mapCollectedMetadataToUsage([message.response_metadata], provider)[0]
         : undefined);
     if (usage != null) {
       collected.push(provider != null ? { ...usage, provider } : usage);
@@ -886,7 +958,7 @@ function hasSummarizationBaseURLOverride(parameters: unknown): boolean {
 }
 
 function resolveCanonicalEndpoint(
-  rawEndpoint: string | undefined,
+  rawEndpoint: string | null | undefined,
   appConfig?: AppConfig,
 ):
   | { canonical: string; sdkProvider: string; customEndpointConfig?: Partial<TEndpoint> }
@@ -1021,7 +1093,7 @@ export async function createAgentTokenConfigResolver({
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
   fallback?: EndpointTokenConfig;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   userId?: string;
   tenantId?: string | null;
   tokenConfigStore?: TokenConfigStore;
@@ -1085,7 +1157,7 @@ export function resolveAgentTokenConfig({
   fallback?: EndpointTokenConfig;
   usageType?: string | null;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   summarizationTokenConfig?: ResolvedSummarizationTokenConfig;
   resolver?: (
     usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
@@ -1140,7 +1212,13 @@ export function resolveAgentTokenConfig({
       const reusesCustomAgentClient =
         !summarizationResolved.isCustom &&
         agentResolved?.customEndpointConfig != null &&
-        agentSdkProvider === summarizationResolved.sdkProvider;
+        agentSdkProvider === summarizationResolved.sdkProvider &&
+        getWithheldCredential({
+          appConfig,
+          isNamed: false,
+          endpoint: rawAgentEndpoint ?? '',
+          parameters: appConfig?.summarization?.parameters,
+        }) == null;
       if (agentResolved?.canonical !== summarizationResolved.endpoint && !reusesCustomAgentClient) {
         return summarizationResolved.endpointTokenConfig;
       }
@@ -1570,7 +1648,8 @@ export type SubagentUsageEvent = AgentsSubagentUsageEvent;
  * Builds the host-side `subagentUsageSink` for `Run.create`. Subagent child
  * graphs execute outside the run's `streamEvents` loop, so their model calls
  * never reach the `CHAT_MODEL_END` handler (`ModelEndHandler`) — the SDK
- * reports them through this sink instead. Each event is tagged
+ * reports them through this sink instead. Each event is normalized by
+ * `getModelEndUsage` like a call of the main agent and tagged
  * `usage_type: 'subagent'` with the child's model/provider. Foreground child
  * calls join the parent `collectedUsage` batch. Detached calls are recognized
  * through their task-local context, billed immediately through
@@ -1583,10 +1662,14 @@ export function createSubagentUsageSink(
   recordDetachedUsage?: (usage: UsageMetadata) => void | Promise<void>,
 ): (event: SubagentUsageEvent) => void | Promise<void> {
   return (event) => {
-    if (event?.usage == null) {
+    const reported = getModelEndUsage({
+      usage_metadata: event?.usage,
+      response_metadata: event?.responseMetadata,
+    });
+    if (reported == null) {
       return;
     }
-    const usage: UsageMetadata = { ...event.usage, usage_type: 'subagent' };
+    const usage: UsageMetadata = { ...reported, usage_type: 'subagent' };
     if (event.model != null && event.model !== '') {
       usage.model = event.model;
     }

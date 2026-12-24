@@ -16,10 +16,10 @@ import {
   useScreenshot,
 } from '~/hooks/ScreenshotContext';
 import useBuildMessageTree from '~/hooks/Messages/useBuildMessageTree';
+import { formatMessageCSVText, formatMessageText } from './format';
 import { isUnacknowledgedUserMessage } from '~/utils/messages';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { NotificationSeverity } from '~/common';
-import { formatMessageText } from './format';
 import { cleanupPreset } from '~/utils';
 import { useLocalize } from '~/hooks';
 
@@ -196,10 +196,16 @@ export default function useExportConversation({
         if (!message) {
           continue;
         }
-        data.push(message);
+        data.push({
+          ...message,
+          text: formatMessageCSVText({ message, localize }),
+        });
       }
-    } else {
-      data.push(messages);
+    } else if (messages) {
+      data.push({
+        ...messages,
+        text: formatMessageCSVText({ message: messages, localize }),
+      });
     }
 
     const exportFromJSON = await loadExportFromJSON();
@@ -251,7 +257,7 @@ export default function useExportConversation({
       `- conversationId: ${conversation?.conversationId}\n` +
       `- endpoint: ${conversation?.endpoint}\n` +
       `- title: ${conversation?.title}\n` +
-      `- exportAt: ${new Date().toTimeString()}\n`;
+      `- exportAt: ${new Date().toISOString()}\n`;
 
     if (includeOptions === true) {
       data += '\n## Options\n';
@@ -308,7 +314,7 @@ export default function useExportConversation({
       `conversationId: ${conversation?.conversationId}\n` +
       `endpoint: ${conversation?.endpoint}\n` +
       `title: ${conversation?.title}\n` +
-      `exportAt: ${new Date().toTimeString()}\n`;
+      `exportAt: ${new Date().toISOString()}\n`;
 
     if (includeOptions === true) {
       data += '\nOptions\n########################\n';
@@ -363,7 +369,7 @@ export default function useExportConversation({
       conversationId: conversation?.conversationId,
       endpoint: conversation?.endpoint,
       title: conversation?.title,
-      exportAt: new Date().toTimeString(),
+      exportAt: new Date().toISOString(),
       branches: exportBranches,
       recursive: recursive,
     };

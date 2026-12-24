@@ -25,6 +25,78 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+/** The agents, tools, skills and subagents of a run are set up by `prepareAgentRun` in packages/api
+ *  for every entry point. An agent set up elsewhere would miss what is added or fixed there. */
+const agentSetupMessage =
+  'Set up the agents of a run with prepareAgentRun() from packages/api instead of initializeAgent().';
+const agentSetupName = {
+  selector: 'Identifier[name="initializeAgent"]',
+  message: agentSetupMessage,
+};
+const runLoopOnly = {
+  selector: 'Identifier[name="createRun"]',
+  message: 'Run an agent with createRunLoop() from @librechat/api instead of createRun().',
+};
+const agentSetupImport = {
+  selector: 'ImportSpecifier[imported.name="initializeAgent"]',
+  message: agentSetupMessage,
+};
+
+/** What completes an agent's instructions, tools and skills is built in packages/api for every
+ *  entry point: `prepareAgentRun`, `completeInstructions`, `readAgentFiles` and `formatTranscript`.
+ *  An API adapter that ran a builder itself would do so for the API alone. */
+const sharedBuilders = [
+  // context and files
+  'applyContextToAgent',
+  'buildAgentInstructions',
+  'buildAgentScopedContext',
+  'buildAgentScopedAttachmentMap',
+  'buildAgentContextAttachmentsByAgentId',
+  'buildTurnScopedAttachmentMap',
+  'extractFileContext',
+  'buildScopedContext',
+  // memories
+  'buildInlineMemoryContext',
+  'buildMemory',
+  'createMemoryReader',
+  'getRequestMemories',
+  'formatMemoryContext',
+  // tools
+  'buildToolSet',
+  'buildRunToolSet',
+  'buildAgentToolContext',
+  'registerMemoryTools',
+  'registerCodeExecutionTools',
+  'registerFileAuthoringTools',
+  // skills
+  'injectSkillPrimes',
+  'injectManualSkillPrimes',
+  'injectSkillCatalog',
+  'resolveSkillCatalog',
+  'resolveManualSkills',
+  'resolveAlwaysApplySkills',
+  'buildSkillPrimeMessage',
+  // MCP
+  'getMCPInstructionsForServers',
+  'createMCPConfigResolver',
+  'prefetchMCPConfig',
+  'resolveMCPServerContext',
+].join('|');
+const sharedBuilderCall = {
+  selector: `CallExpression[callee.name=/^(${sharedBuilders})$/], CallExpression[callee.property.name=/^(${sharedBuilders})$/]`,
+  message:
+    'An API adapter runs only what the API alone does. Add shared context, tool, skill or MCP logic to prepareAgentRun(), completeInstructions(), readAgentFiles() or formatTranscript() in packages/api, which web chat uses too.',
+};
+
+/** Mongoose 9 warns on every query that passes these; `returnDocument` says the same thing. */
+const deprecatedQueryOptions = [
+  {
+    selector: 'Property[key.name=/^(new|returnOriginal)$/][value.raw=/^(true|false)$/]',
+    message:
+      "Use returnDocument: 'after' (or 'before') instead of the deprecated new/returnOriginal query option.",
+  },
+];
+
 const tenantModelRestrictions = [
   {
     selector: "CallExpression[callee.property.name='bulkSave']",
@@ -55,6 +127,63 @@ const chatLiteralAttributes = {
   message: 'Localize user-facing attribute text with useLocalize().',
 };
 
+/**
+ * `<base href>` only resolves relative URLs: a root-relative one (`/images/x`, `/api/x`) is
+ * requested at the origin root and 404s when the app is served under a path prefix.
+ * `\x2F` is "/" (esquery regex literals cannot contain a slash). `(?!\x2F)` lets `//host` through.
+ */
+const rootRelative = '/^\\x2F(?!\\x2F)/';
+const urlAttribute = 'JSXAttribute[name.name=/^(src|href|poster|srcSet)$/]';
+const cssRootRelative = '/url\\(\\s*[\\x22\\x27]?\\x2F(?!\\x2F)/i';
+const originOwner = ":matches([object.name='location'], [object.property.name='location'])";
+/** `origin + resolveAppUrl(path)` is the correct way to build an absolute URL. */
+const resolved = (operand) => `[${operand}.callee.name='resolveAppUrl']`;
+const resolveHint = 'Use resolveAppUrl() from librechat-data-provider';
+const appUrlRestrictions = [
+  {
+    selector: [
+      `${urlAttribute}[value.type='Literal'][value.value=${rootRelative}]`,
+      `${urlAttribute} > JSXExpressionContainer > Literal[value=${rootRelative}]`,
+      `${urlAttribute} > JSXExpressionContainer > TemplateLiteral[quasis.0.value.cooked=${rootRelative}]`,
+    ].join(', '),
+    message: `Root-relative browser URLs ignore <base href> and 404 under a path prefix. ${resolveHint} (or a router Link / useHref for in-app navigation).`,
+  },
+  {
+    selector: `Literal[value=${cssRootRelative}], TemplateElement[value.cooked=${cssRootRelative}]`,
+    message: `A root-relative CSS url() ignores the deployment path prefix. ${resolveHint} for app assets.`,
+  },
+  {
+    selector: [
+      "CallExpression:matches([callee.name='fetch'], [callee.property.name='fetch'])" +
+        `[arguments.0.type='Literal'][arguments.0.value=${rootRelative}]`,
+      "CallExpression:matches([callee.name='fetch'], [callee.property.name='fetch'])" +
+        `[arguments.0.type='TemplateLiteral'][arguments.0.quasis.0.value.cooked=${rootRelative}]`,
+    ].join(', '),
+    message: `fetch('/...') ignores <base href> and 404s under a path prefix. ${resolveHint}, or use the data-provider request helpers.`,
+  },
+  {
+    selector: [
+      `BinaryExpression[operator='+']:not(${resolved('right')}) > MemberExpression.left[property.name='origin']${originOwner}`,
+      `TemplateLiteral:not(${resolved('expressions.1')}) > MemberExpression.expressions[property.name='origin']${originOwner}`,
+    ].join(', '),
+    message: `Prefixing location.origin drops the app's path prefix. ${resolveHint}, or build the URL from document.baseURI.`,
+  },
+  {
+    selector: [
+      `${urlAttribute} > JSXExpressionContainer > MemberExpression[property.name=/^(filepath|avatar|iconURL|preview)$/]`,
+      `${urlAttribute} > JSXExpressionContainer > ChainExpression > MemberExpression[property.name=/^(filepath|avatar|iconURL|preview)$/]`,
+    ].join(', '),
+    message: `Stored file/avatar/icon URLs are root-relative and ignore <base href>. Wrap in resolveAppUrl() from librechat-data-provider.`,
+  },
+];
+const appUrlTestFiles = [
+  '**/*.{spec,test}.{ts,tsx,js,jsx}',
+  '**/__tests__/**',
+  '**/__fixtures__/**',
+];
+
+export { appUrlRestrictions };
+
 export default [
   {
     ignores: [
@@ -69,6 +198,7 @@ export default [
       'api/demo/**/*',
       'packages/client/dist/**/*',
       'packages/chat/dist/**/*',
+      'packages/chat/workbench/.cache/**/*',
       'packages/data-provider/types/**/*',
       'packages/data-provider/dist/**/*',
       'packages/data-provider/test_bundle/**/*',
@@ -264,6 +394,9 @@ export default [
               pattern: '^(DialogContent|DialogHeader|DialogFooter|PanelContent)(\\$\\d+)?$',
               allow: ['layout', 'icon-*', 'spacing'],
             },
+            // A section glyph is a bare Lucide icon drawn in `currentColor`, so the caller sets its
+            // color and any loading pulse, as with the Lucide icon it replaced.
+            { pattern: '^SectionIcons', allow: ['layout', 'icon-*', 'color', 'motion'] },
           ],
         },
       ],
@@ -316,6 +449,8 @@ export default [
           allow: [
             // client/src/style.css and the library's component CSS
             'icon-*',
+            // packages/chat/src/clickhouse.css, which loads with the ClickHouse card
+            'ch-*',
             'avatar-stroke',
             'hover-button',
             'toast-root',
@@ -371,7 +506,9 @@ export default [
             'markdown-table-wrapper',
             'prose',
             'prose-sm',
+            'not-prose',
             'message-content',
+            'message-editor-text',
             'submitting',
             'result-streaming',
             'result-thinking',
@@ -409,6 +546,7 @@ export default [
             'animate-composer-palette-row-out',
             // The box a chat image of known dimensions reserves before it loads.
             'chat-image-sized',
+            'chat-image-fit',
             // Sizes the code and logs of a code-interpreter card; an e2e spec queries it too.
             'code-analyze-block',
           ],
@@ -447,7 +585,7 @@ export default [
   {
     // Entries 2 and 4 of packages/client/src/theme/allowlist.md: the third-party brand marks and
     // the opt-in multicolour illustration carry fixed `fill` literals that must not follow the
-    // theme. The scope is these six files by name, so a new SVG or any other file still reports
+    // theme. The scope is these seven files by name, so a new SVG or any other file still reports
     // its colours; the allowlist stays the record of why each one is here.
     files: [
       'packages/client/src/svgs/GoogleIcon.tsx',
@@ -455,6 +593,7 @@ export default [
       'packages/client/src/svgs/DiscordIcon.tsx',
       'packages/client/src/svgs/GeminiIcon.tsx',
       'packages/client/src/svgs/PaLMIcon.tsx',
+      'packages/client/src/svgs/ScalewayIcon.tsx',
       'packages/client/src/svgs/BirthdayIcon.tsx',
     ],
     rules: {
@@ -656,7 +795,120 @@ export default [
     files: ['packages/data-schemas/**/*.ts', 'packages/api/**/*.{ts,js}', 'api/**/*.{ts,js}'],
     ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}'],
     rules: {
-      'no-restricted-syntax': ['error', ...tenantModelRestrictions],
+      'no-restricted-syntax': ['error', ...tenantModelRestrictions, ...deprecatedQueryOptions],
+    },
+  },
+  {
+    // **Agent runs — one run loop**
+    // `createRunLoop` in packages/api builds, starts and settles every run of the server. A run
+    // built here would be a second path, with its own steps to keep in step.
+    files: ['api/**/*.{ts,js}'],
+    ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}', 'api/test/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupName,
+        runLoopOnly,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — who may set up an agent**
+    // `initialize.js` hands the function to `prepareAgentRun`. The other two set up an agent that is
+    // not part of the run's own team: the second agent of a chat, and the one that writes memories.
+    files: [
+      'api/server/services/Endpoints/agents/{initialize,addedConvo}.js',
+      'api/server/controllers/agents/client.js',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        runLoopOnly,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — one setup, inside packages/api**
+    // `discovery.ts` sets up the agents a run hands over to, `remote/setup.ts` hands the function to
+    // `prepareAgentRun`. Anything else gets it from its caller.
+    files: ['packages/api/src/**/*.ts'],
+    ignores: [
+      '**/*.spec.ts',
+      '**/*.test.ts',
+      'packages/api/src/agents/discovery.ts',
+      'packages/api/src/agents/remote/setup.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupImport,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — the API adapters hold only what the API alone does**
+    // They hand the shared builders to the shared entry points; they do not run one themselves.
+    files: ['packages/api/src/agents/remote/{prompt,chat,responses,discovery}.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupImport,
+        sharedBuilderCall,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    files: ['packages/api/src/agents/remote/setup.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        sharedBuilderCall,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **The run loop — no HTTP**
+    files: ['packages/api/src/agents/loop.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(req|res|Request|Response|ServerRequest|ServerResponse)$/]',
+          message: 'The run loop also runs without an HTTP request. Pass it the values it needs.',
+        },
+        agentSetupImport,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Remote agent APIs — one executor**
+    // Their routes check the request and hand it to the executor in packages/api, which builds the
+    // run. A run built here would be a second path, with its own checks to keep in step.
+    files: ['api/server/controllers/agents/{openai,responses,remote}.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(createRun|createRemoteRun|executeAgentRun)$/]',
+          message:
+            'Run an envelope with createRemoteAgentExecutor() instead of building a run in the controller.',
+        },
+        agentSetupName,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
     },
   },
   {
@@ -679,7 +931,20 @@ export default [
             'Avoid Model.collection.* — raw driver calls bypass all Mongoose middleware including tenant isolation. Use Mongoose model methods or tenantSafeBulkWrite() instead.',
         },
         ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
       ],
+    },
+  },
+  {
+    // Scoped to the three client surfaces; specs may assert literal URLs.
+    files: [
+      'client/src/**/*.{ts,tsx,js,jsx}',
+      'packages/client/src/**/*.{ts,tsx,js,jsx}',
+      'packages/chat/src/**/*.{ts,tsx,js,jsx}',
+    ],
+    ignores: appUrlTestFiles,
+    rules: {
+      'no-restricted-syntax': ['error', ...appUrlRestrictions],
     },
   },
   {
@@ -716,7 +981,7 @@ export default [
           'should-validate-template': true,
         },
       ],
-      'no-restricted-syntax': ['error', chatLiteralAttributes],
+      'no-restricted-syntax': ['error', chatLiteralAttributes, ...appUrlRestrictions],
     },
   },
   {
@@ -725,6 +990,7 @@ export default [
     rules: {
       'no-restricted-syntax': [
         'error',
+        ...appUrlRestrictions,
         {
           selector: 'JSXElement, JSXFragment',
           message:

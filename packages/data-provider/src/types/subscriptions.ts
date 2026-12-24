@@ -6,6 +6,7 @@ import type { ScheduleRunStatus } from './schedules';
 import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
 import { subscriptionWhenSchema } from '../events/fields';
+import { renewRunGrantSchema } from './runGrant';
 import { partialWithoutDefaults } from '../zod';
 
 /**
@@ -356,6 +357,8 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     chatProjectId: projectId.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
     expectedRevision: z.number().int().min(0).optional(),
+    /** Renews the grant the subscription holds, in the same write as the edit. */
+    authorization: renewRunGrantSchema.optional(),
   })
   /** The fence alone changes nothing, so it is not an edit. Nor is a field sent as undefined. */
   .refine((input) =>
@@ -474,6 +477,8 @@ export interface SubscriptionRun {
   firedAt: string;
   /** A stable code for why it ended as it did, where one was kept. */
   reason?: string;
+  /** A stable code for why it ran without tools its agent has, where it did. */
+  withheld?: string;
   /** The conversation it ran in, when one was created. */
   conversationId?: string;
   /** How posting its answer back went, for a run whose subscription replies. */
@@ -518,7 +523,7 @@ export interface EventActivity {
   /** For an event a condition turned away: the index of the rule it failed. */
   rule?: number;
   /** The run it started, once one is on record. */
-  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId' | 'reply'>;
+  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'withheld' | 'conversationId' | 'reply'>;
   /** In a list across subscriptions: the subscription the event was for. */
   subscription?: string;
   /** In a list across subscriptions: that subscription's agent. */

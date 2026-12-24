@@ -9,13 +9,15 @@ import {
   getMCPServerAction,
   getMCPStatusColor,
 } from './mcpServerUtils';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 let localize: ReturnType<typeof useLocalize>;
 
 interface StatusIconProps {
-  serverName: string;
+  /** The name a label says: the configured title, or the server key without one. */
+  title: string;
   onConfigClick: (e: React.MouseEvent) => void;
 }
 
@@ -58,6 +60,7 @@ export default function MCPServerStatusIcon(props: MCPServerStatusIconProps) {
     compact = false,
   } = props;
   localize = useLocalize();
+  const title = useMCPTitleMap().get(serverName) ?? serverName;
 
   if (compact) {
     return (
@@ -72,7 +75,7 @@ export default function MCPServerStatusIcon(props: MCPServerStatusIconProps) {
   if (isInitializing || action === 'cancel') {
     return (
       <LoadingStatusIcon
-        serverName={serverName}
+        title={title}
         onConfigClick={onConfigClick}
         onCancel={onCancel}
         canCancel={canCancel}
@@ -80,13 +83,13 @@ export default function MCPServerStatusIcon(props: MCPServerStatusIconProps) {
     );
   }
   if (getMCPControlState(serverStatus, view) === 'connecting') {
-    return <ConnectingSpinner serverName={serverName} />;
+    return <ConnectingSpinner title={title} />;
   }
   if (action === 'configure') {
-    return <ConfigureButton serverName={serverName} onConfigClick={onConfigClick} />;
+    return <ConfigureButton title={title} onConfigClick={onConfigClick} />;
   }
   if (action === 'connect') {
-    return <ConnectButton serverName={serverName} onConfigClick={onConfigClick} />;
+    return <ConnectButton title={title} onConfigClick={onConfigClick} />;
   }
   return null;
 }
@@ -96,20 +99,20 @@ interface CompactStatusDotProps {
   isInitializing: boolean;
 }
 
-function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
+export function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
   if (isInitializing) {
     return (
       /** `status-info` rather than `-strong`: the strong slot is a neutral grey
        *  in both standard palettes, so using it turned this blue dot grey. The
        *  pulse takes the on-status ink so it inverts with the fill. */
-      <div className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
-        <div className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
-      </div>
+      <span className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
+        <span className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
+      </span>
     );
   }
 
   return (
-    <div
+    <span
       className={cn(
         'border-surface-secondary size-3 rounded-full border-2',
         getMCPStatusColor(serverStatus),
@@ -118,7 +121,7 @@ function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProp
   );
 }
 
-function LoadingStatusIcon({ serverName, onCancel, canCancel }: InitializingStatusProps) {
+function LoadingStatusIcon({ title, onCancel, canCancel }: InitializingStatusProps) {
   if (canCancel) {
     return (
       <TooltipAnchor
@@ -146,48 +149,48 @@ function LoadingStatusIcon({ serverName, onCancel, canCancel }: InitializingStat
       <Spinner
         tone="primary"
         className="size-4"
-        aria-label={localize('com_nav_mcp_status_connecting', { 0: serverName })}
+        aria-label={localize('com_nav_mcp_status_connecting', { 0: title })}
       />
     </div>
   );
 }
 
-function ConnectingSpinner({ serverName }: { serverName: string }) {
+function ConnectingSpinner({ title }: { title: string }) {
   return (
     <div className="flex size-6 items-center justify-center rounded p-1">
       <Spinner
         tone="primary"
         className="size-4"
-        aria-label={localize('com_nav_mcp_status_connecting', { 0: serverName })}
+        aria-label={localize('com_nav_mcp_status_connecting', { 0: title })}
       />
     </div>
   );
 }
 
-/** Connect button - shown for disconnected/error states. Uses PlugZap icon. */
-function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
+/** Connect button - shown for disconnected/error states without custom vars. Uses PlugZap icon. */
+function ConnectButton({ title, onConfigClick }: StatusIconProps) {
   return (
     <Button
       variant="ghost"
       size="icon"
       onClick={onConfigClick}
       className="hover:bg-surface-secondary size-6 rounded p-1"
-      aria-label={localize('com_nav_mcp_connect_server', { 0: serverName })}
+      aria-label={localize('com_nav_mcp_connect_server', { 0: title })}
     >
       <PlugZap className="text-text-secondary size-4" aria-hidden="true" />
     </Button>
   );
 }
 
-/** Configure button - shown for connected servers with custom vars. Uses KeyRound icon. */
-function ConfigureButton({ serverName, onConfigClick }: StatusIconProps) {
+/** Configure button - shown for settled servers with custom vars. Uses KeyRound icon. */
+function ConfigureButton({ title, onConfigClick }: StatusIconProps) {
   return (
     <Button
       variant="ghost"
       size="icon"
       onClick={onConfigClick}
       className="hover:bg-surface-secondary size-6 rounded p-1"
-      aria-label={localize('com_nav_mcp_configure_server', { 0: serverName })}
+      aria-label={localize('com_nav_mcp_configure_server', { 0: title })}
     >
       <KeyRound className="text-text-secondary size-4" aria-hidden="true" />
     </Button>

@@ -33,7 +33,12 @@ import type {
   IRole,
   IUser,
 } from '@librechat/data-schemas';
-import type { RunGrant, Subscription, SubscriptionIdentity } from 'librechat-data-provider';
+import type {
+  RunGrant,
+  RunGrantView,
+  Subscription,
+  SubscriptionIdentity,
+} from 'librechat-data-provider';
 import type { ExecutionContext, SavedRun } from '~/agents/authority/context';
 import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
@@ -84,10 +89,12 @@ import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createSubscriptionHandlers } from './handlers';
+import { readChatTurnState } from '~/agents/chat/state';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { keySubject } from '~/apiKeys/grants';
 import { createProviders } from './providers';
 import { createSafeUser } from '~/utils/env';
@@ -170,7 +177,7 @@ function delivery(
 ): TriggerRequest {
   return {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: agentId,
       clientRequestId: key,
@@ -850,7 +857,9 @@ describe('manual subscription intent', () => {
     const subscription = await made(OWNER, { cap: { perHour: 1 } });
     const req = fire(subscription);
     expect(exemptTriggerFromUserLimiter(req)).toBe(false);
-    expect(createTriggerExecutionContext({ ...req, _isAgentTrigger: false })).toBeUndefined();
+    expect(
+      createTriggerExecutionContext({ ...req, ...asTurn({ triggered: false }, req) }),
+    ).toBeUndefined();
     await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'consent_missing' });
     expect(await usage(subscription)).toBeUndefined();
     await grant(subscription, { everything: true });
@@ -1187,9 +1196,9 @@ describe('project admission for event chats', () => {
     await deps.deleteChatProject(OWNER, project._id.toString());
     const req = versioned(subscription, subscription.revision);
     await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'project_unavailable' });
-    expect(req).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(req).project).toBeUndefined();
     expect(canPersistEventFireError(req)).toBe(false);
-    expect(canPersistEventFireError({ ...req, _isAgentTrigger: false })).toBe(true);
+    expect(canPersistEventFireError({ ...req, ...asTurn({ triggered: false }, req) })).toBe(true);
   });
 
   it('refuses a stale fire after clearing the project and preserves legacy unscoped fires', async () => {
@@ -1204,7 +1213,7 @@ describe('project admission for event chats', () => {
     ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
     const legacy = versioned(subscription);
     await expect(place(inputFor(legacy))).resolves.toBeUndefined();
-    expect(legacy._eventChatProject?.id).toBeNull();
+    expect(readChatTurnState(legacy).project?.id).toBeNull();
   });
 
   it('does not redirect an existing group chat or a followed conversation', async () => {
@@ -1221,12 +1230,12 @@ describe('project admission for event chats', () => {
     await expect(place(inputFor(req))).resolves.toBeUndefined();
     expect(req.resolvedConversation).toMatchObject({ codeEnvironmentMode: 'without_attached' });
     expect(req.chatProjectContext).toBeNull();
-    expect(req).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(req).project).toBeUndefined();
     const follow = versioned(subscription);
     const trigger = follow.body?.agentTrigger as { event: object };
     Object.assign(follow.body ?? {}, { agentEvent: { ...trigger.event }, agentTrigger: undefined });
     await expect(place(inputFor(follow))).resolves.toBeUndefined();
-    expect(follow).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(follow).project).toBeUndefined();
   });
 });
 
@@ -1276,7 +1285,7 @@ describe('the context of a delivery a subscription matched', () => {
     });
     const reporting = createTriggerExecutionContext({
       user: { id: OWNER },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'descendant',
         conversationId: 'conversation',
@@ -1299,14 +1308,14 @@ describe('the context of a delivery a subscription matched', () => {
     });
   });
 
-  it('leaves every other triggered run attended as before', () => {
+  it('shares that with a run an API key posted, not with one the server made for itself', () => {
     const key = delivery('key_1');
     Object.assign((key.body?.agentTrigger as { event: { source: object } }).event.source, {
       type: 'remote_api_key',
     });
     expect(createTriggerExecutionContext(key)).toMatchObject({
       source: { subject: { kind: 'key', id: 'key_1' } },
-      unattended: false,
+      unattended: true,
     });
     const own = delivery('queued');
     Object.assign((own.body?.agentTrigger as { event: { source: object } }).event.source, {
@@ -1673,13 +1682,17 @@ describe('a subscription with a grant', () => {
     ]);
   });
 
-  it('refuses the run once the subscription was edited after the grant was made', async () => {
+  it('runs with none of the tools once the subscription was edited after the grant was made', async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });
     await subscriptions.update(subscription.id, OWNER, { prompt: 'Do something else.' });
     const input = inputFor(delivery(subscription.id));
-    expect(await outcome(input)).toBe('binding_mismatch');
-    expect(grantExecution(input.context)).toBeUndefined();
+    expect(await outcome(input)).toBe('placed');
+    const execution = grantExecution(input.context)!;
+    expect(execution.enrolled).toBe(false);
+    expect(execution.narrow(AGENT, TOOLS)).toEqual([Constants.SUBAGENT]);
+    expect(execution.grantsTool(AGENT, 'web_search')).toBe(false);
+    expect(await execution.needsGrant()).toBe(true);
   });
 
   it('still stands after the subscription was turned off and on again', async () => {
@@ -2094,6 +2107,354 @@ describe("the owner's grant, made through the consent service", () => {
   });
 });
 
+describe('saving a subscription, and the tool access it renews', () => {
+  const HOUR = 3_600_000;
+  let nodes: Record<string, { tools: string[]; agent_ids?: string[] }>;
+  let app: express.Express;
+
+  beforeEach(() => {
+    nodes = { [AGENT]: { tools: ['web_search', 'file_search'] } };
+    host = build({
+      getRoleByName: async () =>
+        ({
+          permissions: {
+            ...subscriber,
+            [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true },
+          },
+        }) as IRole,
+      enrollment: {
+        getAppConfig: async () =>
+          ({
+            endpoints: { agents: { capabilities: [AgentCapabilities.tools] } },
+          }) as unknown as AppConfig,
+        getModelsConfig: async () => ({ test: ['test'] }),
+        ensureConfigServers: async () => ({}),
+        getServers: async () => ({
+          orders: { type: 'streamable-http', url: 'https://orders.example.com/mcp' } as const,
+        }),
+        getNodes: async (ids: string[]) =>
+          ids.map((id) => ({ id, provider: 'test', model: 'test', agent_ids: [], ...nodes[id] })),
+        resolveGraphAccess: async () => ({}) as AgentGraphAccessContext,
+      },
+    });
+    const handlers = createSubscriptionHandlers({
+      subscriptions,
+      connections,
+      access,
+      getAppConfig,
+      runs: createTriggerRuns(mongoose),
+      visible: async () => new Set(),
+      grants: () => host.service,
+      grantStates: host.grantStates,
+    });
+    app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: { id: req.get('x-user') ?? OWNER, role: 'USER' } });
+      next();
+    });
+    app.patch('/:id', handlers.update as express.RequestHandler);
+    app.get('/:id/grant', handlers.grant.get as express.RequestHandler);
+    app.get('/:id/runs', handlers.runs as express.RequestHandler);
+  });
+
+  const held = async ({ id }: Subscription) =>
+    (await mongoose.models.AgentEventSubscription.collection.findOne({ id }))?.grant;
+
+  /** The owner allows some tools for a while in the Tool access dialog. */
+  async function allowed(tools: string[] | 'everything' = ['web_search'], lifetimeHours = 24) {
+    const subscription = await made();
+    const { offer, revision } = await host.service.view(identityOf(subscription));
+    await host.service.confirm(identityOf(subscription), {
+      offerDigest: offer!.digest,
+      expectedRevision: revision,
+      lifetimeHours,
+      allow: {},
+      ...(tools === 'everything' ? { everything: true } : { tools }),
+    });
+    return subscription;
+  }
+
+  /** Moves a stored grant back in time, so that it has already ended. */
+  const expire = async ({ id }: Subscription, hours = 24) =>
+    mongoose.models.AgentEventSubscription.collection.updateOne(
+      { id },
+      {
+        $set: {
+          'grant.grantedAtMs': Date.now() - (hours + 1) * HOUR,
+          'grant.absoluteExpiresAtMs': Date.now() - HOUR,
+        },
+      },
+    );
+
+  const view = async ({ id }: Subscription) =>
+    (await request(app).get(`/${id}/grant`).expect(200)).body as RunGrantView;
+
+  /** The form's Save, with the access it showed. */
+  const save = (
+    subscription: Subscription,
+    shown: RunGrantView,
+    patch: object = { prompt: 'Do something else.' },
+    user = OWNER,
+  ) =>
+    request(app)
+      .patch(`/${subscription.id}`)
+      .set('x-user', user)
+      .send({
+        ...patch,
+        expectedRevision: subscription.revision,
+        authorization: { offerDigest: shown.offer!.digest, expectedRevision: shown.revision },
+      });
+
+  /** Starts the run of one delivery and loads the agent's tools, as its initialization does. */
+  async function run(subscription: Subscription, tools = nodes[AGENT].tools) {
+    const input = inputFor(delivery(subscription.id));
+    await place(input);
+    const loaded = narrowGrantedTools(input.req, AGENT, tools);
+    return { input, loaded };
+  }
+
+  const latest = async ({ id }: Subscription) =>
+    (await request(app).get(`/${id}/runs`).expect(200)).body.runs[0];
+
+  it('allows the same tools again for as long as the owner chose, in the write that edits', async () => {
+    const subscription = await allowed();
+    await expire(subscription);
+    const shown = await view(subscription);
+    expect(shown).toMatchObject({
+      state: 'expired',
+      renewal: { lifetimeHours: 24, everything: false, tools: ['web_search'] },
+    });
+    const before = Date.now();
+    const { body } = await save(subscription, shown).expect(200);
+    expect(body).toMatchObject({ prompt: 'Do something else.', revision: 1 });
+    const grant = await held(subscription);
+    expect(grant).toMatchObject({
+      scheduleRevision: 1,
+      tools: [{ agentId: AGENT, tools: ['web_search'] }],
+    });
+    expect(grant.absoluteExpiresAtMs - grant.grantedAtMs).toBe(24 * HOUR);
+    expect(grant.grantedAtMs).toBeGreaterThanOrEqual(before);
+    expect((await run(subscription)).loaded).toEqual(['web_search']);
+  });
+
+  it.each([
+    ['turns it on', { enabled: true }],
+    ['edits nothing', {}],
+  ])('renews with a save that %s', async (_what, patch) => {
+    const subscription = await allowed('everything');
+    await expire(subscription);
+    await save(subscription, await view(subscription), patch).expect(200);
+    expect(await held(subscription)).toMatchObject({ scheduleRevision: 1, everything: true });
+    expect((await view(subscription)).state).toBe('active');
+  });
+
+  it('never lasts longer than the maximum now', async () => {
+    const subscription = await allowed(['web_search'], 168);
+    await mongoose.models.AgentEventSubscription.collection.updateOne(
+      { id: subscription.id },
+      { $set: { 'grant.grantedAtMs': Date.now() - 1000 * HOUR } },
+    );
+    expect((await view(subscription)).renewal?.lifetimeHours).toBe(
+      DEFAULT_RUN_GRANT_LIFETIME_HOURS,
+    );
+  });
+
+  it('is not renewed by an event, by its retry, or by another user, one who may use the agent too', async () => {
+    const subscription = await allowed();
+    await expire(subscription);
+    const before = await held(subscription);
+    const shown = await view(subscription);
+    const { input } = await run(subscription);
+    await expect(place(inputFor(input.req as TriggerRequest))).rejects.toMatchObject({
+      refusal: 'duplicate',
+    });
+    await save(subscription, shown, undefined, OTHER).expect(404, {
+      code: 'subscription_not_found',
+    });
+    // Nor by an edit of the owner's that does not ask for it.
+    await request(app).patch(`/${subscription.id}`).send({ enabled: false }).expect(200);
+    expect(await held(subscription)).toEqual({ ...before, scheduleRevision: 1 });
+  });
+
+  it('saves nothing when the tools changed since the owner was shown them', async () => {
+    const subscription = await allowed();
+    const before = await held(subscription);
+    const shown = await view(subscription);
+    nodes[AGENT].tools.push('execute_code');
+    await save(subscription, shown).expect(409, { code: 'subscription_grant_changed' });
+    expect(await subscriptions.get(subscription.id)).toMatchObject({
+      prompt: draft.prompt,
+      revision: 0,
+    });
+    expect(await held(subscription)).toEqual(before);
+    // Shown again, the new tool is on offer and not among what the save allows.
+    expect(await view(subscription)).toMatchObject({
+      tools: { offered: expect.arrayContaining(['execute_code']) },
+      renewal: { tools: ['web_search'] },
+    });
+  });
+
+  it('gives a tool only to the agent it was allowed for', async () => {
+    nodes[AGENT].tools.push('lookup_mcp_orders');
+    const subscription = await allowed(['lookup_mcp_orders']);
+    nodes[AGENT].agent_ids = ['agent_helper'];
+    nodes.agent_helper = { tools: ['lookup_mcp_orders'] };
+    const shown = await view(subscription);
+    await save(subscription, shown).expect(200);
+    expect(await held(subscription)).toMatchObject({
+      tools: [{ agentId: AGENT, tools: ['lookup_mcp_orders'] }],
+    });
+  });
+
+  it('brings back no access that was revoked or never given', async () => {
+    const revoked = await allowed();
+    const shown = await view(revoked);
+    await host.service.revoke(identityOf(revoked), shown.revision!);
+    await save(revoked, shown).expect(409);
+    const now = await view(revoked);
+    expect(now.renewal).toBeUndefined();
+    await save(revoked, now).expect(409, { code: 'subscription_grant_changed' });
+    const never = await made();
+    await save(never, await view(never)).expect(400);
+    expect(await held(never)).toBeUndefined();
+  });
+
+  it('keeps a revocation that lands while the save is being written', async () => {
+    const subscription = await allowed();
+    const shown = await view(subscription);
+    const update = subscriptions.update;
+    jest.spyOn(subscriptions, 'update').mockImplementationOnce(async (...args) => {
+      await host.service.revoke(identityOf(subscription), shown.revision!);
+      return update(...args);
+    });
+    await save(subscription, shown).expect(409);
+    expect((await view(subscription)).state).toBe('revoked');
+  });
+
+  it('leaves new workspaces for the owner to allow where they are named', async () => {
+    const subscription = await allowed('everything');
+    const codeWorkspaces = [{ environmentId: 'byom', workspaceId: 'new' }];
+    await save(subscription, await view(subscription), { codeWorkspaces }).expect(400);
+    const edited = await subscriptions.update(subscription.id, OWNER, { codeWorkspaces });
+    if (!edited.ok) throw new Error('Expected the edit to be stored');
+    const shown = await view(edited.value);
+    expect(shown.renewal).toBeUndefined();
+    await save(edited.value, shown).expect(409);
+  });
+
+  /** Pauses a run, changes the subscription, and answers what resuming the run comes to. */
+  async function resumedAfter(
+    subscription: Subscription,
+    change: () => Promise<unknown>,
+  ): Promise<string> {
+    const first = delivery(subscription.id);
+    const conversationId = String(first.body?.conversationId);
+    jobStore.set(conversationId, { status: 'running', createdAt: NOW });
+    const turn = inputFor(first);
+    await place(turn);
+    await host.settle({
+      executionContext: turn.executionContext,
+      jobCreatedAt: NOW,
+      status: 'requires_action',
+    });
+    await change();
+    const req = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+    const trigger = turn.executionContext!.source as SavedRun['trigger'];
+    return outcome(
+      inputFor(req, restoreExecutionContext(req, { userId: OWNER, agent_id: AGENT, trigger })),
+    );
+  }
+
+  it('does not carry a run that paused before the edit on under the renewed access', async () => {
+    const subscription = await allowed('everything');
+    const change = async () => save(subscription, await view(subscription)).expect(200);
+    expect(await resumedAfter(subscription, change)).toBe('binding_mismatch');
+    expect(await latest(subscription)).toMatchObject({ status: 'interrupted' });
+  });
+
+  it.each([
+    ['carries on a run its owner allowed long before', 10 * 60_000, 'placed'],
+    ['takes access given as the run began for a save it missed', 1000, 'binding_mismatch'],
+  ])('%s, once turned off and on', async (_what, age, result) => {
+    const subscription = await allowed('everything');
+    await mongoose.models.AgentEventSubscription.collection.updateOne(
+      { id: subscription.id },
+      { $set: { 'grant.grantedAtMs': Date.now() - age } },
+    );
+    const toggle = async () => {
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      await subscriptions.update(subscription.id, OWNER, { enabled: true });
+    };
+    expect(await resumedAfter(subscription, toggle)).toBe(result);
+  });
+
+  describe('what a run that went without its tools leaves on record', () => {
+    const finish = async (subscription: Subscription, tools?: string[]) => {
+      const { input, loaded } = await run(subscription, tools);
+      await new Promise(setImmediate);
+      return { loaded, input };
+    };
+    const reason = async (subscription: Subscription) => {
+      // Written beside the run, not awaited by it.
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const { withheld } = await latest(subscription);
+        if (withheld) return withheld;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return undefined;
+    };
+
+    it.each([
+      ['had ended', 'consent_expired', async (s: Subscription) => void (await expire(s))],
+      [
+        'was revoked',
+        'consent_revoked',
+        async (s: Subscription) => host.service.revoke(identityOf(s), (await view(s)).revision!),
+      ],
+      [
+        'was left behind by an edit',
+        'binding_mismatch',
+        async (s: Subscription) =>
+          void (await subscriptions.update(s.id, OWNER, { prompt: 'Do something else.' })),
+      ],
+    ])('says why, when access %s', async (_when, code, end) => {
+      const subscription = await allowed();
+      await end(subscription);
+      expect((await finish(subscription)).loaded).toEqual([]);
+      expect(await reason(subscription)).toBe(code);
+    });
+
+    it('says so when access ends between loading a tool and calling it', async () => {
+      const subscription = await allowed();
+      const endsAt = Date.now() + 1500;
+      await mongoose.models.AgentEventSubscription.collection.updateOne(
+        { id: subscription.id },
+        { $set: { 'grant.absoluteExpiresAtMs': endsAt } },
+      );
+      const { input } = await finish(subscription);
+      await new Promise((resolve) => setTimeout(resolve, endsAt - Date.now() + 5));
+      expect(grantExecution(input.context)!.grantsTool(AGENT, 'web_search')).toBe(false);
+      expect(await reason(subscription)).toBe('consent_expired');
+    });
+
+    it('says nothing for a tool the owner left out, or an agent with no tools', async () => {
+      const chosen = await allowed();
+      await finish(chosen);
+      const bare = await made();
+      nodes[AGENT].tools = [];
+      await finish(bare);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await latest(chosen)).not.toHaveProperty('withheld');
+      expect(await latest(bare)).not.toHaveProperty('withheld');
+      // Which is also nothing for its owner to look into.
+      expect(await host.grantStates({ ownerId: OWNER, tenantId: null })).toMatchObject({
+        [bare.id]: 'unsupported',
+      });
+    });
+  });
+});
+
 describe('the later turns of a run a subscription started', () => {
   const saved = (subscription: Subscription): SavedRun => ({
     userId: OWNER,
@@ -2129,6 +2490,7 @@ describe('the later turns of a run a subscription started', () => {
     expect(attach).toHaveBeenCalledWith(input.context, identityOf(subscription), 'resume', false, {
       approvedToolCalls: ['call_1'],
       principal: { userId: OWNER },
+      withheld: expect.any(Function),
     });
   });
 
@@ -2139,6 +2501,7 @@ describe('the later turns of a run a subscription started', () => {
     await place(input);
     expect(attach).toHaveBeenCalledWith(input.context, identityOf(subscription), 'invoke', false, {
       principal: { userId: OWNER },
+      withheld: expect.any(Function),
     });
   });
 
@@ -2158,7 +2521,7 @@ describe('the later turns of a run a subscription started', () => {
     await grant(subscription, { everything: true });
     const req: TriggerRequest = {
       user: { id: OWNER },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'descendant',
         conversationId: 'conversation',
@@ -3549,7 +3912,7 @@ describe("a subscription's runs on record", () => {
       // named beside the event, and the subscription is still the event's source.
       const req: TriggerRequest = {
         user: { id: OWNER },
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         body: {
           agent_id: AGENT,
           conversationId: 'conversation-watched',
@@ -3623,9 +3986,8 @@ describe("a subscription's runs on record", () => {
     it('keeps the reason a run was refused where it was put under its grant', async () => {
       const subscription = await made();
       await grant(subscription, { everything: true });
-      // Edited after the grant was made: the run is reserved, then refused under the grant.
-      const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
-      if (!edited.ok) throw new Error('subscription was not edited');
+      // Gone once the run is reserved, so it is refused where it would be put under its grant.
+      host = build({ storage: { ...storage, readRunGrant: async () => null } });
       const req = delivery(subscription.id);
       jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
       const input = inputFor(req);
@@ -3735,8 +4097,7 @@ describe("a subscription's runs on record", () => {
     it('says a run refused under its grant once, after its row was reserved', async () => {
       const subscription = await made();
       await grant(subscription, { everything: true });
-      const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
-      if (!edited.ok) throw new Error('subscription was not edited');
+      host = build({ storage: { ...storage, readRunGrant: async () => null } });
       const req = delivery(subscription.id);
       jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
       const input = inputFor(req);
@@ -4053,7 +4414,7 @@ describe("a subscription's runs on record", () => {
         await grant(subscription, { everything: true });
         const req: TriggerRequest = {
           user: { id: OWNER },
-          _isAgentTrigger: true,
+          ...asTurn({ triggered: true }),
           body: {
             agent_id: 'descendant',
             conversationId: 'conversation',

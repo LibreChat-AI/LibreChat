@@ -9,7 +9,6 @@ const bands = [
 export default function MCPIcon({ className }: { className?: string }): JSX.Element {
   return (
     <svg
-      data-icon-motion="mcp"
       width="195"
       height="195"
       viewBox="0 2 195 195"

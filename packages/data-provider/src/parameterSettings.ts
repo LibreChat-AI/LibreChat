@@ -20,6 +20,14 @@ import {
   anthropicSettings,
 } from './types';
 import {
+  isGeminiHelium,
+  isGeminiCarbon,
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
+  supportsGeminiXHighThinking,
+} from './gemini';
+import {
   hasAlwaysOnThinking,
   hasAdaptiveHaikuThinking,
   hasBetweenToolsThinkingFloor,
@@ -32,9 +40,8 @@ import {
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
-import { getGeminiForegroundLimits, supportsGeminiXHighThinking } from './gemini';
+import { gpt6Tier, gpt6Release, isGpt6Cyber, alwaysReasons, supportsProMode } from './families';
 import { resolveEffectiveUseResponsesApi } from './file-config';
-import { gpt6Tier, gpt6Release } from './families';
 import { clampSettingRange } from './generate';
 
 // Base definitions
@@ -171,7 +178,7 @@ export const librechat = {
     key: 'fileTokenLimit',
     label: 'com_ui_file_token_limit',
     labelCode: true,
-    description: 'com_ui_file_token_limit_desc',
+    description: 'com_ui_file_token_limit_info',
     descriptionCode: true,
     placeholder: 'com_endpoint_default',
     placeholderCode: true,
@@ -1395,7 +1402,7 @@ export function resolveReasoningSetting({
     if (getGoogleThinkingBudgetBounds(model) != null) {
       return findReasoningSetting(settings, 'thinkingBudget');
     }
-    if (/gemini-(?:[3-9]|\d{2,})|gemma-(?:[4-9]|\d{2,})/i.test(model)) {
+    if (supportsGoogleThinkingLevel(model)) {
       return findReasoningSetting(settings, 'thinkingLevel');
     }
     return undefined;
@@ -1787,7 +1794,7 @@ function applyModelFamilyDefaults(
         : setting,
     );
   }
-  if (model === 'gpt-6-cyber' && endpoint === EModelEndpoint.openAI) {
+  if (isGpt6Cyber(model) && endpoint === EModelEndpoint.openAI) {
     return settings
       .filter(
         (setting) =>
@@ -1820,25 +1827,32 @@ function applyModelFamilyDefaults(
       });
   }
   const tier = gpt6Tier(model);
-  if (tier === 'sol' || tier === 'terra' || tier === 'luna') {
-    const sol62 =
-      gpt6Release(model)?.toLowerCase() === 'gpt-6.2-sol' &&
-      (responsesApiRouting?.[model]?.firstPartyEndpoint ??
-        responsesApiRouting?.[`${gpt6Release(model)}-*`]?.firstPartyEndpoint ??
-        false);
-    const supportedSettings = sol62
+  const reasoningOnly =
+    alwaysReasons(model) &&
+    (responsesApiRouting?.[model]?.firstPartyEndpoint ??
+      responsesApiRouting?.[`${gpt6Release(model)}-*`]?.firstPartyEndpoint ??
+      false);
+  if (tier === 'sol' || tier === 'terra' || tier === 'luna' || reasoningOnly) {
+    const supportedSettings = reasoningOnly
       ? settings.filter((setting) => !['temperature', 'top_p'].includes(setting.key))
       : settings;
     return supportedSettings.map((setting) => {
-      if (sol62 && setting.key === 'max_tokens') {
+      if (reasoningOnly && setting.key === 'max_tokens') {
         return { ...setting, range: { min: 1, max: 128000, step: 1 } };
+      }
+      if (reasoningOnly && setting.key === 'reasoning_mode' && !supportsProMode(model)) {
+        return {
+          ...setting,
+          options: setting.options?.filter((mode) => mode !== ReasoningMode.pro),
+        };
       }
       if (setting.key === 'reasoning_effort') {
         return {
           ...setting,
           options: setting.options?.filter(
             (effort) =>
-              effort !== ReasoningEffort.minimal && (!sol62 || effort !== ReasoningEffort.none),
+              effort !== ReasoningEffort.minimal &&
+              (!reasoningOnly || effort !== ReasoningEffort.none),
           ),
         };
       }
@@ -1868,7 +1882,7 @@ function applyModelFamilyDefaults(
         !['thinking', 'thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
-  /** Sonnet 5.5+ keeps the toggle: "off" maps to its `between_tools` floor. */
+  /** Sonnet 5.5 keeps the toggle: "off" maps to its `between_tools` floor. */
   if (hasBetweenToolsThinkingFloor(model)) {
     return settings
       .map((setting) =>
@@ -1886,33 +1900,39 @@ function applyModelFamilyDefaults(
       (setting) => !['thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
+  const xhighThinking = supportsGeminiXHighThinking(model);
+  const levelsOnly = xhighThinking || isGeminiCarbon(model);
   const modelAwareSettings =
     endpoint === EModelEndpoint.google
       ? settings
           .filter(
             (setting) =>
-              !supportsGeminiXHighThinking(model) ||
+              !levelsOnly ||
               !['thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
           )
           .map((setting) => {
             if (setting.key === 'maxOutputTokens') {
-              const max = googleSettings.maxOutputTokens.reset(model);
+              const defaultOutput = googleSettings.maxOutputTokens.reset(model);
+              const maxOutput = googleSettings.maxOutputTokens.limit(model);
               return {
                 ...setting,
-                default: max,
-                ...(getGeminiForegroundLimits(model) &&
-                  setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
+                default: defaultOutput,
+                ...((isGeminiLongDecodeModel(model) || getGeminiForegroundLimits(model)) &&
+                  setting.range && {
+                    range: { ...setting.range, max: maxOutput, modelSpecific: true },
+                  }),
               };
             }
-            if (setting.key === 'thinkingLevel' && supportsGeminiXHighThinking(model)) {
+            if (setting.key === 'thinkingLevel' && levelsOnly) {
               return {
                 ...setting,
                 options: [
                   ThinkingLevel.unset,
+                  ...(isGeminiHelium(model) ? [ThinkingLevel.minimal] : []),
                   ThinkingLevel.low,
                   ThinkingLevel.medium,
                   ThinkingLevel.high,
-                  ThinkingLevel.xhigh,
+                  ...(xhighThinking ? [ThinkingLevel.xhigh] : []),
                 ],
               };
             }

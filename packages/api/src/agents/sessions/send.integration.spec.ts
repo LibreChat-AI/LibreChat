@@ -27,6 +27,7 @@ import { createAgentQueuedTurnLifecycle } from '../queuedTurns';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { SEND_MESSAGE, START_SESSION } from './contract';
 import { buildHITLRunWiring } from '../hitl/runtime';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSessionSend } from './send';
 
 const approvalPayload = z.object({
@@ -49,12 +50,16 @@ const approvalPayload = z.object({
 });
 
 const integration = process.env.REDIS_URI ? describe : describe.skip;
-integration('session messages across two Redis replicas', () => {
+integration.each([
+  ['with a tenant', 'session-a'],
+  ['without tenants', undefined],
+])('session messages across two Redis replicas, %s', (_label, tenantId) => {
   const db = createMethods(mongoose);
   const prefix = `session-send:${randomUUID()}:`;
   const clients = [createRedisTestClient(prefix), createRedisTestClient(prefix)];
   const [owner, ingress] = clients.map(() => new GenerationJobManagerClass());
-  const tenantId = 'session-a';
+  /** Stored records have no `tenantId` field at all on an install without tenants. */
+  const owned = tenantId ? { tenantId } : {};
   const _id = new mongoose.Types.ObjectId();
   const user = { _id, id: String(_id), tenantId, role: 'USER' };
   const last = <T>(value: T[]): T | undefined => value[value.length - 1];
@@ -122,7 +127,7 @@ integration('session messages across two Redis replicas', () => {
       deliveryOptions: { concurrency: 1, tickMs: 20 },
       fetch: async (_url, options) => {
         const body = JSON.parse(String(options?.body));
-        const title = readSessionStartTitle({ _isAgentTrigger: true, body });
+        const title = readSessionStartTitle({ ...asTurn({ triggered: true }), body });
         if (title) {
           const id = String(body.newConversationId);
           started.push({ id, title, text: body.text });
@@ -152,23 +157,23 @@ integration('session messages across two Redis replicas', () => {
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     const entry = await mongoose.models.Agent.collection.insertOne({
       id: agentId,
-      tenantId,
+      ...owned,
       name: 'Session agent',
     });
     await Promise.all([
       mongoose.models.User.collection.insertOne({
         _id,
-        tenantId,
+        ...owned,
         role: user.role,
         email: 'owner@example.test',
       }),
       mongoose.models.Role.collection.insertOne({
         name: user.role,
-        tenantId,
+        ...owned,
         permissions: { AGENTS: { USE: true } },
       }),
       mongoose.models.AclEntry.collection.insertOne({
-        tenantId,
+        ...owned,
         principalId: _id,
         principalType: PrincipalType.USER,
         resourceId: entry.insertedId,
@@ -195,7 +200,7 @@ integration('session messages across two Redis replicas', () => {
     await mongoose.models.Conversation.collection.insertOne({
       conversationId,
       user: user.id,
-      tenantId,
+      ...owned,
       endpoint: 'agents',
       agent_id: agentId,
       title: 'Project notes',
@@ -206,7 +211,7 @@ integration('session messages across two Redis replicas', () => {
     await mongoose.models.Message.collection.insertOne({
       conversationId,
       user: user.id,
-      tenantId,
+      ...owned,
       messageId: parent(conversationId),
       isCreatedByUser: false,
       createdAt: new Date(),

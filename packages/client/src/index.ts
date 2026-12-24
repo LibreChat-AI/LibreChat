@@ -17,6 +17,9 @@ export * from './svgs';
 // Provider icons
 export * from './icons/provider';
 
+// Section icons
+export * from './icons/sections';
+
 // Utils
 export * from './utils';
 

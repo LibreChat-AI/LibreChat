@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type * as t from '~/types/session';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { signPayload, hashToken } from '~/crypto';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 export class SessionError extends Error {
@@ -48,17 +48,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     options?: t.DeleteAllSessionsOptions,
   ) => Promise<{ deletedCount?: number }>;
 } {
-  let sessionIndexesPromise: Promise<void> | null = null;
-
-  function ensureSessionIndexes(): Promise<void> {
-    if (!sessionIndexesPromise) {
-      sessionIndexesPromise = createIndexesWithRetry(mongoose.models.Session).catch((error) => {
-        sessionIndexesPromise = null;
-        throw error;
-      });
-    }
-    return sessionIndexesPromise;
-  }
+  const ensureSessionIndexes = createIndexGate(() => mongoose.models.Session);
 
   /**
    * Creates a new session for a user
@@ -118,7 +108,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       const session = await Session.findOneAndUpdate(
         { user: userId, refreshTokenHash },
         { $set: update },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       ).exec();
       if (!session) {
         throw new SessionError('Stored session was not returned', 'SESSION_NOT_FOUND');

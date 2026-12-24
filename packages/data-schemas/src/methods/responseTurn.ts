@@ -1,6 +1,7 @@
-import type { ClientSession } from 'mongoose';
-import type { FixedScheduleClaim } from './fixedSchedule';
+import { isAllDataRetention, isForcedTemporaryRetention } from 'librechat-data-provider';
+import type { ConversationMethods } from './conversation';
 import type { AppConfig, IMessage } from '~/types';
+import type { MessageMethods } from './message';
 import { createConversationMethods } from './conversation';
 import { createMessageMethods } from './message';
 
@@ -15,6 +16,8 @@ export interface ResponseTurnWrites {
   };
   conversation: { conversationId: string; [key: string]: unknown };
   initialAgentId: string | null;
+  /** When the conversation started, should this turn be the one that stores it. */
+  createdAtOnInsert?: Date;
   messages: Pick<
     IMessage,
     | 'messageId'
@@ -28,9 +31,11 @@ export interface ResponseTurnWrites {
     | 'endpoint'
     | 'model'
     | 'metadata'
+    | 'responseFileReplay'
     | 'unfinished'
     | 'finish_reason'
     | 'tokenCount'
+    | 'attachments'
     | 'langfuseCentralTraceExportEnabled'
     | 'langfuseSampled'
     | 'langfuseDestinationIds'
@@ -38,43 +43,33 @@ export interface ResponseTurnWrites {
   >[];
 }
 
-/** Reuse the canonical privacy, provenance, retention and budget writers in the caller's commit. */
-export async function materializeResponseTurn(
+export type ResponseTurnWriters = Pick<MessageMethods, 'saveMessage'> &
+  Pick<ConversationMethods, 'saveConvo'>;
+
+/** The canonical privacy, provenance, retention and budget writers. Their writes survive a
+ * failover, so a response never becomes final over a turn that a new primary does not have. */
+export function createTurnWriters(
   mongoose: typeof import('mongoose'),
-  session: ClientSession,
-  writes: ResponseTurnWrites,
-  getMCPAppMessageBudget?: () => Promise<number | undefined>,
-  claimFixedScheduleWrite?: FixedScheduleClaim,
-): Promise<void> {
-  const messages = createMessageMethods(mongoose, {
-    saveSession: session,
+  getMCPAppMessageBudget: () => Promise<number | undefined>,
+): ResponseTurnWriters {
+  const { saveMessage, getMessages, deleteMessages } = createMessageMethods(mongoose, {
+    durable: true,
     getMCPAppMessageBudget,
-    claimFixedScheduleWrite,
   });
-  const conversations = createConversationMethods(mongoose, {
-    saveSession: session,
-    claimFixedScheduleWrite,
-    getMessages: messages.getMessages,
-    deleteMessages: messages.deleteMessages,
+  const { saveConvo } = createConversationMethods(mongoose, {
+    durable: true,
+    getMessages,
+    deleteMessages,
   });
-  const ids: string[] = [];
-  for (const message of writes.messages) {
-    const saved = await messages.saveMessage(writes.context, message, {
-      context: 'Responses API - commit canonical turn',
-    });
-    if (!saved || saved.messageId !== message.messageId || !saved._id)
-      throw new Error('Response message materialization failed');
-    ids.push(String(saved._id));
-  }
-  const saved = await conversations.saveConvo(writes.context, writes.conversation, {
-    initialAgentId: writes.initialAgentId,
-    appendMessageIds: ids,
-    context: 'Responses API - commit canonical turn',
-  });
-  if (
-    !saved ||
-    !('conversationId' in saved) ||
-    saved.conversationId !== writes.conversation.conversationId
-  )
-    throw new Error('Response conversation materialization failed');
+  return { saveMessage, saveConvo };
+}
+
+export function isRetainedTurn({ context }: ResponseTurnWrites): boolean {
+  const mode = context.interfaceConfig?.retentionMode;
+  return (
+    context.expiredAt != null ||
+    context.isTemporary === true ||
+    isAllDataRetention(mode) ||
+    isForcedTemporaryRetention(mode)
+  );
 }

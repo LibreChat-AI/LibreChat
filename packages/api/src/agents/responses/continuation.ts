@@ -1,30 +1,71 @@
 import { randomUUID } from 'node:crypto';
-import { formatAgentMessages } from '@librechat/agents';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
+import { formatAgentMessages, inspectProviderSourceMessageIds } from '@librechat/agents';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { StoredForegroundResponseDependencies } from './stored';
 import type { ServerRequest } from '~/types/http';
 import type { InternalMessage } from './service';
 import { validateResponseRequest, sendResponsesErrorResponse } from './service';
+import { formattedResponseItems, submittedResponseItem } from './replayItem';
 import { getBackgroundResponseWorkerAdmission } from './worker';
+import { ResponsePersistenceError } from './persistence';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getLimitedKeyId } from '~/apiKeys/chats';
 import { storedClientToolCalls } from './stored';
 import { responseTenantId } from './scope';
 
-type ContinuationReference = { conversationId: string; parentMessageId: string };
+type ContinuationReference = { conversationId: string; parentMessageId: string; ownBranch?: true };
 const references = new WeakMap<
   Request,
   ResponseOwner & ContinuationReference & { responseId: string }
 >();
 
+/** The stored handoff and the caller's validated results are two rows of one assistant tool round. */
+function joinClientToolRounds(payload: InternalMessage[]): InternalMessage[] {
+  const history: InternalMessage[] = [];
+  for (const message of payload) {
+    const previous = history[history.length - 1];
+    if (
+      message.role === 'assistant' &&
+      message.clientToolOrigin &&
+      previous?.role === 'assistant' &&
+      previous.messageId === message.clientToolOrigin.responseId &&
+      Array.isArray(previous.content) &&
+      Array.isArray(message.content)
+    ) {
+      history[history.length - 1] = {
+        ...message,
+        messageId: previous.messageId,
+        content: [...previous.content, ...message.content],
+      };
+    } else history.push(message);
+  }
+  return history;
+}
+
 export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
+  preserveReasoningContent = false,
+  preserveTextContent = false,
+  /** The skills of earlier `skill` calls, except those whose instructions this turn adds itself. */
+  { bodies, fresh }: { bodies?: Map<string, string>; fresh?: Set<string> } = {},
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
-  const history = payload.map((message) => {
+  const rounds = payload.some((message) => message.clientToolOrigin)
+    ? joinClientToolRounds(payload)
+    : payload;
+  const itemSources = new Map<string, string>();
+  const history = rounds.map((message) => {
+    const itemId = message[submittedResponseItem];
+    if (preserveTextContent && itemId) {
+      // Give the formatter a request-local provenance ID. Public IDs never become storage IDs.
+      const source = randomUUID();
+      itemSources.set(source, itemId);
+      message = { ...message, messageId: source };
+    }
     if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
     const ids = message.clientToolOrigin && new Set(message.clientToolOrigin.callIds);
     let content: typeof message.content | undefined;
@@ -46,9 +87,27 @@ export function formatResponseMessages(
     }
     return content ? { ...message, content } : message;
   });
-  if (aliases.size === 0) return formatAgentMessages(payload, {}, tools);
-  const formatted = formatAgentMessages(history, {}, new Set([...tools, ...aliases.keys()]));
+  const options =
+    preserveReasoningContent || preserveTextContent || fresh?.size
+      ? { preserveReasoningContent, preserveTextContent, skipSkillBodyNames: fresh }
+      : undefined;
+  if (!aliases.size && !itemSources.size)
+    return formatAgentMessages(rounds, {}, tools, bodies, options);
+  const formatted = formatAgentMessages(
+    history,
+    {},
+    new Set([...tools, ...aliases.keys()]),
+    bodies,
+    options,
+  );
   for (const message of formatted.messages) {
+    if (itemSources.size && message.getType() === 'ai') {
+      const sources = inspectProviderSourceMessageIds(message);
+      if (sources.status === 'valid' && sources.sourceMessageIds.length === 1) {
+        const itemId = itemSources.get(sources.sourceMessageIds[0]);
+        if (itemId) formattedResponseItems.set(message, itemId);
+      }
+    }
     if ('tool_calls' in message) {
       const items: Array<[string, string]> = [];
       for (const call of message.tool_calls ?? []) {
@@ -88,14 +147,18 @@ export function storedToolContinuationReference(
     reference.userId !== owner.userId ||
     reference.responseId !== responseId ||
     responseTenantId(reference.tenantId) !== responseTenantId(owner.tenantId)
-  )
+  ) {
+    // Without the answer it received, a limited key has nothing that it may go on from.
+    if (req && responseId && getLimitedKeyId(req)) throw new ResponsePersistenceError();
     return undefined;
-  return { conversationId: reference.conversationId, parentMessageId: reference.parentMessageId };
+  }
+  const { conversationId, parentMessageId, ownBranch } = reference;
+  return { conversationId, parentMessageId, ...(ownBranch && { ownBranch }) };
 }
 
 /** Normalize an owned stored caller-tool batch before either foreground or durable admission. */
 export function createStoredToolContinuation(
-  deps: Pick<StoredForegroundResponseDependencies, 'getMessage' | 'logger'>,
+  deps: Pick<StoredForegroundResponseDependencies, 'getMessage' | 'findKeyAnswer' | 'logger'>,
 ): RequestHandler {
   return async (req, res, next) => {
     if (getBackgroundResponseWorkerAdmission(req)) return next();
@@ -105,9 +168,52 @@ export function createStoredToolContinuation(
       typeof body !== 'object' ||
       !('previous_response_id' in body) ||
       typeof body.previous_response_id !== 'string' ||
-      !body.previous_response_id.startsWith('resp_')
+      !body.previous_response_id
     )
       return next();
+    const responseId = body.previous_response_id;
+    const userId =
+      req.user && 'id' in req.user && typeof req.user.id === 'string' ? req.user.id : undefined;
+    const missing = () =>
+      sendResponsesErrorResponse(
+        res,
+        404,
+        'Response not found.',
+        'not_found',
+        'response_not_found',
+      );
+    const unavailable = (error: unknown) => {
+      deps.logger.error(
+        '[Responses API] Error resolving a continuation',
+        getSafeErrorMetadata(error),
+      );
+      sendResponsesErrorResponse(
+        res,
+        503,
+        'Response storage is unavailable. Please try again.',
+        'server_error',
+        'response_storage_unavailable',
+      );
+    };
+    const keyId = getLimitedKeyId(req);
+    if (keyId) {
+      if (!userId) return void missing();
+      try {
+        const received = await deps.findKeyAnswer?.({ user: userId, keyId, id: responseId });
+        if (!received) return void missing();
+        references.set(req, {
+          userId,
+          tenantId: responseTenantId((req as ServerRequest).user?.tenantId),
+          responseId,
+          conversationId: received.conversationId,
+          parentMessageId: received.messageId,
+          ownBranch: true,
+        });
+      } catch (error) {
+        return void unavailable(error);
+      }
+    }
+    if (!responseId.startsWith('resp_')) return next();
     const toolSchemaLimits = (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
       ?.responsesToolSchemaLimits;
     const validation = validateResponseRequest(body, {
@@ -122,17 +228,6 @@ export function createStoredToolContinuation(
       );
     const request = validation.request;
     const input = request.input;
-    const responseId = body.previous_response_id;
-    const userId =
-      req.user && 'id' in req.user && typeof req.user.id === 'string' ? req.user.id : undefined;
-    const missing = () =>
-      sendResponsesErrorResponse(
-        res,
-        404,
-        'Response not found.',
-        'not_found',
-        'response_not_found',
-      );
     if (!userId) return void missing();
     try {
       // Resolve the owned response in the authenticated tenant, never by call_id.
@@ -207,17 +302,7 @@ export function createStoredToolContinuation(
       });
       return next();
     } catch (error) {
-      deps.logger.error(
-        '[Responses API] Error resolving client tools',
-        getSafeErrorMetadata(error),
-      );
-      return void sendResponsesErrorResponse(
-        res,
-        503,
-        'Response storage is unavailable. Please try again.',
-        'server_error',
-        'response_storage_unavailable',
-      );
+      return void unavailable(error);
     }
   };
 }

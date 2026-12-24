@@ -48,6 +48,8 @@ type DialogTemplateProps = {
   main?: ReactNode;
   buttons?: ReactNode;
   leftButtons?: ReactNode;
+  /** Sits at the end of the title's row, in view before anything is scrolled. */
+  headerAction?: ReactNode;
   /**
    * Selection button configuration. Can be either:
    * - An object with selectHandler, selectClasses, selectText, isLoading (legacy)
@@ -88,6 +90,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
     className,
     size = 'default',
     leftButtons,
+    headerAction,
     description = '',
     mainClassName,
     headerClassName,
@@ -129,6 +132,17 @@ const OGDialogTemplate: ForwardRefExoticComponent<
     selectionContent = selection;
   }
 
+  const header = (
+    <OGDialogHeader className={cn(headerAction != null && 'min-w-0 flex-1', headerClassName)}>
+      <OGDialogTitle>{title}</OGDialogTitle>
+      {description && (
+        <OGDialogDescription className="items-center justify-center">
+          {description}
+        </OGDialogDescription>
+      )}
+    </OGDialogHeader>
+  );
+
   return (
     <OGDialogContent
       overlayClassName={overlayClassName}
@@ -140,19 +154,19 @@ const OGDialogTemplate: ForwardRefExoticComponent<
       ref={ref}
       className={cn(
         'bg-surface-dialog text-text-primary w-11/12',
-        size === 'roomy' && 'gap-6 py-(--theme-dialog-padding-x)',
+        size === 'roomy' && 'gap-6',
         className,
       )}
       onClick={(e) => e.stopPropagation()}
     >
-      <OGDialogHeader className={cn(headerClassName ?? '')}>
-        <OGDialogTitle>{title}</OGDialogTitle>
-        {description && (
-          <OGDialogDescription className="items-center justify-center">
-            {description}
-          </OGDialogDescription>
-        )}
-      </OGDialogHeader>
+      {headerAction != null ? (
+        <div className="flex items-center gap-2">
+          {header}
+          {headerAction}
+        </div>
+      ) : (
+        header
+      )}
       <div className={cn('px-0', size === 'default' && 'py-2', mainClassName)}>
         {main != null ? main : null}
       </div>

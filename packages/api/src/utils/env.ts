@@ -6,7 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, MCPOptions } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
-import type { RequestBody } from '~/types';
+import type { RequestBody, RequestUser } from '~/types';
 import {
   OPENID_TOKEN_FIELDS,
   OPENID_CREDENTIAL_PLACEHOLDER_PATTERN,
@@ -15,22 +15,25 @@ import {
   processOpenIDPlaceholders,
   OpenIDReauthRequiredError,
 } from './oidc';
-import { getAdminApiKeyHeader } from '~/mcp/headers';
+import {
+  getBoundUserApiKeyVariable,
+  hasSameUserApiKeyBinding,
+  userApiKeyHeader,
+} from '~/mcp/registry/binding';
+import {
+  getAdminApiKeyHeader,
+  filterUserApiKeyHeaders,
+  isGeneratedUserApiKeyVariable,
+} from '~/mcp/headers';
+import {
+  isUserVarSet,
+  replacesAdminKey,
+  referencesUserVar,
+  getOptionalUserVars,
+} from '~/mcp/optional';
+import { isPluginSourced } from './source';
 
-/**
- * Provenance marker for MCP servers contributed by an Agent Plugins package.
- * Applied by the plugin loader, never by a plugin-authored `mcp.json` — that
- * schema is closed, so a package declaring this field is rejected outright.
- */
-export const MCP_PLUGIN_SOURCE = 'plugin';
-
-/**
- * True when a server configuration came from an Agent Plugins package, and so
- * must reach the transport with every placeholder it declared left literal.
- */
-export function isPluginSourced(config?: { source?: string } | null): boolean {
-  return config?.source === MCP_PLUGIN_SOURCE;
-}
+export { MCP_PLUGIN_SOURCE, isPluginSourced } from './source';
 
 /**
  * List of allowed user fields that can be used in MCP environment variables.
@@ -265,7 +268,7 @@ export function stripUnresolvedPlaceholders(value: string, preserveAgentId = fal
  */
 function processUserPlaceholders(
   value: string,
-  user?: Partial<IUser>,
+  user?: Partial<RequestUser>,
   isHeader: boolean = false,
 ): string {
   if (!user || typeof value !== 'string') {
@@ -279,7 +282,7 @@ function processUserPlaceholders(
       continue;
     }
 
-    const fieldValue = user[field as keyof IUser];
+    const fieldValue = user[field];
 
     // Skip replacement if field doesn't exist in user object
     if (!(field in user)) {
@@ -389,7 +392,7 @@ function processSingleValue({
 }: {
   originalValue: string;
   customUserVars?: Record<string, string>;
-  user?: Partial<IUser>;
+  user?: Partial<RequestUser>;
   body?: RequestBody;
   agent?: Partial<Agent>;
   isHeader?: boolean;
@@ -480,7 +483,7 @@ function processAdminValue(originalValue: string, dbSourced: boolean): string {
  */
 export function processMCPEnv(params: {
   options: Readonly<MCPOptions> & { dbId?: string; source?: string };
-  user?: Partial<IUser>;
+  user?: Partial<RequestUser>;
   customUserVars?: Record<string, string>;
   body?: RequestBody;
   /** When true, only resolve customUserVars — skip env vars, user/OpenID/body placeholders (for DB-stored servers) */
@@ -511,23 +514,57 @@ export function processMCPEnv(params: {
   /** Derive dbSourced from explicit param OR from dbId on the options (failsafe for callers that forget the flag) */
   const dbSourced = params.dbSourced === true || !!options.dbId || options.source === 'user';
 
-  /** A shared-server editor can inject old auth-field names into any template. Only
-   *  server-declared variables may resolve, including destination-bound API key fields. */
-  const userManaged = dbSourced || !!options.dbId || options.source === 'user';
-  const customUserVars =
-    userManaged && params.customUserVars
+  const savedUserVars =
+    dbSourced && params.customUserVars
       ? Object.fromEntries(
-          Object.entries(params.customUserVars).filter(([name]) =>
-            Object.prototype.hasOwnProperty.call(options.customUserVars ?? {}, name),
+          Object.entries(params.customUserVars).filter(
+            ([name]) =>
+              !isGeneratedUserApiKeyVariable(name) &&
+              Object.prototype.hasOwnProperty.call(options.customUserVars ?? {}, name),
           ),
         )
       : params.customUserVars;
+  const optional = getOptionalUserVars(options);
+  const unset = optional.filter((name) => !isUserVarSet(savedUserVars?.[name]));
+  /**
+   * A header or `env` entry that uses an unset optional variable is left out whole: the rest of it
+   * is no use alone, and an empty one would read as a deliberate value. Elsewhere it reads as empty.
+   */
+  const customUserVars =
+    unset.length > 0
+      ? { ...savedUserVars, ...Object.fromEntries(unset.map((name) => [name, ''])) }
+      : savedUserVars;
 
   const newObj: MCPOptions = structuredClone(options);
+  const variable = dbSourced ? getBoundUserApiKeyVariable(options) : undefined;
+  const boundHeader = variable ? userApiKeyHeader(options, variable) : undefined;
+  const boundValue =
+    variable &&
+    params.customUserVars &&
+    Object.prototype.hasOwnProperty.call(params.customUserVars, variable)
+      ? params.customUserVars[variable]
+      : undefined;
+  if (dbSourced) {
+    if (newObj.customUserVars) {
+      for (const name of Object.keys(newObj.customUserVars)) {
+        if (name !== variable && isGeneratedUserApiKeyVariable(name))
+          delete newObj.customUserVars[name];
+      }
+    }
+    if ('headers' in newObj && newObj.headers) {
+      newObj.headers = filterUserApiKeyHeaders(newObj.headers, boundHeader);
+    }
+    if ('oauth_headers' in newObj && newObj.oauth_headers) {
+      newObj.oauth_headers = filterUserApiKeyHeaders(newObj.oauth_headers);
+    }
+    if ('requestHeaders' in newObj && newObj.requestHeaders) {
+      newObj.requestHeaders = filterUserApiKeyHeaders(newObj.requestHeaders);
+    }
+  }
 
   const adminHeader = getAdminApiKeyHeader(newObj.apiKey);
-  if (adminHeader) {
-    const objWithHeaders = newObj as { headers?: Record<string, string> };
+  const objWithHeaders = newObj as { headers?: Record<string, string> };
+  if (adminHeader && !replacesAdminKey(newObj, savedUserVars, dbSourced)) {
     objWithHeaders.headers = {
       ...objWithHeaders.headers,
       [adminHeader.name]: adminHeader.value,
@@ -537,6 +574,7 @@ export function processMCPEnv(params: {
   if ('env' in newObj && newObj.env) {
     const processedEnv: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.env)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedEnv[key] = processSingleValue({
         agent,
         user,
@@ -573,6 +611,15 @@ export function processMCPEnv(params: {
   if ('headers' in newObj && newObj.headers) {
     const processedHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
+      if (
+        boundHeader &&
+        key.toLowerCase() === boundHeader.name &&
+        originalValue === boundHeader.value
+      ) {
+        processedHeaders[key] = originalValue;
+        continue;
+      }
       processedHeaders[key] = processSingleValue({
         agent,
         user,
@@ -591,6 +638,7 @@ export function processMCPEnv(params: {
   if ('oauth_headers' in newObj && newObj.oauth_headers) {
     const processedOAuthHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.oauth_headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedOAuthHeaders[key] = processSingleValue({
         agent,
         user,
@@ -646,6 +694,20 @@ export function processMCPEnv(params: {
     newObj.oauth = processedOAuth;
   }
 
+  if (boundHeader && 'headers' in newObj && newObj.headers) {
+    // Resolve ordinary variables first so the credential never follows a dynamic destination.
+    const sameBinding = hasSameUserApiKeyBinding(options, newObj);
+    for (const [key, value] of Object.entries(newObj.headers)) {
+      if (key.toLowerCase() !== boundHeader.name || value !== boundHeader.value) continue;
+      if (!sameBinding) {
+        delete newObj.headers[key];
+      } else if (boundValue != null) {
+        newObj.headers[key] = value.replace(`{{${variable}}}`, () => boundValue);
+      }
+    }
+    if (!sameBinding && variable && newObj.customUserVars) delete newObj.customUserVars[variable];
+  }
+
   return newObj;
 }
 
@@ -668,7 +730,7 @@ export function processMCPEnv(params: {
  */
 export function resolveHeaders(options?: {
   headers: Record<string, string> | undefined;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   body?: RequestBody;
   agent?: Partial<Agent>;
   customUserVars?: Record<string, string>;
@@ -686,7 +748,7 @@ export function resolveHeaders(options?: {
       const processed = processSingleValue({
         originalValue: inputHeaders[key],
         customUserVars,
-        user: user as IUser,
+        user,
         body,
         agent,
         isHeader: true, // Important: Enable header encoding

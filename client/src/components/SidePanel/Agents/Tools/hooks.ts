@@ -20,6 +20,7 @@ import { useLocalize, useHasAccess, useHasMemoryAccess } from '~/hooks';
 import { useFileMapContext, useAgentPanelContext } from '~/Providers';
 import { deriveSelectedItems } from './items/selectors';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { getMemoryChoice } from './items/memory';
 import { buildCatalog } from './items/catalog';
 import { processAgentOption } from '~/utils';
 
@@ -179,6 +180,10 @@ export function useAgentItems({
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.CREATE,
   });
+  const hasArtifactAccess = useHasAccess({
+    permissionType: PermissionTypes.ARTIFACTS,
+    permission: Permissions.USE,
+  });
   const showMemory = useShowMemory();
   const webSearchUserProvided = useWebSearchUserProvided();
   const builtinAuthMap = useBuiltinAuthMap();
@@ -192,7 +197,9 @@ export function useAgentItems({
   const executeCode = (useWatch({ control, name: 'execute_code' }) ?? false) as boolean;
   const webSearch = (useWatch({ control, name: 'web_search' }) ?? false) as boolean;
   const fileSearch = (useWatch({ control, name: 'file_search' }) ?? false) as boolean;
-  const memory = (useWatch({ control, name: 'memory' }) ?? false) as boolean;
+  const memoryTool = useWatch({ control, name: 'memory' });
+  const memoryAccess = useWatch({ control, name: 'memory_access' });
+  const memory = getMemoryChoice({ memory: memoryTool, memory_access: memoryAccess }) === 'update';
   const artifacts = (useWatch({ control, name: 'artifacts' }) ?? '') as string;
   const { contextFiles, knowledgeFiles, codeFiles } = useAgentFileEntries();
 
@@ -216,6 +223,7 @@ export function useAgentItems({
           runCode: hasRunCodeAccess,
           fileSearch: hasFileSearchAccess,
           agentBuilder: hasAgentCreateAccess,
+          artifacts: hasArtifactAccess,
         },
         showMemory,
         webSearchUserProvided,
@@ -232,6 +240,7 @@ export function useAgentItems({
       hasRunCodeAccess,
       hasFileSearchAccess,
       hasAgentCreateAccess,
+      hasArtifactAccess,
       skillsPermission,
       showMemory,
       webSearchUserProvided,

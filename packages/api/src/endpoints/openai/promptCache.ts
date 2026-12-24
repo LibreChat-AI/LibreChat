@@ -19,6 +19,8 @@ interface PromptCacheProjectionContext {
    * touched it, keyed by name.
    */
   readonly configuredToolState: t.PromptCacheConfiguredToolState | undefined;
+  /** Whether the run binds the `call_tool` dispatcher (deferred definitions stay off the wire). */
+  readonly toolDispatch: boolean;
 }
 
 type PromptCacheProjection = (value: unknown, context: PromptCacheProjectionContext) => unknown;
@@ -29,6 +31,7 @@ type PromptCacheProjection = (value: unknown, context: PromptCacheProjectionCont
  */
 export const PROMPT_CACHE_MARKER_FIELDS = [
   'promptCacheKeyEnabled',
+  'promptCacheBreakpointAllowed',
   'promptCacheScope',
   'promptCacheScopeId',
   'promptCacheTenantId',
@@ -95,6 +98,7 @@ export const PROMPT_CACHE_ADMIN_FIELDS = [
   'promptCacheKey',
   'promptCacheRetention',
   'promptCacheExplicit',
+  'promptCacheBreakpoint',
   ...PROMPT_CACHE_MARKER_FIELDS,
 ] as const;
 
@@ -216,6 +220,8 @@ const nonPrefixClientOptionNames: readonly string[] = [
   'toolChoice',
   'parallelToolCalls',
   'functionCall',
+  /** Shortens names on the wire deterministically; the full names are hashed above. */
+  'toolNameMaxLength',
 ];
 
 const nonPrefixClientOptionKeys = normalizedKeySet(nonPrefixClientOptionNames);
@@ -320,7 +326,7 @@ const clientOptionProjections: Record<string, ((value: unknown) => unknown) | un
  * The finalized wire identity of one request's prefix.
  */
 function clientOptionsIdentity(value: unknown): unknown {
-  if (value == null || typeof value !== 'object') {
+  if (isAbsentSurface(value) || typeof value !== 'object') {
     return null;
   }
   const options = value as Partial<t.OAIClientOptions> & {
@@ -488,24 +494,41 @@ function toolsIdentity(value: unknown): unknown {
   return Array.isArray(value) ? value.map(safeIdentity) : safeIdentity(value);
 }
 
+function withoutDisabled(tool: unknown): unknown {
+  if (
+    tool == null ||
+    typeof tool !== 'object' ||
+    !Object.prototype.hasOwnProperty.call(tool, 'disabled')
+  ) {
+    return tool;
+  }
+  const { disabled: _disabled, ...rest } = tool as Record<string, unknown>;
+  return rest;
+}
+
 /**
  * The definitions the agent is configured to send, which is a narrower set than the ones the
  * request carries.
  */
 function toolDefinitionsIdentity(value: unknown, context: PromptCacheProjectionContext): unknown {
-  const state = context.configuredToolState;
-  if (!Array.isArray(value) || state == null) {
+  if (!Array.isArray(value)) {
     return toolsIdentity(value);
   }
+  const state = context.configuredToolState;
   const identities: unknown[] = [];
   for (const tool of value) {
-    const name = (tool as { name?: unknown } | null)?.name;
+    const record =
+      tool != null && typeof tool === 'object' ? (tool as Record<string, unknown>) : null;
+    if (context.toolDispatch && record?.defer_loading === true) {
+      continue;
+    }
+    const name = record?.name;
     const configured =
-      typeof name === 'string' && Object.prototype.hasOwnProperty.call(state, name)
+      state != null && typeof name === 'string' && Object.prototype.hasOwnProperty.call(state, name)
         ? state[name]
         : undefined;
     if (configured == null) {
-      identities.push(safeIdentity(tool));
+      identities.push(safeIdentity(withoutDisabled(tool)));
       continue;
     }
     if (configured.appended === true) {
@@ -514,7 +537,9 @@ function toolDefinitionsIdentity(value: unknown, context: PromptCacheProjectionC
     /**
      * Configured, and still hashed.
      */
-    const restored: Record<string, unknown> = { ...(tool as Record<string, unknown>) };
+    const restored: Record<string, unknown> = {
+      ...(withoutDisabled(tool) as Record<string, unknown>),
+    };
     if (configured.deferLoading === undefined) {
       delete restored.defer_loading;
     } else {
@@ -523,6 +548,14 @@ function toolDefinitionsIdentity(value: unknown, context: PromptCacheProjectionC
     identities.push(safeIdentity(restored));
   }
   return identities;
+}
+
+/**
+ * Two states, not three: `false` and absent bind no dispatcher, while `true` and an options
+ * object (`{}` or `{ canDispatch }`) all bind the same `call_tool` schema.
+ */
+function toolDispatchIdentity(value: unknown): unknown {
+  return value != null && value !== false ? true : undefined;
 }
 
 /**
@@ -553,6 +586,7 @@ const agentInputDispositions: Record<keyof AgentInputs, PromptCacheDisposition> 
   /** Every surface the model is offered a tool from. */
   tools: identity(toolsIdentity),
   toolDefinitions: identity(toolDefinitionsIdentity),
+  toolDispatch: identity(toolDispatchIdentity),
   graphTools: identity(toolsIdentity),
   subagentConfigs: identity(subagentConfigsIdentity),
   /** The SDK puts an agent's name in the handoff context the model reads. */
@@ -602,6 +636,12 @@ const agentInputDispositions: Record<keyof AgentInputs, PromptCacheDisposition> 
   providerReasoningReplay: excluded(
     'Replays signed reasoning from history, which is conversation.',
   ),
+  createModel: excluded(
+    'Function that supplies the model in place of the client this key is built for; not request content.',
+  ),
+  toolNameAliases: excluded(
+    'Shorter tool names read back from the response. The request carries only the full names.',
+  ),
   vision: excluded('Replaces images in the history with a text marker; no effect on the prefix.'),
 };
 
@@ -625,6 +665,7 @@ export function buildPromptCacheKey(
   const markers = input.clientOptions as Partial<t.OAIClientOptions> | undefined;
   const projection: PromptCacheProjectionContext = {
     configuredToolState: markers?.promptCacheConfiguredToolState,
+    toolDispatch: input.toolDispatch != null && input.toolDispatch !== false,
   };
   const payload: Record<string, unknown> = Object.assign(Object.create(null), {
     version: PROMPT_CACHE_KEY_VERSION,
@@ -637,13 +678,11 @@ export function buildPromptCacheKey(
       continue;
     }
     const value = fields[key];
-    if (isAbsentSurface(value)) {
+    const hasProjection = disposition?.role === 'identity' && disposition.project != null;
+    if (!hasProjection && isAbsentSurface(value)) {
       continue;
     }
-    const projected =
-      disposition?.role === 'identity' && disposition.project != null
-        ? disposition.project(value, projection)
-        : safeIdentity(value);
+    const projected = hasProjection ? disposition.project(value, projection) : safeIdentity(value);
     if (isAbsentSurface(projected)) {
       continue;
     }

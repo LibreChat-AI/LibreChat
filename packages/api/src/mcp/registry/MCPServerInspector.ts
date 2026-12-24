@@ -12,14 +12,28 @@ import {
   isUserSourced,
   isToolAllowed,
 } from '~/mcp/utils';
-import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { isEnabled } from '~/utils';
+
+/**
+ * Whether a declared user variable, or a LibreChat placeholder this server may use, is part of its
+ * host. Such a name exists only once the value is filled in, and the connection checks the address
+ * it then has.
+ */
+function hasVariableHost(config: t.MCPOptions, origin: string): boolean {
+  if (hasRuntimeUrlPlaceholders(config) && origin.includes('{{librechat_')) return true;
+  return Object.keys(config.customUserVars ?? {}).some((name) =>
+    origin.includes(`{{${name.toLowerCase()}}}`),
+  );
+}
 
 /**
  * Inspects MCP servers to discover their metadata, capabilities, and tools.
@@ -52,11 +66,22 @@ export class MCPServerInspector {
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
+    warnOnIneffectiveOptional(serverName, rawConfig);
     // Validate domain against allowlist BEFORE attempting connection
-    const isDomainAllowed = await isMCPDomainAllowed(rawConfig, allowedDomains, allowedAddresses);
-    if (!isDomainAllowed) {
-      const domain = extractMCPServerDomain(rawConfig);
-      throw new MCPDomainNotAllowedError(domain ?? 'unknown');
+    const server: t.ParsedServerConfig = rawConfig;
+    const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
+    const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
+    const pending = hasVariableHost(rawConfig, domain);
+    if (refusal === 'domain' && !pending) {
+      throw new MCPDomainNotAllowedError(domain);
+    }
+    /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
+    const unknown = refusal === 'unresolved' && isUserSourced(server) && !pending;
+    if (refusal === 'blocked' || unknown) {
+      const reason =
+        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
+      logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
+      throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
 
     const useSSRFProtection = true;
@@ -161,6 +186,7 @@ export class MCPServerInspector {
       this.config.url,
       this.allowedDomains,
       this.allowedAddresses,
+      resolveServerProxy(this.config),
     );
     this.config.requiresOAuth = result.requiresOAuth;
     this.config.oauthMetadata = result.metadata;

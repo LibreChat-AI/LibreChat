@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { MeiliSearchTimeOutError } from 'meilisearch';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import type { Filter, Document as MongoDocument } from 'mongodb';
@@ -62,12 +63,16 @@ const createDynamicMeiliModel = (modelName: string, plugin = mongoMeili): Dynami
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** `waitForMeiliTask` spends its budget by `Date.now`, so a stopped clock keeps each chunk exact. */
+const stopClock = () => jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+
+/** Deadline on `performance.now`, which still advances under `stopClock`. */
 const waitForCondition = async (
   condition: () => boolean | Promise<boolean>,
   timeoutMs = 2000,
 ): Promise<void> => {
-  const start = Date.now();
-  while (!(await condition()) && Date.now() - start <= timeoutMs) {
+  const start = performance.now();
+  while (!(await condition()) && performance.now() - start <= timeoutMs) {
     await wait(10);
   }
 };
@@ -103,7 +108,9 @@ const mockDefaultIndex = {
 };
 const mockIndex = jest.fn().mockReturnValue(mockDefaultIndex);
 jest.mock('meilisearch', () => {
+  const actual = jest.requireActual<typeof import('meilisearch')>('meilisearch');
   return {
+    ...actual,
     MeiliSearch: jest.fn().mockImplementation(() => {
       return {
         index: mockIndex,
@@ -353,13 +360,17 @@ describe('Meilisearch Mongoose plugin', () => {
       await Model.findOneAndUpdate(
         filter,
         { title: 'first', user: 'user', isTemporary: false, expiredAt: null },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       await waitForMock(mockAddDocuments);
       expect(mockAddDocuments).toHaveBeenCalledTimes(1);
 
       for (let index = 0; index < 10; index++) {
-        await Model.findOneAndUpdate(filter, { title: `title-${index}` }, { new: true });
+        await Model.findOneAndUpdate(
+          filter,
+          { title: `title-${index}` },
+          { returnDocument: 'after' },
+        );
       }
       expect(findById).toHaveBeenCalledTimes(1);
       unblock();
@@ -398,7 +409,7 @@ describe('Meilisearch Mongoose plugin', () => {
           status: 'running',
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
@@ -423,7 +434,7 @@ describe('Meilisearch Mongoose plugin', () => {
             status: 'running',
           },
         },
-        { upsert: true, new: true, projection: { unfinished: 1 } },
+        { upsert: true, returnDocument: 'after', projection: { unfinished: 1 } },
       )
       .lean();
 
@@ -451,7 +462,7 @@ describe('Meilisearch Mongoose plugin', () => {
       .findOneAndUpdate(
         { messageId, user: 'user-explicit' },
         { $set: { 'subagentTask.resultClaim': { kind: 'manual', claimId: 'claim-1' } } },
-        { new: true, projection: { messageId: 1, subagentTask: 1 } },
+        { returnDocument: 'after', projection: { messageId: 1, subagentTask: 1 } },
       )
       .lean();
 
@@ -915,7 +926,7 @@ describe('Meilisearch Mongoose plugin', () => {
     await conversationModel.findOneAndUpdate(
       { conversationId },
       { $set: { title: 'Updated via findOneAndUpdate' } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     const storedDoc = await conversationModel.collection.findOne({ conversationId });
 
@@ -1409,6 +1420,292 @@ describe('Meilisearch Mongoose plugin', () => {
       expect(mockUpdateDocuments).toHaveBeenCalledTimes(3);
       expect(storedConversation?._meiliIndex).toBe(false);
       expect(storedConversation?._meiliIndexAttempted).toBe(true);
+    });
+
+    test('polls the same taskUid with backoff on timeout and acknowledges once it succeeds', async () => {
+      const conversationModel = createConversationModel(
+        mongoose,
+      ) as unknown as SchemaWithMeiliMethods;
+      const warnSpy = jest.spyOn(meiliLogger, 'warn').mockImplementation(() => meiliLogger);
+      await conversationModel.deleteMany({});
+
+      mockAddDocuments.mockResolvedValue({ taskUid: 42 });
+      mockWaitForTask
+        .mockRejectedValueOnce(new MeiliSearchTimeOutError('chunk 1 timed out'))
+        .mockRejectedValueOnce(new MeiliSearchTimeOutError('chunk 2 timed out'))
+        .mockResolvedValueOnce({ status: 'succeeded' });
+
+      const conversation = await conversationModel.create({
+        conversationId: new mongoose.Types.ObjectId().toString(),
+        user: new mongoose.Types.ObjectId().toString(),
+        title: 'Slow Commit That Eventually Succeeds',
+        endpoint: EModelEndpoint.openAI,
+      });
+
+      await waitForCondition(async () => {
+        const storedDoc = await conversationModel.collection.findOne({ _id: conversation._id });
+        return storedDoc?._meiliIndex === true;
+      });
+
+      expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+      expect(mockWaitForTask.mock.calls).toEqual([
+        [42, { timeOutMs: 10_000, intervalMs: 100 }],
+        [42, { timeOutMs: 10_000, intervalMs: 200 }],
+        [42, { timeOutMs: 10_000, intervalMs: 400 }],
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    test('does not resubmit an already-enqueued document write when task wait times out', async () => {
+      const conversationModel = createConversationModel(
+        mongoose,
+      ) as unknown as SchemaWithMeiliMethods;
+      const errorSpy = jest.spyOn(meiliLogger, 'error').mockImplementation(() => meiliLogger);
+      const warnSpy = jest.spyOn(meiliLogger, 'warn').mockImplementation(() => meiliLogger);
+      await conversationModel.deleteMany({});
+
+      mockAddDocuments.mockResolvedValue({ taskUid: 42 });
+      mockWaitForTask.mockRejectedValue(
+        new MeiliSearchTimeOutError(
+          'timeout of 10000ms has exceeded on process 42 when waiting a task to be resolved.',
+        ),
+      );
+
+      const conversation = await conversationModel.create({
+        conversationId: new mongoose.Types.ObjectId().toString(),
+        user: new mongoose.Types.ObjectId().toString(),
+        title: 'Slow Commit Conversation',
+        endpoint: EModelEndpoint.openAI,
+      });
+
+      await waitForCondition(() =>
+        errorSpy.mock.calls.some(
+          ([msg]) => String(msg) === '[addObjectToMeili] Error adding document to Meili:',
+        ),
+      );
+      await wait(50);
+
+      const storedConversation = await conversationModel.collection.findOne({
+        _id: conversation._id,
+      });
+      expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+      expect(mockWaitForTask.mock.calls).toEqual([
+        [42, { timeOutMs: 10_000, intervalMs: 100 }],
+        [42, { timeOutMs: 10_000, intervalMs: 200 }],
+        [42, { timeOutMs: 10_000, intervalMs: 400 }],
+        [42, { timeOutMs: 10_000, intervalMs: 800 }],
+        [42, { timeOutMs: 10_000, intervalMs: 1_000 }],
+        [42, { timeOutMs: 10_000, intervalMs: 1_000 }],
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(storedConversation?._meiliIndex).toBe(false);
+      expect(storedConversation?._meiliIndexAttempted).toBe(true);
+      expect(await conversationModel.getSyncProgress()).toMatchObject({ pendingIndexing: 1 });
+    });
+
+    test('does not resubmit detached updates or deletes on wait timeout or post-enqueue poll error', async () => {
+      const conversationModel = createConversationModel(
+        mongoose,
+      ) as unknown as SchemaWithMeiliMethods;
+      const errorSpy = jest.spyOn(meiliLogger, 'error').mockImplementation(() => meiliLogger);
+      const warnSpy = jest.spyOn(meiliLogger, 'warn').mockImplementation(() => meiliLogger);
+      await conversationModel.deleteMany({});
+
+      const conversation = await conversationModel.create({
+        conversationId: new mongoose.Types.ObjectId().toString(),
+        user: new mongoose.Types.ObjectId().toString(),
+        title: 'Indexed Conversation',
+        endpoint: EModelEndpoint.openAI,
+      });
+      await waitForCondition(async () => {
+        const storedDoc = await conversationModel.collection.findOne({ _id: conversation._id });
+        return storedDoc?._meiliIndex === true;
+      });
+
+      errorSpy.mockClear();
+      warnSpy.mockClear();
+      mockUpdateDocuments.mockResolvedValue({ taskUid: 55 });
+      mockWaitForTask.mockRejectedValue(new Error('Transient poll connection reset'));
+
+      conversation._meiliIndex = true;
+      conversation.title = 'Updated Title';
+      await conversation.save();
+
+      await waitForCondition(() =>
+        errorSpy.mock.calls.some(
+          ([msg]) => String(msg) === '[updateObjectToMeili] Error updating document in Meili:',
+        ),
+      );
+      await wait(50);
+
+      expect(mockUpdateDocuments).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(
+        (await conversationModel.collection.findOne({ _id: conversation._id }))?._meiliIndex,
+      ).toBe(false);
+
+      errorSpy.mockClear();
+      warnSpy.mockClear();
+      mockDeleteDocument.mockResolvedValue({ taskUid: 77 });
+      mockWaitForTask.mockRejectedValue(new MeiliSearchTimeOutError('delete wait timed out'));
+
+      conversation.subagentThread = {
+        rootConversationId: 'root',
+        parentConversationId: 'parent',
+        parentMessageId: 'msg',
+        parentToolCallId: 'tool',
+        subagentType: 'agent-child',
+        subagentKind: 'agent',
+        depth: 1,
+      };
+      await conversation.save();
+
+      await waitForCondition(() =>
+        errorSpy.mock.calls.some(
+          ([msg]) => String(msg) === '[addObjectToMeili] Error adding document to Meili:',
+        ),
+      );
+      await wait(50);
+
+      const afterDeleteTimeout = await conversationModel.collection.findOne({
+        _id: conversation._id,
+      });
+      expect(mockDeleteDocument).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(afterDeleteTimeout?._meiliIndexAttempted).toBe(true);
+    });
+
+    test.each([
+      {
+        label: 'configured multi-chunk bound',
+        envValue: '25000',
+        expectedCalls: [
+          [91, { timeOutMs: 10_000, intervalMs: 100 }],
+          [91, { timeOutMs: 10_000, intervalMs: 200 }],
+          [91, { timeOutMs: 5_000, intervalMs: 400 }],
+        ],
+      },
+      {
+        label: 'sub-interval bound clamps intervalMs',
+        envValue: '50',
+        expectedCalls: [[91, { timeOutMs: 50, intervalMs: 50 }]],
+      },
+      {
+        label: 'invalid non-positive or malformed env falls back to default 60s',
+        envValue: '0',
+        expectedCalls: [
+          [91, { timeOutMs: 10_000, intervalMs: 100 }],
+          [91, { timeOutMs: 10_000, intervalMs: 200 }],
+          [91, { timeOutMs: 10_000, intervalMs: 400 }],
+          [91, { timeOutMs: 10_000, intervalMs: 800 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+        ],
+      },
+      {
+        label: 'non-numeric suffix falls back to default 60s',
+        envValue: '1000ms',
+        expectedCalls: [
+          [91, { timeOutMs: 10_000, intervalMs: 100 }],
+          [91, { timeOutMs: 10_000, intervalMs: 200 }],
+          [91, { timeOutMs: 10_000, intervalMs: 400 }],
+          [91, { timeOutMs: 10_000, intervalMs: 800 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+        ],
+      },
+      {
+        label: 'unsafe huge integer falls back to default 60s',
+        envValue: '99999999999999999999',
+        expectedCalls: [
+          [91, { timeOutMs: 10_000, intervalMs: 100 }],
+          [91, { timeOutMs: 10_000, intervalMs: 200 }],
+          [91, { timeOutMs: 10_000, intervalMs: 400 }],
+          [91, { timeOutMs: 10_000, intervalMs: 800 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+          [91, { timeOutMs: 10_000, intervalMs: 1_000 }],
+        ],
+      },
+    ])(
+      'respects MEILI_TASK_WAIT_TIMEOUT_MS ($label) and keeps cleanupExpiredMeiliIndex within 10s lease bound',
+      async ({ envValue, expectedCalls }) => {
+        const previous = process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+        process.env.MEILI_TASK_WAIT_TIMEOUT_MS = envValue;
+        const conversationModel = createConversationModel(
+          mongoose,
+        ) as unknown as SchemaWithMeiliMethods;
+        const errorSpy = jest.spyOn(meiliLogger, 'error').mockImplementation(() => meiliLogger);
+        stopClock();
+        try {
+          await conversationModel.deleteMany({});
+          mockAddDocuments.mockResolvedValue({ taskUid: 91 });
+          mockWaitForTask.mockRejectedValue(new MeiliSearchTimeOutError('still queued'));
+
+          await conversationModel.create({
+            conversationId: new mongoose.Types.ObjectId().toString(),
+            user: new mongoose.Types.ObjectId().toString(),
+            title: 'Configured Wait Timeout',
+            endpoint: EModelEndpoint.openAI,
+          });
+
+          await waitForCondition(() =>
+            errorSpy.mock.calls.some(
+              ([msg]) => String(msg) === '[addObjectToMeili] Error adding document to Meili:',
+            ),
+          );
+          expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+          expect(mockWaitForTask.mock.calls).toEqual(expectedCalls);
+        } finally {
+          if (previous === undefined) {
+            delete process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+          } else {
+            process.env.MEILI_TASK_WAIT_TIMEOUT_MS = previous;
+          }
+        }
+      },
+    );
+
+    test('keeps cleanupExpiredMeiliIndex task wait capped at 10s even when MEILI_TASK_WAIT_TIMEOUT_MS is 600s', async () => {
+      const previousTimeout = process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+      const previousSearch = process.env.SEARCH;
+      const modelName = `ExpiredLeaseBound${Date.now()}`;
+      let Model!: DynamicMeiliModel;
+      process.env.MEILI_TASK_WAIT_TIMEOUT_MS = '600000';
+      process.env.SEARCH = 'true';
+      try {
+        jest.isolateModules(() => {
+          const { default: plugin } =
+            jest.requireActual<typeof import('./mongoMeili')>('./mongoMeili');
+          Model = createDynamicMeiliModel(modelName, plugin);
+        });
+        mockGetSettings.mockResolvedValueOnce({
+          filterableAttributes: ['user', '_retentionExpiresAt', 'docId'],
+        });
+        mockGetDocuments.mockResolvedValueOnce({
+          results: [{ docId: 'expired-doc-1' }],
+        });
+        mockDeleteDocuments.mockResolvedValueOnce({ taskUid: 123 });
+        mockWaitForTask.mockRejectedValue(new MeiliSearchTimeOutError('expired delete timed out'));
+        stopClock();
+
+        await expect(Model.cleanupExpiredMeiliIndex(10, async () => true)).rejects.toThrow(
+          MeiliSearchTimeOutError,
+        );
+
+        expect(mockWaitForTask.mock.calls).toEqual([[123, { timeOutMs: 10_000, intervalMs: 100 }]]);
+      } finally {
+        mongoose.deleteModel(modelName);
+        if (previousTimeout === undefined) {
+          delete process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+        } else {
+          process.env.MEILI_TASK_WAIT_TIMEOUT_MS = previousTimeout;
+        }
+        if (previousSearch === undefined) {
+          delete process.env.SEARCH;
+        } else {
+          process.env.SEARCH = previousSearch;
+        }
+      }
     });
 
     test('a stale replica write is followed by the latest MongoDB snapshot', async () => {

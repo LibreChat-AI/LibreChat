@@ -48,20 +48,19 @@ import type {
   AppConfig,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { AgentTriggerService } from '~/agents/triggers/service';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
+import { canOpenProject, canUseProjects } from '~/projects/access';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
-import { isSameChatProjectTenant } from '~/projects/context';
+import { RunGrantError } from '~/agents/authority/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { canUseProjects } from '~/projects/access';
 import { manualEnvelope } from './manual';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
@@ -94,6 +93,7 @@ export type SubscriptionCode =
   | 'subscription_manual_disabled'
   | 'subscription_manual_ineligible'
   | 'subscription_grant_required'
+  | 'subscription_grant_changed'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -112,6 +112,7 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_manual_disabled: 404,
   subscription_manual_ineligible: 409,
   subscription_grant_required: 403,
+  subscription_grant_changed: 409,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -125,7 +126,7 @@ export interface SubscriptionHandlersDeps {
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
-  projects?: ProjectsAccessDeps & Pick<ResolveChatProjectContextDeps, 'getChatProject'>;
+  projects?: ProjectsAccessDeps & ProjectGrantDeps;
   getAppConfig?: (options: { baseOnly: true }) => Promise<AppConfig | undefined>;
   /** Who may start a run, for a subscription created without saying. Absent: `write`. */
   actors?: (user: IUser) => SubscriptionActors;
@@ -233,6 +234,26 @@ class Refusal extends Error {
   }
 }
 
+/** Whose grant a request about a subscription is for. */
+function identityOf(
+  subscription: Subscription,
+  user: Pick<IUser, 'id' | 'tenantId'>,
+): SubscriptionIdentity {
+  return {
+    subscriptionId: subscription.id,
+    ownerId: user.id,
+    tenantId: user.tenantId ?? null,
+    agentId: subscription.agentId,
+    invocationMode: 'delegated',
+  };
+}
+
+/** A renewal the grant service refused, as the owner's save is refused for it. */
+function refused(error: RunGrantError): Refusal {
+  if (error.code === 'consent_forbidden') return new Refusal('agent_unavailable');
+  return new Refusal('subscription_grant_changed');
+}
+
 /** A run's reason is shown only as a stable code: a row never hands an error's text on. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -267,6 +288,7 @@ function shown(
       status: run.status,
       firedAt: new Date(run.firedAt).toISOString(),
       ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+      ...(run.withheld != null && { withheld: run.withheld }),
       ...(conversationId && { conversationId }),
       ...(run.reply != null && {
         reply: {
@@ -314,6 +336,7 @@ function activityOf(
       run: {
         status: run.status,
         ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+        ...(run.withheld != null && { withheld: run.withheld }),
         ...(manual
           ? ownChat && receipt?.status === 'admitted' && { conversationId: receipt.conversationId }
           : run.conversationId && { conversationId: run.conversationId }),
@@ -469,12 +492,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       throw new Refusal('project_selection_unavailable');
     const projects = deps.projects;
     if (projects == null) throw new Refusal('project_unavailable');
-    const [allowed, project] = await Promise.all([
+    const [allowed, open] = await Promise.all([
       canUseProjects(user, Permissions.USE, projects),
-      projects.getChatProject(user.id, id),
+      canOpenProject(user, id, projects),
     ]);
-    if (!allowed || project == null || !isSameChatProjectTenant(project.tenantId, user.tenantId))
-      throw new Refusal('project_unavailable');
+    if (!allowed || !open) throw new Refusal('project_unavailable');
   }
 
   /** The caller's subscription by id in their tenant, or `null`. */
@@ -525,13 +547,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       resolveIdentity: async (req) => {
         const subscription = await mine(req);
         if (!subscription || !req.user) return null;
-        return {
-          subscriptionId: subscription.id,
-          ownerId: req.user.id,
-          tenantId: req.user.tenantId ?? null,
-          agentId: subscription.agentId,
-          invocationMode: 'delegated',
-        };
+        return identityOf(subscription, req.user);
       },
     }));
 
@@ -790,7 +806,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (!parsed.success) throw new Refusal('subscription_invalid');
       const current = await mine(req);
       if (!current) throw new Refusal('subscription_not_found');
-      const { expectedRevision, ...patch } = parsed.data;
+      const { expectedRevision, authorization, ...patch } = parsed.data;
+      // New workspaces are for the owner to allow where they can see them named.
+      if (authorization && patch.codeWorkspaces !== undefined)
+        throw new Refusal('subscription_invalid');
       if (expectedRevision !== undefined && expectedRevision !== current.revision)
         throw new Refusal('subscription_conflict');
       const projectEdit = patch.chatProjectId !== undefined;
@@ -826,15 +845,26 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             checkProject(req.user, project, project !== current.chatProjectId),
         ]);
       }
+      // Last, so nothing is renewed for an edit that is refused. Who it is for comes from the
+      // stored subscription and the signed-in owner, never from the request.
+      const renewal =
+        authorization &&
+        (await deps
+          .grants()
+          .extend(identityOf(current, req.user), authorization, current.revision + 1)
+          .catch((error: unknown) => {
+            throw error instanceof RunGrantError ? refused(error) : error;
+          }));
       const written = await deps.subscriptions.update(
         current.id,
         req.user.id,
         patch,
         // Grouping and replies can be edited separately; hold validation to the same revision.
         expectedRevision ??
-          (windowEdit || projectEdit || (patch.enabled === true && project != null)
+          (renewal || windowEdit || projectEdit || (patch.enabled === true && project != null)
             ? current.revision
             : undefined),
+        renewal,
       );
       if (!written.ok)
         throw new Refusal(

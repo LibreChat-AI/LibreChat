@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
+import { settle } from './style.helpers';
 import { openSidebar } from './sidebar';
 
 /**
@@ -32,18 +33,11 @@ async function confirmArchive(page: Page): Promise<Locator> {
   await expect(settings.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible({
     timeout: 15000,
   });
-  await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+  await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
   await expect(dialog).toBeVisible();
   return dialog;
-}
-
-/** The dialog zooms and slides in, and every rect moves with it until the animation ends. */
-async function settle(dialog: Locator) {
-  await dialog.evaluate(async (node) => {
-    await Promise.allSettled(node.getAnimations({ subtree: true }).map((entry) => entry.finished));
-  });
 }
 
 async function box(locator: Locator) {

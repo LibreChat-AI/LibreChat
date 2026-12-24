@@ -15,7 +15,8 @@ export type CreatedEvent = {
     conversationId?: string;
     text?: string;
     privacyRevision?: string;
-    sender: string;
+    /** Left out for a compaction, which names a saved message of either author. */
+    sender?: string;
     isCreatedByUser: boolean;
     /** Quoted excerpts referenced on this turn, carried through resumable job
      *  metadata so reconstructed user messages keep their `MessageQuotes`. */

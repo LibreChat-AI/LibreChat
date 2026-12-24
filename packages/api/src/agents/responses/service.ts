@@ -1,3 +1,6 @@
+import type { DocumentBlock } from '~/types';
+import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { describeInvalidParameter } from '../remote/ranges';
 /**
  * Open Responses API Service
  *
@@ -5,16 +8,14 @@
  * Handles input conversion, message formatting, and request validation.
  */
 import { createHash } from 'node:crypto';
-import {
-  ContentTypes,
-  isCodeEnvironmentMode,
-  isCodeWorkspaceSelections,
-} from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
   FunctionCallOutputItemParam,
+  OutputTextContent,
+  Annotation,
   RequestValidationResult,
   FunctionCallItemParam,
   ResponseRequest,
@@ -22,18 +23,24 @@ import type {
   InputContent,
   ModelContent,
   InputItem,
+  ItemStatus,
   Response,
   ResponseAccounting,
+  ResponseError,
   Usage,
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import type { SubagentBuffers } from '../aggregation';
 import type { TextContentFragment } from '~/protection/types';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import {
   writeDone,
+  writeEvent,
   buildResponse,
+  generateItemId,
   emitResponseCompleted,
-  emitError,
+  emitResponseFailed,
   emitMessageItemAdded,
   emitMessageItemDone,
   emitTextContentPartAdded,
@@ -54,9 +61,14 @@ import {
   type StreamHandlerConfig,
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
+import { isResponseItemId, submittedResponseItem } from './replayItem';
 import { extractFileContent } from '~/protection/adapters/submissions';
+import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMcpServerNameResolver } from '../mcpIdentity';
+import { withRefusedMCP } from '../authority/readiness';
+import { ResponseTextBlocks } from './annotations';
 import { aggregateCollectedUsage } from '../usage';
+import { responseToolRound } from './types';
 
 interface ResponseUsageAccumulator {
   inputTokens: number;
@@ -128,21 +140,8 @@ export function validateResponseRequest(
   }
 
   const request = body as Record<string, unknown>;
-  if (
-    request.code_environment_mode !== undefined &&
-    !isCodeEnvironmentMode(request.code_environment_mode)
-  ) {
-    return { valid: false, error: 'code_environment_mode is invalid' };
-  }
-  if (
-    request.code_workspaces !== undefined &&
-    !isCodeWorkspaceSelections(request.code_workspaces)
-  ) {
-    return {
-      valid: false,
-      error: 'code_workspaces must contain unique environment/workspace selections',
-    };
-  }
+  const decisionError = describeInvalidCodeDecision(request);
+  if (decisionError) return { valid: false, error: decisionError };
 
   // Required: model
   if (!request.model || typeof request.model !== 'string') {
@@ -156,6 +155,13 @@ export function validateResponseRequest(
 
   if (typeof request.input !== 'string' && !Array.isArray(request.input)) {
     return { valid: false, error: 'input must be a string or array of items' };
+  }
+
+  if (
+    request.include !== undefined &&
+    (!Array.isArray(request.include) || request.include.some((field) => typeof field !== 'string'))
+  ) {
+    return { valid: false, error: 'include must be an array of strings' };
   }
 
   // Optional validations
@@ -172,22 +178,25 @@ export function validateResponseRequest(
     return { valid: false, error: 'background responses require store: true' };
   }
 
-  if (request.temperature != null) {
-    const temp = request.temperature;
-    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
-      return { valid: false, error: 'temperature must be a number between 0 and 2' };
-    }
+  if (request.store !== false && hasNonPersistableDocumentUrl(request.input)) {
+    return {
+      valid: false,
+      error:
+        'Stored Responses require document URLs without query strings, credentials or fragments.',
+    };
   }
-
-  if (request.max_output_tokens != null) {
-    if (
-      typeof request.max_output_tokens !== 'number' ||
-      !Number.isInteger(request.max_output_tokens) ||
-      request.max_output_tokens < 1
-    ) {
-      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
-    }
-  }
+  const { reasoning } = request;
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_output_tokens'],
+    effort: {
+      name: 'reasoning.effort',
+      value:
+        reasoning != null && typeof reasoning === 'object'
+          ? Reflect.get(reasoning, 'effort')
+          : undefined,
+    },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
 
   if (
     request.previous_response_id !== undefined &&
@@ -361,14 +370,15 @@ export function isValidationFailure(
  * ============================================================================= */
 
 /** A text or image content part in the shape LibreChat persists. */
-export interface InternalContentPart {
+export type InternalContentPart = {
   type: string;
   text?: string;
-  image_url?: unknown;
-}
+  image_url?: string | { url?: string; detail?: string };
+  detail?: string;
+};
 
 /** A replayed tool exchange, in the content-part shape LibreChat persists. */
-export interface InternalToolCallPart {
+export type InternalToolCallPart = {
   type: ContentTypes.TOOL_CALL;
   responseItemId?: string;
   tool_call: {
@@ -379,7 +389,7 @@ export interface InternalToolCallPart {
     /** The caller's result for this call. Present on every replayed pair. */
     output: string | InternalContentPart[];
   };
-}
+};
 
 /**
  * Internal message format (LibreChat-compatible).
@@ -391,10 +401,13 @@ export interface InternalToolCallPart {
  * message only in first position.
  */
 export type InternalMessage = {
+  [submittedResponseItem]?: string;
+  messageId?: string;
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
   clientToolOrigin?: { responseId: string; callIds: string[] };
+  responseFileReplay?: string;
 };
 
 function isInputMessage(
@@ -414,6 +427,7 @@ function isInputMessage(
 export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -421,7 +435,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input);
+  const outputsByCallId = collectFunctionCallOutputs(input, files);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -448,7 +462,7 @@ export function convertInputToMessages(
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
-        content = convertContentParts(messageItem.content);
+        content = convertContentParts(messageItem.content, files);
       } else {
         content = '';
       }
@@ -467,7 +481,12 @@ export function convertInputToMessages(
         role = 'user';
       }
 
-      messages.push({ role, content });
+      messages.push({
+        role,
+        content,
+        ...(messageItem.role === 'assistant' &&
+          isResponseItemId(messageItem.id) && { [submittedResponseItem]: messageItem.id }),
+      });
     }
 
     /**
@@ -526,7 +545,10 @@ export function convertInputToMessages(
 }
 
 /** Maps Open Responses content parts to the content parts LibreChat persists. */
-function convertContentParts(parts: (InputContent | ModelContent)[]): InternalContentPart[] {
+function convertContentParts(
+  parts: (InputContent | ModelContent)[],
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
+): InternalContentPart[] {
   return parts
     .filter((part): part is InputContent | ModelContent => part != null)
     .map((part): InternalContentPart | null => {
@@ -537,15 +559,23 @@ function convertContentParts(parts: (InputContent | ModelContent)[]): InternalCo
         return { type: 'text', text: (part as { refusal?: string }).refusal ?? '' };
       }
       if (part.type === 'input_image') {
+        const resolved = files?.get(part);
+        if (resolved) return resolved;
+        const imageUrl = (part as { image_url?: string }).image_url;
+        if (!imageUrl) {
+          return { type: 'text', text: '[Image]' };
+        }
         return {
           type: 'image_url',
           image_url: {
-            url: (part as { image_url?: string }).image_url,
+            url: imageUrl,
             detail: (part as { detail?: string }).detail,
           },
         };
       }
       if (part.type === 'input_file') {
+        const document = files?.get(part);
+        if (document) return document;
         const filePart = part as { filename?: string };
         return { type: 'text', text: `[File: ${filePart.filename ?? 'unknown'}]` };
       }
@@ -579,7 +609,7 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        fragments.push(...extractFileContent({ name: part.filename }));
+        fragments.push(...extractFileContent({ name: part.filename, uri: part.file_url }));
         continue;
       }
       if (
@@ -594,18 +624,40 @@ export function extractResponseInputFileContent(
   return fragments;
 }
 
+/**
+ * A tool output with a native Responses file, in Responses parts throughout: the provider takes
+ * such a list only when every part uses its vocabulary. Any other output is returned unchanged.
+ */
+export function toToolOutput(parts: InternalContentPart[]): InternalContentPart[] {
+  if (!parts.some((part) => part.type === 'input_file')) {
+    return parts;
+  }
+  return parts.map((part) => {
+    if (part.type === 'text') {
+      return { type: 'input_text', text: part.text };
+    }
+    if (part.type !== 'image_url' || typeof part.image_url !== 'object') {
+      return part;
+    }
+    const { url, detail } = part.image_url;
+    return { type: 'input_image', image_url: url, detail: detail ?? 'auto' };
+  });
+}
+
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
-      outputs.set(
-        fcoItem.call_id,
-        typeof fcoItem.output === 'string' ? fcoItem.output : convertContentParts(fcoItem.output),
-      );
+      if (typeof fcoItem.output === 'string') {
+        outputs.set(fcoItem.call_id, fcoItem.output);
+        continue;
+      }
+      outputs.set(fcoItem.call_id, toToolOutput(convertContentParts(fcoItem.output, files)));
     }
   }
   return outputs;
@@ -624,15 +676,22 @@ export function sendResponsesErrorResponse(
   message: string,
   type: string = 'invalid_request',
   code?: string,
+  /** The failure answered: a run refused for an MCP server it needs names each server's state. */
+  cause?: unknown,
 ): void {
-  res.status(statusCode).json({
-    error: {
-      type,
-      message,
-      code: code ?? null,
-      param: null,
-    },
-  });
+  res.status(statusCode).json(
+    withRefusedMCP(
+      {
+        error: {
+          type,
+          message,
+          code: code ?? null,
+          param: null,
+        },
+      },
+      cause,
+    ),
+  );
 }
 
 /* =============================================================================
@@ -666,16 +725,7 @@ export function createResponseContext(
  * STREAMING SETUP
  * ============================================================================= */
 
-/**
- * Set up streaming response headers
- */
-export function setupStreamingResponse(res: ServerResponse): void {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
-}
+export { setupStreamingResponse } from '../sse';
 
 /* =============================================================================
  * STREAM HANDLER FACTORY
@@ -730,6 +780,17 @@ function completedToolCallArguments(data: unknown): Array<{ id: string; args: st
     resolved.push({ id, args: typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args) });
   }
   return resolved;
+}
+
+function completedToolRound(
+  calls: ReadonlyArray<{ id: string }>,
+  read: (id: string) => string | undefined,
+): string | undefined {
+  for (const call of calls) {
+    const round = read(call.id);
+    if (round) return round;
+  }
+  return calls[0]?.id;
 }
 
 /**
@@ -836,6 +897,10 @@ function createToolCallChunkResolver(): ToolCallChunkResolver {
   };
 }
 
+/** Why a stream ends without a completed response. */
+export type ResponseStreamFailure = Pick<ResponseError, 'message' | 'code'> &
+  Partial<Pick<ResponseError, 'type'>>;
+
 /**
  * Create LibreChat event handlers that emit Open Responses events
  */
@@ -843,8 +908,13 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   handlers: Record<string, { handle: (event: string, data: unknown, metadata?: unknown) => void }>;
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
-  prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
-  failStream: (failure: { message: string; code: string }) => void;
+  /** `openItems`: how the items that are still open end, `completed` when left out. */
+  prepareStreamResponse: (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ) => Response;
+  failStream: (failure: ResponseStreamFailure) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
   const resolveMcpServerName = config.agentToolContexts
@@ -899,14 +969,31 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     }
   };
 
-  /**
-   * Ensure message content part is started
-   */
-  const ensureMessageContentStarted = (): void => {
+  const textBlocks = new ResponseTextBlocks();
+  const acceptText = (index: number, text: string, annotations: Annotation[]) => {
     ensureMessageStarted();
-    if (!state.messageContentStarted) {
-      emitTextContentPartAdded(config);
-      state.messageContentStarted = true;
+    const tracker = config.tracker;
+    const message = tracker.currentMessage!;
+    tracker.currentContentIndex = index;
+    if (message.content[index] == null) emitTextContentPartAdded(config);
+    state.messageContentStarted = true;
+    const part = message.content[index] as OutputTextContent;
+    tracker.accumulatedText = part.text;
+    if (text) {
+      emitOutputTextDelta(config, text);
+      part.text = tracker.accumulatedText;
+    }
+    for (const annotation of annotations) {
+      const annotationIndex = part.annotations.push(annotation) - 1;
+      writeEvent(config.res, {
+        type: 'response.output_text.annotation.added',
+        sequence_number: tracker.nextSequence(),
+        item_id: message.id,
+        output_index: tracker.items.indexOf(message),
+        content_index: index,
+        annotation_index: annotationIndex,
+        annotation,
+      });
     }
   };
 
@@ -995,19 +1082,38 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   };
 
   /**
+   * End the calls that a run left without a result when it ended early. The response leaves them
+   * out, so a caller that was told of one has to hear that it is over. Their arguments may be cut
+   * off and are never announced as done.
+   */
+  const closeUnfinishedCalls = (): void => {
+    for (const [callId, { status }] of config.tracker.functionCalls) {
+      if (status !== 'in_progress') continue;
+      state.completedToolCalls.add(callId);
+      emitFunctionCallItemDone(config, callId, 'incomplete');
+    }
+  };
+
+  /**
    * Close any open content streams
    */
-  const closeOpenStreams = (): void => {
+  const closeOpenStreams = (status?: ItemStatus): void => {
     // Close message content if open
     if (state.messageContentStarted) {
-      emitOutputTextDone(config);
-      emitTextContentPartDone(config);
+      for (const [index, part] of config.tracker.currentMessage!.content.entries()) {
+        if (part.type !== 'output_text') continue;
+        config.tracker.currentContentIndex = index;
+        config.tracker.accumulatedText = part.text;
+        emitOutputTextDone(config);
+        emitTextContentPartDone(config);
+      }
+      textBlocks.clear();
       state.messageContentStarted = false;
     }
 
     // Close message item if open
     if (state.messageStarted) {
-      emitMessageItemDone(config);
+      emitMessageItemDone(config, status);
       state.messageStarted = false;
     }
 
@@ -1020,7 +1126,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close reasoning item if open
     if (state.reasoningStarted) {
-      emitReasoningItemDone(config);
+      emitReasoningItemDone(config, status);
       state.reasoningStarted = false;
     }
   };
@@ -1059,17 +1165,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
      */
     on_message_delta: {
       handle: (_event: string, data: unknown): void => {
-        const deltaData = data as { delta?: { content?: Array<{ type: string; text?: string }> } };
-        const content = deltaData?.delta?.content;
-
-        if (Array.isArray(content)) {
-          for (const part of content) {
-            if (part.type === 'text' && part.text) {
-              ensureMessageContentStarted();
-              emitOutputTextDelta(config, part.text);
-            }
-          }
-        }
+        textBlocks.read(data, acceptText);
       },
     },
 
@@ -1102,6 +1198,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
       handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
+          roundId?: string;
           stepDetails?: { type: string; tool_calls?: Array<{ id?: string; name?: string }> };
         };
         const stepDetails = stepData?.stepDetails;
@@ -1121,6 +1218,8 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
             stepCallIds.push(callId);
             announceToolCall(callId, tc.name ?? '', agentId);
+            const call = config.tracker.functionCalls.get(callId);
+            if (call && stepData.roundId) call[responseToolRound] = stepData.roundId;
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1199,7 +1298,14 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
           accumulateResponseUsage(config.tracker.usage, usage);
         }
 
-        for (const { id, args } of completedToolCallArguments(data)) {
+        const completed = completedToolCallArguments(data);
+        const round = completedToolRound(
+          completed,
+          (id) => config.tracker.functionCalls.get(id)?.[responseToolRound],
+        );
+        for (const { id, args } of completed) {
+          const call = config.tracker.functionCalls.get(id);
+          if (call) call[responseToolRound] = round;
           if (!state.activeToolCalls.has(id) || state.completedToolCalls.has(id)) {
             continue;
           }
@@ -1235,11 +1341,16 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Finalize the stream - close open items and emit completed
    */
-  const prepareStreamResponse = (usage?: Usage, accounting?: ResponseAccounting): Response => {
-    closeOpenStreams();
+  const prepareStreamResponse = (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ): Response => {
+    closeOpenStreams(openItems);
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
     }
+    if (openItems === 'incomplete') closeUnfinishedCalls();
     // A later step can announce a sibling before its arguments or deferral
     // are settled. Only terminate handoffs after the run has completed.
     closeOpenClientToolCalls();
@@ -1255,9 +1366,13 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     writeDone(config.res);
   };
 
-  const failStream = (failure: { message: string; code: string }): void => {
-    emitError(config, { type: 'server_error', message: failure.message, code: failure.code });
-    writeDone(config.res);
+  /** Ends the stream once: a later failure of the same run has nobody left to tell. */
+  const failStream = ({ type = 'server_error', message, code }: ResponseStreamFailure): void => {
+    if (config.tracker.status === 'in_progress') {
+      // OpenAI clients read the code, which their types require.
+      emitResponseFailed(config, { type, message, code: code ?? type });
+      writeDone(config.res);
+    }
     config.res.end();
   };
   return {
@@ -1278,6 +1393,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
  * Aggregator for non-streaming responses
  */
 export interface ResponseAggregator {
+  textParts?: OutputTextContent[];
   textChunks: string[];
   reasoningChunks: string[];
   toolCalls: Map<
@@ -1286,11 +1402,15 @@ export interface ResponseAggregator {
       id: string;
       name: string;
       arguments: string;
+      textEnd?: number;
+      roundId?: string;
     }
   >;
   toolOutputs: Map<string, string>;
   /** Server-resolved MCP server names by call_id for canonical persistence */
   mcpServerNames: Map<string, string>;
+  /** What the run's subagents did, by the call_id that started each, for canonical persistence */
+  subagents: SubagentBuffers;
   usage: {
     inputTokens: number;
     outputTokens: number;
@@ -1313,6 +1433,7 @@ export function createResponseAggregator(): ResponseAggregator {
     toolCalls: new Map(),
     toolOutputs: new Map(),
     mcpServerNames: new Map(),
+    subagents: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -1331,16 +1452,8 @@ export function createResponseAggregator(): ResponseAggregator {
   return aggregator;
 }
 
-/**
- * Build a non-streaming response from aggregator
- * Includes all required fields per Open Responses spec
- */
-export function buildAggregatedResponse(
-  context: ResponseContext,
-  aggregator: ResponseAggregator,
-  usageOverride?: Usage,
-  accounting?: ResponseAccounting,
-): Response {
+/** The items of everything aggregated so far, in the order a response lists them. */
+export function buildAggregatedOutput(aggregator: ResponseAggregator): Response['output'] {
   const output: Response['output'] = [];
 
   // Add reasoning item if present
@@ -1355,41 +1468,58 @@ export function buildAggregatedResponse(
     });
   }
 
-  // Add function calls and outputs
+  const text = aggregator.textParts ? undefined : aggregator.getText();
+  const parts =
+    aggregator.textParts ??
+    (text ? [{ type: 'output_text' as const, text, annotations: [], logprobs: [] }] : []);
+  let offset = 0;
+  const emitText = (end: number): void => {
+    output.push({
+      type: 'message',
+      id: generateItemId('msg'),
+      role: 'assistant',
+      status: 'completed',
+      content: parts.slice(offset, end),
+    });
+    offset = end;
+  };
+
   for (const [callId, tc] of aggregator.toolCalls) {
+    if (tc.textEnd != null && tc.textEnd > offset) emitText(tc.textEnd);
     output.push({
       type: 'function_call',
-      id: `fc_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`,
+      id: generateItemId('fc'),
       call_id: callId,
       name: tc.name,
       arguments: tc.arguments,
       status: 'completed',
+      ...(tc.roundId && { [responseToolRound]: tc.roundId }),
     });
-
-    const toolOutput = aggregator.toolOutputs.get(callId);
     if (aggregator.toolOutputs.has(callId)) {
       output.push({
         type: 'function_call_output',
-        id: `fco_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`,
+        id: generateItemId('fco'),
         call_id: callId,
-        output: toolOutput ?? '',
+        output: aggregator.toolOutputs.get(callId) ?? '',
         status: 'completed',
       });
     }
   }
+  if (offset < parts.length || output.length === 0) emitText(parts.length);
+  return output;
+}
 
-  // Add message item if there's text (or always add one if no other output)
-  const text = aggregator.getText();
-  if (text || output.length === 0) {
-    output.push({
-      type: 'message',
-      id: `msg_${Date.now().toString(36)}`,
-      role: 'assistant',
-      status: 'completed',
-      content: text ? [{ type: 'output_text', text, annotations: [], logprobs: [] }] : [],
-    });
-  }
-
+/**
+ * Build a non-streaming response from aggregator
+ * Includes all required fields per Open Responses spec
+ */
+export function buildAggregatedResponse(
+  context: ResponseContext,
+  aggregator: ResponseAggregator,
+  usageOverride?: Usage,
+  accounting?: ResponseAccounting,
+): Response {
+  const output = buildAggregatedOutput(aggregator);
   return {
     // Required fields per Open Responses spec
     id: context.responseId,
@@ -1405,17 +1535,14 @@ export function buildAggregatedResponse(
     output,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     /** Not forwarded to the model, so reporting the request's ask would misstate the run. */
     tool_choice: 'auto',
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: usageOverride ?? {
       input_tokens: aggregator.usage.inputTokens,
@@ -1424,7 +1551,6 @@ export function buildAggregatedResponse(
       input_tokens_details: { cached_tokens: aggregator.usage.cachedTokens },
       output_tokens_details: { reasoning_tokens: aggregator.usage.reasoningTokens },
     },
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,
@@ -1477,6 +1603,7 @@ export function createAggregatorEventHandlers(
     handle: (event: string, data: unknown, metadata?: unknown) => void;
   }
 > {
+  const textBlocks = new ResponseTextBlocks();
   const activeToolCalls = new Set<string>();
   const chunkResolver = createToolCallChunkResolver();
   const resolveMcpServerName = options?.agentToolContexts
@@ -1499,6 +1626,7 @@ export function createAggregatorEventHandlers(
     name: string,
     agentId: string | undefined,
     args?: unknown,
+    roundId?: string,
   ): void => {
     if (resolveMcpServerName && options?.clientToolNames?.has(name) !== true && name) {
       const serverName = resolveMcpServerName(name, agentId);
@@ -1511,23 +1639,33 @@ export function createAggregatorEventHandlers(
       activeToolCalls.add(callId);
       // A provider that does not stream its arguments delivers them here instead.
       const seeded = typeof args === 'string' ? args : '';
-      aggregator.toolCalls.set(callId, { id: callId, name, arguments: seeded });
+      aggregator.toolCalls.set(callId, {
+        id: callId,
+        name,
+        arguments: seeded,
+        textEnd: aggregator.textParts?.length,
+        roundId,
+      });
     }
   };
 
   return {
     on_message_delta: {
       handle: (_event: string, data: unknown): void => {
-        const deltaData = data as { delta?: { content?: Array<{ type: string; text?: string }> } };
-        const content = deltaData?.delta?.content;
-
-        if (Array.isArray(content)) {
-          for (const part of content) {
-            if (part.type === 'text' && part.text) {
-              aggregator.addText(part.text);
-            }
+        textBlocks.read(data, (index, text, annotations) => {
+          const parts = (aggregator.textParts ??= []);
+          const part = (parts[index] ??= {
+            type: 'output_text',
+            text: '',
+            annotations: [],
+            logprobs: [],
+          });
+          if (text) {
+            aggregator.addText(text);
+            part.text += text;
           }
-        }
+          for (const annotation of annotations) part.annotations.push(annotation);
+        });
       },
     },
 
@@ -1553,6 +1691,7 @@ export function createAggregatorEventHandlers(
       handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
+          roundId?: string;
           stepDetails?: {
             type: string;
             tool_calls?: Array<{ id?: string; name?: string; args?: unknown }>;
@@ -1571,7 +1710,7 @@ export function createAggregatorEventHandlers(
             }
 
             stepCallIds.push(callId);
-            announceToolCall(callId, tc.name ?? '', agentId, tc.args);
+            announceToolCall(callId, tc.name ?? '', agentId, tc.args, stepData.roundId);
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1648,8 +1787,15 @@ export function createAggregatorEventHandlers(
           accumulateResponseUsage(aggregator.usage, usage);
         }
 
-        for (const { id, args } of completedToolCallArguments(data)) {
+        const completed = completedToolCallArguments(data);
+        const round = completedToolRound(completed, (id) => aggregator.toolCalls.get(id)?.roundId);
+        textBlocks.finishModelTurn();
+        for (const { id, args } of completed) {
           const existing = aggregator.toolCalls.get(id);
+          if (existing) {
+            existing.textEnd = aggregator.textParts?.length;
+            existing.roundId = round;
+          }
           /* Continuation chunks can be lost when a mark moves them onto a new step, so the
              completed message supplies what the stream did not. */
           if (existing && !isCompleteJson(existing.arguments)) {

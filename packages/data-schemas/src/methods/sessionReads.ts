@@ -20,7 +20,8 @@ import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '~/config/tenantContext
 
 export interface SessionReaderScope {
   userId: string;
-  tenantId: string;
+  /** Absent on an install without tenants, where the reader sees only records without one. */
+  tenantId?: string;
   role: string;
   idOnTheSource: string | null;
 }
@@ -119,6 +120,11 @@ function clip(text: string, limit: number) {
   return /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
 }
 
+/** `null` matches a missing `tenantId` too, so an owner without a tenant never reads into one. */
+function inTenant({ tenantId }: SessionReaderScope) {
+  return { tenantId: tenantId ?? null };
+}
+
 function size(limit: number) {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE)
     throw new Error('Invalid session read limit');
@@ -153,7 +159,6 @@ function reader(
   const shorter = excerptChars < SESSION_READ_EXCERPT_MAX || excerptParts < SESSION_READ_PARTS_MAX;
   function scopeFor(scope: SessionReaderScope) {
     if (
-      !scope.tenantId ||
       scope.tenantId === SYSTEM_TENANT_ID ||
       getTenantId() !== scope.tenantId ||
       getUserId() !== scope.userId ||
@@ -161,7 +166,7 @@ function reader(
     ) {
       throw new Error('Invalid session read scope');
     }
-    return { user: scope.userId, tenantId: scope.tenantId };
+    return { user: scope.userId, ...inTenant(scope) };
   }
 
   function eligible() {
@@ -196,7 +201,7 @@ function reader(
   async function visibleIds(scope: SessionReaderScope, ids: string[]) {
     if (!ids.length) return new Set<string>();
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const rows = await Agent.find({ tenantId: scope.tenantId, id: { $in: ids } })
+    const rows = await Agent.find({ ...inTenant(scope), id: { $in: ids } })
       .select('id')
       .read('primary')
       .maxTimeMS(timeoutMs)
@@ -238,7 +243,7 @@ function reader(
     async canReadAgentSessions(scope) {
       scopeFor(scope);
       const Role = mongoose.models.Role as Model<IRole>;
-      const role = await Role.findOne({ tenantId: scope.tenantId, name: scope.role })
+      const role = await Role.findOne({ ...inTenant(scope), name: scope.role })
         .select('permissions.AGENTS')
         .read('primary')
         .maxTimeMS(timeoutMs)
@@ -284,7 +289,7 @@ function reader(
       scopeFor(scope);
       const Agent = mongoose.models.Agent as Model<IAgent>;
       const rows = await Agent.find({
-        tenantId: scope.tenantId,
+        ...inTenant(scope),
         ...(after && { _id: { $lt: new Types.ObjectId(after.id) } }),
       })
         .select('id name')

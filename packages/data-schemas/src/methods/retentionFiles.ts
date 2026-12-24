@@ -14,7 +14,7 @@ import { RECHECK_MS, UNHELD_CONTEXTS } from './fileHolds';
 import { TOOL_RESOURCE_KEYS } from './agent';
 import { bucket } from '~/utils/bucket';
 
-type Reach = {
+export type Reach = {
   tenantId: string | null;
   /** Only holders that end after this moment, or never, can keep a file. */
   after: Date;
@@ -23,7 +23,7 @@ type Reach = {
 type Due = Pick<IMongoFile, '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold'>;
 
 /** Most file IDs one holder lookup carries, which bounds the size of Mongo's `$in` predicate. */
-const BATCH = 256;
+export const BATCH = 256;
 export type ReleaseResult = { examined: number; released: number };
 
 /**
@@ -49,7 +49,7 @@ export type ReleaseResult = { examined: number; released: number };
  * The lookups are independent, so they start together unless a transaction session is supplied,
  * which runs one operation at a time.
  */
-async function scan(
+export async function scan(
   mongoose: typeof import('mongoose'),
   ids: string[],
   { tenantId, after, exclude }: Reach,

@@ -174,6 +174,29 @@ describe('agent key run records', () => {
     expect(run.reason).toBeUndefined();
   });
 
+  it('keeps the MCP servers a run went without, and drops them from a retry that needed none', async () => {
+    const mcp = [{ server: 'docs', status: 'mcp_unavailable' as const, skipped: true as const }];
+    await methods.startAgentKeyRun(identity('mcp'), later());
+    await methods.endAgentKeyRun(
+      identity('mcp'),
+      { state: 'failed', reason: 'run_failed', endedAt: new Date(), mcp },
+      later(),
+    );
+    let [run] = await models.AgentKeyRun.find({ runId: 'mcp' }).lean();
+    expect(run.mcp).toEqual(mcp);
+
+    await methods.startAgentKeyRun(identity('mcp'), later());
+    await methods.endAgentKeyRun(
+      identity('mcp'),
+      { state: 'succeeded', endedAt: new Date() },
+      later(),
+    );
+    [run] = await models.AgentKeyRun.find({ runId: 'mcp' }).lean();
+    expect(run.state).toBe('succeeded');
+    expect(run).not.toHaveProperty('mcp');
+    expect(run.reason).toBeUndefined();
+  });
+
   it('creates the record at the end when no start was written', async () => {
     await methods.endAgentKeyRun(
       identity('evt_1', { entry: 'events' }),

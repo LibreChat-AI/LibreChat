@@ -93,7 +93,7 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
       return await PluginAuth.findOneAndUpdate(
         { userId, pluginKey, authField },
         { $set: { value } },
-        { new: true, upsert: true, setDefaultsOnInsert: true },
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
       ).lean<IPluginAuth>();
     } catch (error) {
       throw new Error(
@@ -126,11 +126,10 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
       }
 
       /** A pluginKey limits the delete to that plugin: MCP servers can share a variable name. */
-      const filter: DeletePluginAuthParams = { userId, authField };
       if (pluginKey) {
-        filter.pluginKey = pluginKey;
+        return await PluginAuth.deleteMany({ userId, authField, pluginKey });
       }
-      return await PluginAuth.deleteOne(filter);
+      return await PluginAuth.deleteOne({ userId, authField });
     } catch (error) {
       throw new Error(
         `Failed to delete plugin auth: ${error instanceof Error ? error.message : 'Unknown error'}`,

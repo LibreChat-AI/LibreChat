@@ -11,6 +11,7 @@ import type {
 import type { Request, RequestHandler, Response } from 'express';
 import { isAgentEventRetentionActive } from '../eventRetention';
 import { createSubagentThreadId } from '../subagentThreadIds';
+import { getLimitedKeyId } from '~/apiKeys/chats';
 
 const BINDING_ID_PATTERN = /^evtbind_[a-f0-9]{48}$/;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._~:/+=-]+$/;
@@ -26,7 +27,6 @@ interface EventBindingUser {
 interface EventBindingRequest extends Request {
   apiKeyId?: { toString(): string } | string;
   user?: EventBindingUser;
-  _agentEventBindingResolved?: boolean;
 }
 
 interface RegisterBindingBody {
@@ -36,11 +36,25 @@ interface RegisterBindingBody {
   target?: { agentId?: unknown };
 }
 
+/** The requests whose target was read from the caller's own binding. */
+const resolved = new WeakSet<object>();
+
+/** Records that a request's target was read from the caller's own binding. */
+export function markResolvedEventBinding(req: object): void {
+  resolved.add(req);
+}
+
+/** Whether the request continues a binding its API key registered. A body cannot claim it. */
+export function hasResolvedEventBinding(req: object): boolean {
+  return resolved.has(req);
+}
+
 export interface AgentEventBindingDependencies {
   getAgent: AgentMethods['getAgent'];
   getConvo: ConversationMethods['getConvo'];
   getBinding: ConversationMethods['getAgentEventBinding'];
   getMessage: MessageMethods['getMessage'];
+  findKeyAnswer: MessageMethods['findKeyAnswer'];
   deleteConvos: ConversationMethods['deleteConvos'];
   reserveThread: ConversationMethods['reserveSubagentThread'];
 }
@@ -250,9 +264,11 @@ export function createAgentEventBindingHandlers(deps: AgentEventBindingDependenc
         parentAgentId,
         targetAgentId,
       });
-      const [parent, parentMessage] = await Promise.all([
+      const keyId = getLimitedKeyId(req);
+      const [parent, parentMessage, received] = await Promise.all([
         deps.getConvo(principal.userId, parentConversationId),
         deps.getMessage({ user: principal.userId, messageId: parentMessageId }),
+        keyId ? deps.findKeyAnswer({ user: principal.userId, keyId, id: parentMessageId }) : null,
       ]);
       if (
         parent == null ||
@@ -280,6 +296,9 @@ export function createAgentEventBindingHandlers(deps: AgentEventBindingDependenc
             'event_binding_parent_ended',
           );
         }
+        throw new AgentEventBindingError('Parent agent conversation was not found', 404);
+      }
+      if (keyId && received?.messageId !== parentMessageId) {
         throw new AgentEventBindingError('Parent agent conversation was not found', 404);
       }
       if (parentMessage?.conversationId !== parentConversationId) {
@@ -434,7 +453,7 @@ export function createAgentEventBindingHandlers(deps: AgentEventBindingDependenc
           sourceKeyId: principal.sourceKeyId,
         },
       };
-      req._agentEventBindingResolved = true;
+      markResolvedEventBinding(req);
       next();
     } catch (error) {
       try {

@@ -2,12 +2,15 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ResourceType } from 'librechat-data-provider';
 import { CopyPlus, KeyRound, MessageCircle, Trash2 } from 'lucide-react';
+import type { Agent } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import type { MenuItemProps } from '~/common/menus';
 import { useDuplicateAgent } from '~/components/SidePanel/Agents/DuplicateAgent';
 import { DeleteAgentDialog } from '~/components/SidePanel/Agents/DeleteButton';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Served from '~/components/SidePanel/Agents/Served';
 import { isEphemeralAgent } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -17,6 +20,7 @@ type DeleteProps = ComponentProps<typeof DeleteAgentDialog>;
  *  so they stay behind one button instead of lining the bar. */
 export default function Menu({
   agentId,
+  agent,
   canDuplicate,
   canDelete,
   apiAccess,
@@ -25,6 +29,8 @@ export default function Menu({
   createMutation,
 }: {
   agentId: string;
+  /** The stored agent, which a marketplace listing is published from. */
+  agent?: Partial<Pick<Agent, '_id' | 'id' | 'name' | 'description' | 'sdk_runtime'>>;
   canDuplicate: boolean;
   canDelete: boolean;
   /** Who may call this agent through the API. Absent when the user cannot manage that. */
@@ -39,12 +45,19 @@ export default function Menu({
   const apiRef = useRef<HTMLButtonElement>(null);
   const [, setParams] = useSearchParams();
   const duplicate = useDuplicateAgent();
+  const publish = usePublishEntry({
+    kind: 'agent',
+    sourceId: agent?._id,
+    name: agent?.name ?? '',
+    summary: agent?.description ?? undefined,
+  });
 
   if (isEphemeralAgent(agentId)) {
     return null;
   }
 
   const items: MenuItemProps[] = [
+    ...(publish.item ? [publish.item] : []),
     {
       label: localize('com_agents_start_chat'),
       icon: <MessageCircle className="text-text-secondary size-4" aria-hidden="true" />,
@@ -68,7 +81,9 @@ export default function Menu({
     },
     {
       separate: true,
-      show: canDelete && (canDuplicate || onStartChat != null || apiAccess != null),
+      show:
+        canDelete &&
+        (canDuplicate || onStartChat != null || apiAccess != null || publish.item != null),
     },
     {
       label: localize('com_ui_delete_agent'),
@@ -90,6 +105,7 @@ export default function Menu({
   return (
     <>
       <More items={items} />
+      {publish.dialog}
       {apiAccess != null && (
         <GenericGrantAccessDialog
           open={managingApi}
@@ -99,6 +115,7 @@ export default function Menu({
           resourceId={agentId}
           resourceName={apiAccess.resourceName}
           resourceType={ResourceType.REMOTE_AGENT}
+          extra={<Served agent={agent} />}
         />
       )}
       <DeleteAgentDialog

@@ -149,6 +149,10 @@ export type ConfigIssueParams = {
   multipleOf?: number;
   /** `custom`: the stable reason a refinement names (`missing_port`), never its message. */
   reason?: string;
+  /** `custom` with `reason` `env_destination_not_allowed`: the variable's name, never its value. */
+  variable?: string;
+  /** `custom` with `reason` `private_address`: the `host:port` an operator would exempt. */
+  address?: string;
 };
 
 /** One validation issue as the admin API returns it: a location, a stable code, safe params. */
@@ -198,6 +202,7 @@ export type AdminConfigErrorCode =
   | 'PROCESS_MCP_CONFIG'
   | 'PROCESS_MCP_SERVER_OVERRIDE'
   | 'LANGFUSE_HEADERS_CONFIG'
+  | 'SPEECH_HEADERS_CONFIG'
   | 'SECRET_PATH'
   | 'UNKNOWN_SECTION'
   | 'CONFIG_UNSAFE_KEY'
@@ -542,6 +547,8 @@ export type AdminConfigChangeErrorResponse = {
  *   (`secretRebinding`).
  * - `env_reference_not_allowed`: a `${NAME}` reference outside the env allowlist (`envAllowlist`),
  *   which resolves to nothing.
+ * - `env_destination_not_allowed`: a `${NAME}` reference whose entry is not used, because
+ *   librechat.yaml does not pair the name with the address the entry sends it to.
  * - `invalid_theme`: an `interface.theme` the client would reject; `librechat.yaml`'s applies.
  * - `tenant_hidden`: a custom endpoint `librechat.yaml` scopes to another tenant, or a model
  *   spec that uses one.
@@ -564,6 +571,7 @@ export type AdminConfigLayerIgnoreReason =
   | 'secret_rebinding'
   | 'destination_restored'
   | 'env_reference_not_allowed'
+  | 'env_destination_not_allowed'
   | 'invalid_theme'
   | 'tenant_hidden'
   | 'derived_path';
@@ -637,14 +645,17 @@ export type AdminEffectiveConfigResponse = {
  * - `not_listed`: `ENDPOINTS` names the endpoints to serve, without this one;
  * - `missing_credentials`: no credential for a built-in endpoint in the environment (`envVars`);
  * - `missing_api_key`, `missing_base_url`, `missing_models`: a custom endpoint without an
- *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`.
+ *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`;
+ * - `private_address`: a stored address that is private, which `endpoints.allowedAddresses` in
+ *   librechat.yaml does not exempt.
  */
 export type AdminCatalogEndpointReason =
   | 'not_listed'
   | 'missing_credentials'
   | 'missing_api_key'
   | 'missing_base_url'
-  | 'missing_models';
+  | 'missing_models'
+  | 'private_address';
 
 export type AdminCatalogEndpoint = {
   /** Whether the scope's users are served the endpoint (`GET /api/endpoints` lists it). */
@@ -912,7 +923,8 @@ export type AdminConfigEnvStatusResponse = {
  *   A secret the layer writes counts as entered, a `${VAR}` reference included: restating the
  *   reference librechat.yaml uses beside a new destination keeps it, so for allowlisted names
  *   (`envAllowlist`) the rule stops a destination change that leaves the reference out, not one
- *   that restates it. Header maps are not covered.
+ *   that restates it. Inherited `headers` of a custom endpoint and `additionalHeaders` of an Azure
+ *   group are dropped the same way; other header maps are not covered.
  * - `resolvedApi`: `GET /resolved/:principalType/:principalId` returns what a profile resolves to
  *   over librechat.yaml and the Base document (`AdminResolvedConfigResponse`), and
  *   `GET /effective?userId=` what one user resolves to over every profile that applies to them
@@ -981,7 +993,13 @@ export type AdminConfigEnvStatusResponse = {
  *   accepted options, numeric bounds with `inclusive`, `exact` and `type`, the failed string
  *   check, the multiple, or a refinement's stable `reason`; never a submitted value or a
  *   message. Each refused `allowedAddresses` entry is one `custom` issue with `reason` `empty`,
- *   `format`, `missing_port` or `public_ip`.
+ *   `format`, `missing_port` or `public_ip`. A model endpoint address (a custom endpoint's or
+ *   Azure group's, or one in `summarization.parameters`) that is private as written is one with
+ *   `reason` `private_address` and the `host:port` in `address`, unless librechat.yaml gives that
+ *   entry the same address or lists it in `endpoints.allowedAddresses`. Names are not resolved:
+ *   one that only turns out to be private is refused when it is used, not here. For the
+ *   address of a code environment librechat.yaml must have a code environment with that address,
+ *   or the issue's `reason` is `unlisted_code_environment`.
  * - `adminTermsExempt`: the admin config API (`/api/admin/config`, its reads and writes and
  *   `POST /reload`) stays open to an admin who has not accepted the terms of service
  *   (`interface.termsOfService.modalAcceptance`), so they can turn the setting off. Every other
@@ -1114,7 +1132,8 @@ export type AdminConfigFeatureFlag =
   | 'azureGroupMergeKey'
   | 'customParamsExpansion'
   | 'specInterfaceRederive'
-  | 'endpointRederive';
+  | 'endpointRederive'
+  | 'agentCategories';
 
 export type AdminConfigFeatures = Record<AdminConfigFeatureFlag, boolean>;
 
@@ -1255,6 +1274,7 @@ export const AUDIT_CATEGORIES = [
   'acl',
   'credential',
   'audit',
+  'marketplace',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -1303,6 +1323,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1337,6 +1359,45 @@ export const AUDIT_ACTIONS = [
   'event_source.rotated',
   'event_source.retired',
   'event_source.removed',
+  /**
+   * Marketplace v2 publishing and moderation; target `{ type: 'listing', id, name }`. A
+   * moderator approving their own listing records `self_approve`, never `approve`.
+   */
+  'marketplace.publish',
+  'marketplace.approve',
+  'marketplace.self_approve',
+  'marketplace.reject',
+  'marketplace.unlist',
+  'marketplace.relist',
+  'marketplace.restore',
+  'marketplace.dismiss',
+  'marketplace.takedown',
+  'marketplace.promote',
+  'marketplace.demote',
+  'marketplace.report',
+  /**
+   * The public link of an artifact, which opens it to people without an account; target
+   * `{ type: 'artifact', id }`. No entry holds the address. All but `withdrawn` are written
+   * `pending` before the action and again with its outcome.
+   */
+  'artifact_link.created',
+  'artifact_link.updated',
+  'artifact_link.replaced',
+  'artifact_link.withdrawn',
+  /**
+   * What a person lets the pages of an artifact do for them; target `{ type: 'artifact', id }`.
+   * Names servers and tools and no arguments. The calls themselves are not in this log.
+   */
+  'artifact_consent.given',
+  'artifact_consent.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1372,6 +1433,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',
@@ -1392,6 +1454,28 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'event_source.rotated': 'credential',
   'event_source.retired': 'credential',
   'event_source.removed': 'credential',
+  'marketplace.publish': 'marketplace',
+  'marketplace.approve': 'marketplace',
+  'marketplace.self_approve': 'marketplace',
+  'marketplace.reject': 'marketplace',
+  'marketplace.unlist': 'marketplace',
+  'marketplace.relist': 'marketplace',
+  'marketplace.restore': 'marketplace',
+  'marketplace.dismiss': 'marketplace',
+  'marketplace.takedown': 'marketplace',
+  'marketplace.promote': 'marketplace',
+  'marketplace.demote': 'marketplace',
+  'marketplace.report': 'marketplace',
+  'artifact_link.created': 'acl',
+  'artifact_link.updated': 'acl',
+  'artifact_link.replaced': 'acl',
+  'artifact_link.withdrawn': 'acl',
+  'artifact_consent.given': 'approval',
+  'artifact_consent.withdrawn': 'approval',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

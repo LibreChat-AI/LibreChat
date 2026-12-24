@@ -81,8 +81,6 @@ def fixtures():
         result[f'actions/runs/{index}'] = copy.deepcopy(run)
         jobs = [{'name': name, 'head_sha': DEV, 'status': 'completed', 'conclusion': 'success'}
                 for name in sorted(required)]
-        jobs.append({'name': 'Codegraph select', 'head_sha': DEV,
-                     'status': 'completed', 'conclusion': 'skipped'})
         result[f'actions/runs/{index}/attempts/2/jobs?per_page=100'] = {
             'total_count': len(jobs), 'jobs': jobs,
         }
@@ -434,11 +432,11 @@ class WorkflowBoundaryTests(unittest.TestCase):
                         TEXT.index('uses: actions/create-github-app-token@'))
         self.assertNotIn('skip-token-revoke: true', TEXT)
 
-    def test_selected_pr_tests_cannot_masquerade_as_full_ci(self):
+    def test_ci_workflows_run_the_same_jobs_for_every_event(self):
         for filename in POLICY.CI:
             text = (ROOT / '.github/workflows' / filename).read_text()
             self.assertIn('  workflow_dispatch:', text)
-            self.assertIn("github.event_name == 'pull_request'", text)
+            self.assertNotIn('github.event_name', text)
 
     def test_control_plane_is_code_owned(self):
         owners = (ROOT / '.github/CODEOWNERS').read_text()

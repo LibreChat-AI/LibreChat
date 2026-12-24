@@ -1,44 +1,12 @@
 import { Providers } from '@librechat/agents';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { SchemaValue, SchemaNode } from './schemaKeywords';
+import { SUBSCHEMA_MAP_KEYWORDS, SUBSCHEMA_KEYWORDS, isSchemaNode } from './schemaKeywords';
 import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
-
-type SchemaValue = string | number | boolean | null | SchemaValue[] | SchemaNode;
-type SchemaNode = { [key: string]: SchemaValue | undefined };
-
-/** Keywords whose value is a subschema, or a list of subschemas (`items` may be either). */
-const SUBSCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
-  'items',
-  'prefixItems',
-  'additionalItems',
-  'additionalProperties',
-  'unevaluatedItems',
-  'unevaluatedProperties',
-  'contains',
-  'propertyNames',
-  'not',
-  'if',
-  'then',
-  'else',
-  'allOf',
-  'anyOf',
-  'oneOf',
-]);
-
-/** Keywords whose value maps names to subschemas. */
-const SUBSCHEMA_MAP_KEYWORDS: ReadonlySet<string> = new Set([
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
-  '$defs',
-  'definitions',
-]);
+import { flattenRootCombinators } from './flatten';
 
 /** Clamped results by source node: a node shared within a schema maps to one copy. */
 type ClampMemo = Map<SchemaNode, SchemaNode>;
-
-function isSchemaNode(value: SchemaValue | undefined): value is SchemaNode {
-  return value != null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function clampSubschema(value: SchemaValue | undefined, memo: ClampMemo): SchemaValue | undefined {
   if (Array.isArray(value)) {
@@ -153,24 +121,34 @@ export function clampSchemaMaxLength<T extends SchemaNode>(schema: T): T {
   return clampNode(schema, new Map()) as T;
 }
 
-function clampToolDefinition(definition: LCTool, clamped: Map<LCTool, LCTool>): LCTool {
-  const known = clamped.get(definition);
+type SchemaLimit = <T extends SchemaNode>(schema: T) => T;
+
+function limitToolDefinition(
+  definition: LCTool,
+  limit: SchemaLimit,
+  limited: Map<LCTool, LCTool>,
+): LCTool {
+  const known = limited.get(definition);
   if (known != null) {
     return known;
   }
   const { parameters } = definition;
-  const nextParameters = parameters == null ? parameters : clampSchemaMaxLength(parameters);
+  const nextParameters = parameters == null ? parameters : limit(parameters);
   const result =
     nextParameters === parameters ? definition : { ...definition, parameters: nextParameters };
-  clamped.set(definition, result);
+  limited.set(definition, result);
   return result;
 }
 
-function clampDefinitions(definitions: LCTool[], clamped: Map<LCTool, LCTool>): LCTool[] {
+function limitDefinitions(
+  definitions: LCTool[],
+  limit: SchemaLimit,
+  limited: Map<LCTool, LCTool>,
+): LCTool[] {
   let next: LCTool[] | undefined;
   for (let i = 0; i < definitions.length; i++) {
     const definition = definitions[i];
-    const result = clampToolDefinition(definition, clamped);
+    const result = limitToolDefinition(definition, limit, limited);
     if (result !== definition) {
       next ??= definitions.slice();
       next[i] = result;
@@ -179,16 +157,17 @@ function clampDefinitions(definitions: LCTool[], clamped: Map<LCTool, LCTool>): 
   return next ?? definitions;
 }
 
-function clampRegistry(
+function limitRegistry(
   registry: LCToolRegistry | undefined,
-  clamped: Map<LCTool, LCTool>,
+  limit: SchemaLimit,
+  limited: Map<LCTool, LCTool>,
 ): LCToolRegistry | undefined {
   if (registry == null) {
     return registry;
   }
   let next: LCToolRegistry | undefined;
   for (const [name, definition] of registry) {
-    const result = clampToolDefinition(definition, clamped);
+    const result = limitToolDefinition(definition, limit, limited);
     if (result !== definition) {
       next ??= new Map(registry);
       next.set(name, result);
@@ -238,6 +217,13 @@ interface ToolSurface {
   toolRegistry: LCToolRegistry | undefined;
 }
 
+function limitToolSurface(surface: ToolSurface, limit: SchemaLimit): ToolSurface {
+  const limited = new Map<LCTool, LCTool>();
+  const toolDefinitions = limitDefinitions(surface.toolDefinitions, limit, limited);
+  const toolRegistry = limitRegistry(surface.toolRegistry, limit, limited);
+  return { toolDefinitions, toolRegistry };
+}
+
 /**
  * Clamps the tool definitions and registry an agent hands to the model, at the boundary where
  * they leave LibreChat. Third-party schemas (MCP servers, OpenAPI actions) cannot be fixed at
@@ -247,21 +233,18 @@ interface ToolSurface {
  * the same object, and a definition shared by the list and the registry maps to one copy.
  */
 export function clampToolSurface(surface: ToolSurface): ToolSurface {
-  const clamped = new Map<LCTool, LCTool>();
-  const toolDefinitions = clampDefinitions(surface.toolDefinitions, clamped);
-  const toolRegistry = clampRegistry(surface.toolRegistry, clamped);
-  return { toolDefinitions, toolRegistry };
+  return limitToolSurface(surface, clampSchemaMaxLength);
 }
 
 /**
- * The tool surface one agent sends to its own provider and model: clamped where
- * {@link capsToolSchemaStringLength} says the provider enforces the cap, otherwise unchanged.
+ * The tool surface one agent sends to its own provider and model: without root combinators
+ * (see {@link flattenRootCombinators}), and clamped where {@link capsToolSchemaStringLength}
+ * says the provider enforces the cap.
  */
 export function limitToolSurfaceForModel(
   target: { provider: string; model: string | undefined },
   surface: ToolSurface,
 ): ToolSurface {
-  return capsToolSchemaStringLength(target.provider, target.model)
-    ? clampToolSurface(surface)
-    : surface;
+  const flat = limitToolSurface(surface, flattenRootCombinators);
+  return capsToolSchemaStringLength(target.provider, target.model) ? clampToolSurface(flat) : flat;
 }

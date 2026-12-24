@@ -1,24 +1,33 @@
 import { useEffect, useId } from 'react';
 import { useSetAtom } from 'jotai';
+import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, LockKeyhole } from 'lucide-react';
-import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  EmptyState,
+  SectionIcons,
+  RetryableError,
+} from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
-import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
+import { useAuthContext, useLocalize, usePageTitle } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
-import { useAuthContext, useLocalize } from '~/hooks';
 import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
-import { cn, setDocumentTitle } from '~/utils';
 import Conversations from './Conversations';
+import Sections from './Items/Sections';
 import Activity from './Activity';
 import Quality from './Quality';
 import People from './People';
 import Rhythm from './Rhythm';
+import { cn } from '~/utils';
 import Tiles from './Tiles';
 
 const responseStatus = (error: unknown) =>
@@ -68,7 +77,9 @@ function Dashboard({
   locale,
   narrow,
   panel,
+  usage,
 }: {
+  usage: ReactNode;
   data: TInsightsResponse;
   params: TInsightsParams;
   locale: string;
@@ -96,6 +107,7 @@ function Dashboard({
           </div>
         ))}
       </div>
+      {usage}
       <People data={data} locale={locale} dense={panel} />
       {!panel && <Conversations key={JSON.stringify(params)} params={params} locale={locale} />}
     </div>
@@ -107,6 +119,11 @@ function Dashboard({
  * Both read the same filters, so switching presentation keeps the period and scope.
  */
 export default function Insights() {
+  const startup = useGetStartupConfig();
+  return <InsightsView usageEnabled={startup.data?.interface?.usageStats === true} />;
+}
+
+export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const localize = useLocalize();
   const headingId = useId();
   const workspace = useWorkspace();
@@ -140,12 +157,7 @@ export default function Insights() {
   }, [applyLink, search, setSearch, workspace]);
 
   /** The page names the tab; beside the chat, the conversation keeps its own title. */
-  const title = `${localize('com_insights_title')} | LibreChat`;
-  useEffect(() => {
-    if (workspace) {
-      setDocumentTitle(title, true);
-    }
-  }, [title, workspace]);
+  usePageTitle(workspace ? localize('com_insights_title') : null);
 
   /** An agent picked earlier and since deleted or taken away answers 403; the widest scope the
    *  viewer holds takes its place, rather than a refusal no control can leave. */
@@ -218,15 +230,28 @@ export default function Insights() {
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
       summary.totalMessages === 0 && summary.totalConversations === 0;
-    if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
+    const empty = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
+    const fallback = empty ? (
+      <EmptyState
+        icon={SectionIcons.insights}
+        title={localize('com_insights_empty_period')}
+        description={localize('com_insights_empty_period_detail')}
+      />
+    ) : null;
+    const usage =
+      usageEnabled &&
+      data.scope === 'all' &&
+      params.scope === 'all' &&
+      scopes.includes('all') &&
+      !insights.isPreviousData &&
+      !insights.isError ? (
+        <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
+      ) : null;
+    if (empty) {
       return (
         <>
           {refreshError}
-          <EmptyState
-            icon={BarChart3}
-            title={localize('com_insights_empty_period')}
-            description={localize('com_insights_empty_period_detail')}
-          />
+          {usage ?? fallback}
         </>
       );
     }
@@ -240,7 +265,14 @@ export default function Insights() {
         )}
       >
         {refreshError}
-        <Dashboard data={data} params={params} locale={locale} narrow={narrow} panel={panel} />
+        <Dashboard
+          usage={usage}
+          data={data}
+          params={params}
+          locale={locale}
+          narrow={narrow}
+          panel={panel}
+        />
       </div>
     );
   };

@@ -11,6 +11,19 @@ interface IPreset {
   [key: string]: unknown;
 }
 
+const PROTECTED_UNSET_FIELDS = new Set([
+  '_id',
+  '__v',
+  'user',
+  'tenantId',
+  'presetId',
+  'endpoint',
+  'defaultPreset',
+  'order',
+  'createdAt',
+  'updatedAt',
+]);
+
 export function createPresetMethods(mongoose: typeof import('mongoose')): {
   getPresets: (
     user: string,
@@ -38,12 +51,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       defaultPreset?: boolean;
       [key: string]: unknown;
     },
-  ) => Promise<
-    | IPreset
-    | {
-        message: string;
-      }
-  >;
+  ) => Promise<IPreset>;
   deletePresets: (
     user: string,
     filter?: Record<string, unknown>,
@@ -104,51 +112,66 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       defaultPreset?: boolean;
       [key: string]: unknown;
     },
-  ): Promise<
-    | IPreset
-    | {
-        message: string;
-      }
-  > {
-    try {
-      const Preset = mongoose.models.Preset as Model<IPreset>;
-      const setter: Record<string, unknown> = { $set: {} };
-      const { user: _unusedUser, ...cleanPreset } = preset;
-      const update: Record<string, unknown> = { presetId, ...cleanPreset };
-      if (preset.tools && Array.isArray(preset.tools)) {
-        update.tools =
-          (preset.tools as Array<string | { pluginKey?: string }>)
-            .map((tool) => (typeof tool === 'object' && tool?.pluginKey ? tool.pluginKey : tool))
-            .filter((toolName) => typeof toolName === 'string') ?? [];
-      }
-      if (newPresetId) {
-        update.presetId = newPresetId;
-      }
+  ): Promise<IPreset> {
+    const Preset = mongoose.models.Preset as Model<IPreset>;
+    const setter: Record<string, unknown> = { $set: {} };
+    const { user: _unusedUser, ...cleanPreset } = preset;
+    const update: Record<string, unknown> = {};
+    const unset: Record<string, string> = {};
 
-      if (defaultPreset) {
-        update.defaultPreset = defaultPreset;
-        update.order = 0;
-
-        /** One write demotes every other default, instead of a read then a by-id update. */
-        await Preset.updateMany(
-          { user, defaultPreset: true, ...(presetId != null && { presetId: { $ne: presetId } }) },
-          { $unset: { defaultPreset: '', order: '' } },
-        );
-      } else if (defaultPreset === false) {
-        update.defaultPreset = undefined;
-        update.order = undefined;
-        setter['$unset'] = { defaultPreset: '', order: '' };
-      }
-
-      setter.$set = update;
-      return await Preset.findOneAndUpdate({ presetId, user }, setter, {
-        new: true,
-        upsert: true,
-      });
-    } catch (error) {
-      logger.error('[savePreset] Error saving preset', error);
-      return { message: 'Error saving preset' };
+    if (presetId !== undefined) {
+      update.presetId = presetId;
     }
+
+    for (const [key, value] of Object.entries(cleanPreset)) {
+      if (value === undefined) {
+        continue;
+      }
+      if (value === null) {
+        if (!PROTECTED_UNSET_FIELDS.has(key) && !key.startsWith('$') && !key.includes('.')) {
+          unset[key] = '';
+        }
+        continue;
+      }
+      update[key] = value;
+    }
+
+    if (preset.tools && Array.isArray(preset.tools)) {
+      update.tools =
+        (preset.tools as Array<string | { pluginKey?: string }>)
+          .map((tool) => (typeof tool === 'object' && tool?.pluginKey ? tool.pluginKey : tool))
+          .filter((toolName) => typeof toolName === 'string') ?? [];
+    }
+    if (newPresetId) {
+      update.presetId = newPresetId;
+    }
+
+    if (defaultPreset) {
+      update.defaultPreset = defaultPreset;
+      update.order = 0;
+      delete unset.defaultPreset;
+      delete unset.order;
+
+      /** One write demotes every other default, instead of a read then a by-id update. */
+      await Preset.updateMany(
+        { user, defaultPreset: true, ...(presetId != null && { presetId: { $ne: presetId } }) },
+        { $unset: { defaultPreset: '', order: '' } },
+      );
+    } else if (defaultPreset === false) {
+      delete update.defaultPreset;
+      delete update.order;
+      unset.defaultPreset = '';
+      unset.order = '';
+    }
+
+    setter.$set = update;
+    if (Object.keys(unset).length > 0) {
+      setter.$unset = unset;
+    }
+    return await Preset.findOneAndUpdate({ presetId, user }, setter, {
+      returnDocument: 'after',
+      upsert: true,
+    });
   }
 
   /**

@@ -1,16 +1,19 @@
 import { useEffect, useCallback, useRef, useState, useMemo } from 'react';
 import isEqual from 'lodash/isEqual';
 import { useRecoilValue } from 'recoil';
-import { isRetiredEndpoint } from 'librechat-data-provider';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   QueryKeys,
   Constants,
   parseConvo,
+  Permissions,
   EModelEndpoint,
   PermissionBits,
+  PermissionTypes,
+  isAgentsEndpoint,
   getEndpointField,
+  isRetiredEndpoint,
   getDefaultParamsEndpoint,
 } from 'librechat-data-provider';
 import type {
@@ -30,19 +33,31 @@ import {
   mergeQuerySettingsWithSpec,
   getModelSpecPreset,
   getConvoSwitchLogic,
+  hasOpenPopup,
   logger,
 } from '~/utils';
 import {
   startupConfigKey,
+  useMCPServersQuery,
   useGetAgentByIdQuery,
   getAgentListQueryData,
   setAgentListQueryData,
 } from '~/data-provider';
-import { useAuthContext, useAgentsMap, useDefaultConvo, useSubmitMessage } from '~/hooks';
+import {
+  useHasAccess,
+  useAgentsMap,
+  useAuthContext,
+  activateCatalog,
+  useDefaultConvo,
+  useSubmitMessage,
+} from '~/hooks';
+import { MCP_SEARCH_PARAM, parseMcpQueryParam, resolveUrlMcpSelection } from './mcp';
 import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useChatContext, useChatFormContext } from '~/Providers';
 import { isHistoryRevalidating } from '~/hooks/Chat/ask/guards';
 import { consumeComposerQuery } from '~/utils/drafts';
+import { consumeQueuedPrompt } from './queuedPrompt';
 import store from '~/store';
 
 const PROJECT_ID_SEARCH_PARAM = 'projectId';
@@ -102,6 +117,8 @@ export default function useQueryParams({
   const submissionHandledRef = useRef(false);
   const promptTextRef = useRef<string | null>(null);
   const validSettingsRef = useRef<TPreset | null>(null);
+  const pendingMcpRef = useRef<string[] | null>(null);
+  const expectedMcpRef = useRef<string[] | null>(null);
   const settingsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const awaitingHistoryRef = useRef(false);
   /** Mirrors the ref for the one thing that has to render on it: the history observer below
@@ -170,6 +187,43 @@ export default function useQueryParams({
 
   const urlAgentId = searchParams.get('agent_id') || '';
   const { data: urlAgent } = useGetAgentByIdQuery(urlAgentId);
+
+  const canUseMcp = useHasAccess({
+    permissionType: PermissionTypes.MCP_SERVERS,
+    permission: Permissions.USE,
+  });
+  const canUseMcpRef = useRef(canUseMcp);
+  canUseMcpRef.current = canUseMcp;
+  const requestedMcpServers = useMemo(() => parseMcpQueryParam(searchParams), [searchParams]);
+  const shouldLoadMcpServers =
+    routed &&
+    requestedMcpServers.length > 0 &&
+    canUseMcp &&
+    !urlAgentId &&
+    !isAgentsEndpoint(searchParams.get('endpoint')) &&
+    (conversation?.conversationId == null ||
+      conversation.conversationId === Constants.NEW_CONVO ||
+      location.pathname === `/c/${Constants.NEW_CONVO}`);
+
+  useEffect(() => {
+    if (shouldLoadMcpServers) {
+      activateCatalog('mcpServers');
+    }
+  }, [shouldLoadMcpServers]);
+
+  const mcpServersQuery = useMCPServersQuery({ enabled: shouldLoadMcpServers });
+  const mcpServersDataRef = useRef(mcpServersQuery.data);
+  mcpServersDataRef.current = mcpServersQuery.data;
+  const mcpServersSettledRef = useRef(
+    mcpServersQuery.data !== undefined || mcpServersQuery.isError,
+  );
+  mcpServersSettledRef.current = mcpServersQuery.data !== undefined || mcpServersQuery.isError;
+
+  const { useEphemeralAgentState } = useChatSettings();
+  const { ephemeralAgent: newEphemeralAgent, setEphemeralAgent: setNewEphemeralAgent } =
+    useEphemeralAgentState(Constants.NEW_CONVO);
+  const newEphemeralAgentRef = useRef(newEphemeralAgent);
+  newEphemeralAgentRef.current = newEphemeralAgent;
 
   const getPreservedSearchParams = useCallback(() => {
     const preservedParams = new URLSearchParams();
@@ -279,6 +333,8 @@ export default function useQueryParams({
     processedRef.current = true;
     submissionHandledRef.current = true;
     pendingSubmitRef.current = false;
+    pendingMcpRef.current = null;
+    expectedMcpRef.current = null;
     validatingRef.current = false;
     if (settingsTimeoutRef.current) {
       clearTimeout(settingsTimeoutRef.current);
@@ -291,8 +347,9 @@ export default function useQueryParams({
     const identityChanged = previousRequestIdentityRef.current !== requestIdentity;
     previousRequestIdentityRef.current = requestIdentity;
     const prompt = searchParams.get('prompt') || searchParams.get('q');
-    if (identityChanged && prompt) {
-      /** Project rewrites retain this identity; a new prompt URL starts a separate request. */
+    const hasMcp = searchParams.has(MCP_SEARCH_PARAM);
+    if (identityChanged && (prompt || hasMcp)) {
+      /** Project rewrites retain this identity; a new prompt or MCP URL starts a separate request. */
       if (settingsTimeoutRef.current) {
         clearTimeout(settingsTimeoutRef.current);
         settingsTimeoutRef.current = null;
@@ -304,6 +361,8 @@ export default function useQueryParams({
       processedRef.current = false;
       submissionHandledRef.current = false;
       pendingSubmitRef.current = false;
+      pendingMcpRef.current = null;
+      expectedMcpRef.current = null;
       validatingRef.current = false;
       promptTextRef.current = null;
       validSettingsRef.current = null;
@@ -314,7 +373,8 @@ export default function useQueryParams({
       setSubmissionStatus('idle');
     }
     if (
-      ((!submissionHandledRef.current || validatingRef.current) && !ownsRequest()) ||
+      ((!submissionHandledRef.current || validatingRef.current || pendingMcpRef.current != null) &&
+        !ownsRequest()) ||
       (submissionStatus === 'failed' && !ownsComposer())
     ) {
       cancelRequest();
@@ -331,7 +391,7 @@ export default function useQueryParams({
     cancelRequest,
   ]);
 
-  const areSettingsApplied = useCallback(() => {
+  const areConversationSettingsApplied = useCallback(() => {
     const convo = conversationRef.current;
     if (!convo || isRetiredEndpoint(convo.endpoint) || isRetiredEndpoint(convo.endpointType))
       return false;
@@ -365,6 +425,47 @@ export default function useQueryParams({
 
     return true;
   }, [queryClient]);
+
+  const areSettingsApplied = useCallback(() => {
+    if (!areConversationSettingsApplied()) {
+      return false;
+    }
+    if (pendingMcpRef.current != null) {
+      return false;
+    }
+    if (
+      expectedMcpRef.current != null &&
+      !isEqual(newEphemeralAgentRef.current?.mcp, expectedMcpRef.current)
+    ) {
+      return false;
+    }
+    return true;
+  }, [areConversationSettingsApplied]);
+
+  const applyPendingMcp = useCallback(() => {
+    const requested = pendingMcpRef.current;
+    if (!requested) {
+      return false;
+    }
+    if (!areConversationSettingsApplied() || !mcpServersSettledRef.current) {
+      return false;
+    }
+    const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));
+    const resolved = resolveUrlMcpSelection({
+      requested,
+      loadedServers: mcpServersDataRef.current,
+      conversation: conversationRef.current,
+      startupConfig,
+    });
+    pendingMcpRef.current = null;
+    if (resolved != null) {
+      expectedMcpRef.current = resolved;
+      setNewEphemeralAgent((prev) =>
+        isEqual(prev?.mcp, resolved) ? prev : { ...(prev ?? {}), mcp: resolved },
+      );
+    }
+    return true;
+  }, [areConversationSettingsApplied, queryClient, setNewEphemeralAgent]);
 
   /**
    * Applies settings from URL query parameters to create a new conversation.
@@ -408,7 +509,7 @@ export default function useQueryParams({
 
       clearModelForNonEphemeralAgent(newPreset);
       validSettingsRef.current = newPreset;
-      if (areSettingsApplied()) {
+      if (areConversationSettingsApplied()) {
         return true;
       }
 
@@ -479,7 +580,7 @@ export default function useQueryParams({
       return true;
     },
     [
-      areSettingsApplied,
+      areConversationSettingsApplied,
       expectDestination,
       queryClient,
       modularChat,
@@ -559,7 +660,12 @@ export default function useQueryParams({
         if (!ownsRequest(requestId)) {
           return;
         }
-        if (validSettingsRef.current && !areSettingsApplied()) {
+        if (
+          (validSettingsRef.current ||
+            pendingMcpRef.current != null ||
+            expectedMcpRef.current != null) &&
+          !areSettingsApplied()
+        ) {
           setSubmissionStatus('failed');
           settlePrompt();
           cleanUp();
@@ -611,12 +717,15 @@ export default function useQueryParams({
         return;
       }
       if (!submissionHandledRef.current && pendingSubmitRef.current) {
+        applyPendingMcp();
         if (areSettingsApplied()) {
           processSubmission();
           return;
         }
         restoreUrlPrompt();
         pendingSubmitRef.current = false;
+        pendingMcpRef.current = null;
+        expectedMcpRef.current = null;
         submissionHandledRef.current = true;
         setSubmissionStatus('failed');
         logger.log('conversation', 'Settings application timeout, retaining prompt');
@@ -627,12 +736,36 @@ export default function useQueryParams({
   }, [
     ownsRequest,
     cancelRequest,
+    applyPendingMcp,
     areSettingsApplied,
     processSubmission,
     restoreUrlPrompt,
     settlePrompt,
     clearConsumedSearchParams,
   ]);
+
+  const armMcpTimeout = useCallback(() => {
+    if (settingsTimeoutRef.current || routePendingRef.current) return;
+    const requestId = requestIdRef.current;
+    settingsTimeoutRef.current = setTimeout(() => {
+      if (requestId !== requestIdRef.current) {
+        return;
+      }
+      settingsTimeoutRef.current = null;
+      if (routePendingRef.current) return;
+      if (!ownsRequest()) {
+        cancelRequest();
+        return;
+      }
+      if (pendingMcpRef.current != null && !pendingSubmitRef.current) {
+        applyPendingMcp();
+        pendingMcpRef.current = null;
+        expectedMcpRef.current = null;
+        settlePrompt();
+        clearConsumedSearchParams();
+      }
+    }, MAX_SETTINGS_WAIT_MS);
+  }, [ownsRequest, cancelRequest, applyPendingMcp, settlePrompt, clearConsumedSearchParams]);
 
   /** Observes the history the composer sends from, so a retry runs after the
    * render that derives the latest message from it, not during the cache write.
@@ -674,13 +807,15 @@ export default function useQueryParams({
       // Support both 'prompt' and 'q' as query parameters, with 'prompt' taking precedence
       const decodedPrompt = queryParams.prompt || queryParams.q || '';
       const shouldAutoSubmit = queryParams.submit?.toLowerCase() === 'true';
+      const requestedMcp = parseMcpQueryParam(searchParams);
       delete queryParams.prompt;
       delete queryParams.q;
       delete queryParams.submit;
       delete queryParams[PROJECT_ID_SEARCH_PARAM];
+      delete queryParams[MCP_SEARCH_PARAM];
       const validSettings = processValidSettings(queryParams);
 
-      return { decodedPrompt, validSettings, shouldAutoSubmit };
+      return { decodedPrompt, validSettings, shouldAutoSubmit, requestedMcp };
     };
 
     const requestId = requestIdRef.current;
@@ -716,13 +851,15 @@ export default function useQueryParams({
       if (!textAreaRef.current) {
         return;
       }
-      const { decodedPrompt, validSettings, shouldAutoSubmit } = processQueryParams();
+      const { decodedPrompt, validSettings, shouldAutoSubmit, requestedMcp } = processQueryParams();
       if (decodedPrompt && promptTextRef.current == null) {
         promptTextRef.current = decodedPrompt;
         onBeforePrompt?.();
         methods.setValue('text', decodedPrompt, { shouldValidate: true });
-        textAreaRef.current.focus();
-        textAreaRef.current.setSelectionRange(decodedPrompt.length, decodedPrompt.length);
+        if (!hasOpenPopup()) {
+          textAreaRef.current.focus();
+          textAreaRef.current.setSelectionRange(decodedPrompt.length, decodedPrompt.length);
+        }
       }
 
       const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));
@@ -730,8 +867,24 @@ export default function useQueryParams({
         return;
       }
       const hasSettings = Object.keys(validSettings).length > 0;
+      const targetIsNewConvo =
+        hasSettings ||
+        conversationRef.current?.conversationId == null ||
+        conversationRef.current.conversationId === Constants.NEW_CONVO;
+      const shouldApplyMcp =
+        requestedMcp.length > 0 &&
+        canUseMcpRef.current &&
+        targetIsNewConvo &&
+        !validSettings.agent_id &&
+        !isAgentsEndpoint(validSettings.endpoint);
+      pendingMcpRef.current = shouldApplyMcp ? requestedMcp : null;
+      expectedMcpRef.current = null;
 
-      const autoSubmitAllowed = startupConfig.interface?.autoSubmitFromUrl !== false;
+      const queuedSend =
+        shouldAutoSubmit &&
+        location.pathname === '/c/new' &&
+        consumeQueuedPrompt(location.state?.queuedPromptId, decodedPrompt);
+      const autoSubmitAllowed = queuedSend || startupConfig.autoSubmitFromUrlOptIn === true;
       const willAutoSubmit = shouldAutoSubmit && autoSubmitAllowed;
 
       if (!willAutoSubmit) {
@@ -744,8 +897,12 @@ export default function useQueryParams({
         logger.log('conversation', 'Query parameters processed successfully');
         clearInterval(intervalId);
 
-        // Defer URL cleanup until after submission completes (processSubmission handles it)
-        if ((!willAutoSubmit || !decodedPrompt.trim()) && ownsRequest()) {
+        // Defer URL cleanup until submission or pending MCP preselection finishes
+        if (
+          (!willAutoSubmit || !decodedPrompt.trim()) &&
+          pendingMcpRef.current == null &&
+          ownsRequest()
+        ) {
           settlePrompt();
           clearConsumedSearchParams();
         }
@@ -753,14 +910,19 @@ export default function useQueryParams({
 
       originConversationRef.current = conversationRef.current?.conversationId;
       const settingsAccepted = !hasSettings || newQueryConvo(validSettings) === true;
+      if (settingsAccepted && pendingMcpRef.current != null) {
+        applyPendingMcp();
+      }
       if (willAutoSubmit && decodedPrompt.trim()) {
         pendingSubmitRef.current = true;
         setSubmissionStatus('preparing');
         if (!settingsAccepted) {
           pendingSubmitRef.current = false;
+          pendingMcpRef.current = null;
+          expectedMcpRef.current = null;
           submissionHandledRef.current = true;
           setSubmissionStatus('failed');
-        } else if (!hasSettings || areSettingsApplied()) {
+        } else if (areSettingsApplied()) {
           processSubmission();
         } else {
           setSubmissionStatus('preparing');
@@ -768,6 +930,9 @@ export default function useQueryParams({
         }
       } else {
         submissionHandledRef.current = true;
+        if (pendingMcpRef.current != null) {
+          armMcpTimeout();
+        }
       }
 
       success();
@@ -778,6 +943,8 @@ export default function useQueryParams({
     };
   }, [
     searchParams,
+    location.pathname,
+    location.state,
     routed,
     requestIdentity,
     methods,
@@ -792,6 +959,8 @@ export default function useQueryParams({
     queryClient,
     processSubmission,
     armSettingsTimeout,
+    armMcpTimeout,
+    applyPendingMcp,
     areSettingsApplied,
     restoreUrlPrompt,
     ownsRequest,
@@ -806,19 +975,39 @@ export default function useQueryParams({
   }, [isSubmitting]);
 
   useEffect(() => {
-    if (routePending || !targetReady) {
+    if (routePending) {
+      if (settingsTimeoutRef.current) clearTimeout(settingsTimeoutRef.current);
+      settingsTimeoutRef.current = null;
+      return;
+    }
+    if (!processedRef.current || !conversation || !ownsRequest()) {
+      return;
+    }
+
+    if (pendingMcpRef.current != null) {
+      const resolvedNow = applyPendingMcp();
+      if (!pendingSubmitRef.current) {
+        if (resolvedNow) {
+          if (settingsTimeoutRef.current) {
+            clearTimeout(settingsTimeoutRef.current);
+            settingsTimeoutRef.current = null;
+          }
+          settlePrompt();
+          clearConsumedSearchParams();
+        } else {
+          armMcpTimeout();
+        }
+        return;
+      }
+    }
+
+    if (!targetReady) {
       if (settingsTimeoutRef.current) clearTimeout(settingsTimeoutRef.current);
       settingsTimeoutRef.current = null;
       return;
     }
     // Only proceed if we've already processed URL parameters but haven't yet handled submission
-    if (
-      !processedRef.current ||
-      submissionHandledRef.current ||
-      !pendingSubmitRef.current ||
-      !conversation ||
-      !ownsRequest()
-    ) {
+    if (submissionHandledRef.current || !pendingSubmitRef.current) {
       return;
     }
 
@@ -834,10 +1023,17 @@ export default function useQueryParams({
     routePending,
     targetReady,
     isSubmitting,
+    mcpServersQuery.data,
+    mcpServersQuery.isError,
+    newEphemeralAgent,
+    applyPendingMcp,
     processSubmission,
     armSettingsTimeout,
+    armMcpTimeout,
     areSettingsApplied,
     restoreUrlPrompt,
+    settlePrompt,
+    clearConsumedSearchParams,
     ownsRequest,
   ]);
 

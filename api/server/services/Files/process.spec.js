@@ -7,6 +7,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
   Providers: {
     XAI: 'xai',
     DEEPSEEK: 'deepseek',
@@ -123,7 +124,10 @@ jest.mock('@librechat/api', () => {
   const { withStoredUploadCleanup, recordAgentUpload } = jest.requireActual(
     '../../../../packages/api/src/files/orphan',
   );
+  const { uploadImageBuffer, saveBase64Image } = jest.requireActual('@librechat/api');
   return {
+    readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
+      .readChatTurnState,
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
@@ -131,12 +135,15 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/ocr'),
     ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
+    uploadImageBuffer,
+    saveBase64Image,
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
     parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
     /** Stores no fallback text unless a test opts in; its own rules are covered in packages/api. */
-    resolveUploadFallbackText: jest.fn(async () => undefined),
+    resolveUploadFallback: jest.fn(async () => ({})),
     MAX_STORED_EXTRACTED_TEXT_BYTES: 15 * 1024 * 1024,
     processAudioFile: jest.fn(),
     extractInspectableFileText: jest.fn(async ({ extract }) => extract()),
@@ -155,18 +162,20 @@ jest.mock('@librechat/api', () => {
       source: finding.source,
       field: finding.field,
     })),
-    sendUploadSuccess: jest.fn((res, sseStream, message, result) => {
+    sendUploadSuccess: jest.fn((res, sseStream, message, result, warning) => {
+      const payload = warning ? { message, ...result, warning } : { message, ...result };
       if (sseStream) {
-        sseStream.sendData({ message, ...result });
+        sseStream.sendData(payload);
         return;
       }
-      res.status(200).json({ message, ...result });
+      res.status(200).json(payload);
     }),
     getStorageMetadata: jest.fn(() => ({})),
     getRetentionExpiry,
     createCodeApiRateLimitBudget,
     getCodeApiUploadOptions,
     withCodeApiUploadRecovery,
+    createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
     /** Mirrors the package helper; its own cases live in packages/api. */
     createRecordExists:
       (findFileById) =>
@@ -195,8 +204,9 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
-    startFileSweeps: jest.fn().mockReturnValue('sweep-interval'),
+    startFileSweeps: jest.fn().mockReturnValue({ stop: jest.fn().mockResolvedValue(undefined) }),
     isLeader: jest.fn().mockResolvedValue(true),
+    isShutdownInProgress: jest.fn().mockReturnValue(false),
   };
 });
 
@@ -287,6 +297,7 @@ const { checkCapability } = require('~/server/services/Config');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { uploadVectors } = require('./VectorDB/crud');
+const { uploadRegistry } = require('./Code/uploads');
 const { logger } = require('@librechat/data-schemas');
 const db = require('~/models');
 const {
@@ -342,7 +353,7 @@ const makeReq = ({
 } = {}) => ({
   user: { id: 'user-123', tenantId: 'tenant-a' },
   file: {
-    path: require('path').join(require('os').tmpdir(), 'upload.bin'),
+    path: require('path').join(require('os').tmpdir(), 'librechat-upload.bin'),
     originalname: 'upload.bin',
     filename: 'upload-uuid.bin',
     mimetype,
@@ -1470,6 +1481,7 @@ describe('processAgentFileUpload', () => {
 
       expect(getCodeApiUploadOptions).toHaveBeenCalledTimes(1);
       expect(withCodeApiUploadRecovery).toHaveBeenCalledTimes(1);
+      expect(withCodeApiUploadRecovery.mock.calls[0][0].registry).toBe(uploadRegistry);
       expect(createCodeApiRateLimitBudget).toHaveBeenCalledTimes(1);
       expect(codeEnvUpload).toHaveBeenCalledTimes(2);
       expect(codeEnvUpload.mock.calls[0][0].stream).not.toBe(codeEnvUpload.mock.calls[1][0].stream);
@@ -1479,7 +1491,7 @@ describe('processAgentFileUpload', () => {
       const { uploadVectors } = require('~/server/services/Files/VectorDB/crud');
       setupStoredFileUpload();
       const req = makeReq({
-        mimetype: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        mimetype: 'application/vnd.openxmlformats-officedocument.presentationml.template',
         ocrConfig: null,
       });
       req.body.endpoint = EModelEndpoint.agents;
@@ -3378,7 +3390,7 @@ describe('startExpiredFileSweep', () => {
       appConfig: { paths: { publicPath: '/tmp/public', uploads: '/tmp/uploads' } },
     };
 
-    const interval = startExpiredFileSweep(options);
+    const handle = startExpiredFileSweep(options);
 
     expect(startFileSweeps).toHaveBeenCalledWith(
       options,
@@ -3386,6 +3398,7 @@ describe('startExpiredFileSweep', () => {
         sweepExpiredFiles: expect.any(Function),
         runAsSystem: expect.any(Function),
         isLeader: expect.any(Function),
+        isShuttingDown: expect.any(Function),
         logger: expect.objectContaining({
           error: expect.any(Function),
           info: expect.any(Function),
@@ -3393,7 +3406,7 @@ describe('startExpiredFileSweep', () => {
         }),
       }),
     );
-    expect(interval).toBe('sweep-interval');
+    expect(handle).toEqual({ stop: expect.any(Function) });
   });
 });
 
@@ -3519,7 +3532,7 @@ describe('permanent unified uploads and unknown tool sets', () => {
      * cleaned up, since the read happens later than the test body. */
     jest
       .requireActual('fs')
-      .writeFileSync(require('path').join(require('os').tmpdir(), 'upload.bin'), 'zip');
+      .writeFileSync(require('path').join(require('os').tmpdir(), 'librechat-upload.bin'), 'zip');
 
     await processAgentFileUpload({
       req: zipReq(),
@@ -3864,14 +3877,14 @@ describe('fallback text for uploads left to tools', () => {
 
   test('stores the text a turn without a reading tool can fall back to', async () => {
     const { createFile } = require('~/models');
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     setupStoredFileUpload();
-    resolveUploadFallbackText.mockResolvedValueOnce('region,total');
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
 
     const { req, upload } = uploadCsv();
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({
         req,
         file: req.file,
@@ -3889,7 +3902,7 @@ describe('fallback text for uploads left to tools', () => {
   });
 
   test('marks a legacy chooser upload as chosen, so no fallback text is extracted for it', async () => {
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     mergeFileConfig.mockReturnValue({
       ...makeFileConfig(),
       endpoints: {
@@ -3905,27 +3918,50 @@ describe('fallback text for uploads left to tools', () => {
     const { upload } = uploadCsv();
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({ destinationChosen: true, isMessageAttachment: true }),
     );
   });
 
   test('stores fallback text for an attachment filed under a tool a later turn may not run', async () => {
     const { createFile } = require('~/models');
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     setupStoredFileUpload();
-    resolveUploadFallbackText.mockResolvedValueOnce('region,total');
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
 
     const { upload } = uploadCsv({ agentTools: [EToolResources.execute_code] });
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({ destinationChosen: false, isMessageAttachment: true }),
     );
     expect(createFile).toHaveBeenCalledWith(
       expect.objectContaining({ llmDeliveryPath: 'none', text: 'region,total' }),
       true,
     );
+  });
+
+  test('returns warning in the upload response when fallback extraction warns, and omits it on success', async () => {
+    const { resolveUploadFallback } = require('@librechat/api');
+    setupStoredFileUpload();
+    resolveUploadFallback.mockResolvedValueOnce({ warning: 'com_ui_files_extraction_empty' });
+
+    await uploadCsv().upload;
+
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        warning: 'com_ui_files_extraction_empty',
+      }),
+    );
+
+    mockRes.json.mockClear();
+    setupStoredFileUpload();
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
+
+    await uploadCsv().upload;
+
+    const successPayload = mockRes.json.mock.calls[0][0];
+    expect(successPayload.warning).toBeUndefined();
   });
 });
 
@@ -4127,5 +4163,136 @@ describe('stored upload cleanup across storage-before-record paths', () => {
       embedded: true,
       metadata: { embeddedEntities: ['agent-abc'] },
     });
+  });
+});
+
+describe('spreadsheet uploads with Code Interpreter', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    checkCapability.mockResolvedValue(true);
+    db.createFile.mockImplementation(async (info) => info);
+    db.addAgentResourceFile.mockResolvedValue({});
+  });
+
+  const setupStorage = (docParserText = 'col1,col2\n1,2') => {
+    const handleFileUpload = jest.fn().mockResolvedValue({
+      bytes: 2048,
+      filename: 'sales.xlsx',
+      filepath: '/uploads/user-123/sheet__sales.xlsx',
+      embedded: false,
+    });
+    const documentParserUpload = jest.fn().mockResolvedValue({ text: docParserText });
+    const codeUpload = jest.fn();
+    getStrategyFunctions.mockImplementation((source) => {
+      if (source === FileSources.execute_code) {
+        return { handleFileUpload: codeUpload };
+      }
+      if (source === FileSources.document_parser) {
+        return { handleFileUpload: documentParserUpload };
+      }
+      return { handleFileUpload };
+    });
+    return { handleFileUpload, documentParserUpload, codeUpload };
+  };
+
+  it('skips text extraction and defers code-env upload when Code Interpreter is enabled on the agent', async () => {
+    const { documentParserUpload, codeUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-ci-on',
+        message_file: 'true',
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(codeUpload).not.toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ci-on',
+        llmDeliveryPath: 'none',
+        metadata: expect.objectContaining({ destinationChosen: false }),
+      }),
+      true,
+    );
+  });
+
+  it('files a permanent spreadsheet upload under execute_code ahead of file_search', async () => {
+    const { documentParserUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-perm',
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(db.addAgentResourceFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-perm',
+        tool_resource: EToolResources.execute_code,
+      }),
+    );
+  });
+
+  it('skips text extraction for ephemeral spreadsheet uploads when execute_code is enabled', async () => {
+    const { documentParserUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+    req.body.endpoint = EModelEndpoint.openAI;
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        file_id: 'sheet-ephemeral-on',
+        message_file: 'true',
+        execute_code: 'true',
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ephemeral-on',
+        llmDeliveryPath: 'none',
+      }),
+      true,
+    );
+  });
+
+  it('keeps text extraction when Code Interpreter is off', async () => {
+    const { documentParserUpload } = setupStorage('col1,col2\n1,2');
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-ci-off',
+        message_file: 'true',
+        agentTools: [],
+      },
+    });
+
+    expect(documentParserUpload).toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ci-off',
+        llmDeliveryPath: 'text',
+        text: 'col1,col2\n1,2',
+      }),
+      true,
+    );
   });
 });

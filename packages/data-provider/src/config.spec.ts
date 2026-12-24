@@ -35,6 +35,11 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  resolveSkillLearningConfig,
+  resolveMCPFileTransferPolicy,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
@@ -43,7 +48,33 @@ import {
   resolveEndpointType,
   webSearchSchema,
   isSafeLinkUrl,
+  DEFAULT_CHANNEL_GATEWAY_POLICY,
+  channelGatewayWirePolicySchema,
 } from './config';
+
+describe('stream runtime reconciliation', () => {
+  it('accepts a startup-only override and defaults the stream block to eight attempts', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['server.streams']).toBe('startup');
+    expect(
+      configSchema.parse({ version: '1.3.18', server: { streams: {} } }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 8 });
+    expect(
+      configSchema.parse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: 2 } },
+      }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 2 });
+  });
+
+  it.each([0, 1.5, 33, Infinity, '2'])('rejects an invalid attempt limit %p', (value) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: value } },
+      }).success,
+    ).toBe(false);
+  });
+});
 
 describe('local configuration cache limits', () => {
   it('defaults an explicit block and keeps the policy deployment-only', () => {
@@ -783,6 +814,45 @@ describe('ask user retained answers', () => {
   });
 });
 
+describe('skill learning configuration', () => {
+  it('is off, with the planned limits, until an operator sets it', () => {
+    expect(agentsEndpointSchema.parse({}).skills).toBeUndefined();
+    expect(resolveSkillLearningConfig(undefined)).toEqual({
+      enabled: false,
+      maxMode: 'review',
+      requireReviewForModelEdits: false,
+      maxAutomaticEditsPerTurn: 2,
+      maxAutomaticEditsPerSkillPerDay: 5,
+      maxGrowthChars: 2000,
+      trustedTools: [],
+      revisions: { retentionDays: 90, maxPerSkill: 20 },
+    });
+  });
+
+  it('keeps what the operator sets, defaults the rest, and takes no ceiling of off', () => {
+    const { skills } = agentsEndpointSchema.parse({
+      skills: {
+        learning: {
+          enabled: true,
+          maxMode: 'review',
+          trustedTools: ['internal_search'],
+          revisions: { maxPerSkill: 5 },
+        },
+      },
+    });
+    expect(resolveSkillLearningConfig(skills?.learning)).toMatchObject({
+      enabled: true,
+      maxMode: 'review',
+      maxAutomaticEditsPerTurn: 2,
+      trustedTools: ['internal_search'],
+      revisions: { retentionDays: 90, maxPerSkill: 5 },
+    });
+    expect(
+      agentsEndpointSchema.safeParse({ skills: { learning: { maxMode: 'off' } } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('passkey enrollment config', () => {
   it('ships a per-account cap a deployment can raise or lower', () => {
     expect(configSchema.parse({ version: '1.0' }).passkeys).toEqual({});
@@ -890,6 +960,7 @@ describe('Chat Projects config', () => {
       maxFiles: 50,
       maxInstructionsLength: 16000,
       maxDescriptionLength: 1000,
+      maxSharedProjects: 100,
     });
 
     const configured = configSchema.parse({
@@ -898,12 +969,14 @@ describe('Chat Projects config', () => {
         maxFiles: 75,
         maxInstructionsLength: 24000,
         maxDescriptionLength: 2000,
+        maxSharedProjects: 200,
       },
     });
     expect(configured.projects).toEqual({
       maxFiles: 75,
       maxInstructionsLength: 24000,
       maxDescriptionLength: 2000,
+      maxSharedProjects: 200,
     });
   });
 });
@@ -1017,6 +1090,20 @@ describe('bedrockEndpointSchema', () => {
       return;
     }
     expect(result.data.endpoints?.bedrock?.guardrailConfig).toEqual(guardrailConfig);
+  });
+});
+
+describe('toolNameMaxLength', () => {
+  it('is kept for every endpoint kind and rejects unreadably short limits', () => {
+    const parse = (endpoints: Record<string, unknown>) =>
+      configSchema.safeParse({ version: '1.0', endpoints });
+    const limit = { toolNameMaxLength: 80 };
+
+    const { data } = parse({ all: limit, openAI: limit, bedrock: limit });
+    expect(data?.endpoints).toMatchObject({ all: limit, openAI: limit, bedrock: limit });
+    const azure = { groups: [{ group: 'east', apiKey: 'key', models: { 'gpt-4o': true } }] };
+    expect(azureEndpointSchema.safeParse({ ...azure, ...limit }).data).toMatchObject(limit);
+    expect(parse({ all: { toolNameMaxLength: 8 } }).success).toBe(false);
   });
 });
 
@@ -2766,6 +2853,10 @@ describe('allowedAddressesSchema', () => {
       ['[fc00::1]:8080', 'IPv6 unique-local with port'],
       ['[fd00::1]:8080', 'IPv6 unique-local with port'],
       ['[fe80::1]:8080', 'IPv6 link-local with port'],
+      ['[fec0::1]:8080', 'IPv6 site-local with port'],
+      ['[ff02::1]:8080', 'IPv6 multicast with port'],
+      ['168.63.129.16:80', 'Azure platform services with port'],
+      ['[::ffff:a83f:8110]:80', 'IPv4-mapped Azure platform address'],
       ['[::ffff:10.0.0.5]:8080', 'IPv4-mapped IPv6 of a private address'],
       ['[::ffff:0:10.0.0.1]:8080', 'IPv4-translated dotted private address'],
       ['[::ffff:0:a00:1]:8080', 'IPv4-translated hex private address'],
@@ -2801,6 +2892,7 @@ describe('allowedAddressesSchema', () => {
       ['[::ffff:0:8.8.8.8]:8080', 'translated public IPv4 in dotted form'],
       ['[::ffff:1:a00:1]:8080', 'address outside the translated prefix'],
       ['[2002:808:808::]:8080', '6to4 embedding public 8.8.8.8'],
+      ['168.63.129.17:80', 'public neighbour of the Azure platform address'],
       ['/path', 'leading slash / path'],
       ['10.0.0.5/api', 'embedded path'],
       ['localhost', 'bare hostname'],
@@ -3425,7 +3517,12 @@ describe('MCP Apps configuration', () => {
           maxAdmissionRequestsPerMinute: 480,
           maxActiveViews: 7,
           maxActionPreviewChars: 32768,
-          operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+          operationLimits: {
+            maxBytes: 6 * 1024 * 1024,
+            timeoutMs: 45_000,
+            maxActive: 8,
+            maxActivePerUser: 3,
+          },
           url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
         },
       }).mcpAppSandbox,
@@ -3437,7 +3534,12 @@ describe('MCP Apps configuration', () => {
       maxAdmissionRequestsPerMinute: 480,
       maxActiveViews: 7,
       maxActionPreviewChars: 32768,
-      operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+      operationLimits: {
+        maxBytes: 6 * 1024 * 1024,
+        timeoutMs: 45_000,
+        maxActive: 8,
+        maxActivePerUser: 3,
+      },
       url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
     });
     for (const mcpAppSandbox of [
@@ -3466,6 +3568,8 @@ describe('MCP Apps configuration', () => {
       { operationLimits: { timeoutMs: 10 * 60_000 + 1 } },
       { operationLimits: { maxActive: 0 } },
       { operationLimits: { maxActive: 257 } },
+      { operationLimits: { maxActivePerUser: 0 } },
+      { operationLimits: { maxActivePerUser: 257 } },
       { url: '/api/mcp/sandbox' },
       { url: 'ftp://mcp-sandbox.example.com/api/mcp/sandbox' },
     ]) {
@@ -3527,6 +3631,43 @@ describe('MCP Apps configuration', () => {
         mcpApps: { resourcesPerMinute: 2, toolCallsPerMinute: 3 },
       }),
     ).toEqual({ resourcesPerMinute: 2, toolCallsPerMinute: 3 });
+  });
+
+  it('defaults mcpSettings.fileTransfer to disabled and applies per-server narrowing', () => {
+    expect(configSchema.parse({ version: '1.2.1' }).mcpSettings?.fileTransfer).toBeUndefined();
+    expect(
+      configSchema.parse({ version: '1.2.1', mcpSettings: { fileTransfer: {} } }).mcpSettings
+        ?.fileTransfer,
+    ).toEqual({
+      enabled: false,
+      maxFiles: DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+      maxFileBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+      maxTotalBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
+    });
+
+    expect(resolveMCPFileTransferPolicy(undefined, { enabled: true }).enabled).toBe(false);
+    expect(resolveMCPFileTransferPolicy({ enabled: true }, { enabled: false }).enabled).toBe(false);
+    expect(
+      resolveMCPFileTransferPolicy(
+        {
+          enabled: true,
+          maxFiles: 4,
+          maxFileBytes: 1024,
+          maxTotalBytes: 4096,
+          allowedMimeTypes: ['Application/PDF; charset=binary', 'text/csv'],
+        },
+        {
+          enabled: true,
+          allowedMimeTypes: ['application/pdf', 'application/zip'],
+        },
+      ),
+    ).toEqual({
+      enabled: true,
+      maxFiles: 4,
+      maxFileBytes: 1024,
+      maxTotalBytes: 4096,
+      allowedMimeTypes: ['application/pdf'],
+    });
   });
 
   it.each([0, -1, 1.5])('rejects invalid App resource request limits: %s', (value) => {
@@ -3643,7 +3784,12 @@ describe('interface theme config', () => {
   });
 
   it('accepts the ceilings and rejects values above them', () => {
-    const atCeiling = { maxFiles: 500, maxInstructionsLength: 200000, maxDescriptionLength: 10000 };
+    const atCeiling = {
+      maxFiles: 500,
+      maxInstructionsLength: 200000,
+      maxDescriptionLength: 10000,
+      maxSharedProjects: 1000,
+    };
     expect(chatProjectsConfigSchema.parse(atCeiling)).toEqual(atCeiling);
     expect(chatProjectsConfigSchema.safeParse({ maxFiles: 501 }).success).toBe(false);
     expect(chatProjectsConfigSchema.safeParse({ maxInstructionsLength: 200001 }).success).toBe(
@@ -3685,6 +3831,13 @@ describe('interface theme config', () => {
     expect(projectFilesEnabled({ maxFiles: 50 })).toBe(true);
     expect(projectFilesEnabled({ maxFiles: 0 })).toBe(false);
     expect(projectFilesEnabled({ files: { enabled: false } })).toBe(false);
+  });
+
+  it('lists 100 shared projects by default and bounds the setting', () => {
+    expect(chatProjectsConfigSchema.parse({}).maxSharedProjects).toBe(100);
+    expect(chatProjectsConfigSchema.parse({ maxSharedProjects: 300 }).maxSharedProjects).toBe(300);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 0 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 1001 }).success).toBe(false);
   });
 
   it('leaves maxProjectsPerUser unset by default and bounds it when set', () => {
@@ -4014,6 +4167,21 @@ describe('conversation title ownership rollout', () => {
   });
 });
 
+describe('MCP server contact interface option', () => {
+  it('leaves contact display unset by default', () => {
+    expect(interfaceSchema.parse({}).mcpServers?.contacts).toBeUndefined();
+    expect(
+      interfaceSchema.parse({ mcpServers: { use: true } }).mcpServers?.contacts,
+    ).toBeUndefined();
+  });
+
+  it('lets a deployment enable contact display under mcpServers', () => {
+    expect(interfaceSchema.parse({ mcpServers: { contacts: true } }).mcpServers?.contacts).toBe(
+      true,
+    );
+  });
+});
+
 describe('workspace admission configuration', () => {
   it('preserves absent defaults and resolves an explicit admission policy', () => {
     expect(codeEnvironmentUserConfigSchema.parse({})).toEqual({});
@@ -4169,6 +4337,7 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'endpoints.agents.eventDriven': 'startup',
       'interface.colorModeFromUrl': 'startup',
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'fileConfig.remoteDocumentOrigins': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
   });
@@ -4323,10 +4492,11 @@ describe('complete channel operator configuration', () => {
   it('owns gateway feature and signature policy with behavior-preserving defaults', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels).toMatchObject({
       transport: 'socket_mode',
-      nativeSessions: false,
+      nativeSessions: true,
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
+      workerConcurrency: 16,
     });
     expect(
       configSchema.parse({
@@ -4336,27 +4506,38 @@ describe('complete channel operator configuration', () => {
             channels: {
               enabled: true,
               transport: 'webhook',
-              nativeSessions: true,
+              nativeSessions: false,
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
+              workerConcurrency: 1,
             },
           },
         },
       }).endpoints?.agents?.channels,
     ).toMatchObject({
       transport: 'webhook',
-      nativeSessions: true,
+      nativeSessions: false,
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,
+      workerConcurrency: 1,
     });
+  });
+  it('reads the gateway policy of a server that does not send its worker concurrency', () => {
+    const { workerConcurrency: _, ...older } = DEFAULT_CHANNEL_GATEWAY_POLICY;
+    expect(channelGatewayWirePolicySchema.parse({ ...older, version: 1 }).workerConcurrency).toBe(
+      16,
+    );
   });
   it.each([
     { socketReconnectDelayMs: 99 },
     { socketReconnectDelayMs: 60001 },
     { socketReconnectDelayMs: 100.5 },
     { socketReconnectDelayMs: '5000' },
+    { workerConcurrency: 0 },
+    { workerConcurrency: 65 },
+    { workerConcurrency: 1.5 },
     { nativeSessions: 'true' },
     { lifecycleReactions: 'false' },
     { signatureToleranceSeconds: 0 },
@@ -4598,6 +4779,30 @@ describe('custom endpoint freeOfCharge schema', () => {
   });
 });
 
+describe('custom endpoint bearerAuth schema', () => {
+  const baseEndpoint = {
+    name: 'Claude-Gateway',
+    provider: 'anthropic' as const,
+    apiKey: 'user_provided',
+    baseURL: 'https://gateway.example.com',
+    models: { default: ['claude-sonnet-4-5'] },
+  };
+
+  it('accepts bearerAuth when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: true }).bearerAuth).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: false }).bearerAuth).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).bearerAuth).toBeUndefined();
+  });
+
+  it('rejects non-boolean bearerAuth values', () => {
+    for (const invalid of ['bearer', 'true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, bearerAuth: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe('speech.stt.openai language and extraParams schema', () => {
   const baseOpenAI = {
     apiKey: 'sk-test',
@@ -4710,7 +4915,184 @@ describe('speech.stt.openai language and extraParams schema', () => {
   });
 });
 
+describe('speech openai headers schema', () => {
+  const baseTTS = {
+    apiKey: 'sk-test',
+    model: 'tts-1',
+    voices: ['alloy'],
+  };
+  const baseSTT = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  it('accepts optional string headers on speech.tts.openai and speech.stt.openai', () => {
+    const headers = { 'x-litellm-end-user-id': '{{LIBRECHAT_USER_EMAIL}}' };
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: { ...baseTTS, headers } },
+        stt: { openai: { ...baseSTT, headers } },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.tts?.openai?.headers).toEqual(headers);
+      expect(result.data.speech?.stt?.openai?.headers).toEqual(headers);
+    }
+  });
+
+  it('leaves headers undefined when omitted and rejects non-string header values', () => {
+    const omitted = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: baseTTS },
+        stt: { openai: baseSTT },
+      },
+    });
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.speech?.tts?.openai?.headers).toBeUndefined();
+      expect(omitted.data.speech?.stt?.openai?.headers).toBeUndefined();
+    }
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { tts: { openai: { ...baseTTS, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { stt: { openai: { ...baseSTT, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 it('requires an explicit opt-in for session sends', () => {
   expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
   expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
+});
+
+describe('A2A runtime config', () => {
+  const card = 'https://agent.example/.well-known/agent-card.json';
+  const parse = (a2a: object) =>
+    agentsEndpointSchema.safeParse({ sdkRuntimes: { travel: { a2a: { card, ...a2a } } } });
+
+  it('fills in every limit and leaves everything optional off', () => {
+    const { data } = parse({});
+    expect(data?.sdkRuntimes?.travel).toEqual({
+      roles: ['ADMIN'],
+      a2a: {
+        card,
+        auth: { type: 'none' },
+        binding: 'auto',
+        allowedOrigins: [],
+        allowInsecureHttp: false,
+        sendFiles: false,
+        fetchArtifactUrls: false,
+        historyTurns: 0,
+        cardTtlMs: 300_000,
+        checkTimeoutMs: 5_000,
+        checkRetryMs: 15_000,
+        connectTimeoutMs: 10_000,
+        rpcTimeoutMs: 60_000,
+        idleTimeoutMs: 120_000,
+        maxDisconnectMs: 15_000,
+        maxRunMs: 600_000,
+        maxConcurrentRuns: 32,
+        maxMessageBytes: 1_048_576,
+        maxArtifactBytes: 4_194_304,
+        maxFileBytes: 20_971_520,
+        showSteps: true,
+        maxSteps: 200,
+        maxStepBytes: 16_384,
+      },
+    });
+  });
+
+  it.each([
+    [{ card: 'file:///etc/passwd' }],
+    [{ auth: { type: 'bearer' } }],
+    [{ auth: { type: 'apiKey', secret: 'x', header: 'Bad Header' } }],
+    [{ binding: 'GRPC' }],
+    [{ trustedKeys: { keys: [] } }],
+    [{ maxDisconnectMs: 5000, idleTimeoutMs: 5000 }],
+    [{ unknown: true }],
+    [{ card: 'http://agent.example/card.json' }],
+    [{ card: 'http://localhost.agent.example/card.json' }],
+    [{ card: 'http://agent:8000/card.json', allowedAddresses: ['agent:8000'] }],
+    [{ card: 'https://user:pass@agent.example/card.json' }],
+    [{ card: 'https://agent.example/card.json?key=secret' }],
+    [{ allowedOrigins: ['http://agent.example'] }],
+    [{ trustedKeys: 'http://agent.example/jwks.json' }],
+    [{ card: 'http://agent.example/card.json', allowInsecureHttp: true }],
+    [{ trustedKeys: 'http://keys:80/jwks.json', allowInsecureHttp: true }],
+  ])('refuses %j', (a2a) => {
+    expect(parse(a2a).success).toBe(false);
+  });
+
+  it.each([
+    [{ card: 'http://localhost:8000/card.json' }],
+    [{ card: 'http://127.0.0.1:8000/card.json', allowedOrigins: ['http://[::1]:8001'] }],
+    [
+      {
+        card: 'http://agent:8000/card.json',
+        allowedOrigins: ['http://10.0.0.9'],
+        trustedKeys: 'http://keys:80/jwks.json',
+        allowedAddresses: ['agent:8000', '10.0.0.9:80', 'keys:80'],
+        allowInsecureHttp: true,
+      },
+    ],
+  ])('allows plain HTTP on this machine, and inside a network when told to: %j', (a2a) => {
+    expect(parse(a2a).success).toBe(true);
+  });
+
+  it('changes nothing for a config without such a runtime', () => {
+    const sdkRuntimes = {
+      local: { module: './local.cjs' },
+      worker: { remote: { url: 'wss://worker/sdk', secret: 'secret' } },
+    };
+    const parsed = agentsEndpointSchema.parse({ sdkRuntimes });
+    expect(JSON.stringify(agentsEndpointSchema.parse({}))).not.toMatch(/a2a/i);
+    expect(JSON.stringify(parsed)).not.toMatch(/a2a/i);
+    expect(parsed?.sdkRuntimes?.local).toEqual({ module: './local.cjs', roles: ['ADMIN'] });
+  });
+
+  it('is one kind of runtime at a time', () => {
+    const both = { module: './local.cjs', a2a: { card } };
+    expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { both } }).success).toBe(false);
+  });
+});
+
+describe('A2A serving configuration', () => {
+  const parse = (a2a: object) =>
+    configSchema.safeParse({
+      version: '1.3.19',
+      endpoints: { agents: { remoteApi: { a2a } } },
+    }).data?.endpoints?.agents?.remoteApi?.a2a;
+
+  it('is off, with limits, until an operator turns it on', () => {
+    expect(parse({})).toEqual({
+      enabled: false,
+      maxMessageBytes: 1_048_576,
+      maxWaitMs: 60_000,
+      maxStreamMs: 900_000,
+      streamIntervalMs: 1_000,
+      keepAliveMs: 15_000,
+      maxStreams: 200,
+      maxStreamsPerKey: 20,
+    });
+    expect(parse({ enabled: true, maxStreamsPerKey: 3 })).toMatchObject({
+      enabled: true,
+      maxStreamsPerKey: 3,
+    });
+    expect(parse({ maxStreamsPerKey: 0 })).toBeUndefined();
+  });
+
+  it('is set by librechat.yaml only', () => {
+    expect(BASE_ONLY_CONFIG_PATHS).toContain('endpoints.agents.remoteApi.a2a');
+  });
 });

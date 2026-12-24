@@ -12,6 +12,7 @@ import {
   useMediaQuery,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
   useToastContext,
   OGDialogContent,
   VirtualizedDataTable,
@@ -27,6 +28,7 @@ import {
 import { formatDate, logger, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import TrashFiles from '~/components/Conversations/TrashFiles';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -55,6 +57,7 @@ export default function ArchivedChatsTable() {
   const { showToast } = useToastContext();
   const searchState = useRecoilValue(store.search);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [trashFiles, setTrashFiles] = useState(false);
   const isSmallScreen = useMediaQuery('(max-width: 768px)');
   const [queryParams, setQueryParams] = useState<ConversationListParams>(DEFAULT_PARAMS);
   const [deleteConversation, setDeleteConversation] = useState<TConversation | null>(null);
@@ -260,6 +263,7 @@ export default function ArchivedChatsTable() {
                     size="icon-sm"
                     onClick={() => {
                       setDeleteConversation(row.original);
+                      setTrashFiles(false);
                       setIsDeleteOpen(true);
                     }}
                     aria-label={localize('com_ui_delete_conversation_tooltip')}
@@ -315,7 +319,13 @@ export default function ArchivedChatsTable() {
               />
             </OGDialogTitle>
           </OGDialogHeader>
-          <div className="flex justify-end gap-4 pt-4">
+          <TrashFiles
+            label={localize('com_ui_delete_chat_files')}
+            checked={trashFiles}
+            disabled={deleteMutation.isLoading}
+            onChange={setTrashFiles}
+          />
+          <OGDialogFooter>
             <Button
               aria-label={localize('com_ui_cancel')}
               variant="outline"
@@ -328,7 +338,9 @@ export default function ArchivedChatsTable() {
               onClick={() => {
                 const conversationId = deleteConversation?.conversationId;
                 if (!conversationId) return;
-                if (run(() => deleteMutation.mutate({ conversationId }), conversationId)) {
+                const submit = () =>
+                  deleteMutation.mutate({ conversationId, ...(trashFiles && { trashFiles }) });
+                if (run(submit, conversationId)) {
                   setIsDeleteOpen(false);
                 }
               }}
@@ -350,7 +362,7 @@ export default function ArchivedChatsTable() {
                 )}
               </span>
             </Button>
-          </div>
+          </OGDialogFooter>
         </OGDialogContent>
       </OGDialog>
     </>

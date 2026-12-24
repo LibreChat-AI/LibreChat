@@ -337,6 +337,89 @@ describe('preparePermissionPrincipals', () => {
     expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toHaveLength(1);
   });
 
+  describe('directory groups', () => {
+    const group = (id: string) => ({
+      type: PrincipalType.GROUP as const,
+      source: 'entra' as const,
+      idOnTheSource: id,
+    });
+    const createGroupDeps = (stored: Array<{ id: string; [key: string]: string | undefined }>) => {
+      const deps = createDeps();
+      deps.findPermissionGroup.mockImplementation(
+        async (query: Record<string, string>) =>
+          stored.find((row) => Object.entries(query).every(([key, value]) => row[key] === value)) ??
+          null,
+      );
+      deps.persistPermissionPrincipals.mockImplementation(
+        async (changes: Array<{ id?: string; data: { idOnTheSource?: string } }>) =>
+          changes.map(({ id, data }) => id ?? `new-${data.idOnTheSource}`),
+      );
+      deps.createClient.mockResolvedValue({
+        api: (path: string) =>
+          graphRequest(() => ({
+            get: async () => ({
+              id: path.split('/').pop(),
+              displayName: 'Directory Group',
+              mail: 'Team@example.com',
+            }),
+            top: () => ({
+              get: async () => ({
+                value: [{ id: 'member', '@odata.type': '#microsoft.graph.user' }],
+              }),
+            }),
+          })),
+      });
+      return deps;
+    };
+
+    it.each([
+      { id: 'local-row', source: 'local', email: 'team@example.com' },
+      { id: 'other-row', source: 'entra', idOnTheSource: 'other', email: 'team@example.com' },
+    ])('creates its own row beside a stored $source group with the same address', async (row) => {
+      const deps = createGroupDeps([row]);
+      await expect(preparePermissionPrincipals([group('a')], authContext, deps)).resolves.toEqual([
+        { ...group('a'), id: 'new-a' },
+      ]);
+      expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toEqual([
+        {
+          kind: 'group',
+          id: undefined,
+          data: {
+            name: 'Directory Group',
+            source: 'entra',
+            idOnTheSource: 'a',
+            email: 'team@example.com',
+            memberIds: ['member'],
+          },
+        },
+      ]);
+    });
+
+    it('keeps two groups with the same address apart in one request', async () => {
+      const deps = createGroupDeps([]);
+      await expect(
+        preparePermissionPrincipals([group('a'), group('b')], authContext, deps),
+      ).resolves.toEqual([
+        { ...group('a'), id: 'new-a' },
+        { ...group('b'), id: 'new-b' },
+      ]);
+    });
+
+    it('refreshes the members of a group stored under its directory id', async () => {
+      const deps = createGroupDeps([{ id: 'linked-row', source: 'entra', idOnTheSource: 'a' }]);
+      await expect(preparePermissionPrincipals([group('a')], authContext, deps)).resolves.toEqual([
+        { ...group('a'), id: 'linked-row' },
+      ]);
+      expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toEqual([
+        {
+          kind: 'group',
+          id: 'linked-row',
+          data: { memberIds: ['member'], email: 'team@example.com' },
+        },
+      ]);
+    });
+  });
+
   it.each(['client', 'lookup'])(
     'fails before persistence when %s verification fails',
     async (failure) => {

@@ -7,16 +7,24 @@ import {
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
+import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
+import { responseSubagents, responseSummary, responseToolRound } from './types';
+import { attachSubagentContent, copySubagentBuffers } from '../aggregation';
 
 const rootParent = String(Constants.NO_PARENT);
 
 export interface StoredResponseOutputLayout {
   id: string;
-  type: 'message' | 'function_call' | 'function_call_output';
+  type: 'message' | 'function_call' | 'function_call_output' | 'reasoning';
+  encryptedContent?: string;
+  privateReasoning?: boolean;
   callId?: string;
   textParts?: number;
+  citations?: CitationReceipt[];
   pendingClientTool?: boolean;
+  /** Set on the item that an answer was cut off in. Every other item is complete. */
+  status?: 'incomplete';
 }
 
 export function pendingResponseCalls(response: Response): Set<string> {
@@ -38,7 +46,17 @@ export function pendingResponseCalls(response: Response): Set<string> {
 
 /** Keep canonical tool content, including caller-owned calls awaiting a result. */
 export function projectResponseMessage(
-  response: Pick<Response, 'output'> & Partial<Pick<Response, 'status' | 'tools'>>,
+  response: Pick<Response, 'output'> &
+    Partial<
+      Pick<
+        Response,
+        | 'status'
+        | 'tools'
+        | 'incomplete_details'
+        | typeof responseSummary
+        | typeof responseSubagents
+      >
+    >,
   mcpServerNames?: Readonly<Record<string, string>>,
 ): {
   text: string;
@@ -53,7 +71,17 @@ export function projectResponseMessage(
   const clientTools = new Set(
     response.tools?.flatMap((tool) => (tool.type === 'function' ? [tool.name] : [])),
   );
+  const summary = response[responseSummary];
+  if (summary && !summary.afterCallId) content.push(summary.part);
   for (const item of response.output) {
+    if (item.type === 'reasoning') {
+      for (const part of item.content ?? []) {
+        if (part.type === 'reasoning_text' && typeof part.text === 'string' && part.text) {
+          content.push({ type: ContentTypes.THINK, think: part.text });
+        }
+      }
+      continue;
+    }
     if (item.type === 'function_call') {
       const result = results.get(item.call_id);
       const isClientTool = clientTools.has(item.name);
@@ -77,6 +105,7 @@ export function projectResponseMessage(
           id: item.call_id,
           name: item.name,
           args: item.arguments,
+          ...(item[responseToolRound] && { roundId: item[responseToolRound] }),
           ...(mcpServerName ? { mcpServerName } : {}),
           ...(isClientTool && response.status === 'completed'
             ? { clientToolCall: true as const }
@@ -85,6 +114,7 @@ export function projectResponseMessage(
           ...(result !== undefined ? { output: result.output } : {}),
         },
       });
+      if (summary && summary.afterCallId === item.call_id) content.push(summary.part);
       continue;
     }
     if (item.type !== 'message' || item.role !== 'assistant') continue;
@@ -94,12 +124,18 @@ export function projectResponseMessage(
       content.push({ type: ContentTypes.TEXT, text: part.text });
     }
   }
+  const subagents = response[responseSubagents];
+  if (subagents?.size) attachSubagentContent(content, copySubagentBuffers(subagents));
   return {
     text,
     content,
     ...(response.status == null
       ? {}
-      : { unfinished: response.status === 'in_progress' || response.status === 'queued' }),
+      : {
+          unfinished:
+            ['in_progress', 'queued', 'cancelled'].includes(response.status) ||
+            response.incomplete_details?.reason === 'max_tool_calls',
+        }),
   };
 }
 
@@ -145,6 +181,7 @@ export type StoredResponseMessage = {
   isUserSubmitted?: boolean;
   text?: string;
   tokenCount?: number;
+  attachments?: unknown[];
   createdAt?: Date | string;
 };
 
@@ -192,12 +229,17 @@ async function resolveStoredContinuation(
   return { conversationId: previousResponseId, parentMessageId: rootParent };
 }
 
-/** Follow the selected reply's ancestry so continuation cannot replay a later sibling turn. */
+/**
+ * Follow the selected reply's ancestry so continuation cannot replay a later sibling turn.
+ * `ownBranch` follows an answer of any kind; without it only a response ID names a branch.
+ */
 export function selectResponseHistory<T extends StoredResponseMessage>(
   messages: T[],
   previousResponseId?: string,
+  ownBranch?: boolean,
 ): T[] {
-  if (!previousResponseId || !previousResponseId.startsWith('resp_')) return messages;
+  if (!previousResponseId || (!ownBranch && !previousResponseId.startsWith('resp_')))
+    return messages;
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   const anchor = byId.get(previousResponseId);
   if (!anchor || anchor.isCreatedByUser || anchor.isUserSubmitted) return [];

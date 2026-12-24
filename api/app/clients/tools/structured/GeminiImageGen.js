@@ -10,6 +10,7 @@ const {
   loadServiceKey,
   ToolInputError,
   assertImagePrompt,
+  attachProviderImage,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
@@ -458,7 +459,15 @@ function createGeminiImageTool(fields = {}) {
         logger.error('[GeminiImageGen] Failed to record token usage:', error);
       });
 
-      return [textResponse, { content, file_ids }];
+      const artifact = attachProviderImage(
+        { content, file_ids },
+        { buffer: rawBuffer, contents },
+        {
+          toolName: geminiImageGenTool.name,
+          setting: req?.config?.fileConfig?.imageGeneration,
+        },
+      );
+      return [textResponse, artifact];
     },
     {
       ...geminiToolkit.gemini_image_gen,

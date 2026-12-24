@@ -4,7 +4,7 @@ import type { NavLink } from '~/common';
 import { isRtlElement } from '~/hooks/Nav/useDirection';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import ExpandedPanel from './ExpandedPanel';
-import { cn } from '~/utils';
+import { useLocalize } from '~/hooks';
 
 function Sidebar({
   links,
@@ -21,6 +21,7 @@ function Sidebar({
   animateLayout = true,
   navRef,
   separatorRef,
+  canResize = true,
   onResizeStart,
   onResizeKeyboard,
 }: {
@@ -38,12 +39,14 @@ function Sidebar({
   animateLayout?: boolean;
   navRef?: RefObject<HTMLElement>;
   separatorRef?: RefObject<HTMLDivElement>;
+  canResize?: boolean;
   onResizeStart: (e: PointerEvent<HTMLElement>) => void;
-  onResizeKeyboard: (direction: 'shrink' | 'grow') => void;
+  onResizeKeyboard: (direction: 'shrink' | 'grow' | 'reset') => void;
 }) {
+  const localize = useLocalize();
   return (
     <>
-      <div className="flex h-full w-full overflow-hidden">
+      <div className="flex h-full w-full">
         <ExpandedPanel
           links={links}
           expanded={expanded}
@@ -58,18 +61,9 @@ function Sidebar({
         {!workspace && (
           <nav
             ref={navRef}
-            /* Motion belongs to the navigation beside this; a panel's own actions stay still. */
-            data-icon-motion="off"
             data-sidebar-panel-fade={expanded ? 'open' : 'closed'}
             data-sidebar-transition={animateLayout ? undefined : 'none'}
-            className={cn(
-              /** The resize separator at the inline end is transparent until hovered, so
-               *  the edge is drawn here. The panel and the content beside it now sit
-               *  on the same surface, so the fill no longer separates them on its
-               *  own and the boundary has to be a line in every theme. */
-              'border-border-light bg-surface-sidebar min-h-0 flex-1 overflow-hidden border-e',
-              expanded ? 'opacity-100' : 'pointer-events-none opacity-0',
-            )}
+            className="border-border-light bg-surface-sidebar min-h-0 shrink-0 overflow-hidden border-e data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:z-10"
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >
@@ -77,24 +71,34 @@ function Sidebar({
           </nav>
         )}
       </div>
-      {!workspace && (
+      {!workspace && canResize && (
         <div
           ref={separatorRef}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize sidebar"
+          aria-label={localize('com_nav_resize_sidebar')}
           aria-valuenow={Math.round(width)}
           aria-valuemin={Math.round(minWidth)}
           aria-valuemax={Math.round(maxWidth)}
           tabIndex={expanded ? 0 : -1}
-          data-sidebar-panel-fade={expanded ? 'open' : 'closed'}
-          data-sidebar-transition={animateLayout ? undefined : 'none'}
-          className={cn(
-            'hover:bg-border-medium active:bg-border-heavy absolute inset-e-0 top-0 z-10 h-full w-1 cursor-col-resize touch-none transition-colors',
-            expanded ? 'opacity-100' : 'pointer-events-none opacity-0',
-          )}
+          className="hover:bg-border-medium active:bg-border-heavy absolute inset-e-0 top-0 z-10 h-full w-1 cursor-col-resize touch-none transition-colors"
           onPointerDown={onResizeStart}
+          onDoubleClick={() => expanded && onResizeKeyboard('reset')}
           onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (!e.repeat) {
+                if (expanded) {
+                  onCollapse();
+                } else {
+                  onExpand();
+                }
+              }
+              return;
+            }
+            if (!expanded) {
+              return;
+            }
             if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') {
               return;
             }

@@ -111,6 +111,20 @@ it('mounts cache observers only while open, shows metadata, and restores focus o
   await waitFor(() => expect(screen.getByTestId('info-test-trigger')).toHaveFocus());
 });
 
+it('shows the context limit of the latest reply when the user set none', async () => {
+  const withLimit = (messageId: string, maxContextTokens: number): TMessage => ({
+    ...message,
+    messageId,
+    metadata: { contextUsage: { breakdown: { maxContextTokens } } },
+  });
+  setup({ conversation: { ...conversation, maxContextTokens: undefined } }, [
+    withLimit('reply-1', 995197),
+    withLimit('reply-2', 121125),
+  ]);
+  const dialog = await openInfo();
+  expect(within(dialog).getByText('Context limit').nextElementSibling).toHaveTextContent('121,125');
+});
+
 it('uses cached usage from every response when a read-only thread has no composer rollup', async () => {
   setup();
   await openInfo();

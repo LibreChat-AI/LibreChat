@@ -1,0 +1,655 @@
+{
+  "caller": {
+    "second": {
+      "answer": {
+        "body": {
+          "accounting": {
+            "calls": [
+              {
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "inputTokens": 1703,
+                "model": "golden-thinker",
+                "modelSource": "runtime_reported",
+                "outputTokens": 703,
+                "provider": "openAI",
+                "reason": "pricing_unavailable",
+                "usageType": "message"
+              }
+            ],
+            "coverage": "none",
+            "currency": "USD",
+            "reason": "pricing_unavailable",
+            "status": "unavailable"
+          },
+          "background": false,
+          "completed_at": "<time>",
+          "created_at": "<time>",
+          "error": null,
+          "frequency_penalty": 0,
+          "id": "<resp:1>",
+          "incomplete_details": null,
+          "instructions": null,
+          "max_output_tokens": null,
+          "max_tool_calls": null,
+          "metadata": {},
+          "model": "<agent main>",
+          "object": "response",
+          "output": [
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "It said one",
+                  "type": "output_text"
+                }
+              ],
+              "id": "<item:1>",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            }
+          ],
+          "parallel_tool_calls": true,
+          "presence_penalty": 0,
+          "previous_response_id": "<resp:2>",
+          "prompt_cache_key": null,
+          "reasoning": null,
+          "safety_identifier": null,
+          "service_tier": "default",
+          "status": "completed",
+          "store": true,
+          "temperature": 1,
+          "text": {
+            "format": {
+              "type": "text"
+            }
+          },
+          "tool_choice": "auto",
+          "tools": [],
+          "top_logprobs": 0,
+          "top_p": 1,
+          "truncation": "disabled",
+          "usage": {
+            "input_tokens": 1703,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 703,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "primary": {
+              "input_tokens": 1703,
+              "output_tokens": 703,
+              "total_tokens": 2406
+            },
+            "subagent": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0
+            },
+            "total_tokens": 2406
+          },
+          "user": null
+        },
+        "status": 200,
+        "type": "application/json"
+      }
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Use the tool",
+          "role": "user"
+        }
+      ],
+      "model": "golden-thinker",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1701,
+        "output": 701
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Use the tool",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "reasoning_content": "A tool helps.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_701_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain echo one",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_701_1"
+        }
+      ],
+      "model": "golden-thinker",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1702,
+        "output": 702
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Use the tool",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "reasoning_content": "A tool helps.That is all.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_701_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain echo one",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_701_1"
+        },
+        {
+          "content": "Done",
+          "role": "assistant"
+        },
+        {
+          "content": "What did it say?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-thinker",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1703,
+        "output": 703
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-thinker",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 3403,
+        "keyId": "<object:3>",
+        "outputTokens": 1403,
+        "runId": "<resp:2>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 1703,
+        "keyId": "<object:3>",
+        "outputTokens": 703,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Use the tool",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Use the tool",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "think": "A tool helps.That is all.",
+            "type": "think"
+          },
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_701_1",
+              "mcpServerName": "plain",
+              "name": "echo_mcp_plain",
+              "output": "plain echo one",
+              "roundId": "<step:1>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "Done",
+            "type": "text"
+          }
+        ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent main>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:2>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1701,
+                  "model": "golden-thinker",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 701,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1702,
+                  "model": "golden-thinker",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 702,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": false,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "callId": "call_golden_701_1",
+                "id": "<item:2>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_701_1",
+                "id": "<item:3>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:4>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "usage": {
+              "input_tokens": 3403,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 1403,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 3403,
+                "output_tokens": 1403,
+                "total_tokens": 4806
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 4806
+            }
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Agent",
+        "text": "Done",
+        "tokenCount": 1403,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "What did it say?",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:3>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<resp:2>",
+        "sender": "User",
+        "text": "What did it say?",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "It said one",
+            "type": "text"
+          }
+        ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent main>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1703,
+                  "model": "golden-thinker",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 703,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": false,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "id": "<item:1>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": "<resp:2>",
+            "status": "completed",
+            "usage": {
+              "input_tokens": 1703,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 703,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 1703,
+                "output_tokens": 703,
+                "total_tokens": 2406
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2406
+            }
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:3>",
+        "sender": "Agent",
+        "text": "It said one",
+        "tokenCount": 703,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -1701,
+        "tokenType": "prompt",
+        "tokenValue": -10206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -1702,
+        "tokenType": "prompt",
+        "tokenValue": -10212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -1703,
+        "tokenType": "prompt",
+        "tokenValue": -10218,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -701,
+        "tokenType": "completion",
+        "tokenValue": -4206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -702,
+        "tokenType": "completion",
+        "tokenValue": -4212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-thinker",
+        "rate": 6,
+        "rawAmount": -703,
+        "tokenType": "completion",
+        "tokenValue": -4218,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

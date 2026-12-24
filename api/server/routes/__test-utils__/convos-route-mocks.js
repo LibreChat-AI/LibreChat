@@ -181,6 +181,7 @@ module.exports = {
     createPullRequestLookup: jest.fn(() => jest.fn()),
     createPullRequestLookupStore: jest.fn(() => undefined),
     createPullRequestUserTokenFromEnv: jest.fn(() => undefined),
+    createIntegrationPullRequestToken: ({ fallback }) => fallback,
     createConversationPullRequestsHandler: jest.fn(() => jest.fn()),
     createConversationPullRequestHandler: jest.fn(
       () => (_req, res) => res.status(200).json({ pullRequest: null }),
@@ -253,6 +254,10 @@ module.exports = {
     deleteAgentCheckpoints,
     deleteOwnedAgentCheckpoints,
     openCheckpointDeletion,
+    openChatFiles: (_req, db) => ({
+      deleteConvos: (...args) => db.deleteConvos(...args),
+      settle: async (result) => result,
+    }),
     isConversationImportError: jest.fn((error) => error?.name === 'ConversationImportError'),
     ...overrides,
   }),

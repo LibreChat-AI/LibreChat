@@ -292,6 +292,21 @@ describe('indexes', () => {
         unique: false,
         partialFilterExpression: { kind: 'github_token' },
       },
+      {
+        key: { tenantId: 1, createdBy: 1, integration: 1 },
+        unique: true,
+        partialFilterExpression: {
+          kind: 'github_token',
+          integration: { $exists: true },
+          removing: false,
+        },
+      },
+      // Token connections linked to a unified integration account.
+      {
+        key: { tenantId: 1, integration: 1 },
+        unique: false,
+        partialFilterExpression: { integration: { $exists: true } },
+      },
     ]);
   });
 });

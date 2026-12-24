@@ -21,6 +21,8 @@ const stop = require('~/server/services/Agents/stop');
 const { enqueueAgentTrigger, joinAgentTriggerBatch } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
 
+const { events: integrations } = require('~/server/services/Integrations');
+
 const router = express.Router();
 const subscriptions = createSubscriptions(mongoose);
 const connections = createConnections(mongoose);
@@ -50,7 +52,13 @@ const receive = createIngressHandler({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,
     credentials: connections,
-    tokens: createTokenStore({ connections, subscriptions, watches, env: process.env }),
+    tokens: createTokenStore({
+      connections,
+      subscriptions,
+      watches,
+      integration: integrations.forConnection,
+      env: process.env,
+    }),
   }),
   // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
   cancel: createCancel({

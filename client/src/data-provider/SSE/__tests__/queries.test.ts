@@ -73,7 +73,10 @@ describe('fetchStreamStatus generation protocol advertisement', () => {
   it('sends v2 in both the query and header', async () => {
     (request.get as jest.Mock).mockResolvedValueOnce({ active: false });
 
-    await expect(fetchStreamStatus('conversation-1')).resolves.toEqual({ active: false });
+    await expect(fetchStreamStatus('conversation-1')).resolves.toEqual({
+      active: false,
+      askedAt: expect.any(Number),
+    });
     expect(request.get).toHaveBeenCalledWith(
       '/api/agents/chat/status/conversation-1?generationProtocolVersion=2',
       { headers: { 'X-LibreChat-Generation-Protocol': '2' } },

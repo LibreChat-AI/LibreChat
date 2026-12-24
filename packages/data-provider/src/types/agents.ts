@@ -4,6 +4,7 @@ import type {
   TPlugin,
   TAttachment,
   MemoryScope,
+  MemoryAccess,
   SkillsScope,
   AgentProvider,
   TMessageTrigger,
@@ -12,7 +13,9 @@ import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
+import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
+import type { TSkillLearningStamp } from './skills';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from '../artifacts';
@@ -31,6 +34,8 @@ export namespace Agents {
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
+    /** When the generation ended, on the same clock as `createdAt`. */
+    completedAt?: number;
   }
 
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
@@ -115,6 +120,8 @@ export namespace Agents {
     stepId?: string;
     /** If provided, the output of the tool call */
     output?: string;
+    /** The tool that ran when `name` is the dispatcher tool. */
+    dispatched?: DispatchedToolCall;
     /** Host-owned durable receipt for a detached ordinary tool result.
      * It lives beside the original call so reload, manual collection, and
      * automatic continuation all arbitrate the same result identity. */
@@ -165,6 +172,9 @@ export namespace Agents {
      * output. Public share links leave it out.
      */
     skillId?: string;
+    /** Server stamp on a skill edit made under learning; see `TSkillLearningStamp`. Public share
+     *  links leave it out. */
+    skillLearning?: TSkillLearningStamp;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -652,6 +662,11 @@ export namespace Agents {
      * no longer reconstruct the ephemeral config — still rebuilds the same agent/graph.
      */
     resumeContext?: Record<string, unknown>;
+    /**
+     * Credits the paused turn held against its owner's balance. The run that continues after the
+     * decision holds as much again. Server-only; absent when balances were off.
+     */
+    heldCredits?: number;
     /** Server-only identities of the initialized participants bound to this pause. */
     resumeAgentIds?: string[];
     /**
@@ -1151,13 +1166,32 @@ export const sdkRuntimeBindingSchema = z
   })
   .strict();
 
+/** A remote A2A agent as the agent builder lists it. */
+export interface A2AAgentOption {
+  /** Its key in `endpoints.agents.sdkRuntimes`. */
+  id: string;
+  label: string;
+}
+
+/** What the remote agent's card says of it, as plain text. */
+export interface A2AAgentSummary {
+  name: string;
+  description: string;
+  host: string;
+}
+
 export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
+
+/** `a2a` is a remote A2A agent. `other` is every other runtime, also one that is configured no more. */
+export type AgentRuntimeKind = 'a2a' | 'other';
 
 export type Agent = {
   _id?: string;
   id: string;
   name: string | null;
   author?: string | null;
+  /** Marketplace copies only; `disabled` is a takedown, and chat refuses the agent. */
+  marketplace?: { listingId?: unknown; disabled?: boolean };
   /** The original custom endpoint name, lowercased */
   endpoint?: string | null;
   authorName?: string | null;
@@ -1186,6 +1220,11 @@ export type Agent = {
   /** Treats the agent's model as unable to read images, so the run gives it a short text note
    *  in place of each image. Off leaves the decision to librechat.yaml. */
   text_only?: boolean;
+  /** Whether a caller's model parameters count for this agent. Read it with `callerMay`. */
+  allow_parameter_overrides?: boolean | null;
+  /** Whether a caller's or a project's instructions are added after this agent's own. Read it
+   *  with `callerMay`. */
+  allow_caller_instructions?: boolean | null;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1239,6 +1278,10 @@ export type Agent = {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
+  /** `read` or `none`; unset leaves it to the entry point. The memory tool adds writing. */
+  memory_access?: MemoryAccess | null;
+  /** In lists only: what the agent runs on, when that is not a model set up here. */
+  runtime?: AgentRuntimeKind;
 };
 
 export type TAgentsMap = Record<string, Agent | undefined>;
@@ -1282,7 +1325,10 @@ export type AgentCreateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'memory_access'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
 >;
 
 export type AgentUpdateParams = {
@@ -1325,7 +1371,10 @@ export type AgentUpdateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'memory_access'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
 >;
 
 /**

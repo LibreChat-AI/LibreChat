@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readdir, utimes } from 'node:fs/promises';
+import { cp, readdir, utimes } from 'node:fs/promises';
 import { defineConfig } from 'tsdown';
 
 // Mirror the prior Rollup `@rollup/plugin-replace` substitutions: only these three are
@@ -25,18 +25,37 @@ const copy = [
   { from: 'src/theme/fonts', to: 'dist' },
 ];
 
-/** Sets each copied output, and everything under a copied directory, to the current time. */
-async function touchCopies() {
+/**
+ * Copies each asset into `dist`, then sets it, and everything under a copied directory, to the
+ * current time. `fs.cp` keeps the source's mtime on some platforms (Windows `CopyFileW`), so a
+ * copied file would never look newer than the sources the static checks compare `dist` against,
+ * and the pre-commit hook would reject every commit after a checkout however often it rebuilt.
+ */
+async function copyAssets() {
   const now = new Date();
   const touch = async (target) => {
     await utimes(target, now, now);
     const entries = await readdir(target, { withFileTypes: true }).catch(() => []);
     await Promise.all(entries.map((entry) => touch(path.join(target, entry.name))));
   };
-  await Promise.all(
-    copy.map(({ from, to }) => touch(path.resolve(import.meta.dirname, to, path.basename(from)))),
-  );
+  for (const { from, to } of copy) {
+    const target = path.resolve(import.meta.dirname, to, path.basename(from));
+    await cp(path.resolve(import.meta.dirname, from), target, { recursive: true, force: true });
+    await touch(target);
+  }
 }
+
+/**
+ * tsdown builds the ESM and CJS outputs at the same time and finishes each one on its own, so
+ * tsdown's `copy` option, and any hook, runs twice at once over the same files: two copies race on
+ * `mkdir dist/fonts`, and one output stamps files the other is still replacing. Chaining the runs
+ * keeps them apart and still copies again on every rebuild under `--watch`.
+ */
+let copying = Promise.resolve();
+const copyInTurn = () => {
+  copying = copying.catch(() => {}).then(copyAssets);
+  return copying;
+};
 
 export default defineConfig({
   entry: ['src/index.ts'],
@@ -51,12 +70,7 @@ export default defineConfig({
   // CommonJS (jest.config.js / babel.config.js are CJS) while still shipping dual ESM/CJS.
   fixedExtension: true,
   define,
-  copy,
-  // `fs.cp` keeps the source's mtime on some platforms (Windows `CopyFileW`), so a copied file
-  // would never look newer than the sources the static checks compare `dist` against, and the
-  // pre-commit hook would reject every commit after a checkout however often it rebuilt. Stamp
-  // the copies once they land so a successful build always leaves `dist` fresh.
-  hooks: { 'build:done': () => touchCopies() },
+  hooks: { 'build:done': () => copyInTurn() },
   // Extract all component CSS into a single `dist/style.css` (no import left in the JS, so the
   // CJS output stays valid CommonJS). Consumers import `@librechat/client/style.css` once.
   css: { inject: false },

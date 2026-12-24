@@ -1,7 +1,6 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
-import type { RequestBody, RunLLMConfig } from '~/types';
+import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
 import { resolveHeaders, processAgentPlaceholders } from './env';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
@@ -57,14 +56,26 @@ export function mergeHeaders(
     return undefined;
   }
 
-  const merged: Record<string, string> = { ...(base ?? {}) };
+  const merged: Record<string, string> = {};
+  const baseKeyByLower = new Map<string, string>();
+  if (base) {
+    for (const [key, value] of Object.entries(base)) {
+      const lower = key.toLowerCase();
+      const existingKey = baseKeyByLower.get(lower);
+      const nextValue =
+        lower === 'anthropic-beta' && existingKey != null
+          ? unionCsv(merged[existingKey], value)
+          : value;
+      if (existingKey != null && existingKey !== key) {
+        delete merged[existingKey];
+      }
+      merged[key] = nextValue;
+      baseKeyByLower.set(lower, key);
+    }
+  }
   if (!override) {
     return merged;
   }
-
-  const baseKeyByLower = new Map<string, string>(
-    Object.keys(merged).map((key) => [key.toLowerCase(), key]),
-  );
 
   for (const [key, value] of Object.entries(override)) {
     const lower = key.toLowerCase();
@@ -82,6 +93,51 @@ export function mergeHeaders(
   }
 
   return merged;
+}
+
+/**
+ * Removes configured header keys that collide case-insensitively with provider-managed `headers`
+ * (keeping `anthropic-beta`, which `mergeHeaders` unions).
+ */
+export function filterUnshadowedHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string | undefined> | undefined,
+): Record<string, string> | undefined {
+  if (configured == null || Object.keys(configured).length === 0) {
+    return undefined;
+  }
+  const providerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(configured)) {
+    if (value === undefined) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (!providerNames.has(lower) || lower === 'anthropic-beta') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+/**
+ * Adds admin-configured headers, with user placeholders resolved, beneath a provider request's
+ * own `headers`: on a (case-insensitive) name collision the provider header, e.g. the API key,
+ * wins. Colliding configured headers are excluded before template resolution so a shadowed
+ * credential placeholder cannot fail a request whose provider header overrides it. Returns
+ * `headers` itself when nothing is configured.
+ */
+export function addConfiguredHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string> | undefined,
+  user?: Partial<RequestUser>,
+): Record<string, string> {
+  const filtered = filterUnshadowedHeaders(headers, configured);
+  if (filtered == null) {
+    return headers;
+  }
+  const resolved = resolveHeaders({ headers: filtered, user, stripUnresolved: true });
+  return mergeHeaders(resolved, headers) ?? headers;
 }
 
 type DefaultHeadersContainer = { defaultHeaders?: Record<string, string> };
@@ -116,7 +172,7 @@ export function resolveModelHeaders({
   customUserVars,
 }: {
   headers: Record<string, string> | undefined;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   tenantId?: string;
   body?: RequestBody;
   agent?: Partial<Agent>;
@@ -207,7 +263,7 @@ export function resolveConfigHeaders({
    *  titles/activity labels) can resolve headers without assembling a
    *  full run config. */
   llmConfig?: Partial<RunLLMConfig> | null;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   /** Authoritative request tenant used only for model-header templates. */
   tenantId?: string;
   body?: RequestBody;

@@ -9,10 +9,12 @@ import type { TEndpoint } from './config';
 import {
   hasTurnFileConsumer,
   hasTextExtractionPath,
+  isSpreadsheetMimeType,
   isNativelyReadableText,
   hasToolResourceProvisioning,
   hasToolResourceDestination,
   canToolResourceConsume,
+  getFileSearchAccept,
   resolveUploadDestination,
   getCustomEndpointProvider,
   resolveTurnLLMDeliveryPath as resolveStoredTurnPath,
@@ -21,8 +23,14 @@ import {
   resolveUploadLLMDeliveryPath,
   SYSTEM_LLM_DELIVERY_DEFAULTS,
 } from './resolve-llm-delivery-path';
-import { mergeFileConfig, supportedMimeTypes, getEndpointFileConfig } from './file-config';
+import {
+  mergeFileConfig,
+  supportedMimeTypes,
+  convertStringsToRegex,
+  getEndpointFileConfig,
+} from './file-config';
 import { EToolResources } from './types/tools';
+import { FileSources } from './types/files';
 
 function resolveTurnLLMDeliveryPath({
   file,
@@ -181,9 +189,9 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/x-tar',
       'application/epub+zip',
       'application/vnd.apache.parquet',
-      /* No built-in parser handles presentations or drawings, so without OCR they would
-       * reach the same raw-bytes fallback. */
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      /* No built-in parser handles PowerPoint templates, OpenDocument presentations or
+       * drawings, so without OCR they would reach the same raw-bytes fallback. */
+      'application/vnd.openxmlformats-officedocument.presentationml.template',
       'application/vnd.oasis.opendocument.presentation',
       'application/vnd.oasis.opendocument.graphics',
       /* Legacy DOC is absent from documentParserMimeTypes, so it has no parser either. */
@@ -201,6 +209,7 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/vnd.oasis.opendocument.text',
       'application/vnd.oasis.opendocument.spreadsheet',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'application/vnd.ms-excel',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       /* XLSB regression test: uses the shared excelMimeTypes pattern rather than
@@ -745,9 +754,9 @@ describe('canToolResourceConsume', () => {
   });
 
   it('accepts a presentation for file search, which RAG handles', () => {
-    /* The chooser offers file search for pptx from the retrieval set, so refusing it
-     * here rejects the destination the user was just given. The extraction set omits
-     * presentations because the document parser cannot read them, which is a different
+    /* The chooser offers file search for pptx and potx from the retrieval set, so refusing
+     * one here rejects the destination the user was just given. The extraction set omits
+     * templates because the document parser cannot read them, which is a different
      * question from what the vector service can index. */
     expect(
       canToolResourceConsume(
@@ -794,6 +803,47 @@ describe('canToolResourceConsume', () => {
     expect(canToolResourceConsume('file_search', 'text/csv')).toBe(true);
     expect(canToolResourceConsume('execute_code', 'application/zip')).toBe(true);
     expect(canToolResourceConsume('execute_code', 'image/png')).toBe(true);
+  });
+
+  it('derives file_search accept tokens without media or archives and intersects configured MIME limits', () => {
+    const defaultTokens = new Set((getFileSearchAccept() ?? '').split(','));
+    expect(defaultTokens.has('text/*')).toBe(true);
+    expect(defaultTokens.has('.pdf')).toBe(true);
+    expect(defaultTokens.has('application/pdf')).toBe(true);
+    expect(defaultTokens.has('.docx')).toBe(true);
+    expect(defaultTokens.has('image/*')).toBe(false);
+    expect(defaultTokens.has('image/png')).toBe(false);
+    expect(defaultTokens.has('audio/*')).toBe(false);
+    expect(defaultTokens.has('video/*')).toBe(false);
+    expect(defaultTokens.has('.zip')).toBe(false);
+
+    const intersected = getFileSearchAccept(
+      convertStringsToRegex(['^application/pdf$', '^image/png$']),
+    );
+    expect(intersected).toBe('.pdf,application/pdf');
+    const vttTokens = new Set(
+      (getFileSearchAccept(convertStringsToRegex(['^application/pdf$', '^text/vtt$'])) ?? '').split(
+        ',',
+      ),
+    );
+    expect(vttTokens.has('text/*')).toBe(true);
+    expect(vttTokens.has('.pdf')).toBe(true);
+    expect(vttTokens.has('.vtt')).toBe(true);
+    expect(vttTokens.has('text/vtt')).toBe(true);
+    expect(vttTokens.has('image/*')).toBe(false);
+
+    const mixedCustomText = new Set(
+      (getFileSearchAccept(convertStringsToRegex(['^text/(plain|x-custom)$'])) ?? '').split(','),
+    );
+    expect(mixedCustomText.has('text/*')).toBe(true);
+    expect(mixedCustomText.has('.txt')).toBe(true);
+    expect(mixedCustomText.has('.pdf')).toBe(false);
+    expect(mixedCustomText.has('image/*')).toBe(false);
+
+    expect(
+      getFileSearchAccept(convertStringsToRegex(['^application/pdf$', '^text/x-custom$'])),
+    ).toBeUndefined();
+    expect(getFileSearchAccept(convertStringsToRegex(['^image/.*$']))).toBeUndefined();
   });
 });
 
@@ -959,6 +1009,20 @@ describe('resolveTurnLLMDeliveryPath', () => {
     expect(
       resolveTurnLLMDeliveryPath({ file: routedCsv, consumers: noReader, endpointConfig }),
     ).toBe('text');
+  });
+
+  it('does not fall back to text when stored text is an HTML preview', () => {
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: {
+          ...routedCsv,
+          text: '<!DOCTYPE html><html><title>Preview</title></html>',
+          textFormat: 'html',
+        },
+        consumers: noReader,
+        endpointConfig,
+      }),
+    ).toBe('none');
   });
 
   it('keeps the tool route on an endpoint that has not enabled the fallback', () => {
@@ -1162,5 +1226,133 @@ describe('retained code destination', () => {
     expect(hasToolResourceProvisioning(file, EToolResources.execute_code)).toBe(false);
     expect(hasToolResourceDestination(file, EToolResources.execute_code)).toBe(true);
     expect(hasToolResourceDestination(file, EToolResources.file_search)).toBe(false);
+  });
+});
+
+describe('spreadsheet routing with Code Interpreter', () => {
+  const spreadsheetTypes = [
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'text/csv',
+    'application/csv',
+    'text/csv; charset=utf-8',
+    'text/tab-separated-values',
+  ];
+
+  it.each(spreadsheetTypes)(
+    'routes %s to none when Code Interpreter is enabled and keeps text when off',
+    (mimeType) => {
+      expect(isSpreadsheetMimeType(mimeType)).toBe(true);
+      expect(
+        resolveUploadLLMDeliveryPath({
+          mimeType,
+          endpoint: 'openAI',
+          codeInterpreterEnabled: true,
+        }),
+      ).toBe('none');
+      expect(
+        resolveUploadLLMDeliveryPath({
+          mimeType,
+          endpoint: 'openAI',
+          codeInterpreterEnabled: false,
+        }),
+      ).toBe('text');
+    },
+  );
+
+  it('keeps non-spreadsheets and explicit user or admin overrides unchanged when Code Interpreter is enabled', () => {
+    const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(isSpreadsheetMimeType('text/plain')).toBe(false);
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        endpoint: 'openAI',
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        toolResource: EToolResources.context,
+        mimeType: xlsx,
+        endpoint: 'openAI',
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: xlsx,
+        endpoint: 'openAI',
+        endpointConfig: { legacyFileUploadUX: true },
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('provider');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: 'text/csv',
+        endpoint: 'openAI',
+        endpointConfig: { defaultLLMDeliveryPath: { overrides: { 'text/csv': 'text' } } },
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+  });
+
+  it('prefers execute_code over file_search when filing a spreadsheet destination', () => {
+    const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(
+      resolveUploadDestination({
+        deliveryPath: 'none',
+        mimeType: xlsx,
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+        hasAgent: true,
+        isMessageAttachment: false,
+      }).toolResource,
+    ).toBe(EToolResources.execute_code);
+    expect(
+      resolveUploadDestination({
+        deliveryPath: 'none',
+        mimeType: xlsx,
+        agentTools: [EToolResources.file_search],
+        hasAgent: true,
+        isMessageAttachment: false,
+      }).toolResource,
+    ).toBe(EToolResources.file_search);
+  });
+
+  it('routes an inferred spreadsheet off prompt text on turns with Code Interpreter enabled', () => {
+    const sheet: TurnDeliveryFile = {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      source: FileSources.local,
+      text: 'a,b\n1,2',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false },
+    };
+
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: sheet,
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('none');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: sheet,
+        consumers: { executeCode: false, fileSearch: false },
+      }),
+    ).toBe('text');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: { ...sheet, source: FileSources.text },
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('text');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: { ...sheet, metadata: { destinationChosen: true } },
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('text');
   });
 });

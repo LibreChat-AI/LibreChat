@@ -1,6 +1,7 @@
 import React, { Fragment, useCallback, useMemo } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
+import { SearchX, CheckCircle2 } from 'lucide-react';
 import { isAgentsEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, LocalizeFunction } from '~/common';
@@ -164,8 +165,14 @@ interface SearchResultsProps {
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
   const lang = useLocale();
-  const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
-    useModelSelectorContext();
+  const {
+    selectedValues,
+    handleSelectSpec,
+    handleSelectEndpoint,
+    endpointsConfig,
+    agentsMap,
+    viewerName,
+  } = useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
   const preparedResults = useMemo(
     () => (results ? prepareSearchResults(results, localize, searchValue) : []),
@@ -185,9 +192,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
         <div role="alert" aria-live="polite" className="sr-only">
           {localize('com_files_no_results')}
         </div>
-        <div className="cursor-default p-2 sm:py-1 sm:text-sm">
-          {localize('com_files_no_results')}
-        </div>
+        <EmptyState icon={SearchX} title={localize('com_files_no_results')} />
       </>
     );
   }
@@ -250,7 +255,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                       <span data-overflow-target="" dir="auto" className="max-w-full truncate">
                         {label}
                       </span>
-                      <SpecDescription description={description} />
+                      <SpecDescription description={description} viewerName={viewerName} />
                     </div>
                   </div>
                   {selectedSpec === spec.name && (

@@ -428,6 +428,32 @@ describe('useQueuedTurnReveal', () => {
     expect(current()).toBeNull();
   });
 
+  it('retires the duplicate after the job expires and only its terminal outcome remains', () => {
+    const { result, current, queryClient, setReceipts } = setup();
+    const end = completedEnd({ generationCreatedAt: 42, responseMessageId: 'queued-response' });
+    act(() => {
+      setReceipts([receipt({ status: 'claimed', expectedPredecessorCreatedAt: 41 })]);
+      result.current(serverRow(), end);
+    });
+    const terminal = { status: 'complete', createdAt: 42, userMessageId: 'queued-user' };
+    act(() => {
+      setReceipts([receipt({ status: 'admitted', effectivePredecessorCreatedAt: 41 })]);
+      queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+        active: false,
+        terminalOutcome: { ...terminal, responseMessageId: 'another-response' },
+      });
+    });
+    expect(current()).not.toBeNull();
+
+    act(() => {
+      queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+        active: false,
+        terminalOutcome: { ...terminal, responseMessageId: 'queued-response' },
+      });
+    });
+    expect(current()).toBeNull();
+  });
+
   it('settles a turn revealed after its own reply once its admission and the queued sibling leave the projection', () => {
     const { result, current, queryClient, setReceipts } = setup();
     const end = completedEnd({ generationCreatedAt: 42, responseMessageId: 'queued-response' });

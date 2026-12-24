@@ -31,6 +31,7 @@ import {
   waitUntilDeadline,
 } from '~/mcp/utils';
 import { usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
+import { getUserVarSetup } from '~/mcp/optional';
 
 describe('normalizeServerName', () => {
   it('should not modify server names that already match the pattern', () => {
@@ -407,6 +408,7 @@ describe('redactServerSecrets', () => {
       url: 'https://example.com/mcp',
       title: 'My Server',
       description: 'A test server',
+      support_contact: { name: 'Support Team', email: 'support@example.com' },
       iconPath: '/icons/test.png',
       chatMenu: true,
       requiresOAuth: false,
@@ -421,6 +423,10 @@ describe('redactServerSecrets', () => {
     const redacted = redactServerSecrets(config);
     expect(redacted.title).toBe('My Server');
     expect(redacted.description).toBe('A test server');
+    expect(redacted.support_contact).toEqual({
+      name: 'Support Team',
+      email: 'support@example.com',
+    });
     expect(redacted.iconPath).toBe('/icons/test.png');
     expect(redacted.chatMenu).toBe(true);
     expect(redacted.requiresOAuth).toBe(false);
@@ -431,6 +437,29 @@ describe('redactServerSecrets', () => {
     expect(redacted.consumeOnly).toBe(false);
     expect(redacted.inspectionFailed).toBe(false);
     expect(redacted.customUserVars).toEqual(config.customUserVars);
+  });
+
+  it('should preserve support contact while redacting view-only connection secrets', () => {
+    const config: ParsedServerConfig = {
+      type: 'sse',
+      url: 'https://private.example.com/mcp',
+      source: 'user',
+      support_contact: { name: 'Support Team', email: 'support@example.com' },
+      oauth: {
+        client_id: 'client-id',
+        client_secret: 'client-secret',
+        authorization_url: 'https://private.example.com/authorize',
+        token_url: 'https://private.example.com/token',
+      },
+    };
+
+    const redacted = redactServerSecrets(config, { canEdit: false });
+
+    expect(redacted.support_contact).toEqual(config.support_contact);
+    expect(redacted.url).toBeUndefined();
+    expect(redacted.oauth?.client_secret).toBeUndefined();
+    expect(redacted.oauth?.authorization_url).toBeUndefined();
+    expect(redacted.oauth?.token_url).toBeUndefined();
   });
 
   it('should expose request-scoped behavior without exposing placeholder-bearing fields', () => {
@@ -1404,6 +1433,61 @@ describe('getMissingCustomUserVars', () => {
     expect(
       getMissingCustomUserVars(config, { THINGY_TOKEN: 'abc123', UNRELATED: 'value' }),
     ).toEqual([]);
+  });
+
+  describe('optional variables', () => {
+    const mixedConfig: Pick<ParsedServerConfig, 'customUserVars'> = {
+      customUserVars: {
+        THINGY_TOKEN: { title: 'Token', description: 'required token' },
+        THINGY_OVERRIDE: { title: 'Override', description: 'own account', optional: true },
+      },
+    };
+
+    it('never reports a variable marked optional, whatever the user provided', () => {
+      expect(getMissingCustomUserVars(mixedConfig, undefined)).toEqual(['THINGY_TOKEN']);
+      expect(getMissingCustomUserVars(mixedConfig, { THINGY_OVERRIDE: '' })).toEqual([
+        'THINGY_TOKEN',
+      ]);
+      expect(getMissingCustomUserVars(mixedConfig, { THINGY_TOKEN: 'abc123' })).toEqual([]);
+    });
+
+    it('keeps a server with only optional variables ungated', () => {
+      const config: Pick<ParsedServerConfig, 'customUserVars'> = {
+        customUserVars: {
+          THINGY_OVERRIDE: { title: 'Override', description: 'own account', optional: true },
+        },
+      };
+      expect(hasCustomUserVars(config)).toBe(true);
+      expect(getMissingCustomUserVars(config, undefined)).toEqual([]);
+    });
+
+    it.each([
+      ['the host', { url: 'https://{{REGION}}.example.com/mcp' }, true],
+      ['the whole address', { url: '{{REGION}}/mcp' }, true],
+      ['an address from the environment', { url: '${MCP_REGION_URL}/mcp' }, true],
+      ['an OAuth field', { url: 'https://a.example', oauth: { scope: 'r:{{REGION}}' } }, true],
+      ['the path', { url: 'https://a.example/{{REGION}}/mcp' }, false],
+      ['the query', { url: 'https://a.example?r={{REGION}}' }, false],
+    ])('decides by where the variable is used: %s', (_label, fields, required) => {
+      process.env.MCP_REGION_URL = 'https://{{REGION}}.example.com';
+      const config = {
+        ...fields,
+        customUserVars: { REGION: { title: 'Region', description: '', optional: true } },
+      };
+
+      expect(getMissingCustomUserVars(config, {})).toEqual(required ? ['REGION'] : []);
+      expect(getUserVarSetup(config).authenticated).toBe(required ? false : undefined);
+      delete process.env.MCP_REGION_URL;
+    });
+
+    it('still gates when optional is explicitly false', () => {
+      const config: Pick<ParsedServerConfig, 'customUserVars'> = {
+        customUserVars: {
+          THINGY_TOKEN: { title: 'Token', description: 'required token', optional: false },
+        },
+      };
+      expect(getMissingCustomUserVars(config, undefined)).toEqual(['THINGY_TOKEN']);
+    });
   });
 });
 

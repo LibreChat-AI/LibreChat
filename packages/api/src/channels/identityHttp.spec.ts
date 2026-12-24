@@ -9,6 +9,7 @@ import {
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
+import type { SlackProfileReader } from './slackProfile';
 import { createChannelIdentityHandlers } from './identityHttp';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createChannelIdentityService } from './identity';
@@ -21,6 +22,7 @@ const discord = {
   preview: jest.fn<ReturnType<Discord['preview']>, Parameters<Discord['preview']>>(),
   accept: jest.fn<ReturnType<Discord['accept']>, Parameters<Discord['accept']>>(),
 };
+const readSlackProfile = jest.fn<ReturnType<SlackProfileReader>, Parameters<SlackProfileReader>>();
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let db: ReturnType<typeof createMethods>;
@@ -92,12 +94,15 @@ beforeEach(async () => {
     ticketLifetimeMs: 60000,
     linkLifetimeMs: 600000,
   });
+  readSlackProfile.mockReset();
+  readSlackProfile.mockResolvedValue({});
   discord.preview.mockReset();
   discord.accept.mockReset();
   const handlers = createChannelIdentityHandlers({
     identity,
     guard: channelHandlers.service,
     discord,
+    readSlackProfile,
   });
   app = express();
   app.use(express.json());
@@ -159,6 +164,37 @@ test('HTTP acceptance plus verified actor confirmation activates without exposin
   await browser('/links/confirm')
     .send({ linkId: link.linkId, revision: link.revision })
     .expect(404);
+});
+
+test('the page that links an account names the Slack account, and works without a name', async () => {
+  const issued = await svc('/service/channel-a/identity/U1/ticket').send({}).expect(200);
+  const ticket = new URL(issued.body.value.url).hash.slice(1);
+  readSlackProfile.mockResolvedValueOnce({ name: 'Ada', email: 'ada@example.test' });
+  const named = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(named.body.value).toMatchObject({
+    state: 'pending',
+    actorName: 'Ada',
+    emailMatches: false,
+  });
+  expect(JSON.stringify(named.body)).not.toMatch(/ada@example|private@example/);
+  readSlackProfile.mockResolvedValueOnce({ email: ' Private@Example.com' });
+  const same = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(same.body.value).toMatchObject({ emailMatches: true });
+  expect(JSON.stringify(same.body)).not.toMatch(/private@example/i);
+  expect(readSlackProfile).toHaveBeenCalledWith(
+    { channelId: 'channel-a', revision: 'rev-1' },
+    'U1',
+  );
+
+  readSlackProfile.mockResolvedValueOnce({ missing: 'missing_scope' });
+  const unnamed = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(unnamed.body.value.state).toBe('pending');
+  expect(unnamed.body.value).not.toHaveProperty('actorName');
+  expect(unnamed.body.value).not.toHaveProperty('emailMatches');
+
+  readSlackProfile.mockClear();
+  await browser('/links/preview', 'stranger').send({ ticket }).expect(200);
+  expect(readSlackProfile).not.toHaveBeenCalled();
 });
 
 test('HTTP B cannot confirm a forwarded A ticket and never receives A links', async () => {
@@ -278,6 +314,7 @@ test('lets an owner withdraw existing consent after the channel is disabled', as
         channelRevision: 'rev-1',
         agentId: 'agent-a',
         teamId: 'T1',
+        appId: 'A1',
         externalUserId: 'U1',
       }),
     ).toMatchObject({ ok: false, error: { code: 'revoked' } });
@@ -377,4 +414,58 @@ test('routes Discord preview and acceptance to the authenticated account and san
     .send({ ticket, revision })
     .expect(503, { ok: false, error: { code: 'unavailable' } });
   expect(discord.preview).toHaveBeenCalledTimes(1);
+});
+
+test('accepts actorHandle and pendingPrompt on ticket issuance, rejects actor mismatch, and hides prompt text from browser preview', async () => {
+  await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      pendingPrompt: {
+        eventId: 'EvBad',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1.0',
+        externalMessageKey: 'C1:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U2' },
+        input: 'spoofed actor prompt',
+      },
+    })
+    .expect(400);
+
+  const issued = await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      actorHandle: '@alice',
+      originExternalChannelId: 'C01234567',
+      pendingPrompt: {
+        eventId: 'EvGood',
+        externalChannelId: 'C01234567',
+        externalThreadKey: 'C01234567:1.0',
+        externalMessageKey: 'C01234567:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+        input: 'private first message',
+      },
+    })
+    .expect(200);
+  const ticket = new URL(issued.body.value.url).hash.slice(1);
+  const preview = await browser('/links/preview', 'user-a').send({ ticket }).expect(200);
+  expect(preview.body.value).toMatchObject({
+    scope: 'workspace',
+    actorHandle: 'alice',
+    originExternalChannelId: 'C01234567',
+    hasPendingPrompt: true,
+  });
+  expect(JSON.stringify(preview.body)).not.toContain('private first message');
+
+  const accepted = await browser('/links/accept', 'user-a')
+    .send({ ticket, revision: preview.body.value.revision })
+    .expect(200);
+  const confirmed = await svc('/service/channel-a/identity/U1/confirm')
+    .send({
+      linkId: accepted.body.value.linkId,
+      revision: accepted.body.value.revision,
+      actorHandle: 'alice.updated',
+    })
+    .expect(200);
+  expect(confirmed.body).toMatchObject({
+    ok: true,
+    value: { state: 'active', scope: 'workspace', actorHandle: 'alice.updated' },
+  });
 });

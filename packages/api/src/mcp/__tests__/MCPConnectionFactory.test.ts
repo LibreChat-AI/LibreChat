@@ -236,6 +236,7 @@ describe('MCPConnectionFactory', () => {
      * neither the flow nor the config opts out.
      */
     mockMCPOAuthHandler.matchesResourceParameterDecision.mockReturnValue(true);
+    mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(true);
     mockMCPTokenStorage.isCurrentAccessToken.mockResolvedValue(true);
     mockMCPTokenStorage.getClientInfoAndMetadata.mockResolvedValue({
       clientInfo: { client_id: 'persisted-client' },
@@ -844,6 +845,30 @@ describe('MCPConnectionFactory', () => {
         },
       );
 
+      it('refreshes stored tokens through the proxy of the server', async () => {
+        mockProcessMCPEnv.mockReturnValue({
+          type: 'sse',
+          url: 'https://api.example.com',
+          proxy: 'http://proxy.example.com:8080',
+        });
+        mockFlowManager.createFlowWithHandler.mockImplementation(
+          async (_flowId: string, _type: string, handler: () => Promise<MCPOAuthTokens | null>) =>
+            handler(),
+        );
+        mockMCPTokenStorage.getTokens.mockImplementationOnce(async (params) => {
+          await params.refreshTokens?.('refresh', {
+            userId: 'user123',
+            serverName: 'test-server',
+            identifier: 'mcp:test-server',
+          });
+          return null;
+        });
+        await tokenLoadingFactory({}).getOAuthTokensForTest();
+        expect(mockMCPOAuthHandler.refreshOAuthTokens.mock.calls[0]).toContainEqual({
+          proxyUrl: 'http://proxy.example.com:8080',
+        });
+      });
+
       it('re-reads stored tokens after the flow it waited on is invalidated by a credential change', async () => {
         const storedTokens: MCPOAuthTokens = {
           access_token: 'stored-after-change',
@@ -1330,6 +1355,88 @@ describe('MCPConnectionFactory', () => {
       );
     });
 
+    it('replaces a recent PENDING OAuth flow whose prompt-parameter decision changed', async () => {
+      const currentConfig = {
+        type: 'sse' as const,
+        url: 'https://server-a.example.com/mcp',
+        initTimeout: 5000,
+        oauth: { skip_offline_access_consent_prompt: true },
+      } as t.SSEOptions;
+      const staleMetadata = {
+        serverName: 'test-server',
+        userId: 'user123',
+        serverUrl: 'https://server-a.example.com/mcp',
+        state: 'stale-state',
+        authorizationUrl: 'https://auth.example.com/old-authorize?prompt=consent',
+        clientInfo: { client_id: 'dynamic-client' },
+        clientSource: 'dynamic' as const,
+        metadata: {
+          authorization_endpoint: 'https://auth.example.com/authorize',
+          token_endpoint: 'https://auth.example.com/token',
+        },
+      };
+      const freshTokens: MCPOAuthTokens = {
+        access_token: 'fresh-access-token',
+        token_type: 'Bearer',
+        obtained_at: Date.now(),
+      };
+      const oauthStart = jest.fn();
+
+      mockProcessMCPEnv.mockReturnValue(currentConfig);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow123');
+      mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(false);
+      mockFlowManager.getFlowState.mockResolvedValue({
+        status: 'PENDING',
+        type: 'mcp_oauth',
+        metadata: staleMetadata,
+        createdAt: Date.now(),
+      });
+      mockMCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
+        authorizationUrl: 'https://auth.example.com/fresh-authorize',
+        flowId: 'fresh-flow',
+        flowMetadata: {
+          ...staleMetadata,
+          state: 'fresh-state',
+          authorizationUrl: 'https://auth.example.com/fresh-authorize',
+          skipOfflineAccessConsentPrompt: true,
+        },
+      });
+      mockFlowManager.createFlow.mockResolvedValue(freshTokens);
+
+      const factory = new InspectableMCPConnectionFactory(
+        { serverName: 'test-server', serverConfig: currentConfig },
+        {
+          useOAuth: true,
+          user: mockUser,
+          flowManager: mockFlowManager,
+          oauthStart,
+          tokenMethods: {
+            findToken: jest.fn(),
+            createToken: jest.fn(),
+            replaceTokenIfCurrent: jest.fn(),
+            updateToken: jest.fn(),
+            deleteTokens: jest.fn(),
+          },
+        },
+      );
+
+      const result = await factory.handleOAuthRequiredForTest();
+
+      expect(mockMCPOAuthHandler.matchesPromptParameterDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ state: 'stale-state' }),
+        currentConfig.oauth,
+      );
+      expect(result?.tokens).toEqual(freshTokens);
+      expect(oauthStart).toHaveBeenCalledWith('https://auth.example.com/fresh-authorize', {
+        expiresAt: expect.any(Number),
+        onPublished: expect.any(Function),
+      });
+      expect(oauthStart).not.toHaveBeenCalledWith(
+        expect.stringContaining('prompt=consent'),
+        expect.anything(),
+      );
+    });
+
     it.each(['PENDING', 'COMPLETED'] as const)(
       'replaces a recent %s OAuth flow bound to another server URL',
       async (status) => {
@@ -1584,6 +1691,7 @@ describe('MCPConnectionFactory', () => {
           ...mockServerConfig,
           url: 'https://api.example.com',
           type: 'sse' as const,
+          proxy: 'http://proxy.example.com:8080',
         } as t.SSEOptions,
       };
 
@@ -1613,6 +1721,7 @@ describe('MCPConnectionFactory', () => {
         },
       };
 
+      mockProcessMCPEnv.mockReturnValue(basicOptions.serverConfig);
       (getTenantId as jest.Mock).mockReturnValue('test-tenant');
 
       mockMCPOAuthHandler.initiateOAuthFlow.mockResolvedValue(mockFlowData);
@@ -1649,6 +1758,7 @@ describe('MCPConnectionFactory', () => {
         oauthOptions.tokenMethods.findToken,
         undefined,
         'test-tenant',
+        { proxyUrl: 'http://proxy.example.com:8080' },
       );
 
       // initFlow must be awaited BEFORE the redirect to guarantee state is stored
@@ -2013,7 +2123,9 @@ describe('MCPConnectionFactory', () => {
         ...mockServerConfig,
         url: 'https://api.example.com',
         type: 'sse' as const,
-      } as t.SSEOptions;
+        proxy: 'http://proxy.example.com:8080',
+        storedProxy: true,
+      } as t.ParsedServerConfig;
 
       const basicOptions = {
         serverName: 'test-server',
@@ -2083,6 +2195,11 @@ describe('MCPConnectionFactory', () => {
 
       (getTenantId as jest.Mock).mockReturnValue(undefined);
       await oauthRequiredHandler!({ serverUrl: 'https://api.example.com' });
+
+      expect(mockMCPOAuthHandler.initiateOAuthFlow.mock.calls[0]).toContainEqual({
+        proxyUrl: 'http://proxy.example.com:8080',
+        checked: true,
+      });
 
       // initFlow must be called BEFORE oauthStart and createFlow
       expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(

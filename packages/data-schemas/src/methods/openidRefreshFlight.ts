@@ -12,7 +12,7 @@ import type {
   OpenIDRefreshFlightClaimDeliveryData,
   OpenIDRefreshFlightReleaseDeliveryData,
 } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const DELIVERY_RELEASE_POLL_MS = 100;
@@ -56,19 +56,9 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
     query: OpenIDRefreshFlightQuery,
   ) => Promise<IOpenIDRefreshFlight | null>;
 } {
-  let indexesPromise: Promise<void> | null = null;
-
-  function ensureIndexes(): Promise<void> {
-    if (!indexesPromise) {
-      const OpenIDRefreshFlight = mongoose.models
-        .OpenIDRefreshFlight as Model<IOpenIDRefreshFlight>;
-      indexesPromise = createIndexesWithRetry(OpenIDRefreshFlight).catch((error) => {
-        indexesPromise = null;
-        throw error;
-      });
-    }
-    return indexesPromise;
-  }
+  const ensureIndexes = createIndexGate(
+    () => mongoose.models.OpenIDRefreshFlight as Model<IOpenIDRefreshFlight>,
+  );
 
   async function acquireOpenIDRefreshFlight(
     data: OpenIDRefreshFlightCreateData,
@@ -139,7 +129,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
 
       if (reclaimed) {
@@ -189,7 +179,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[completeOpenIDRefreshFlight] Error completing flight:', error);
@@ -216,7 +206,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             updatedAt: new Date(),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[renewOpenIDRefreshFlight] Error renewing flight:', error);
@@ -251,7 +241,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[failOpenIDRefreshFlight] Error failing flight:', error);
@@ -312,7 +302,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
                 }
               : {}),
           },
-          { new: true, upsert: Boolean(data.createdAt) },
+          { returnDocument: 'after', upsert: Boolean(data.createdAt) },
         ).lean<IOpenIDRefreshFlight>();
       } catch (error) {
         if (isDuplicateKeyError(error)) return null;
@@ -350,7 +340,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
       if (revoked) return revoked;
 
@@ -371,7 +361,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
           $set: { updatedAt: new Date() },
           $unset: { deliveryId: '', deliveryExpiresAt: '' },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
       if (completed) return completed;
 
@@ -390,7 +380,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[releaseOpenIDRefreshFlightDelivery] Error releasing delivery:', error);
@@ -430,7 +420,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
               revocationRequestedAt: '',
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean<IOpenIDRefreshFlight>();
         if (revoked) return revoked;
 
@@ -448,7 +438,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
               updatedAt: new Date(),
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean<IOpenIDRefreshFlight>();
         if (delivering) {
           await delay(DELIVERY_RELEASE_POLL_MS);

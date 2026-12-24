@@ -1,14 +1,30 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { buildTurn } from '@librechat/chat';
-import { submissionByIndex } from '@librechat/chat/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { Constants, createPayload, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  SystemRoles,
+  createPayload,
+  EModelEndpoint,
+} from 'librechat-data-provider';
+import {
+  resetQueueFamilies,
+  resetSteerFamilies,
+  submissionByIndex,
+  queuedMessagesByConvoId,
+} from '@librechat/chat/react';
 import type { TConversation, TPreset, TSubmission } from 'librechat-data-provider';
+import type { TAuthContext } from '~/common';
 import { adoptDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
+import { navigationGenerationAtom } from '~/store/navigation';
+import { SteerHostTestProvider } from 'test/steerHost';
+import { AuthContext } from '~/hooks/AuthContext';
+import { useGetRole } from '~/data-provider';
 import ChatRoute from '../ChatRoute';
 
 const mockSetConversation = jest.fn();
@@ -16,6 +32,9 @@ const mockSend = jest.fn();
 const mockFetchConversation = jest.fn();
 const mockGetIfFound = jest.fn();
 const mockPrefetchMessages = jest.fn();
+const mockFetchMessages = jest.fn();
+const mockFetchStreamStatus = jest.fn();
+const mockFetchProject = jest.fn();
 const mockHasSetConversation = { current: true };
 let mockConversation: Partial<TConversation> | null = { conversationId: 'chat-a' };
 const mockConfig = {};
@@ -47,7 +66,7 @@ let mockAgentByIdQuery: (id?: string | null) => {
   isError: false,
 });
 let mockProcessValidSettings = (_params: Record<string, string>): Record<string, string> => ({});
-const mockRoles = { USER: {} };
+const mockGetRole = jest.fn();
 const mockNewConversation = jest.fn(
   ({ template, preset }: { template?: Partial<TConversation>; preset?: TPreset }) => {
     mockConversation = { ...preset, conversationId: 'new', ...template } as Partial<TConversation>;
@@ -74,7 +93,7 @@ jest.mock('~/store', () => ({
 jest.mock('~/store/temporary', () => ({ __esModule: true, default: {} }));
 jest.mock('../useAuthRedirect', () => ({
   __esModule: true,
-  default: () => ({ isAuthenticated: true, roles: mockRoles }),
+  default: () => ({ isAuthenticated: true }),
 }));
 jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: mockConfig }),
@@ -88,10 +107,24 @@ jest.mock('librechat-data-provider', () => {
       getConversationById: (id: string) => mockFetchConversation(id),
       getConversationIfFound: (id: string) => mockGetIfFound(id),
       getSharedLink: async () => ({ shareId: null }),
+      getRole: (name: string) => mockGetRole(name),
     },
   };
 });
+/** The app's provider requests the roles; here the harness does, and hands them down the same way. */
+jest.mock('~/data-provider/Messages/queries', () => ({
+  fetchConversationMessages: (id: string) => mockFetchMessages(id),
+}));
+jest.mock('~/data-provider/SSE/queries', () => ({
+  fetchStreamStatus: (id: string) => mockFetchStreamStatus(id),
+  streamStatusQueryKey: (id: string) => ['streamStatus', id],
+}));
+jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest.requireActual<typeof import('react')>('react').createContext(undefined),
+}));
 jest.mock('~/data-provider', () => ({
+  useGetRole: (name: string, config?: object) =>
+    jest.requireActual('~/data-provider/roles').useGetRole(name, config),
   usePrefetchConversationMessages: (id: string, enabled: boolean) =>
     mockPrefetchMessages(id, enabled),
   useGetStartupConfig: () => mockStartupQuery,
@@ -99,7 +132,12 @@ jest.mock('~/data-provider', () => ({
   useGetAgentByIdQuery: (id?: string | null) => mockAgentByIdQuery(id),
   useGetPresetsQuery: () => mockPresetsQuery,
   useListAgentsQuery: () => ({}),
-  useProjectQuery: () => ({}),
+  useProjectQuery: (id: string | null) =>
+    jest.requireActual('@tanstack/react-query').useQuery({
+      queryKey: ['project-for-route-test', id],
+      queryFn: () => mockFetchProject(id),
+      enabled: id != null,
+    }),
   useGetConvoIdQuery: (id: string, options: { enabled: boolean }) => {
     const { useGetConvoIdQuery } = jest.requireActual('~/data-provider/queries');
     return useGetConvoIdQuery(id, { ...options, retry: false });
@@ -107,6 +145,7 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
+  useChatRoles: () => jest.requireActual('~/hooks/Roles/useChatRoles').default(),
   useIdChangeEffect: () => {},
   useAppStartup: () => {},
   useNewConvo: () => ({ newConversation: mockNewConversation }),
@@ -115,10 +154,12 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/Providers', () => ({
   ToolCallsMapProvider: ({ children }: { children: React.ReactNode }) => children,
   useAgentsMapContext: () => mockConfig,
+  useFileMapContext: () => undefined,
 }));
 jest.mock('@librechat/client', () => ({
   Spinner: () => <span />,
-  Button: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+  RetryableError:
+    jest.requireActual<typeof import('@librechat/client')>('@librechat/client').RetryableError,
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
 jest.mock('~/utils', () => {
@@ -135,12 +176,14 @@ jest.mock('~/utils', () => {
     findConversationInInfinite: jest.requireActual('~/utils/convos').findConversationInInfinite,
     acceptRunningConversation: jest.requireActual('~/utils/convos').acceptRunningConversation,
     toSidebarConversation: jest.requireActual('~/utils/conversation').toSidebarConversation,
-    isNotFoundError: () => false,
+    isNotFoundError: jest.requireActual('~/utils/errors').isNotFoundError,
     isTemporaryConversation: () => false,
     clearMessagesCache: jest.fn(),
     logger: { log: jest.fn() },
   };
 });
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/Chat/ChatView', () => ({
   __esModule: true,
   default: ({ historyReady }: { historyReady: boolean }) => (
@@ -154,14 +197,35 @@ jest.mock('~/components/Chat/ChatView', () => ({
   ),
 }));
 
+const role = { name: SystemRoles.USER, permissions: {} };
+
 function Harness() {
   const [, update] = React.useReducer((n: number) => n + 1, 0);
   mockSetConversation.mockImplementation(update);
-  return <ChatRoute />;
+  const { data } = useGetRole(SystemRoles.USER);
+  const auth = {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: SystemRoles.USER },
+    roles: { [SystemRoles.USER]: data },
+  } as unknown as TAuthContext;
+  return (
+    <AuthContext.Provider value={auth}>
+      <SteerHostTestProvider>
+        <ChatRoute />
+      </SteerHostTestProvider>
+    </AuthContext.Provider>
+  );
 }
 
-function setup(initialEntries = ['/c/chat-a'], initialIndex = initialEntries.length - 1) {
+function setup(
+  initialEntries = ['/c/chat-a'],
+  initialIndex = initialEntries.length - 1,
+  roleLoaded = true,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (roleLoaded) {
+    client.setQueryData([QueryKeys.roles, SystemRoles.USER], role);
+  }
   const router = createMemoryRouter([{ path: '/c/:conversationId', element: <Harness /> }], {
     initialEntries,
     initialIndex,
@@ -176,8 +240,10 @@ function setup(initialEntries = ['/c/chat-a'], initialIndex = initialEntries.len
 
 beforeEach(() => {
   mockPrefetchMessages.mockClear();
+  mockFetchProject.mockReset().mockResolvedValue(null);
   mockRefetchStartup.mockReset();
   mockRefetchEndpoints.mockReset();
+  mockGetRole.mockReset();
   mockStartupQuery = { data: mockConfig, isError: false, refetch: mockRefetchStartup };
   mockEndpointsQuery = {
     data: mockConfig,
@@ -208,6 +274,235 @@ it('reconciles Back and Forward with each route, including new chat', async () =
     await router.navigate(1);
   });
   await waitFor(() => expect(screen.getByTestId('composer')).toHaveTextContent('chat-b'));
+});
+
+describe('missing history on an already selected route', () => {
+  const notFound = { status: 404 };
+  const id = 'chat-a';
+  const queryKey = [QueryKeys.messages, id];
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockNewConversation.mockClear();
+    mockFetchMessages.mockReset();
+    mockGetIfFound.mockReset();
+    mockFetchStreamStatus.mockReset();
+    mockFetchMessages.mockRejectedValue(notFound);
+    mockGetIfFound.mockResolvedValue(null);
+    mockFetchStreamStatus.mockResolvedValue({ active: false });
+    resetQueueFamilies();
+    resetSteerFamilies();
+  });
+
+  afterEach(() => jest.useRealTimers());
+
+  async function failHistory(client: QueryClient, error: unknown = notFound) {
+    await act(async () => {
+      await client.fetchQuery(queryKey, () => Promise.reject(error)).catch(() => undefined);
+    });
+  }
+
+  async function verifyHistory() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1_000);
+    });
+  }
+
+  it('offers retry and replaces a route only after confirming the record and history are missing', async () => {
+    const { client } = setup();
+    await failHistory(client);
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    await verifyHistory();
+
+    expect(mockFetchMessages).toHaveBeenCalledWith(id);
+    expect(mockGetIfFound).toHaveBeenCalledWith(id);
+    expect(mockFetchStreamStatus).toHaveBeenCalledWith(id);
+    expect(mockNewConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true, keepComposerState: true }),
+    );
+  });
+
+  it.each([100, 300])(
+    'orders inactive verification against cached activity at %i',
+    async (askedAt) => {
+      const { client } = setup();
+      const statusKey = ['streamStatus', id];
+      const cached = { active: true, askedAt };
+      const fresh = { active: false, askedAt: 200 };
+      client.setQueryData(statusKey, cached);
+      mockFetchStreamStatus.mockResolvedValueOnce(fresh);
+      await failHistory(client);
+      await verifyHistory();
+
+      expect(client.getQueryData(statusKey)).toEqual(askedAt > fresh.askedAt ? cached : fresh);
+      expect(mockNewConversation).toHaveBeenCalledTimes(askedAt > fresh.askedAt ? 0 : 1);
+    },
+  );
+
+  it('retries both history and failed endpoints on one click', async () => {
+    mockEndpointsQuery = { ...mockEndpointsQuery, isError: true };
+    const { client } = setup();
+    const read = jest.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce([]);
+    await act(async () => {
+      await client.fetchQuery(queryKey, read).catch(() => undefined);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    });
+    expect(mockRefetchEndpoints).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['before the history failed', 'during the check'])(
+    'does not replace the route when another chat was picked %s',
+    async (moment) => {
+      const { client } = setup();
+      /** Picking a chat whose record is not loaded yet leaves the route here until it arrives. */
+      const pick = () => getDefaultStore().set(navigationGenerationAtom, (count) => count + 1);
+      if (moment === 'before the history failed') pick();
+      else
+        mockFetchStreamStatus.mockImplementationOnce(async () => {
+          pick();
+          return { active: false };
+        });
+      await failHistory(client);
+      await verifyHistory();
+      expect(mockFetchStreamStatus).toHaveBeenCalledTimes(1);
+      expect(mockNewConversation).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      });
+      await failHistory(client, { status: 404 });
+      await verifyHistory();
+      expect(mockNewConversation).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('waits for the project before replacing a verified missing route', async () => {
+    const projectId = '507f1f77bcf86cd799439011';
+    let resolveProject!: (project: { _id: string }) => void;
+    mockFetchProject.mockReturnValueOnce(
+      new Promise<{ _id: string }>((resolve) => {
+        resolveProject = resolve;
+      }),
+    );
+    const { client } = setup([`/c/${id}?projectId=${projectId}`]);
+
+    await failHistory(client);
+    await verifyHistory();
+    expect(mockFetchStreamStatus).toHaveBeenCalledWith(id);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveProject({ _id: projectId });
+      await jest.advanceTimersByTimeAsync(1);
+    });
+    expect(mockNewConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true, template: { chatProjectId: projectId } }),
+    );
+  });
+
+  it('restores messages if the history becomes readable', async () => {
+    const { client } = setup();
+    const rows = [{ messageId: 'message-saved-after-404', conversationId: id }];
+    mockFetchMessages.mockResolvedValueOnce(rows);
+    await failHistory(client);
+    await verifyHistory();
+
+    expect(client.getQueryData(queryKey)).toEqual(rows);
+    expect(mockGetIfFound).not.toHaveBeenCalled();
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an active generation', null, { active: true, createdAt: 123 }],
+    ['recoverable steers', null, { active: false, unrecoveredSteers: [{ steerId: 'saved' }] }],
+    ['a saved record', { conversationId: id }, { active: false }],
+  ])('keeps the route when it has %s', async (_label, record, status) => {
+    const { client } = setup();
+    mockGetIfFound.mockResolvedValueOnce(record);
+    mockFetchStreamStatus.mockResolvedValueOnce(status);
+    await failHistory(client);
+    await verifyHistory();
+
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    if (status.active) expect(client.getQueryData(['streamStatus', id])).toEqual(status);
+  });
+
+  it.each([
+    ['stays', false],
+    ['leaves before the status answers', true],
+  ])('queues steers the status read claimed when the reader %s', async (_label, leaves) => {
+    const { client, router } = setup();
+    let answer!: (status: object) => void;
+    mockFetchStreamStatus.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await failHistory(client);
+    await verifyHistory();
+    if (leaves) await act(async () => router.navigate('/c/chat-b'));
+    /** An older run's steers are handed out once: every later read answers without them. */
+    await act(async () =>
+      answer({
+        active: false,
+        unrecoveredSteers: [{ steerId: 'steer-1', text: 'also add tests', createdAt: 1 }],
+      }),
+    );
+    expect(getDefaultStore().get(queuedMessagesByConvoId(id))).toEqual([
+      expect.objectContaining({ text: 'also add tests' }),
+    ]);
+    if (leaves) return;
+
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    await failHistory(client, { status: 404 });
+    await verifyHistory();
+    expect(mockFetchStreamStatus).toHaveBeenCalledTimes(2);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+  });
+
+  it('offers manual retry on a transient error without treating the route as missing', async () => {
+    const { client } = setup();
+    const read = jest.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce([]);
+    await act(async () => {
+      await client.fetchQuery(queryKey, read).catch(() => undefined);
+    });
+    await verifyHistory();
+    expect(mockFetchMessages).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+  });
+
+  it('ignores a verification that completes after navigation', async () => {
+    const { client, router } = setup();
+    let finish!: (value: null) => void;
+    mockGetIfFound.mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await failHistory(client);
+    await verifyHistory();
+    await act(async () => {
+      await router.navigate('/c/chat-b');
+    });
+    await act(async () => {
+      finish(null);
+    });
+
+    expect(mockNewConversation).not.toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true }),
+    );
+  });
 });
 
 it('starts loading the routed conversation messages before the conversation record resolves', async () => {
@@ -431,7 +726,21 @@ it('allows retry after a failed history load without replacing the departing dra
   await screen.findByRole('alert');
   expect(mockConversation?.conversationId).toBe('chat-a');
   expect(screen.getByTestId('composer')).not.toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+  let finish: (value: Partial<TConversation>) => void = () => {};
+  mockFetchConversation.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+  retry.focus();
+  fireEvent.click(retry);
+  /** The same button reports the progress, so a keyboard reader is not dropped. */
+  await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+  expect(retry).toHaveFocus();
+  expect(screen.getByRole('status')).toHaveTextContent('com_agents_error_retrying');
+  await act(async () => finish({ conversationId: 'chat-b' }));
   await waitFor(() => expect(screen.getByTestId('composer')).toBeVisible());
   expect(mockConversation?.conversationId).toBe('chat-b');
   expect(consoleError).toHaveBeenCalledWith(new Error('offline'));
@@ -535,6 +844,32 @@ it('renders a cold new-chat composer while configuration and endpoint metadata a
   expect(screen.getByRole('textbox', { name: 'Draft' })).toBe(input);
   expect(input).toHaveValue('Written before startup finishes');
 });
+
+it.each([
+  ['a new chat', '/c/new'],
+  ['a saved chat', '/c/chat-b'],
+])(
+  'asks for a role that could not be loaded again on Retry, then starts %s',
+  async (_kind, path) => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockConversation = null;
+    mockHasSetConversation.current = false;
+    mockGetRole.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(role);
+    setup([path], 0, false);
+
+    await screen.findByRole('alert');
+    expect(screen.getByTestId('composer')).not.toBeVisible();
+    expect(mockGetRole).toHaveBeenCalledTimes(1);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+    expect(mockGetRole.mock.calls).toEqual([[SystemRoles.USER], [SystemRoles.USER]]);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('composer')).toBeVisible();
+    consoleError.mockRestore();
+  },
+);
 
 it('does not hide a restored chat behind unrelated catalog loading', () => {
   mockEndpointsQuery = {

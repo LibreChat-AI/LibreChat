@@ -82,7 +82,7 @@ describe('Discord identity proof', () => {
     await screen.findByText('Verification code ABCD0123');
     expect(screen.getByText('com_ui_discord_consent_disclosure')).toBeVisible();
     expect(screen.getByText('com_ui_discord_link_destination')).toBeVisible();
-    expect(screen.getByText('sam_01')).toBeVisible();
+    expect(screen.getByText('@sam_01')).toBeVisible();
     expect(screen.getByText('com_ui_discord_consent_step')).toBeVisible();
     expect(screen.queryByText('secret@example.test')).not.toBeInTheDocument();
     expect(screen.queryByText('Private agent')).not.toBeInTheDocument();

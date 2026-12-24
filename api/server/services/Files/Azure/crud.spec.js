@@ -16,14 +16,10 @@ jest.mock('@librechat/api', () => ({
   dispatchFileDeletion: jest.requireActual('../../../../../packages/api/src/files/dispatch')
     .dispatchFileDeletion,
   deleteRagFile: jest.fn(),
-  assertRemoteFileURL: jest.fn((url) => url),
   getSafeErrorMetadata: (...args) => mockGetSafeErrorMetadata(...args),
   getAzureContainerClient: (...args) => mockGetAzureContainerClient(...args),
   stripAzureBlobURL: jest.requireActual('../../../../../packages/api/src/cdn/azure-url')
     .stripAzureBlobURL,
-  getRemoteFileFetchMaxBytes: jest.fn(() => 1024),
-  getRemoteFileFetchTimeoutMs: jest.fn(() => 1000),
-  assertRemoteFileContentLength: jest.fn(),
 }));
 
 const { logger } = require('@librechat/data-schemas');
@@ -87,6 +83,17 @@ describe('getAzureFileStream', () => {
 
     expect(mockGetAzureContainerClient).toHaveBeenCalledWith('private-files');
     expect(mockGetBlockBlobClient).toHaveBeenCalledWith('uploads/user/report one.pdf');
+  });
+
+  it('leaves the query string of a stored URL out of the blob name', async () => {
+    mockDownload.mockResolvedValue({ readableStreamBody: { pipe: jest.fn() } });
+
+    await getAzureFileStream(
+      {},
+      'https://account.blob.core.windows.net/private-files/uploads/user/report.pdf?sv=1&sig=x',
+    );
+
+    expect(mockGetBlockBlobClient).toHaveBeenCalledWith('uploads/user/report.pdf');
   });
 
   it('resolves Azurite blobs relative to the configured account and container path', async () => {

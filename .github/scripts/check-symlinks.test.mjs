@@ -78,3 +78,14 @@ test('checks tracked links only and exits successfully for a safe index', (t) =>
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /All tracked symlinks stay within the repository/);
 });
+
+test('finds an unsafe link in an index listing larger than 1 MiB', (t) => {
+  const cwd = fixture(t, { 'zz-escape': '../outside' });
+  const hash = execFileSync('git', ['rev-parse', ':file'], { cwd, encoding: 'utf8' }).trim();
+  const entries = Array.from(
+    { length: 6000 },
+    (_, index) => `100644 ${hash}\t${'directory/'.repeat(14)}file-${index}`,
+  );
+  execFileSync('git', ['update-index', '--index-info'], { cwd, input: entries.join('\n') });
+  assert.deepEqual(unsafeSymlinks(cwd), ['zz-escape']);
+});

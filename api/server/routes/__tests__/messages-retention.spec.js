@@ -204,6 +204,7 @@ describe('message writes that bypass conversation retention', () => {
         expect.objectContaining({ messageId, conversationId }),
         expect.any(Function),
         deadline,
+        getMessage,
       );
     });
 

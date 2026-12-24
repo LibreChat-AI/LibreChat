@@ -149,6 +149,8 @@ function PluginAuthForm({
             /* autoFocus is generally disorienting, but here the required field must be navigated to
              * anyway, and the form emulates a modal opening where users expect focus to shift. */
             autoFocus: i === 0,
+            /* The dialog the form opens in reads this to put focus here once it takes over. */
+            'data-autofocus': i === 0 || undefined,
             className:
               'hover:border-border-light focus-visible:border-border-light focus-visible:ring-2 focus-visible:ring-text-primary',
             ...register(authField, rules),
@@ -163,7 +165,13 @@ function PluginAuthForm({
                 >
                   {config.label}
                 </Label>
-                {config.description && <InfoHoverCard side={ESide.Top} text={config.description} />}
+                {config.description && (
+                  <InfoHoverCard
+                    side={ESide.Top}
+                    text={config.description}
+                    contentClassName="break-words"
+                  />
+                )}
               </div>
               {config.sensitive === false ? (
                 <Input type="text" autoComplete="off" {...sharedProps} />

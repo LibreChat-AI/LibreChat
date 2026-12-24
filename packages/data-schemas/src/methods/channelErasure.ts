@@ -2,6 +2,8 @@ import { channelStorageConfigSchema } from 'librechat-data-provider';
 import type { ChannelStorageConfig } from 'librechat-data-provider';
 import type { ResponseOwner } from '~/models/response';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
+import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
+import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { eraseChannelFeedbackForChannel } from './channelFeedbackErasure';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createApplicationModel } from '~/models/discord/application';
@@ -12,10 +14,14 @@ import { createDiscordProofModel } from '~/models/discord/proof';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
 import { createConsentModel } from '~/models/discord/consent';
+import { eraseDiscordInboxPayloads } from './discord/removal';
+import { finishDiscordTransfer } from './discord/application';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { retireAgentChannel } from './channelScope';
+import { eraseBotManagers } from './slackBotAccess';
+import { createIndexGate } from '~/utils/gate';
+import logger from '~/config/winston';
 
 /** Validate operation configuration before the caller closes irreversible admission fences. */
 export function resolveChannelErasureConfig(
@@ -31,12 +37,22 @@ export async function eraseChannelPersistenceForUser(
   options: Pick<Partial<ChannelStorageConfig>, 'erasureBatchSize'> = {},
 ): Promise<void> {
   const { erasureBatchSize: size } = resolveChannelErasureConfig(options);
-  await createApplicationModel(mongoose).deleteMany({
-    createdBy: owner.userId,
-    tenantId: owner.tenantId || { $in: [null, ''] },
-  });
-  const consents = createConsentModel(mongoose);
   const scope = { tenantId: owner.tenantId || { $in: [null, ''] } };
+  const applications = createApplicationModel(mongoose);
+  // A takeover still moving rows finishes first, so the sweeps below reach only rows still theirs.
+  const moving = await applications
+    .find({ ...scope, movedFrom: { $exists: true } })
+    .read('primary')
+    .lean();
+  for (const row of moving) await finishDiscordTransfer(mongoose, row);
+  const created = { ...scope, createdBy: owner.userId };
+  const applicationIds = (await applications.find(created).select('_id').lean()).map(
+    (row) => row._id,
+  );
+  // Queued prompts and prepared answers go first, so a retried erasure still finds their apps.
+  await eraseDiscordInboxPayloads(mongoose, { ...scope, applicationIds });
+  await applications.deleteMany(created);
+  const consents = createConsentModel(mongoose);
   /** Deletes exact read snapshots per batch; a row whose revision moved is read again. */
   async function sweep<T>(
     read: () => Promise<T[]>,
@@ -157,8 +173,22 @@ export async function eraseChannelPersistenceForUser(
     tenantId: owner.tenantId || { $in: [null, ''] },
     userId: owner.userId,
   });
+  await createSlackAssistantContextModel(mongoose).deleteMany({
+    tenantId,
+    userId: owner.userId,
+  });
+  await createSlackUserPreferenceModel(mongoose).deleteMany({
+    tenantId,
+    userId: owner.userId,
+  });
+  await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });
   const channels = createAgentChannelModel(mongoose);
-  await createIndexesWithRetry(channels);
+  /** Erasure only reads and removes channels, so an index never holds back an account deletion. */
+  await createIndexGate(() => channels)().catch((error: Error) => {
+    logger.error(
+      `[eraseChannelPersistenceForUser] Erasing without the channel indexes: ${error.message}`,
+    );
+  });
   const connections = channels
     .find({ createdBy: owner.userId, tenantId: partition })
     .select('channelId tenantId')

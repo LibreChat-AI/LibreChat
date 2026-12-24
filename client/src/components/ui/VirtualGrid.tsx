@@ -128,6 +128,9 @@ export interface VirtualGridProps {
   estimateSize?: number;
   /** More pages exist beyond the items given. */
   hasMore?: boolean;
+  /** Rows at the end that the pages do not continue, such as a group of another kind after them.
+   *  The next page is asked for before they are reached, as it comes in above them. */
+  tailRows?: number;
   /** The next page is being fetched; shows the footer and holds further requests. */
   loading?: boolean;
   /** Stop asking for pages, for example after a failed one, until the caller retries. */
@@ -144,6 +147,8 @@ export interface VirtualGridProps {
   initialMeasurements?: GridMeasurements;
   /** Called with the row sizes whenever they change, for the caller to keep. */
   onMeasure?: (measurements: GridMeasurements) => void;
+  /** Scrolls to the item at this index each time a new object is passed. */
+  reveal?: { index: number };
 }
 
 /**
@@ -163,12 +168,14 @@ export default function VirtualGrid({
   gap = 3,
   estimateSize = 80,
   hasMore = false,
+  tailRows = 0,
   loading = false,
   disabled = false,
   onLoadMore,
   initialOffset = 0,
   initialMeasurements,
   onMeasure,
+  reveal,
 }: VirtualGridProps) {
   const columns = useTileColumns(tiles);
   const { rows, count: itemCount } = toRows(Children.toArray(children), columns);
@@ -253,9 +260,23 @@ export default function VirtualGrid({
     onMeasure?.(sizes);
   }, [sizes, onMeasure]);
 
+  const revealed = useRef(reveal);
+  useEffect(() => {
+    if (reveal == null || revealed.current === reveal) {
+      return;
+    }
+    revealed.current = reveal;
+    const row = rows.findIndex(
+      ({ first, items }) => reveal.index >= first && reveal.index < first + items.length,
+    );
+    if (row >= 0) {
+      virtualizer.scrollToIndex(row);
+    }
+  }, [reveal, rows, virtualizer]);
+
   const lastRow = virtualRows[virtualRows.length - 1]?.index ?? -1;
   const canLoad = hasMore && !loading && !disabled && onLoadMore != null;
-  const reachedEnd = rowCount === 0 || lastRow >= rowCount - 1 - PAGE_AHEAD_ROWS;
+  const reachedEnd = rowCount === 0 || lastRow >= rowCount - tailRows - 1 - PAGE_AHEAD_ROWS;
 
   useEffect(() => {
     if (canLoad && reachedEnd) {

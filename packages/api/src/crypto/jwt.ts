@@ -1,11 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { createHmac } from 'node:crypto';
+import { isTriggered, readTurnKind } from '../agents/chat/origin';
 
 export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 
 type AgentTriggerRequest = {
   headers?: Record<string, string | string[] | undefined>;
-  _isAgentTrigger?: boolean;
 };
 
 /**
@@ -19,6 +19,20 @@ export const generateShortLivedToken = (userId: string, expireIn: string = '5m')
     expiresIn: expireIn,
     algorithm: 'HS256',
   });
+};
+
+/**
+ * Signs one request to the RAG API. `entities` names the `entity_id` that request sends, so the
+ * RAG API can refuse any other; it is empty when the request stays in the user's own scope.
+ * `RAG_JWT_SECRET` keeps these tokens apart from user sessions. Blank counts as unset.
+ */
+export const generateRagToken = (userId: string, entityId?: string): string => {
+  const secret = process.env.RAG_JWT_SECRET;
+  return jwt.sign(
+    { id: userId, entities: entityId ? [entityId] : [] },
+    secret?.trim() ? secret : process.env.JWT_SECRET!,
+    { expiresIn: '5m', algorithm: 'HS256' },
+  );
 };
 
 /** Mint the server-only identity used by durable agent trigger admission. */
@@ -49,7 +63,7 @@ export const isAgentTriggerRequest = (req?: AgentTriggerRequest): boolean => {
 
 /** Skip the shared loopback IP bucket while retaining per-user and concurrency limits. */
 export const exemptAgentTriggerFromIpLimiter = (req?: AgentTriggerRequest): boolean =>
-  typeof req?._isAgentTrigger === 'boolean' ? req._isAgentTrigger : isAgentTriggerRequest(req);
+  readTurnKind(req) === undefined ? isAgentTriggerRequest(req) : isTriggered(req);
 
 export const FIXED_SCHEDULE_SCOPE = 'fixed_schedule_v1';
 export const FIXED_SCHEDULE_DISPATCH_PATH = '/api/agents/chat/fixed/dispatch';

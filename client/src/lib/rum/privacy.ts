@@ -15,8 +15,18 @@ type SpanAttributes = Parameters<
 >[0];
 
 const AUTH_ROUTE = /\/(?:login|register|forgot-password|reset-password|verify|oauth)(?:\/|$)/i;
+/** rrweb records the address of a frame it cannot read as `rr_src`, exactly as the page wrote it. */
 const URL_ATTRIBUTE =
-  /^(?:data-)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
+  /^(?:data-|rr_)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
+/** An artifact's address holds a signed token in its path, and whoever has it can read the artifact. */
+const ARTIFACT_TOKEN = /\/exhibit\/[\w-]+\.[\w-]{43}(?=\/|$)/;
+/** The id in the address of an artifact's public link is the link's secret. */
+const PUBLIC_LINK = /\/share\/artifact\/[^/?#]+/;
+
+const withoutSecrets = (path: string): string =>
+  path
+    .replace(ARTIFACT_TOKEN, '/exhibit/redacted')
+    .replace(PUBLIC_LINK, '/share/artifact/redacted');
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
@@ -52,9 +62,12 @@ const CREDENTIAL_ROUTES = [
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,
+  // What the user saved for a server, such as an account or workspace name.
+  /\/api\/mcp\/[^/]+\/auth-values\/?$/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/agents\/actions(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
+  /\/api\/integrations\/(?:oauth|[^/]+\/connect)(?:\/|$)/i,
   /\/api\/code-environments\/pairings\/?$/i,
   /\/api\/code-environments\/setup\/(?:start|poll|cancel|complete)\/?$/i,
   /\/api\/channels\/discord\/(?:apps|connect|oauth\/callback|control\/\d+\/interaction)\/?$/i,
@@ -62,6 +75,22 @@ const CREDENTIAL_ROUTES = [
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,
   /\/api\/agents\/[^/]+\/channels\/[^/]+\/?$/i,
+  // Answers with the signed address of an artifact, which is enough to read it.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
+  // The same for one that is shown inside another. The request holds what it is exchanged for.
+  /\/api\/artifacts\/embeds\/?$/i,
+  /\/api\/share\/artifact\/[^/]+\/embeds\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/embeds\/?$/i,
+  // A report holds what the page says, which can include that address. The server removes it later.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
+  // What a live artifact reads for a person, and what it asks them.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/(?:calls|consent)\/?$/i,
+  // The id of a public link is its address: anyone who has it can open the artifact. A change
+  // sends the id it saw, and every answer, also a conflict, carries the link.
+  /\/api\/artifacts\/[^/]+\/link\/?$/i,
+  // A visitor's answer holds the signed address of the artifact, as does that of a shared chat.
+  /\/api\/share\/artifact\/[^/]+\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;
@@ -113,7 +142,10 @@ export function isReplayRouteAllowed(pathname: string): boolean {
   }
 }
 
-/** Preserve URL origin/path while dropping query strings, fragments and URL credentials. */
+/**
+ * Preserve URL origin/path while dropping query strings, fragments, URL credentials, the tokens
+ * of artifact addresses and the ids of artifacts' public links.
+ */
 export function sanitizeTelemetryUrl(value: string): string {
   const trimmed = value.trim();
   if (/^(?:data|javascript):/i.test(trimmed)) return '[redacted]';
@@ -123,8 +155,10 @@ export function sanitizeTelemetryUrl(value: string): string {
     url.hash = '';
     url.username = '';
     url.password = '';
+    url.pathname = withoutSecrets(url.pathname);
     if (trimmed.startsWith('//')) return `//${url.host}${url.pathname}`;
-    return /^[a-z][a-z\d+.-]*:/i.test(trimmed) ? url.href : trimmed.split(/[?#]/, 1)[0];
+    if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) return url.href;
+    return withoutSecrets(trimmed.split(/[?#]/, 1)[0]);
   } catch {
     return '[redacted]';
   }
@@ -185,10 +219,15 @@ function sanitizeNodes(root: SnapshotNode): void {
     if (!node) continue;
     if ('attributes' in node) sanitizeAttributes(node.attributes);
     if ('childNodes' in node) pending.push(...node.childNodes);
-    if (node.type === 3 && node.isStyle) {
+    // The recorder does not mark which text is CSS. Page text is masked before it gets here.
+    if (node.type === 3) {
       node.textContent = sanitizeUrlReferences(node.textContent);
     }
   }
+}
+
+function sanitizeRules(rules: { rule: string }[] = []): void {
+  for (const entry of rules) entry.rule = sanitizeUrlReferences(entry.rule);
 }
 
 /** Runs inside rrweb before its event is serialized, chunked or queued by the recorder. */
@@ -218,10 +257,14 @@ export function sanitizeReplayEvent(event: ReplayEvent, pathname: string): Repla
       if (text.value != null) text.value = sanitizeUrlReferences(text.value);
     }
   } else if (event.type === 3 && event.data.source === 8) {
-    for (const addition of event.data.adds ?? [])
-      addition.rule = sanitizeUrlReferences(addition.rule);
+    const { adds, replace, replaceSync } = event.data;
+    sanitizeRules(adds);
+    if (replace != null) event.data.replace = sanitizeUrlReferences(replace);
+    if (replaceSync != null) event.data.replaceSync = sanitizeUrlReferences(replaceSync);
   } else if (event.type === 3 && event.data.source === 13 && event.data.set?.value != null) {
     event.data.set.value = sanitizeUrlReferences(event.data.set.value);
+  } else if (event.type === 3 && event.data.source === 15) {
+    for (const style of event.data.styles ?? []) sanitizeRules(style.rules);
   }
   return event;
 }

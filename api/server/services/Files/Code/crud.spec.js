@@ -2,12 +2,10 @@ const http = require('http');
 const https = require('https');
 const { Readable } = require('stream');
 
+const { Constants } = require('@librechat/agents');
+
 const mockAxios = jest.fn();
 mockAxios.post = jest.fn();
-
-jest.mock('@librechat/agents', () => ({
-  getCodeBaseURL: jest.fn(() => 'https://code-api.example.com'),
-}));
 
 /* Inline the identity helpers' validation rules instead of pulling
  * them through `@librechat/api`'s root barrel (which has init-time
@@ -36,6 +34,7 @@ jest.mock('@librechat/api', () => {
   const https = require('https');
   return {
     ...jest.requireActual('../../../../../packages/api/src/files/code/delete'),
+    ...jest.requireActual('../../../../../packages/api/src/files/code/upload'),
     ...jest.requireActual('../../../../../packages/api/src/files/dispatch'),
     appendCodeEnvFile: jest.fn((form, stream, filename) => {
       form.append('file', stream, { filename });
@@ -92,8 +91,15 @@ const {
 describe('Code CRUD', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      LIBRECHAT_CODE_BASEURL: 'https://code-api.example.com',
+    });
+    delete process.env.LIBRECHAT_CODE_API_KEY;
     getCodeApiAuthHeaders.mockResolvedValue({});
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('marks upload dispatch after authentication and before a lost HTTP response', async () => {
     const onUploadStart = jest.fn();
@@ -478,11 +484,22 @@ describe('Code CRUD', () => {
   describe('uploadCodeEnvFile', () => {
     const baseUploadParams = {
       req: { user: { id: 'user-123' } },
-      stream: Readable.from(['file-content']),
+      get stream() {
+        return Readable.from(['file-content']);
+      },
       filename: 'data.csv',
       kind: 'user',
       id: 'user-123',
     };
+
+    // @scenario:unconfigured-uploads-stay-local
+    it('keeps files local when the hosted Code API is only an implicit default', async () => {
+      delete process.env.LIBRECHAT_CODE_BASEURL;
+      mockAxios.post.mockRejectedValue(new Error('unexpected network request'));
+
+      await expect(uploadCodeEnvFile(baseUploadParams)).rejects.toThrow('LIBRECHAT_CODE_BASEURL');
+      expect(mockAxios.post).not.toHaveBeenCalled();
+    });
 
     it('should pass dedicated keepAlive:false agents to axios', async () => {
       mockAxios.post.mockResolvedValue({
@@ -519,7 +536,10 @@ describe('Code CRUD', () => {
       expect(callConfig.timeout).toBe(120000);
     });
 
-    it('should return { storage_session_id, file_id } on success', async () => {
+    // @scenario:configured-uploads-retain-their-route
+    it('uploads to the hosted service when only the API key is configured', async () => {
+      delete process.env.LIBRECHAT_CODE_BASEURL;
+      process.env.LIBRECHAT_CODE_API_KEY = 'test-key';
       mockAxios.post.mockResolvedValue({
         data: {
           message: 'success',
@@ -529,6 +549,7 @@ describe('Code CRUD', () => {
       });
 
       const result = await uploadCodeEnvFile(baseUploadParams);
+      expect(mockAxios.post.mock.calls[0][0]).toBe(`${Constants.OFFICIAL_CODE_BASEURL}/upload`);
       expect(result).toEqual({
         storage_session_id: 'sess-1',
         file_id: 'fid-1',
@@ -690,6 +711,22 @@ describe('Code CRUD', () => {
   });
 
   describe('batchUploadCodeEnvFiles', () => {
+    // @scenario:unconfigured-uploads-stay-local
+    it('rejects a pre-resolved hosted fallback before sending a batch', async () => {
+      delete process.env.LIBRECHAT_CODE_BASEURL;
+      process.env.LIBRECHAT_CODE_API_KEY = 'user_provided';
+      await expect(
+        batchUploadCodeEnvFiles({
+          req: { user: { id: 'user-123' } },
+          files: [{ stream: Readable.from('data'), filename: 'data.csv' }],
+          kind: 'user',
+          id: 'user-123',
+          codeApiBaseUrl: Constants.OFFICIAL_CODE_BASEURL,
+        }),
+      ).rejects.toThrow('LIBRECHAT_CODE_BASEURL');
+      expect(mockAxios.post).not.toHaveBeenCalled();
+    });
+
     it('routes batch uploads through the selected bridge worker', async () => {
       const controller = new AbortController();
       const req = { user: { id: 'user-123' } };

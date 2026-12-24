@@ -146,8 +146,28 @@ const DESTINATION_OPTION = /(?:url|endpoint|host|path|instancename|proxy|locatio
  */
 const REQUEST_OPTIONS: ReadonlySet<string> = new Set(['firstPartyEndpoint']);
 
-function isDestinationOption(key: string): boolean {
+export function isDestinationOption(key: string): boolean {
   return DESTINATION_OPTION.test(key) && !REQUEST_OPTIONS.has(key);
+}
+
+const CREDENTIAL_OPTION = /(?:(?:api|access)_?key(?:_?id)?|token|secret|password|authorization)$/i;
+
+/** The options that hold more than text: a client or factory of one, its settings, sign-in, headers. */
+const OBJECT_OPTION = /(?:client|clientOptions|authOptions|credentials|configuration|headers)$/i;
+
+/** Whether a client option is of no use as text. */
+export function isObjectOption(key: string): boolean {
+  return OBJECT_OPTION.test(key);
+}
+
+/** Whether a client option decides where requests go or what they authenticate with. */
+export function isTransportOption(key: string): boolean {
+  return (
+    key === 'profile' ||
+    isObjectOption(key) ||
+    isDestinationOption(key) ||
+    CREDENTIAL_OPTION.test(key)
+  );
 }
 
 function getSummarizationProvider(config: AppConfig): string | undefined {
@@ -195,7 +215,7 @@ const DESTINATION_BINDINGS: readonly DestinationBinding[] = [
   },
 ];
 
-function asRecord(value: unknown): JsonRecord | null {
+export function asRecord(value: unknown): JsonRecord | null {
   return value != null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
     : null;
@@ -437,6 +457,116 @@ function findScalarDrops(step: ConfigMergeStep): Drop[] {
   });
 }
 
+function findSpeechHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const drops: Drop[] = [];
+  for (const path of USER_HEADER_SPEECH_PATHS) {
+    const merged = asRecord(getAt(step.merged, path));
+    const mergedHeaders = asRecord(merged?.headers);
+    if (merged == null || mergedHeaders == null) {
+      continue;
+    }
+    const below = asRecord(getAt(step.below, path));
+    const applied = asRecord(getAt(step.applied, path));
+    const belowHeaders = asRecord(below?.headers);
+    const appliedHeaders = asRecord(applied?.headers);
+    let alone: JsonRecord | null | undefined;
+    for (const [key, value] of Object.entries(mergedHeaders)) {
+      const reference = getBindingReference(belowHeaders?.[key], value, appliedHeaders?.[key]);
+      if (reference == null) {
+        continue;
+      }
+      if (reference === 'alone' && alone === undefined) {
+        alone = asRecord(getAt(step.alone(), path));
+      }
+      const expected = reference === 'below' ? below : (alone ?? null);
+      if (!bindingChanged(expected, merged, ['url'])) {
+        continue;
+      }
+      const segments = [...path, 'headers', key];
+      drops.push({ at: segments, segments, path: segments.join('.') });
+    }
+  }
+  return drops;
+}
+
+/**
+ * Headers an entry (a custom endpoint, an Azure group) inherited for the address it had below,
+ * where the merged entry has another: they may carry the operator's gateway credentials, so they
+ * stay with the address they were written for, as the inherited `apiKey` does. Headers the layer
+ * writes itself are its own.
+ */
+function findInheritedHeaderDrops(
+  { below, merged, applied }: Record<'below' | 'merged' | 'applied', JsonRecord | null>,
+  field: string,
+  at: Drop['at'],
+  reported: readonly string[],
+  toPath: (header: string) => string,
+): Drop[] {
+  const belowHeaders = asRecord(below?.[field]);
+  const appliedHeaders = asRecord(applied?.[field]);
+  return Object.entries(asRecord(merged?.[field]) ?? {})
+    .filter(
+      ([name, value]) =>
+        getBindingReference(belowHeaders?.[name], value, appliedHeaders?.[name]) === 'below',
+    )
+    .map(([name]) => ({
+      at: [...at, field, name],
+      segments: [...reported, field, name],
+      path: toPath(name),
+    }));
+}
+
+function findEndpointHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const merged = getAt(step.merged, CUSTOM_ENDPOINTS);
+  const below = getAt(step.below, CUSTOM_ENDPOINTS);
+  if (!Array.isArray(merged) || merged === below) {
+    return [];
+  }
+  const appliedGroups = groupByIdentity(getAt(step.applied, CUSTOM_ENDPOINTS));
+  return pairCustomEndpoints(merged, below).flatMap((pair) => {
+    const { index, entry, name, identity } = pair;
+    if (entry === pair.below || !customEndpointBindingChanged(pair.below, entry)) {
+      return [];
+    }
+    const appliedGroup = appliedGroups.get(identity) ?? [];
+    const appliedEntry = appliedGroup[appliedGroup.length - 1] ?? null;
+    return findInheritedHeaderDrops(
+      { below: pair.below, merged: entry, applied: appliedEntry },
+      'headers',
+      [...CUSTOM_ENDPOINTS, index],
+      [...CUSTOM_ENDPOINTS, name],
+      (header) => `endpoints.custom[${JSON.stringify(name)}].headers.${header}`,
+    );
+  });
+}
+
+function findAzureHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const merged = asRecord(getAt(step.merged, AZURE_GROUP_MAP_PATH));
+  const below = asRecord(getAt(step.below, AZURE_GROUP_MAP_PATH));
+  if (merged == null || merged === below) {
+    return [];
+  }
+  const applied = asRecord(getAt(step.applied, AZURE_GROUP_MAP_PATH));
+  return Object.entries(merged).flatMap(([name, value]) => {
+    const group = asRecord(value);
+    const belowGroup = asRecord(below?.[name]);
+    if (group == null || value === below?.[name]) {
+      return [];
+    }
+    if (diffAzureGroupBinding(belowGroup ?? {}, group).length === 0) {
+      return [];
+    }
+    const at = [...AZURE_GROUP_MAP_PATH, name];
+    return findInheritedHeaderDrops(
+      { below: belowGroup, merged: group, applied: asRecord(applied?.[name]) },
+      'additionalHeaders',
+      at,
+      at,
+      (header) => [...at, 'additionalHeaders', header].join('.'),
+    );
+  });
+}
+
 const CUSTOM_ENDPOINTS: readonly string[] = ['endpoints', 'custom'];
 const CUSTOM_ENDPOINTS_PATH = CUSTOM_ENDPOINTS.join('.');
 
@@ -451,7 +581,7 @@ const CLIENT_OPTION_GROUPS: ReadonlySet<string> = new Set(['clientOptions', 'con
  * The identity a custom endpoint merges on and is served by: its name as the merge folds it
  * (`foldConfigMergeKey`), so `Ollama` and `ollama` are one endpoint.
  */
-function getEndpointIdentity(name: string): string {
+export function getEndpointIdentity(name: string): string {
   return foldConfigMergeKey(CUSTOM_ENDPOINTS_PATH, name);
 }
 
@@ -586,6 +716,25 @@ export function getChangedCustomEndpointBinding(
     .map((location) => JSON.parse(location) as string[]);
 }
 
+/** Whether two records of client options name different destinations, at any depth. */
+export function destinationOptionsChanged(reference: unknown, merged: unknown): boolean {
+  const expected = new Map<string, unknown>();
+  const actual = new Map<string, unknown>();
+  collectDestinationOptions(reference, [], expected);
+  collectDestinationOptions(merged, [], actual);
+  return bindingsDiffer(expected, actual);
+}
+
+/** The strings a record's destination options hold, at any depth. */
+export function getDestinationValues(options: unknown): string[] {
+  const values = new Map<string, unknown>();
+  collectDestinationOptions(options, [], values);
+  return [...values.keys()].flatMap((location) => {
+    const value = getAt(options, JSON.parse(location) as string[]);
+    return typeof value === 'string' ? [value] : [];
+  });
+}
+
 function getCustomEndpointSignature(entry: JsonRecord): unknown {
   return toSortedEntries(getCustomEndpointBinding(entry));
 }
@@ -712,7 +861,7 @@ const AZURE_GROUP_BINDING_KEYS = ['baseURL', 'instanceName'];
 const DEPLOYMENT_NAME_TEMPLATE = '${DEPLOYMENT_NAME}';
 
 /** Whether a base URL's host, rather than its path, is filled from a deployment name. */
-function isHostFromDeployment(baseURL: unknown): boolean {
+export function isHostFromDeployment(baseURL: unknown): boolean {
   if (typeof baseURL !== 'string') {
     return false;
   }
@@ -731,7 +880,7 @@ function toAzureDestination(value: unknown): unknown {
 }
 
 /** Every deployment name a group's requests are built with: the group's and each model's. */
-function getDeploymentNames(group: JsonRecord): string {
+export function getDeploymentNames(group: JsonRecord): string {
   const models = asRecord(group.models) ?? {};
   return JSON.stringify([
     group.deploymentName,
@@ -949,6 +1098,189 @@ function getFallbackReference(step: ConfigMergeStep, binding: DestinationBinding
   return !baseKeyed && sameFallback ? base : {};
 }
 
+const SUMMARY_PARAMETERS: readonly string[] = ['summarization', 'parameters'];
+
+/** A credential `summarization.parameters` holds, as written, by its location there. */
+export interface SummaryCredential {
+  at: readonly string[];
+  value: string;
+}
+
+export function getSummaryCredentials(
+  value: unknown,
+  at: readonly string[] = [],
+): SummaryCredential[] {
+  if (typeof value !== 'string') {
+    return Object.entries(asRecord(value) ?? {}).flatMap(([key, item]) =>
+      getSummaryCredentials(item, [...at, key]),
+    );
+  }
+  const key = at[at.length - 1] ?? '';
+  const isCredential =
+    CREDENTIAL_OPTION.test(key) ||
+    at.some((part) => /headers$/i.test(part)) ||
+    (value.includes('${') && !isDestinationOption(key));
+  return isCredential && value.trim() !== '' ? [{ at, value }] : [];
+}
+
+/** Where a summary's credentials go: to the parameters' own address, or to the endpoint named. */
+interface SummaryTarget {
+  provider: string;
+  /** The destination options of the parameters themselves. */
+  options: JsonRecord;
+  /** The custom endpoints `summarization.provider` can name. */
+  endpoints: readonly JsonRecord[];
+  /** The Azure groups its model can run on: any of them while no model is set. */
+  groups: readonly JsonRecord[];
+}
+
+/** `value` with every URL in it that ends in slashes written without them. */
+function withoutTrailingSlashes(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return /^https?:\/\/[^?#]+$/i.test(value) ? value.replace(/\/+$/, '') : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(withoutTrailingSlashes);
+  }
+  const record = asRecord(value);
+  return record == null
+    ? value
+    : Object.fromEntries(
+        Object.entries(record).map(([key, item]) => [key, withoutTrailingSlashes(item)]),
+      );
+}
+
+/** The settings of an endpoint or group that decide its address, however that is spelled. */
+function toAddressSettings(entry: JsonRecord): JsonRecord {
+  const { baseURL, provider, addParams, dropParams, instanceName, deploymentName, models } = entry;
+  return {
+    models,
+    provider,
+    dropParams,
+    deploymentName,
+    baseURL: withoutTrailingSlashes(baseURL),
+    addParams: withoutTrailingSlashes(addParams),
+    instanceName: typeof instanceName === 'string' ? instanceName.toLowerCase() : instanceName,
+  };
+}
+
+function getSummaryTarget(config: AppConfig): SummaryTarget {
+  const toName = (name: string) => getEndpointIdentity(name).toLowerCase();
+  const provider = toName(getSummarizationProvider(config) ?? '');
+  const listed = getAt(config, CUSTOM_ENDPOINTS);
+  const endpoints = (Array.isArray(listed) ? listed : []).flatMap((item) => {
+    const entry = asRecord(item);
+    const isNamed = typeof entry?.name === 'string' && toName(entry.name) === provider;
+    return entry != null && isNamed ? [toAddressSettings(entry)] : [];
+  });
+  const groupMap = asRecord(getAt(config, AZURE_GROUP_MAP_PATH)) ?? {};
+  const [, group] = getSummarizationFallback(config);
+  const groups =
+    provider !== EModelEndpoint.azureOpenAI.toLowerCase()
+      ? []
+      : Object.entries(groupMap).filter(([name]) => typeof group !== 'string' || name === group);
+  return {
+    provider,
+    endpoints,
+    options: asRecord(withoutTrailingSlashes(getAt(config, SUMMARY_PARAMETERS))) ?? {},
+    groups: groups.flatMap(([, value]) => {
+      const entry = asRecord(value);
+      return entry == null ? [] : [toAddressSettings(entry)];
+    }),
+  };
+}
+
+/** Whether the parameters give the client an address of their own, so the endpoint's is not used. */
+function hasOwnAddress({ provider, options, endpoints }: SummaryTarget): boolean {
+  const isFixed = (url: unknown) =>
+    typeof url === 'string' && /^https?:\/\/[^\s/?#$]+(?:[/?#]|$)/i.test(url);
+  if (provider === EModelEndpoint.azureOpenAI.toLowerCase()) {
+    return isFixed(options.baseURL);
+  }
+  return (
+    isFixed(options.anthropicApiUrl) &&
+    endpoints.every((endpoint) => endpoint.provider === EModelEndpoint.anthropic)
+  );
+}
+
+/**
+ * Whether the endpoint named for summaries has an address it did not have in `entered`. One that is
+ * gone receives nothing, so only what is there now is compared.
+ */
+function hasEndpointMoved(entered: SummaryTarget, target: SummaryTarget): boolean {
+  return (
+    entered.provider !== target.provider ||
+    target.endpoints.some((endpoint) =>
+      entered.endpoints.every((known) => customEndpointBindingChanged(known, endpoint)),
+    ) ||
+    target.groups.some((group) =>
+      entered.groups.every((known) => diffAzureGroupBinding(known, group).length > 0),
+    )
+  );
+}
+
+/** Whether a stored credential holds a `${NAME}`, whose addresses `destinations.ts` decides. */
+function holdsReference(value: string): boolean {
+  const stored = isEncryptedSecretPayload(value) ? resolveStoredConfigSecret(value) : value;
+  return typeof stored === 'string' && stored.includes('${');
+}
+
+/**
+ * Binds each credential a layer enters in `summarization.parameters` to the address its endpoint
+ * has once that layer is merged: the endpoint is named by `summarization.provider` and may be set in
+ * the same layer or below it. A later layer that gives the endpoint another address, or names
+ * another endpoint, leaves the credential behind. librechat.yaml's own are not among them: a summary
+ * sends those to no address a stored document set (`agents/withheld.ts`).
+ */
+function createSummaryBindings(): {
+  /** Whether the inherited `parameters.apiKey` was entered for another address. */
+  isKeyMoved: (step: ConfigMergeStep) => boolean;
+  /** Where the credentials in `config`, a step's result, were entered for another address. */
+  findMoved: (step: ConfigMergeStep, config: AppConfig) => string[][];
+} {
+  const entered = new Map<string, SummaryTarget>();
+  const getMoved = (
+    step: ConfigMergeStep,
+    config: AppConfig,
+    isMoved: (known: SummaryTarget, target: SummaryTarget) => boolean,
+    onOwn?: (location: string, target: SummaryTarget) => void,
+  ): string[][] => {
+    const credentials = getSummaryCredentials(getAt(config, SUMMARY_PARAMETERS));
+    if (credentials.length === 0) {
+      return [];
+    }
+    const target = getSummaryTarget(config);
+    return credentials.flatMap(({ at, value }) => {
+      const location = JSON.stringify(at);
+      if (getAt(step.applied, [...SUMMARY_PARAMETERS, ...at]) === value) {
+        onOwn?.(location, target);
+        return [];
+      }
+      const known = entered.get(location);
+      const moved = known != null && !isUserProvided(value.trim()) && isMoved(known, target);
+      return moved && !holdsReference(value) ? [[...at]] : [];
+    });
+  };
+  return {
+    isKeyMoved: (step) =>
+      getMoved(
+        step,
+        step.merged,
+        /** An address of the parameters' own is set back with the key, so the one it had counts. */
+        (known, target) => !hasOwnAddress(known) && hasEndpointMoved(known, target),
+      ).some(([key]) => key === 'apiKey'),
+    findMoved: (step, config) =>
+      getMoved(
+        step,
+        config,
+        (known, target) =>
+          destinationOptionsChanged(known.options, target.options) ||
+          (!hasOwnAddress(target) && hasEndpointMoved(known, target)),
+        (location, target) => entered.set(location, target),
+      ),
+  };
+}
+
 /** How a merged destination is judged: the object it must match, and whether its secret goes. */
 interface DestinationPlan {
   reference: JsonRecord;
@@ -962,6 +1294,7 @@ interface DestinationPlan {
  * - Either one, under another client than the one it was entered for: the key is dropped, and
  *   the destination judged as without one.
  * - A key each user enters (`user_provided`, `{{VAR}}`): nothing to judge.
+ * - An inherited key whose endpoint has another address now (`isKeyMoved`): dropped likewise.
  * - No key the client uses (absent, empty, not a string, or a client that ignores it): the
  *   deployment's credential is sent, so {@link getFallbackReference}.
  */
@@ -969,8 +1302,12 @@ function getDestinationPlan(
   step: ConfigMergeStep,
   binding: DestinationBinding,
   merged: JsonRecord,
+  isKeyMoved: boolean,
 ): DestinationPlan | null {
   const { path, secret } = binding;
+  if (isKeyMoved) {
+    return { reference: getFallbackReference(step, binding), dropSecret: true };
+  }
   if (secret != null && secret.isUsed(step.merged)) {
     const value = merged[secret.key];
     const own = isEnteredKey(getAt(step.applied, [...path, secret.key]));
@@ -1007,13 +1344,13 @@ function isUntouched(step: ConfigMergeStep, binding: DestinationBinding, merged:
  * Destinations a layer left somewhere their credential was not entered for. One the merge left
  * untouched cannot have moved, and one the merge removed sends nothing.
  */
-function findDestinationRestores(step: ConfigMergeStep): Restore[] {
+function findDestinationRestores(step: ConfigMergeStep, isKeyMoved: boolean): Restore[] {
   return DESTINATION_BINDINGS.flatMap((binding) => {
     const merged = asRecord(getAt(step.merged, binding.path));
-    if (merged == null || isUntouched(step, binding, merged)) {
+    if (merged == null || (!isKeyMoved && isUntouched(step, binding, merged))) {
       return [];
     }
-    const plan = getDestinationPlan(step, binding, merged);
+    const plan = getDestinationPlan(step, binding, merged, isKeyMoved);
     if (plan == null) {
       return [];
     }
@@ -1177,6 +1514,11 @@ function serverSendsUserValues(server: JsonRecord): boolean {
   );
 }
 
+const USER_HEADER_SPEECH_PATHS: readonly (readonly string[])[] = [
+  ['speech', 'tts', 'openai'],
+  ['speech', 'stt', 'openai'],
+];
+
 /** Per-user values on an entry that librechat.yaml did not authorize as a destination. */
 function stripNewUserValues(
   step: ConfigMergeStep,
@@ -1185,6 +1527,7 @@ function stripNewUserValues(
   baselines: {
     endpoints: ReadonlyMap<string, JsonRecord[]>;
     servers: ReadonlyMap<string, JsonRecord>;
+    speech: ReadonlyMap<string, JsonRecord>;
   },
 ): AppConfig {
   let result: AppConfig = step.merged;
@@ -1266,6 +1609,23 @@ function stripNewUserValues(
     for (const [key, header] of Object.entries(asRecord(server.headers) ?? {})) {
       if (sendsUserCredential(header)) {
         strip([...at, 'headers', key], [...path, 'headers', key], undefined);
+      }
+    }
+  }
+  if (!trusted.has('speech')) {
+    for (const path of USER_HEADER_SPEECH_PATHS) {
+      const pathKey = path.join('.');
+      if (asRecord(getAt(step.base, path)) != null || baselines.speech.has(pathKey)) {
+        continue;
+      }
+      const entry = asRecord(getAt(result, path));
+      if (entry == null) {
+        continue;
+      }
+      for (const [key, header] of Object.entries(asRecord(entry.headers) ?? {})) {
+        if (sendsUserCredential(header)) {
+          strip([...path, 'headers', key], [...path, 'headers', key], undefined);
+        }
       }
     }
   }
@@ -1447,6 +1807,41 @@ function restoreUserServers(
   return { merged: result, restores };
 }
 
+/**
+ * OpenAI speech providers a layer points elsewhere while their headers carry user credentials
+ * ({@link sendsUserCredential}): restore `url` to the authorized destination below.
+ */
+function restoreUserSpeech(
+  step: ConfigMergeStep,
+  config: AppConfig,
+  baselines: ReadonlyMap<string, JsonRecord>,
+): { merged: AppConfig; restores: UserValueRestore[] } {
+  let result: AppConfig = config;
+  const restores: UserValueRestore[] = [];
+  for (const path of USER_HEADER_SPEECH_PATHS) {
+    const pathKey = path.join('.');
+    const merged = asRecord(getAt(result, path));
+    const below = asRecord(getAt(step.below, path));
+    const base = baselines.get(pathKey) ?? asRecord(getAt(step.base, path));
+    const reference = base && merged != null && sendsUserCredential(merged.headers) ? base : below;
+    if (
+      merged == null ||
+      reference == null ||
+      merged === reference ||
+      !sendsUserCredential(merged.headers) ||
+      (base == null && !sendsUserCredential(below?.headers)) ||
+      !bindingChanged(reference, merged, ['url'])
+    ) {
+      continue;
+    }
+    const restored = restoreAt(merged, ['url'], reference.url);
+    result = withSection(result, 'speech', setAt(result, path, restored));
+    const segments = [...path, 'url'];
+    restores.push({ segments, path: segments.join('.') });
+  }
+  return { merged: result, restores };
+}
+
 /** Where a bound secret sits in a config or override document. */
 export interface BoundSecretLocation {
   /** The object that holds the secret and its {@link getSecretBindingKey} companion; array items by index. */
@@ -1475,11 +1870,14 @@ export function getRebindingIdentity(segments: readonly string[]): string {
   return JSON.stringify(segments);
 }
 
-/** The entry a YAML location is in: a custom endpoint by its folded name, an MCP server by name. */
+/** The entry a YAML location is in: a custom endpoint by its folded name, a speech provider, or an MCP server by name. */
 function getEntryKey(segments: readonly string[]): string {
   const [section, field, name] = segments;
   if (section === CUSTOM_ENDPOINTS[0] && field === CUSTOM_ENDPOINTS[1] && name != null) {
     return JSON.stringify([section, field, getEndpointIdentity(name)]);
+  }
+  if (section === 'speech' && field != null && name != null) {
+    return JSON.stringify([section, field, name]);
   }
   return JSON.stringify(segments.slice(0, 2));
 }
@@ -1575,6 +1973,18 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
   return withoutBindingsAt(overrides, getBoundSecretLocations(overrides));
 }
 
+/** The sections of a layer that platform admins saved; a tenant's Base profile has none. */
+export function getPlatformSections(layer: ConfigOverrideLayer): ReadonlySet<string> {
+  if (layer.tenantId && isBaseConfigPrincipal(layer)) {
+    return new Set();
+  }
+  const tombstones = (layer.tombstones ?? []).filter(
+    (path): path is string => typeof path === 'string',
+  );
+  const state = { overrides: layer.overrides, tombstones, configVersion: layer.configVersion };
+  return new Set(Object.keys(verifiedPlatformSections(state, layer.platformSections)));
+}
+
 /**
  * The merge's `afterLayer` policy for credentials bound to a destination. A credential stays
  * only where it was entered:
@@ -1588,6 +1998,10 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  *   with, and stays librechat.yaml's only while it receives the credential librechat.yaml sends
  *   there. A key that another client would read than the one it was entered for is removed.
  *
+ * A credential a layer enters in `summarization.parameters` is bound to the address of the endpoint
+ * `summarization.provider` names as well ({@link createSummaryBindings}): a layer above that gives
+ * the endpoint another one leaves the credential behind.
+ *
  * Those are all the places a destination in the config meets a credential, apart from web
  * search: MCP servers (URL, transport, proxy, auth header, OAuth endpoints), custom endpoints
  * (base URL, `provider`, and the destination options of `addParams` and `dropParams`, matched by
@@ -1599,9 +2013,12 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * search keys follow the merge's own rule (`unbindWebSearchKeys`, which keeps a key over an
  * inherited `${VAR}` or default URL), and its drops are reported like these
  * (`mergeOverrideLayers`); a web search URL a layer points at another `${VAR}` without entering
- * its key is set back ({@link findWebSearchRestores}). The built-in endpoints and the memory agent take their
- * URLs from the environment, and Langfuse only reaches destinations the deployment configures.
- * Header maps are not covered: their values are not registered secrets.
+ * its key is set back ({@link findWebSearchRestores}). Google's `endpoints.google.baseURL` is
+ * base-only, the other built-in endpoints and the memory agent take their URLs from the
+ * environment, and Langfuse only reaches destinations the deployment configures.
+ * Other header maps are not covered: their values are not registered secrets. OpenAI speech
+ * `headers` are bound to their provider `url` so moving `url` drops inherited or unbound static
+ * header credentials and restores `url` when headers carry user credentials.
  *
  * A secret a layer supplies whose destination a layer below defines is kept when the layer's
  * own object binds it to exactly the destination the merge sends it to: the admin config API
@@ -1617,11 +2034,10 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * `onRebinding`.
  *
  * A secret a layer writes counts as entered by it, whatever it is. That includes a `${VAR}`
- * reference, which config reads return as written: restating the reference librechat.yaml or a
- * lower layer uses, beside a destination of the layer's own, sends that variable there. Which
- * names a layer may reference is the env allowlist's to decide (`allowlist.ts`), so this guard
- * binds encrypted admin-entered secrets and literals, and stops a layer from moving a reference
- * it does not restate.
+ * reference, which config reads return as written. Which names a layer may reference is the env
+ * allowlist's to decide (`allowlist.ts`), and where the merged config may send each of them
+ * `destinations.ts`'s, so this guard binds encrypted admin-entered secrets and literals, and stops
+ * a layer from moving a reference it does not restate.
  */
 export function createSecretRebindingGuard(
   onRebinding?: (rebinding: SecretRebinding) => void,
@@ -1629,34 +2045,23 @@ export function createSecretRebindingGuard(
   const baselines = {
     endpoints: new Map<string, JsonRecord[]>(),
     servers: new Map<string, JsonRecord>(),
+    speech: new Map<string, JsonRecord>(),
   };
+  const summaries = createSummaryBindings();
   return (layerStep) => {
-    const layer = layerStep.layer;
-    const trusted = new Set(
-      layer.tenantId && isBaseConfigPrincipal(layer)
-        ? []
-        : Object.keys(
-            verifiedPlatformSections(
-              {
-                overrides: layer.overrides,
-                tombstones: (layer.tombstones ?? []).filter(
-                  (path): path is string => typeof path === 'string',
-                ),
-                configVersion: layer.configVersion,
-              },
-              layer.platformSections,
-            ),
-          ),
-    );
+    const trusted = getPlatformSections(layerStep.layer);
     const endpoints = trusted.has('endpoints')
       ? { merged: layerStep.merged, restores: [] }
       : restoreUserEndpoints(layerStep, baselines.endpoints);
     const servers = trusted.has('mcpServers')
       ? { merged: endpoints.merged, restores: [] }
       : restoreUserServers(layerStep, endpoints.merged, baselines.servers);
+    const speech = trusted.has('speech')
+      ? { merged: servers.merged, restores: [] }
+      : restoreUserSpeech(layerStep, servers.merged, baselines.speech);
     const step =
-      servers.merged === layerStep.merged ? layerStep : { ...layerStep, merged: servers.merged };
-    const userRestores = [...endpoints.restores, ...servers.restores];
+      speech.merged === layerStep.merged ? layerStep : { ...layerStep, merged: speech.merged };
+    const userRestores = [...endpoints.restores, ...servers.restores, ...speech.restores];
     for (const { segments, path } of userRestores) {
       onRebinding?.({ layer: step.layer, kind: 'destination', segments, path });
     }
@@ -1667,7 +2072,12 @@ export function createSecretRebindingGuard(
       ...findCustomEndpointDrops(step),
       ...RECORD_BINDINGS.flatMap((binding) => findRecordDrops(step, binding)),
     ];
-    const restores = findDestinationRestores(step);
+    const headerDrops = [
+      ...findSpeechHeaderDrops(step),
+      ...findEndpointHeaderDrops(step),
+      ...findAzureHeaderDrops(step),
+    ];
+    const restores = findDestinationRestores(step, summaries.isKeyMoved(step));
     const webSearchRestores = trusted.has('webSearch') ? [] : findWebSearchRestores(step);
     let result: AppConfig = step.merged;
     for (const { at, segments, path, binding } of drops) {
@@ -1679,6 +2089,10 @@ export function createSecretRebindingGuard(
         path,
         ...(binding != null && !restoredEntries.has(getEntryKey(segments)) && { binding }),
       });
+    }
+    for (const { at, segments, path } of headerDrops) {
+      result = withSection(result, String(at[0]), restoreAt(result, at.map(String), undefined));
+      onRebinding?.({ layer: step.layer, kind: 'secret', segments, path });
     }
     if (webSearchRestores.length > 0) {
       result = withSection(result, 'webSearch', withWebSearchRestores(result, webSearchRestores));
@@ -1702,6 +2116,11 @@ export function createSecretRebindingGuard(
         const segments = [...path, key];
         onRebinding?.({ layer: step.layer, kind, segments, path: segments.join('.') });
       }
+    }
+    for (const at of summaries.findMoved(step, result)) {
+      const segments = [...SUMMARY_PARAMETERS, ...at];
+      result = withSection(result, 'summarization', restoreAt(result, segments, undefined));
+      onRebinding?.({ layer: step.layer, kind: 'secret', segments, path: segments.join('.') });
     }
     const merged = stripNewUserValues({ ...step, merged: result }, onRebinding, trusted, baselines);
     if (trusted.has('endpoints')) {
@@ -1748,6 +2167,21 @@ export function createSecretRebindingGuard(
           }
         }
         baselines.servers.set(name, approved as JsonRecord);
+      }
+    }
+    if (trusted.has('speech')) {
+      for (const path of USER_HEADER_SPEECH_PATHS) {
+        const override = asRecord(getAt(step.applied, path));
+        if (override == null || !('url' in override)) {
+          continue;
+        }
+        const entry = asRecord(getAt(step.alone(), path));
+        if (entry == null) {
+          continue;
+        }
+        const pathKey = path.join('.');
+        const previous = baselines.speech.get(pathKey) ?? asRecord(getAt(step.base, path)) ?? entry;
+        baselines.speech.set(pathKey, restoreAt(previous, ['url'], entry.url) as JsonRecord);
       }
     }
     return merged;

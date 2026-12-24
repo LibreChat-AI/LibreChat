@@ -382,6 +382,21 @@
   transition-duration: 120ms, 140ms;
 }
 
+/**
+ * The passage a reply is being written to in the chat. The field takes the page's selection along
+ * with the focus, and no utility class reaches a range of text that is not an element.
+ * The fill has to show on the page and on a message bubble alike, which the surface steps do not; the
+ * primary text color keeps links and quieter text in the passage readable on it.
+ */
+::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--status-info-border));
+  color: rgb(var(--text-primary));
+}
+html.high-contrast ::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--text-primary));
+  color: rgb(var(--surface-primary));
+}
+
 /** Trigger glyphs that turn as their popover opens, on the same curve. */
 .animate-composer-icon {
   /* Tailwind v4's rotate-* utilities set `rotate`, not `transform`. */
@@ -696,4 +711,20 @@
   [data-usage-gauge-fill] {
     transition: none;
   }
+}
+
+/* Concentric inset from a Chip's outer border edge to its nested xs IconButton,
+   used by `rounded-theme-control-inset` (`max(0px, outerRadius - inset)`). */
+[data-chip-size='sm'] {
+  --theme-control-inset: calc(0.125rem + 1px);
+}
+
+[data-chip-size='md'] {
+  --theme-control-inset: calc(0.25rem + 1px);
+}
+
+[data-chip-size='theme'] {
+  --theme-control-inset: calc(
+    (var(--theme-control-height, 2.25rem) - max(calc(var(--spacing, 0.25rem) * 6), 24px)) / 2
+  );
 }

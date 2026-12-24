@@ -29,8 +29,7 @@ export type SidebarToggle = {
  * conversation — cannot delay first motion. Setting the atom directly
  * reintroduces exactly that stall, which is why conversation selection and
  * the keyboard shortcuts route through here too, not just the toggle
- * buttons. On desktop the flip applies immediately and the width transition
- * animates as before.
+ * buttons. Desktop toggles apply the new layout immediately.
  */
 /** Feature-owned Jotai state marking whether the latest desktop sidebar toggle
  *  came from a keyboard shortcut so desktop panel fade stays instant without

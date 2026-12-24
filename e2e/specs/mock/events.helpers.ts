@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import type { RunGrantView } from 'librechat-data-provider';
 import type { Payload } from '../../../packages/api/src/agents/events/fixtures.helper';
 import type { RuntimeConfig } from './content-filters.helpers';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../../../packages/api/src/agents/events/fixtures.helper';
 import { restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { openAgentBuilder, uniqueAgentName } from './agents.helpers';
+import { GIT_HOST, GIT_HOST_URL } from './git.helpers';
 import { withMongo } from './db';
 
 /** The one repository, install and app the fake GitHub App host serves (`fake-github-app.js`). */
@@ -21,7 +23,6 @@ export const REPO = 'example-org/widgets';
 export const ACCOUNT = 'example-org';
 const INSTALLATION = 4400;
 const CODE = 'e2e-events-code';
-const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 
 export const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
 const CONNECTIONS = '/api/admin/events/connections';
@@ -245,6 +246,18 @@ export async function subscribe(
   return created.body;
 }
 
+/** The tool access the subscription's runs hold now, as its owner reads it. */
+export async function grantOf(
+  request: APIRequestContext,
+  token: string,
+  id: string,
+): Promise<Pick<RunGrantView, 'state' | 'revision' | 'offer'>> {
+  const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
+  const view = await json<RunGrantView>(request, token, 'GET', path);
+  expect(view.status, JSON.stringify(view.body)).toBe(200);
+  return view.body;
+}
+
 /** Allows the subscription's runs the whole agent, as its owner does in the tool access dialog. */
 export async function allowTools(
   request: APIRequestContext,
@@ -252,16 +265,10 @@ export async function allowTools(
   id: string,
 ): Promise<void> {
   const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
-  const offer = await json<{ revision: string | null; offer: { digest: string } | null }>(
-    request,
-    token,
-    'GET',
-    path,
-  );
-  expect(offer.status, JSON.stringify(offer.body)).toBe(200);
+  const { offer, revision } = await grantOf(request, token, id);
   const confirmed = await json(request, token, 'POST', path, {
-    offerDigest: offer.body.offer?.digest,
-    expectedRevision: offer.body.revision,
+    offerDigest: offer?.digest,
+    expectedRevision: revision,
     lifetimeHours: 24,
     allow: {},
     everything: true,
@@ -293,7 +300,7 @@ export interface PostedComment {
 
 /** The comments posted back on the fake GitHub app, oldest first. */
 export async function postedComments(request: APIRequestContext): Promise<PostedComment[]> {
-  const res = await request.get(`https://${GIT_HOST}/__comments`, {
+  const res = await request.get(`${GIT_HOST_URL}/__comments`, {
     ignoreHTTPSErrors: true,
     maxRetries: 1,
   });

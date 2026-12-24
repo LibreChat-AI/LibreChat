@@ -4,6 +4,8 @@ import { useToastContext } from '@librechat/client';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
 import useBrowserSTTBlock, { noteSpeechError, noteSpeechHeard } from './useBrowserSTTBlock';
+import { claimMicrophone, isMicrophoneFree, releaseMicrophone } from './microphone';
+import { START_SILENCE_MS } from './silence';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -28,12 +30,6 @@ const speechRecognitionModule = SpeechRecognitionImport as SpeechRecognitionModu
 const SpeechRecognition = hasSpeechRecognitionController(speechRecognitionModule)
   ? speechRecognitionModule
   : speechRecognitionModule.default;
-
-/**
- * The composer holding the page's recognizer. There is one microphone to listen to, so one
- * composer at a time: a second one that claimed it too would be handed the first one's words.
- */
-let holder: object | null = null;
 
 /** The same functions every time, so adding them on each start registers them once. */
 const onRecognitionError = (event: Event) =>
@@ -64,15 +60,17 @@ const useSpeechToTextBrowser = (
    * another, or sent from it.
    */
   const [owns, setOwnsState] = useState(false);
+  /** The app started this take by itself, with nobody known to be there. */
+  const [unattended, setUnattended] = useState(false);
   /** Read where no render has caught up yet: a take started and the composer gone at once. */
   const ownsRef = useRef(false);
   const self = useRef({}).current;
   const setOwns = useCallback(
     (value: boolean) => {
       if (value) {
-        holder = self;
-      } else if (holder === self) {
-        holder = null;
+        claimMicrophone(self);
+      } else {
+        releaseMicrophone(self);
       }
       ownsRef.current = value;
       setOwnsState(value);
@@ -173,8 +171,15 @@ const useSpeechToTextBrowser = (
     }
   }, [listening, owns, setOwns]);
 
+  /** The person, or the browser for them, has just refused this take the microphone. */
+  useEffect(() => {
+    if (owns && !isMicrophoneAvailable) {
+      showToast({ message: localize('com_ui_microphone_unavailable'), status: 'error' });
+    }
+  }, [owns, isMicrophoneAvailable, showToast, localize]);
+
   const startRecording = useCallback(
-    (takeId?: number) => {
+    (takeId?: number, startedByApp = false) => {
       activeTakeIdRef.current = takeId;
       if (!browserSupportsSpeechRecognition) {
         showToast({
@@ -205,7 +210,7 @@ const useSpeechToTextBrowser = (
       }
 
       /** Another composer is recording. Its take is not this one's to share or to end. */
-      if (holder != null && holder !== self) {
+      if (!isMicrophoneFree(self)) {
         showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
         return;
       }
@@ -220,6 +225,7 @@ const useSpeechToTextBrowser = (
       lastInterim.current = null;
       resetTranscript();
       setOwns(true);
+      setUnattended(startedByApp);
       const recognition = SpeechRecognition.getRecognition?.();
       recognition?.addEventListener('error', onRecognitionError);
       recognition?.addEventListener('result', noteSpeechHeard);
@@ -277,6 +283,24 @@ const useSpeechToTextBrowser = (
   }, [resetTranscript, setOwns]);
 
   /**
+   * The recognizer reports words, never silence, and with Auto-transcribe on the library starts it
+   * again each time it gives up waiting for them. So a take nobody started by hand ends here.
+   */
+  const waiting = owns && unattended && !interimTranscript && !finalTranscript;
+  const giveUp = useRef(() => {});
+  giveUp.current = () => {
+    abortListening();
+    showToast({ message: localize('com_ui_speech_no_speech'), status: 'warning' });
+  };
+  useEffect(() => {
+    if (!waiting) {
+      return;
+    }
+    const timer = setTimeout(() => giveUp.current(), START_SILENCE_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+
+  /**
    * A composer that goes away while its take is running ends it: the recognizer is the page's,
    * and would otherwise keep the microphone open with no composer showing that it is, or
    * offering to stop it. A take another composer owns is not this one's to end.
@@ -287,9 +311,7 @@ const useSpeechToTextBrowser = (
         return;
       }
       ownsRef.current = false;
-      if (holder === self) {
-        holder = null;
-      }
+      releaseMicrophone(self);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;

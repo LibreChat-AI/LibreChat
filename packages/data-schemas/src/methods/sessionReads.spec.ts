@@ -30,10 +30,12 @@ let grantId: mongoose.Types.ObjectId;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri(), { monitorCommands: true });
+  /** Without `autoIndex: false`, the indexes of every other model are still being built while
+   * the tests below record the exact commands sent to the database. */
+  await mongoose.connect(mongo.getUri(), { monitorCommands: true, autoIndex: false });
   await Promise.all(
     ['AclEntry', 'Agent', 'Conversation', 'Message', 'Transaction', 'Role', 'Group'].map((name) =>
-      mongoose.models[name].init(),
+      mongoose.models[name].createIndexes(),
     ),
   );
   const [agent] = await Promise.all([
@@ -241,6 +243,85 @@ it('projects committed events in stable order with a fixed query budget', async 
     }
     expect(ids).toEqual(['long', 'private', 'second', 'first']);
   });
+});
+
+it('keeps an owner without a tenant to records without one', async () => {
+  const solo = { ...scope, tenantId: undefined };
+  const alone = <T>(fn: () => Promise<T>) => tenantStorage.run({ userId: String(user) }, fn);
+  const own = randomUUID();
+  await alone(async () => {
+    expect(await db.canReadAgentSessions(solo)).toBe(false);
+    expect((await db.listReadableAgents(solo, 20)).rows).toEqual([]);
+    expect((await db.listReadableSessions(solo, 20)).rows).toEqual([]);
+    expect(await db.getReadableSession(solo, conversationId)).toBeNull();
+  });
+  const agent = await mongoose.models.Agent.collection.insertOne({
+    id: 'agent_solo',
+    name: 'Solo',
+  });
+  const role = await mongoose.models.Role.collection.insertOne({
+    name: 'ADMIN',
+    permissions: { AGENTS: { USE: true } },
+  });
+  const shared = { user: String(user), conversationId: own, createdAt, isTemporary: false };
+  await Promise.all([
+    mongoose.models.AclEntry.collection.insertOne({
+      principalId: user,
+      principalType: PrincipalType.USER,
+      resourceId: agent.insertedId,
+      resourceType: ResourceType.AGENT,
+      permBits: PermissionBits.VIEW,
+    }),
+    mongoose.models.Conversation.collection.insertOne({
+      ...shared,
+      agent_id: 'agent_solo',
+      endpoint: 'agents',
+      title: 'Solo chat',
+    }),
+    mongoose.models.Message.collection.insertMany([
+      { ...shared, messageId: 'solo', text: 'Mine', unfinished: false, isCreatedByUser: true },
+      {
+        ...shared,
+        tenantId,
+        messageId: 'solo-tenant',
+        text: 'secret',
+        unfinished: false,
+        isCreatedByUser: true,
+      },
+    ]),
+    mongoose.models.Transaction.collection.insertMany([
+      { user, conversationId: own, tokenType: 'prompt', rawAmount: -3, tokenValue: -1 },
+      { user, conversationId: own, tokenType: 'prompt', rawAmount: -9, tokenValue: -9, tenantId },
+    ]),
+  ]);
+  try {
+    await alone(async () => {
+      expect(await db.canReadAgentSessions(solo)).toBe(true);
+      expect((await db.listReadableAgents(solo, 20)).rows).toEqual([
+        { id: 'agent_solo', name: 'Solo' },
+      ]);
+      const listed = await db.listReadableSessions(solo, 20);
+      expect(listed.rows.map((row) => row.conversationId)).toEqual([own]);
+      const events = await db.listReadableSessionEvents(solo, own, 20);
+      expect(events?.rows.map(({ text }) => text)).toEqual(['Mine']);
+      expect((await db.readSessionUsage(solo, own))?.rows).toEqual([
+        { tokenType: 'prompt', rawAmount: -3, tokenValue: -1 },
+      ]);
+    });
+    await within(async () => {
+      expect(await db.getReadableSession(scope, own)).toBeNull();
+      await expect(db.getReadableSession(solo, own)).rejects.toThrow('Invalid session read scope');
+    });
+  } finally {
+    await Promise.all([
+      mongoose.models.Agent.collection.deleteOne({ _id: agent.insertedId }),
+      mongoose.models.Role.collection.deleteOne({ _id: role.insertedId }),
+      mongoose.models.AclEntry.collection.deleteOne({ resourceId: agent.insertedId }),
+      mongoose.models.Conversation.collection.deleteOne({ conversationId: own }),
+      mongoose.models.Message.collection.deleteMany({ conversationId: own }),
+      mongoose.models.Transaction.collection.deleteMany({ conversationId: own }),
+    ]);
+  }
 });
 
 it('returns only session-attributable prompt/completion rows', async () => {

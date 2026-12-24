@@ -29,6 +29,7 @@ describe('useProjectsAccess', () => {
       loaded: false,
       canUse: false,
       canCreate: false,
+      canShareChats: false,
     });
   });
 
@@ -41,6 +42,7 @@ describe('useProjectsAccess', () => {
       loaded: true,
       canUse: true,
       canCreate: true,
+      canShareChats: false,
     });
   });
 
@@ -57,7 +59,7 @@ describe('useProjectsAccess', () => {
         }),
       ),
     );
-    expect(access).toEqual({ loaded: true, canUse: false, canCreate: false });
+    expect(access).toMatchObject({ loaded: true, canUse: false, canCreate: false });
   });
 
   it('honors a refused CREATE alone', () => {
@@ -68,6 +70,14 @@ describe('useProjectsAccess', () => {
         }),
       ),
     );
-    expect(access).toEqual({ loaded: true, canUse: true, canCreate: false });
+    expect(access).toMatchObject({ loaded: true, canUse: true, canCreate: false });
+  });
+
+  it('lets a role share chats only once an admin allowed it', () => {
+    const share = (permissions: object) =>
+      render(context(withPermissions({ [PermissionTypes.PROJECTS]: permissions }))).canShareChats;
+    expect(share({ [Permissions.USE]: true })).toBe(false);
+    expect(share({ [Permissions.USE]: true, [Permissions.SHARE_CHATS]: true })).toBe(true);
+    expect(share({ [Permissions.USE]: false, [Permissions.SHARE_CHATS]: true })).toBe(false);
   });
 });

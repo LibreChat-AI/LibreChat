@@ -19,6 +19,14 @@ const pendingCleanupFilter = {
     { state: 'committed' as const, cleanedAt: { $exists: false } },
   ],
 };
+type LegacyBlob = {
+  skillId: string;
+  author: string;
+  fileId: string;
+  storageKey: string;
+  tenantId: string;
+  kind: 'intent' | 'file';
+};
 type IntentInput = {
   skillId: string;
   author: string;
@@ -116,6 +124,7 @@ export interface SkillLifecycleMethods {
     expectedOwner: string,
   ) => Promise<StoppedSkillUploadCleanupHoldRecovery>;
   listAbandonedSkillUploadIntents: (limit?: number) => Promise<ISkillUploadIntent[]>;
+  deleteUserSkillUploadIntents: (userId: string) => Promise<void>;
   claimAbandonedSkillUploadIntent: (
     fileId: string,
     owner: string,
@@ -128,6 +137,8 @@ export interface SkillLifecycleMethods {
   ) => Promise<boolean>;
   noteAbandonedSkillUploadIntentAttempt: (fileId: string) => Promise<void>;
   releaseAbandonedSkillUploadIntentClaim: (fileId: string, owner: string) => Promise<void>;
+  ownsLegacySkillBlob: (blob: LegacyBlob) => Promise<boolean>;
+  stopSkillUploadCleanup: (fileId: string, owner: string) => Promise<boolean>;
   skillFileExistsForIntent: (skillId: string, fileId: string) => Promise<boolean>;
   markSkillUploadIntentCleaned: (fileId: string) => Promise<void>;
   queueCommittedSkillUploadCleanup: (fileId: string) => Promise<void>;
@@ -158,7 +169,7 @@ export function createSkillLifecycleMethods(
         // it in the same write as the deletion mark releases the public name
         // under the existing unique index, without an index migration.
         { $set: { name: `__deleted__${id}`, deletingAt: new Date(), deletionNeedsJournal: true } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()) as SkillRow | null;
     const existing = skill ?? ((await skillModel().findById(skillId).lean()) as SkillRow | null);
@@ -177,7 +188,7 @@ export function createSkillLifecycleMethods(
               startedAt: existing.deletingAt,
             },
           },
-          { upsert: true, new: true },
+          { upsert: true, returnDocument: 'after' },
         )
         .lean(),
     )) as ISkillDeletion;
@@ -611,6 +622,65 @@ export function createSkillLifecycleMethods(
     );
   }
 
+  /** Legacy keys lack a tenant segment. Check the scoped parent and the durable
+   * source of the key, then look for conflicting references across all tenants. */
+  async function ownsLegacySkillBlob(blob: LegacyBlob): Promise<boolean> {
+    const { skillId, fileId, tenantId, author, storageKey, kind } = blob;
+    const identity = { skillId, tenantId, author, source: 's3' };
+    const [parent, record, conflict, file] = await Promise.all([
+      skillModel().exists({ _id: skillId, tenantId }).read('primary'),
+      kind === 'intent'
+        ? intentModel()
+            .exists({
+              ...identity,
+              fileId,
+              storageKey,
+              writerId: 'legacy-replacement',
+              state: 'committed',
+              cleanedAt: { $exists: false },
+              cleanupHoldOwner: { $exists: false },
+            })
+            .read('primary')
+        : skillFileModel()
+            .exists({
+              ...identity,
+              file_id: fileId,
+              $or: [{ storageKey }, { storageKey: null, filepath: storageKey }],
+            })
+            .read('primary'),
+      runAsSystem(async () =>
+        skillFileModel()
+          .exists({
+            file_id: fileId,
+            ...(kind === 'file' ? { skillId: { $ne: skillId } } : {}),
+          })
+          .read('primary'),
+      ),
+      runAsSystem(async () => mongoose.models.File.exists({ file_id: fileId }).read('primary')),
+    ]);
+    return Boolean(parent && record && !conflict && !file);
+  }
+
+  /** Withdraw a permanently unsafe request without claiming the blob was deleted. */
+  async function stopSkillUploadCleanup(fileId: string, owner: string): Promise<boolean> {
+    const result = await intentModel().updateOne(
+      {
+        fileId,
+        state: 'committed',
+        claimOwner: owner,
+        claimExpiresAt: { $gt: new Date() },
+        cleanupHoldOwner: { $exists: false },
+        cleanedAt: { $exists: false },
+        cleanupRequestedAt: { $exists: true },
+      },
+      {
+        $set: { lastCleanupAttemptAt: new Date() },
+        $unset: { cleanupRequestedAt: '', claimOwner: '', claimExpiresAt: '' },
+      },
+    );
+    return result.matchedCount === 1;
+  }
+
   async function skillFileExistsForIntent(skillId: string, fileId: string): Promise<boolean> {
     return Boolean(await skillFileModel().exists({ skillId, file_id: fileId }));
   }
@@ -629,6 +699,51 @@ export function createSkillLifecycleMethods(
     const intent = await intentModel().findOne({ fileId }).lean();
     if (intent?.state !== 'abandoned' && !intent?.cleanedAt) {
       throw new Error(`Skill blob cleanup intent is missing or invalid: ${fileId}`);
+    }
+  }
+
+  /**
+   * Account clean-up for an author's finished uploads. A record goes when its file is gone or a
+   * live file row names the blob. A blob with no row is handed to the sweeper, which keeps the
+   * record until it has removed the blob. Uploads still in flight, held or claimed are left to
+   * the writer or sweeper that owns them.
+   */
+  async function deleteUserSkillUploadIntents(userId: string): Promise<void> {
+    const settled = {
+      author: userId,
+      state: 'committed' as const,
+      cleanupHoldOwner: { $exists: false },
+      $or: [{ claimExpiresAt: { $exists: false } }, { claimExpiresAt: { $lte: new Date() } }],
+    };
+    await intentModel().deleteMany({ ...settled, cleanedAt: { $exists: true } });
+
+    /** A replacement queues the old blob on its record before it changes the file row. */
+    const unqueued = {
+      ...settled,
+      cleanedAt: { $exists: false },
+      cleanupRequestedAt: { $exists: false },
+    };
+    const cursor = intentModel()
+      .find(unqueued)
+      .select('skillId fileId')
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const intents of cleanupCursorBatches<ISkillUploadIntent>(cursor, 100)) {
+      const rows = await skillFileModel()
+        .find({ file_id: { $in: intents.map((intent) => intent.fileId) } })
+        .select('skillId file_id')
+        .lean();
+      const named = new Set(rows.map((row) => `${row.skillId}:${row.file_id}`));
+      const live: string[] = [];
+      const lone: string[] = [];
+      for (const { skillId, fileId } of intents) {
+        (named.has(`${skillId}:${fileId}`) ? live : lone).push(fileId);
+      }
+      await intentModel().deleteMany({ ...unqueued, fileId: { $in: live } });
+      await intentModel().updateMany(
+        { ...unqueued, fileId: { $in: lone } },
+        { $set: { state: 'abandoned' }, $unset: { nextCheckAt: '' } },
+      );
     }
   }
 
@@ -682,10 +797,13 @@ export function createSkillLifecycleMethods(
     finishSkillUploadCleanupHold,
     recoverStoppedSkillUploadCleanupHold,
     listAbandonedSkillUploadIntents,
+    deleteUserSkillUploadIntents,
     claimAbandonedSkillUploadIntent,
     refreshAbandonedSkillUploadIntentClaim,
     noteAbandonedSkillUploadIntentAttempt,
     releaseAbandonedSkillUploadIntentClaim,
+    ownsLegacySkillBlob,
+    stopSkillUploadCleanup,
     skillFileExistsForIntent,
     markSkillUploadIntentCleaned,
     queueCommittedSkillUploadCleanup,

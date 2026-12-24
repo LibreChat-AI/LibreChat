@@ -1,12 +1,16 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
+import { matchSorter } from 'match-sorter';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { MentionPopover } from '@librechat/chat/components';
+import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
+import type { ChatMentionSource } from '@librechat/chat/host';
 import type { RecoilState } from 'recoil';
+import type { SwitchOption } from '~/hooks/Input/useMentions';
 import type { ConvoGenerator } from '~/common';
 import useSelectMention, { mentionEndpoint } from '~/hooks/Input/useSelectMention';
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
+import { getConvoSwitchLogic, getModelLabel, switchesInPlace } from '~/utils';
 import { useGetConversation, useLocalize, TranslationKeys } from '~/hooks';
-import { getConvoSwitchLogic, switchesInPlace } from '~/utils';
 import useMentions from '~/hooks/Input/useMentions';
 
 type MentionProps = {
@@ -23,6 +27,8 @@ type MentionProps = {
   inPlace?: boolean;
 };
 
+const searched = { keys: ['label', 'value'] };
+
 function MentionContent({
   index,
   popoverAtom,
@@ -37,8 +43,16 @@ function MentionContent({
   /** The reader's preference as the chat view handed it down, for the list and the pick alike. */
   const { modularChat } = useComposerPreferences();
   const setShowPopover = useSetRecoilState(popoverAtom);
-  const { options, presets, isLoading, modelSpecs, agentsList, modelsConfig, endpointsConfig } =
-    useMentions();
+  const {
+    icon,
+    options,
+    presets,
+    isLoading,
+    modelSpecs,
+    agentsList,
+    modelsConfig,
+    endpointsConfig,
+  } = useMentions();
   const { onSelectMention } = useSelectMention({
     presets,
     modelSpecs,
@@ -66,17 +80,56 @@ function MentionContent({
     });
   }, [inPlace, options, presets, modelSpecs, modularChat, endpointsConfig, getConversation]);
 
+  const select = useRef(onSelectMention);
+  select.current = onSelectMention;
+
+  /** Everything that switches the chat is one source, so one ranking covers it all. */
+  const { sources, resolve } = useMemo(() => {
+    const over = (id: string, listed: SwitchOption[]): ChatMentionSource<SwitchOption> => ({
+      id,
+      icon,
+      limit: Infinity,
+      search: (query) => (query ? matchSorter(listed, query, searched) : listed),
+      pick: (option) => {
+        if (option.type !== 'endpoint') {
+          select.current?.(option);
+          return;
+        }
+        return { open: behind(option.value) };
+      },
+    });
+    /** What an endpoint leads to: its agents, or its models. */
+    const behind = (endpoint: string) => {
+      if (endpoint === EModelEndpoint.agents) {
+        return over(endpoint, agentsList ?? []);
+      }
+      const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
+      const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
+        id: model,
+        value: model,
+        label: getModelLabel(modelLabels, model) ?? model,
+        endpoint,
+        type: 'model',
+      }));
+      return over(endpoint, models);
+    };
+    return {
+      sources: [over('switch', offered)],
+      resolve: (id: string) =>
+        offered.some((option) => option.type === 'endpoint' && option.value === id)
+          ? behind(id)
+          : undefined,
+    };
+  }, [icon, offered, agentsList, modelsConfig, endpointsConfig]);
+
   return (
     <MentionPopover
       textAreaRef={textAreaRef}
       commandChar={commandChar}
       placeholder={localize(placeholder)}
-      options={offered}
+      sources={sources}
+      resolve={resolve}
       isLoading={isLoading}
-      agentsList={agentsList}
-      modelsConfig={modelsConfig}
-      endpointsConfig={endpointsConfig}
-      onSelectMention={(option) => onSelectMention?.(option)}
       onClose={() => setShowPopover(false)}
     />
   );

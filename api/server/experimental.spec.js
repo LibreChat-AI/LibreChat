@@ -116,7 +116,7 @@ describe('Experimental server configuration', () => {
   it('starts code-environment lifecycle reconciliation after Mongo connects in each worker', () => {
     const connectIndex = source.indexOf('await connectDb();');
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const listenIndex = source.indexOf('const server = app.listen');
 
@@ -124,7 +124,9 @@ describe('Experimental server configuration', () => {
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
+      source.match(
+        /startCodeEnvironmentLifecycleReconciler\(\{ mongoose, getAppConfig, idleCeilingMs \}\);/g,
+      ),
     ).toHaveLength(1);
   });
 
@@ -134,7 +136,7 @@ describe('Experimental server configuration', () => {
       'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
     );
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const sweepIndex = source.indexOf('initializeScheduleErasureSweep({ idleCeilingMs });');
 
@@ -229,6 +231,17 @@ describe('Experimental server configuration', () => {
       "app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);",
     );
     expect(source).toContain("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
+  });
+
+  it("serves an artifact's public link in both server entries, before the other shared routes", () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    for (const entry of [source, standard]) {
+      const visitor = entry.indexOf("app.use('/api/share/artifact', routes.artifactShare);");
+      const shared = entry.indexOf("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
+      expect(visitor).toBeGreaterThan(-1);
+      expect(visitor).toBeLessThan(shared);
+      expect(entry).toContain("app.use('/share/artifact', publicPageHeaders);");
+    }
   });
 
   it('warms the durable agent checkpointer before reporting readiness in both server entries', () => {

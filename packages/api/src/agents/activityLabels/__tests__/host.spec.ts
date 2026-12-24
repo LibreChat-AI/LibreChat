@@ -256,6 +256,30 @@ describe('resolveActivityLabelModel model precedence', () => {
     );
   });
 
+  it.each([
+    ['its own', {}, { model: 'run-model', region: 'eu-west-1' }],
+    ['a different', { activityEndpoint: 'openAI' }, { model: 'run-model' }],
+  ])(
+    'passes the agent region only when the label runs on %s Bedrock endpoint',
+    async (_case, override, expected) => {
+      await resolveActivityLabelModel({
+        req: {
+          config: appConfig({ bedrock: { activityLabel: true, ...override } }),
+        } as unknown as ServerRequest,
+        agent: {
+          endpoint: 'bedrock',
+          model_parameters: { model: 'run-model', region: 'eu-west-1' },
+        },
+        ids: {},
+        db,
+      });
+
+      expect(mockGetOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ model_parameters: expected }),
+      );
+    },
+  );
+
   /** An EXPLICIT `activityModel: current_model` names the run model — a
    *  configured `titleModel` must not shadow it via the fallback chain. */
   it('resolves an explicit current_model sentinel to the run model over titleModel', async () => {
@@ -357,7 +381,7 @@ describe('resolveActivityLabelModel model precedence', () => {
 
 describe('mapCollectedMetadataToUsage cache tokens', () => {
   it('carries Anthropic raw cache fields as normalized details', () => {
-    const [usage] = mapCollectedMetadataToUsage([
+    const raw = [
       {
         usage: {
           input_tokens: 100,
@@ -366,12 +390,17 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
           cache_creation_input_tokens: 10,
         },
       },
-    ]);
-    expect(usage).toEqual({
-      input_tokens: 190,
+    ];
+    const details = {
       output_tokens: 9,
       input_token_details: { cache_read: 80, cache_creation: 10 },
-    });
+    };
+    expect(mapCollectedMetadataToUsage(raw, 'anthropic')).toEqual([
+      { ...details, input_tokens: 190 },
+    ]);
+    expect(mapCollectedMetadataToUsage(raw, 'bedrock')).toEqual([
+      { ...details, input_tokens: 100 },
+    ]);
   });
 
   it('maps OpenAI cached_tokens and cache_write_tokens to cache_read and cache_creation', () => {

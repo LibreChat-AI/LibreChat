@@ -416,7 +416,7 @@ export function useEventConnectionUsage(id: string, enabled = true) {
 }
 
 /** Everything a change to a connection can make stale. */
-function refreshConnections(queryClient: QueryClient) {
+export function refreshConnections(queryClient: QueryClient) {
   void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
   void queryClient.invalidateQueries([QueryKeys.agentEventSources]);
   // The picker in the Events panel, and what each subscription and watch can still do.
@@ -574,7 +574,14 @@ export function useEventDeadLetters(params: DeadLetterParams, enabled = true) {
   return useQuery<DeadLetterPage>(
     [QueryKeys.agentEventDeadLetters, params.limit, params.offset],
     () => dataService.getAgentEventDeadLetters(params),
-    { enabled, retry: false, refetchOnWindowFocus: true, keepPreviousData: true },
+    {
+      enabled,
+      retry: false,
+      /** A list showing the error must not drop it while the panel under it mounts. */
+      retryOnMount: false,
+      refetchOnWindowFocus: true,
+      keepPreviousData: true,
+    },
   );
 }
 

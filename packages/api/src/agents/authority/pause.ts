@@ -1,12 +1,13 @@
 import type { ScheduledPause } from '~/agents/hitl/admission';
+import type { A2AParent } from '~/agents/a2a/child';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { resolveScheduledPause } from '~/agents/hitl/admission';
 import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
+import { canA2AChildAsk } from '~/agents/a2a/child';
 import { grantExecution } from './execution';
 
-type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
-  _isScheduledFire?: boolean;
-};
+type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
 /**
  * What a request's turn is to an event subscription: the run a delivery started or a resume
@@ -15,7 +16,7 @@ type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
  * owner's own request, so it is read from the grant the run was put under again.
  */
 function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
-  if (req?._isAgentTrigger === true) {
+  if (req != null && isTriggered(req)) {
     const source = createTriggerExecutionContext(req)?.source;
     if (source?.type === 'trigger' && source.subject?.kind === 'subscription')
       return source.origin ? 'report' : 'run';
@@ -31,7 +32,7 @@ function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
  * only once the store every replica reads holds it and its checkpoint is proven durable.
  */
 export function waitsUnattended(req?: TriggerRequest): boolean {
-  return req?._isScheduledFire === true || subscribed(req) === 'run';
+  return readScheduled(req) === true || subscribed(req) === 'run';
 }
 
 /**
@@ -42,7 +43,7 @@ export function waitsUnattended(req?: TriggerRequest): boolean {
 export function showsApprovalCard(req?: TriggerRequest): boolean {
   return (
     req != null &&
-    req._isAgentTrigger !== true &&
+    !isTriggered(req) &&
     !waitsUnattended(req) &&
     subscribed(req) == null &&
     grantExecution(findMCPRequestContext(req)) == null
@@ -59,13 +60,31 @@ export function showsApprovalCard(req?: TriggerRequest): boolean {
  * A turn that reports work a subscription's run sent to the background never pauses: it is
  * on no run's record, so nothing would show its owner that it waits or end it if they never
  * answer. Any other run may pause.
+ *
+ * A remote subagent among `agents` may ask its user something, so such a run can pause and keeps
+ * a checkpoint even where nothing else in it does. A run without a checkpoint has none to prune.
  */
 export async function resolveRunPause({
   req,
+  canPause,
+  agents = [],
+  usesCheckpointer = true,
+  askUserQuestionAdminDisabled = false,
   ...rest
 }: Omit<Parameters<typeof resolveScheduledPause>[0], 'scheduled'> & {
   req?: TriggerRequest;
+  agents?: readonly (A2AParent | null | undefined)[];
+  /** Whether the run attaches a checkpointer for its own agents. */
+  usesCheckpointer?: boolean;
+  askUserQuestionAdminDisabled?: boolean;
 }): Promise<ScheduledPause> {
-  if (subscribed(req) === 'report') return { capable: false, prunes: true, missing: 'unattended' };
-  return resolveScheduledPause({ ...rest, scheduled: waitsUnattended(req) });
+  const childAsks = canA2AChildAsk(agents, askUserQuestionAdminDisabled);
+  const keeps = usesCheckpointer || childAsks;
+  if (subscribed(req) === 'report') return { capable: false, prunes: keeps, missing: 'unattended' };
+  const pause = await resolveScheduledPause({
+    ...rest,
+    canPause: canPause || childAsks,
+    scheduled: waitsUnattended(req),
+  });
+  return { ...pause, prunes: keeps && pause.prunes };
 }

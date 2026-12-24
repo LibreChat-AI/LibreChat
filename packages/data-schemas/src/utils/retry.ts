@@ -1,3 +1,4 @@
+import type { Collection, CreateIndexesOptions, IndexSpecification } from 'mongodb';
 import logger from '~/config/winston';
 
 interface RetryOptions {
@@ -181,6 +182,19 @@ export async function buildIndexWithRetry<T>(
     label,
     options,
   );
+}
+
+/**
+ * One index of a raw driver collection, in the shape `createIndexGate` builds. Its `createIndexes`
+ * is a raw call, so only the gate or the helpers here run it.
+ */
+export function collectionIndex(
+  name: string,
+  collection: () => Pick<Collection, 'createIndex'>,
+  keys: IndexSpecification,
+  options?: CreateIndexesOptions,
+): IndexedModel {
+  return { modelName: name, createIndexes: () => collection().createIndex(keys, options) };
 }
 
 /**

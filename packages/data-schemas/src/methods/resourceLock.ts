@@ -2,12 +2,14 @@ import { registrationBootstrapSchema } from 'librechat-data-provider';
 import type { RegistrationBootstrap } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IResourceLock, ResourceLockAcquireData, ResourceLockReleaseData } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate, IndexesNotReadyError } from '~/utils/gate';
 import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** A stuck index build must surface as an error instead of hanging the request. */
 const INDEX_BUILD_WAIT_MS = 2_000;
+/** Timers can fire just before a build counts as stuck, so a retry waits until it does. */
+const BOOTSTRAP_RETRY_MS = 50;
 
 class ResourceLockIndexesNotReadyError extends Error {
   readonly code = 'RESOURCE_LOCK_INDEXES_NOT_READY';
@@ -46,36 +48,7 @@ export function createResourceLockMethods(
     limits?: RegistrationBootstrap,
   ) => Promise<T>;
 } {
-  let indexesPromise: Promise<void> | null = null;
-
-  function ensureIndexes(indexBuildWaitMs: number): Promise<void> {
-    if (!indexesPromise) {
-      const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
-      indexesPromise = createIndexesWithRetry(ResourceLock, {
-        peerBuildDeadlineMs: indexBuildWaitMs,
-      }).catch((error) => {
-        indexesPromise = null;
-        throw error;
-      });
-    }
-    return indexesPromise;
-  }
-
-  /** Resolves false instead of waiting past the deadline on a stuck index build. */
-  async function indexesReady(maxWaitMs: number, indexBuildWaitMs: number): Promise<boolean> {
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), maxWaitMs);
-    });
-    try {
-      return await Promise.race([
-        ensureIndexes(indexBuildWaitMs).then(() => true as const),
-        timeout,
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+  const ensureIndexes = createIndexGate(() => mongoose.models.ResourceLock as Model<IResourceLock>);
 
   /**
    * Existing rows keep their stored expiry. Clock-skew protection takes effect after old
@@ -93,10 +66,15 @@ export function createResourceLockMethods(
   }: ResourceLockAcquireData): Promise<boolean> {
     const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
     const waitMs = Math.min(readyWaitMs ?? indexBuildWaitMs, indexBuildWaitMs);
-    if (!(await indexesReady(waitMs, indexBuildWaitMs))) {
-      const error = new ResourceLockIndexesNotReadyError(waitMs);
-      logger.error(`[ResourceLock] ${error.message}`, { code: error.code, waitMs });
-      throw error;
+    try {
+      await ensureIndexes({ waitMs, buildWaitMs: indexBuildWaitMs });
+    } catch (error) {
+      if (!(error instanceof IndexesNotReadyError)) {
+        throw error;
+      }
+      const failure = new ResourceLockIndexesNotReadyError(waitMs);
+      logger.error(`[ResourceLock] ${failure.message}`, { code: failure.code, waitMs });
+      throw failure;
     }
     const now = await readTime();
     const expiresAt = new Date(now.getTime() + ttlMs);
@@ -111,7 +89,7 @@ export function createResourceLockMethods(
     const taken = await ResourceLock.findOneAndUpdate(
       { key, expiresAt: { $lte: now } },
       { $set: { ownerId, expiresAt } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     return taken != null;
   }
@@ -131,7 +109,7 @@ export function createResourceLockMethods(
       { key, ownerId, expiresAt: { $gt: now } },
       /** $max keeps overlapping renewals from moving the expiry backwards. */
       { $max: { expiresAt: new Date(now.getTime() + ttlMs) } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     return renewed != null;
   }
@@ -144,12 +122,36 @@ export function createResourceLockMethods(
   }
 
   const locks = { acquireResourceLock, renewResourceLock, releaseResourceLock };
+
+  /**
+   * One readiness wait is capped so that a stuck index build gets replaced, but the bootstrap
+   * deadline is longer: only a wait that used up the rest of it is final. Other errors are not
+   * retried.
+   */
+  async function acquireBootstrapLock({
+    readyWaitMs = 0,
+    ...lock
+  }: ResourceLockAcquireData): Promise<boolean> {
+    const deadline = Date.now() + readyWaitMs;
+    for (;;) {
+      const left = Math.max(0, deadline - Date.now());
+      try {
+        return await acquireResourceLock({ ...lock, readyWaitMs: left });
+      } catch (error) {
+        if (!(error instanceof ResourceLockIndexesNotReadyError) || error.waitMs >= left) {
+          throw error;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, BOOTSTRAP_RETRY_MS));
+    }
+  }
+
   function withUserBootstrapLock<T>(
     operation: (fence: () => Promise<void>) => Promise<T>,
     limits?: RegistrationBootstrap,
   ): Promise<T> {
     return withStoredLease(
-      locks,
+      { ...locks, acquireResourceLock: acquireBootstrapLock },
       'user-bootstrap',
       operation,
       {

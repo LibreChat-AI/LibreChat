@@ -133,7 +133,7 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
     await expect(page.getByText(SAVED, { exact: true })).toBeVisible();
   });
 
-  test('mobile confirmation rounds its upper corners and leaves room for the home indicator', async ({
+  test('mobile confirmation rounds all corners and leaves room for the home indicator', async ({
     page,
     browserName,
   }) => {
@@ -143,26 +143,26 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
     await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
     const settings = await openMarketplaceSettings(page);
     await startMarketplaceLockout(page, settings);
-    const { dialog } = lockoutConfirmation(page, 'Marketplace');
+    const { dialog, confirm, cancel } = lockoutConfirmation(page, 'Marketplace');
     await expect(dialog).toBeVisible();
-    const style = await dialog.evaluate((element) => {
+    const corners = await dialog.evaluate((element) => {
       const css = getComputedStyle(element);
-      return {
-        topLeft: parseFloat(css.borderTopLeftRadius),
-        topRight: parseFloat(css.borderTopRightRadius),
-        bottomLeft: parseFloat(css.borderBottomLeftRadius),
-        bottomRight: parseFloat(css.borderBottomRightRadius),
-        extraPadding: parseFloat(css.paddingBottom) - parseFloat(css.paddingTop),
-      };
+      return [
+        css.borderTopLeftRadius,
+        css.borderTopRightRadius,
+        css.borderBottomLeftRadius,
+        css.borderBottomRightRadius,
+      ];
     });
-    expect(style.topLeft).toBeGreaterThan(0);
-    expect(style.topRight).toBe(style.topLeft);
-    expect(style).toMatchObject({ bottomLeft: 0, bottomRight: 0, extraPadding: 34 });
-    await expect
-      .poll(() =>
-        dialog.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom),
-      )
-      .toBeCloseTo(0);
+    expect(parseFloat(corners[0])).toBeGreaterThan(0);
+    expect(new Set(corners).size).toBe(1);
+    for (const button of [confirm, cancel]) {
+      await expect
+        .poll(() =>
+          button.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom),
+        )
+        .toBeGreaterThanOrEqual(34);
+    }
     await session.detach();
   });
 
@@ -224,21 +224,27 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
   test('another role saves a switched-off feature without the confirmation @scenario:other-role-use-off-saves-directly', async ({
     page,
   }) => {
+    /** Marketplace is off for USER by default, and a save only sends switches that changed. */
+    await page.route('**/api/roles/USER', async (route) => {
+      const response = await route.fetch();
+      const role = await response.json();
+      role.permissions.MARKETPLACE = { ...role.permissions.MARKETPLACE, USE: true };
+      await route.fulfill({ response, json: role });
+    });
     const saves = await answerSaves(page, 'marketplace');
     const dialog = await openMarketplaceSettings(page);
     await pickRole(page, dialog, 'USER');
 
     const use = dialog.getByRole('switch', { name: 'Allow using Marketplace' });
-    if (await use.isChecked()) {
-      await use.click();
-    }
+    await expect(use).toBeChecked();
+    await use.click();
     await expect(use).not.toBeChecked();
     await expect(dialog.getByRole('alert')).toHaveCount(0);
 
     await dialog.getByRole('button', { name: 'Save' }).click();
     await expect.poll(() => saves.length).toBe(1);
     expect(new URL(saves[0].url).pathname).toBe('/api/roles/USER/marketplace');
-    expect(saves[0].body).toMatchObject({ USE: false });
+    expect(saves[0].body).toEqual({ USE: false });
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(dialog).toBeHidden();
   });

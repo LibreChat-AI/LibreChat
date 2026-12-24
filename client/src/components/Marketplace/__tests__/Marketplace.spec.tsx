@@ -1,0 +1,713 @@
+import React from 'react';
+import '@testing-library/jest-dom';
+import { RecoilRoot } from 'recoil';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import type { TListingSummary } from 'librechat-data-provider';
+import { invalidate } from '~/data-provider/Marketplace/mutations';
+import en from '~/locales/en/translation.json';
+import InstallDialog from '../InstallDialog';
+import Marketplace from '../Marketplace';
+import Detail from '../Detail';
+
+let mockModerator = false;
+let mockCanShare = false;
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      listListings: jest.fn(),
+      getReviewQueue: jest.fn(),
+      getReportedListings: jest.fn(),
+      installListing: jest.fn(),
+      getPromotedListings: jest.fn(),
+      getListing: jest.fn(),
+      getListingInstall: jest.fn(),
+      getListingReviews: jest.fn(),
+      unlistListing: jest.fn(),
+      getSkillStates: jest.fn(),
+      updateSkillStates: jest.fn(),
+      getStartupConfig: jest.fn(),
+      getAgentCategories: jest.fn(),
+    },
+  };
+});
+
+jest.mock('~/hooks', () => ({
+  useMCPServerManager: () => ({
+    availableMCPServers: [{ serverName: 'live', config: { customUserVars: { key: {} } } }],
+    isInitializing: () => false,
+    getOAuthUrl: () => null,
+  }),
+  useDebounce: (value: unknown) => value,
+  usePageTitle: jest.fn(),
+  useHasAccess: () => true,
+  useAuthContext: () => ({ user: { id: 'me' } }),
+  useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
+  useLocalize: () => {
+    const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
+    return (key: string, params: Record<string, string> = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replace(`{{${name}}}`, value),
+        english[key] ?? key,
+      );
+  },
+}));
+jest.mock('../Publish', () => ({ usePublishAccess: () => ({ canShareEveryone: false }) }));
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ disabled }: { disabled?: boolean }) => (
+    <button disabled={disabled} aria-label="Share listing" />
+  ),
+}));
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useMCPServersQuery: () => ({}),
+  useGetStartupConfig: () => ({ data: { marketplaceModerator: mockModerator } }),
+}));
+jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+jest.mock('~/components/Agents/AgentGrid', () => ({
+  __esModule: true,
+  default: ({ category }: { category: string }) => <p>{`v1 agents in ${category}`}</p>,
+}));
+jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
+
+const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
+  id,
+  kind,
+  slug: id,
+  state: 'published',
+  visibility: 'tenant',
+  card: { name: `Listing ${id}`, summary: 'A summary', category: 'code', tags: [] },
+  author: { name: 'Ada' },
+  installs: 1200,
+  version: 2,
+  promoted: false,
+  mine: false,
+});
+
+const mockService = dataService as unknown as Record<
+  | 'getReviewQueue'
+  | 'getReportedListings'
+  | 'listListings'
+  | 'installListing'
+  | 'getPromotedListings'
+  | 'getListing'
+  | 'getListingInstall'
+  | 'getListingReviews'
+  | 'unlistListing'
+  | 'getSkillStates'
+  | 'updateSkillStates'
+  | 'getStartupConfig'
+  | 'getAgentCategories',
+  jest.Mock
+>;
+
+const wrap = (ui: React.ReactElement) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+};
+
+describe('Marketplace browse', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockModerator = false;
+    mockService.getPromotedListings.mockResolvedValue({ items: [] });
+    /* The install leaves the skill explicitly off on the server. */
+    mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
+    mockService.updateSkillStates.mockResolvedValue({ 'skill-1': true });
+    mockService.getStartupConfig.mockResolvedValue({});
+    mockService.getAgentCategories.mockResolvedValue([]);
+  });
+
+  it('announces waiting reviews beyond an empty pending page', async () => {
+    mockModerator = true;
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null });
+    mockService.getReportedListings.mockResolvedValue({ items: [], nextCursor: null });
+    mockService.getReviewQueue
+      .mockResolvedValueOnce({ items: [], nextCursor: 'next' })
+      .mockResolvedValueOnce({ items: [{ versionId: 'v1' }], nextCursor: null });
+
+    wrap(<Marketplace />);
+    expect(screen.getByRole('link', { name: en.com_marketplace_review })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('link', { name: /Review queue Items awaiting review/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('asks for one kind when it is chosen and shows what comes back', async () => {
+    const list = mockService.listListings.mockImplementation(async (params) => ({
+      items: [listing(params?.kind === 'skill' ? 'skill-1' : 'any-1', params?.kind ?? 'agent')],
+      nextCursor: null,
+      truncated: false,
+    }));
+    wrap(<Marketplace />);
+    expect(await screen.findByText('Listing any-1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Skills' }));
+
+    expect(await screen.findByText('Listing skill-1')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'skill' }));
+  });
+
+  it('keeps loaded rows and retries the failed next page, not the first', async () => {
+    const list = mockService.listListings
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: 'c2',
+        truncated: false,
+      })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({
+        items: [listing('p2', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    wrap(<Marketplace />);
+    await screen.findByText('Listing p1');
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
+    await screen.findByText(en.com_marketplace_error_load);
+    expect(screen.getByText('Listing p1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
+    expect(await screen.findByText('Listing p2')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' }));
+  });
+
+  it('restarts from the first page when the server rejects the cursor as out of date', async () => {
+    const list = mockService.listListings
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: 'c2',
+        truncated: false,
+      })
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { code: 'cursor_ordering_mismatch' } },
+      })
+      .mockResolvedValueOnce({
+        items: [listing('fresh', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    wrap(<Marketplace />);
+    await screen.findByText('Listing p1');
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
+    await screen.findByText(en.com_marketplace_error_load);
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
+    expect(await screen.findByText('Listing fresh')).toBeInTheDocument();
+    expect(list.mock.calls[list.mock.calls.length - 1][0]).not.toHaveProperty('cursor');
+  });
+
+  it('offers Retry when a refetch fails over an empty list', async () => {
+    mockService.listListings
+      .mockResolvedValueOnce({ items: [], nextCursor: null, truncated: false })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Marketplace />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(en.com_marketplace_empty);
+
+    await act(() => client.invalidateQueries());
+    await userEvent.click(await screen.findByRole('button', { name: en.com_ui_retry }));
+
+    expect(await screen.findByText('Listing p1')).toBeInTheDocument();
+  });
+
+  it('offers one audience at a time and drops the sort Mine ignores', async () => {
+    const list = mockService.listListings.mockResolvedValue({
+      items: [],
+      nextCursor: null,
+      truncated: false,
+    });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/?mine=1&shared=1&sort=popular']}>
+          <Marketplace />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mine: true, shared: false, sort: 'newest' }),
+      ),
+    );
+  });
+
+  it('lists the agents the v1 list API grants on the Agents tab only', async () => {
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
+    wrap(<Marketplace />);
+    await screen.findByText(en.com_marketplace_empty);
+    expect(screen.queryByText(en.com_marketplace_shared_with_you)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Agents' }));
+
+    expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
+    expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
+  });
+});
+
+describe('Marketplace promoted rail', () => {
+  it('offers the legacy agent categories by label and never the synthetic ones', async () => {
+    mockService.getAgentCategories.mockResolvedValue([
+      { value: 'promoted', label: 'com_agents_top_picks' },
+      { value: 'all', label: 'com_agents_all_category' },
+      { value: 'rd', label: 'R&D' },
+      { value: 'general', label: 'com_agents_category_general' },
+    ]);
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
+    wrap(<Marketplace />);
+    await userEvent.click(await screen.findByRole('radio', { name: 'Agents' }));
+
+    await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_filters }));
+
+    expect(await screen.findByRole('menuitemradio', { name: 'R&D' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitemradio', { name: en.com_agents_category_general }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('menuitemradio', { name: en.com_agents_top_picks }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitemradio', { name: 'all' })).not.toBeInTheDocument();
+  });
+
+  it('does not repeat a promoted listing in the grid below the rail', async () => {
+    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
+    mockService.listListings.mockResolvedValue({
+      items: [listing('hot', 'prompt'), listing('plain', 'agent')],
+      nextCursor: null,
+      truncated: false,
+    });
+    wrap(<Marketplace />);
+
+    expect(await screen.findByText('Listing plain')).toBeInTheDocument();
+    expect(screen.getAllByText('Listing hot')).toHaveLength(1);
+  });
+
+  it('shows no empty state when the rail holds every listing', async () => {
+    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
+    mockService.listListings.mockResolvedValue({
+      items: [listing('hot', 'prompt')],
+      nextCursor: null,
+      truncated: false,
+    });
+    wrap(<Marketplace />);
+
+    expect(await screen.findByText('Listing hot')).toBeInTheDocument();
+    expect(screen.queryByText(en.com_marketplace_empty)).not.toBeInTheDocument();
+  });
+});
+
+describe('Listing detail', () => {
+  it.each(['mcpServer', 'agent'] as const)(
+    'offers live setup for an installed %s after the latest version drops its key',
+    async (kind) => {
+      mockService.getListing.mockResolvedValue({
+        listing: listing('live', kind),
+        version: { version: 2, payload: {}, capabilities: [], requires: [] },
+        versions: [{ version: 2 }],
+      });
+      mockService.getListingInstall.mockResolvedValue({
+        installed: true,
+        state: 'needs_auth',
+        ...(kind === 'agent'
+          ? { agentSetup: { agentId: 'agent_copy', servers: ['live'] } }
+          : { serverName: 'live' }),
+        version: 1,
+        updateAvailable: true,
+      });
+      render(
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <MemoryRouter initialEntries={['/l/live']}>
+            <Routes>
+              <Route path="/l/:slug" element={<Detail />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByRole('button', { name: 'Connect live' })).toBeVisible();
+      if (kind === 'agent') {
+        expect(screen.getByRole('link', { name: 'Open agent settings' })).toHaveAttribute(
+          'href',
+          '/workspace/agents?agent=agent_copy',
+        );
+      }
+    },
+  );
+
+  it.each([false, true])('shows takedown status with a retained copy: %s', async (installed) => {
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('gone', 'skill'), state: 'removed' },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    mockService.getListingInstall.mockResolvedValue({
+      installed,
+      state: installed ? 'disabled' : undefined,
+      updateAvailable: false,
+    });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/gone']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(en.com_marketplace_state_removed)).toBeInTheDocument();
+    if (installed) {
+      expect(await screen.findByText(en.com_marketplace_install_state_disabled)).toBeVisible();
+      expect(screen.queryByText(en.com_marketplace_installed)).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+  });
+
+  it('shows the whole approved content and the approved tools', async () => {
+    const tail = 'TAIL-MARKER-AFTER-400';
+    mockService.getListing.mockResolvedValue({
+      listing: listing('full', 'mcpServer'),
+      version: {
+        version: 2,
+        payload: { description: `${'x'.repeat(500)} ${tail}` },
+        approvedTools: ['search_docs'],
+        capabilities: [],
+        requires: [],
+      },
+      versions: [{ version: 2 }],
+    });
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/full']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(new RegExp(tail))).toBeInTheDocument();
+    expect(screen.getByText('search_docs')).toBeInTheDocument();
+  });
+
+  const renderDetail = (
+    mine: boolean,
+    state: TListingSummary['state'] = 'published',
+    visibility: TListingSummary['visibility'] = 'tenant',
+  ) => {
+    mockCanShare = mine;
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('own', 'skill'), mine, state, visibility },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    return render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/own']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+
+  it('shows an error with retry, not Install, when the install status fails', async () => {
+    mockService.getListingInstall.mockRejectedValue(new Error('boom'));
+    renderDetail(false);
+
+    expect(await screen.findByText(en.com_marketplace_error_install_status)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.com_ui_retry })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+  });
+
+  it('shows the author the reviewer notes of a rejected version', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([
+      { versionId: 'v2', version: 2, state: 'rejected', notes: 'Remove the API key' },
+    ]);
+    renderDetail(true);
+
+    expect(await screen.findByText('Remove the API key')).toBeInTheDocument();
+    expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
+  });
+
+  it('tells the author when an approval could not share the listing with all users', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([
+      { versionId: 'v1', version: 1, state: 'approved', unshared: true },
+    ]);
+    renderDetail(true, 'published', 'private');
+    expect(await screen.findByText(en.com_marketplace_unshared)).toBeInTheDocument();
+  });
+
+  it('lets only the owner share a listing, whether or not it is listed', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([]);
+    const first = renderDetail(true, 'pending');
+    /* An unlisted listing keeps its share dialog so the owner can still revoke grants. */
+    expect(await screen.findByRole('button', { name: 'Share listing' })).toBeEnabled();
+    first.unmount();
+
+    const second = renderDetail(true);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Share listing' })).toBeEnabled(),
+    );
+    second.unmount();
+
+    renderDetail(false);
+    await screen.findByText('Listing own');
+    expect(screen.queryByRole('button', { name: 'Share listing' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Detail actions', () => {
+  const open = (mine: boolean, state: TListingSummary['state'] = 'published') => {
+    mockCanShare = mine;
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([]);
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('own', 'skill'), mine, state },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    return render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/own']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+
+  it('offers a report only on a live listing the caller does not own', async () => {
+    const first = open(false);
+    expect(await screen.findByRole('button', { name: en.com_marketplace_report })).toBeVisible();
+    first.unmount();
+
+    const second = open(true);
+    await screen.findByText('Listing own');
+    expect(
+      screen.queryByRole('button', { name: en.com_marketplace_report }),
+    ).not.toBeInTheDocument();
+    second.unmount();
+
+    open(false, 'pending');
+    await screen.findByText('Listing own');
+    expect(
+      screen.queryByRole('button', { name: en.com_marketplace_report }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('asks before unlisting a listing', async () => {
+    mockService.unlistListing.mockResolvedValue({ ok: true });
+    open(true);
+    await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_unlist }));
+    expect(mockService.unlistListing).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: en.com_marketplace_unlist }));
+    await waitFor(() => expect(mockService.unlistListing).toHaveBeenCalledWith('own'));
+  });
+});
+
+describe('InstallDialog', () => {
+  const detail = (kind: TListingSummary['kind']) => ({
+    listing: listing('l1', kind),
+    version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [] },
+    versions: [{ version: 2 }],
+  });
+  const open = (kind: TListingSummary['kind']) =>
+    wrap(
+      <InstallDialog
+        listing={listing('l1', kind)}
+        detail={detail(kind)}
+        intent="install"
+        open
+        onOpenChange={jest.fn()}
+      />,
+    );
+
+  it('sends the reviewed version and explains a refusal when it changed', async () => {
+    mockService.installListing.mockRejectedValue({
+      response: { data: { code: 'INSTALL_VERSION_CHANGED' } },
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_error_version_changed)).toBeInTheDocument();
+    expect(mockService.installListing).toHaveBeenCalledWith(
+      'l1',
+      expect.objectContaining({ versionId: 'v2id' }),
+    );
+  });
+
+  it('leaves an installed skill off until the user turns it on', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      targetId: 'skill-1',
+      updateAvailable: false,
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    const toggle = await screen.findByRole('switch', { name: en.com_marketplace_use_in_chat });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).not.toBeChecked();
+    expect(mockService.updateSkillStates).not.toHaveBeenCalled();
+
+    await userEvent.click(toggle);
+    await waitFor(() => expect(mockService.updateSkillStates).toHaveBeenCalledWith({}));
+  });
+
+  it('waits for a pending install to finish before showing success', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    let finished = false;
+    mockService.getListingInstall.mockImplementation(async () => ({
+      installed: finished,
+      state: finished ? 'active' : 'pending',
+      updateAvailable: false,
+    }));
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_installing)).toBeInTheDocument();
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+    finished = true;
+    expect(await screen.findByText(en.com_marketplace_done, {}, { timeout: 5000 })).toBeVisible();
+  });
+
+  it('accepts a settled status fetched while the install request was still open', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      updateAvailable: false,
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    /* Well inside the 2 s poll: the status from the mutation's own refetch settles it. */
+    expect(await screen.findByText(en.com_marketplace_done, {}, { timeout: 1000 })).toBeVisible();
+  });
+
+  it('ignores a status request from before the click that settles after it', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    let release: (value: unknown) => void = () => undefined;
+    mockService.getListingInstall.mockReturnValueOnce(
+      new Promise((resolve) => (release = resolve)),
+    );
+    mockService.getListingInstall.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByText(en.com_marketplace_installing)).toBeInTheDocument();
+
+    release({ installed: true, state: 'active', updateAvailable: false });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+  });
+
+  it('does not report success when a takedown disables the install', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: false,
+      state: 'disabled',
+      targetId: 'skill-1',
+      updateAvailable: false,
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_error_removed)).toBeVisible();
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('switch', { name: en.com_marketplace_use_in_chat }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the localized message for a failure code', async () => {
+    mockService.installListing.mockRejectedValue({
+      response: { data: { code: 'INSTALL_NAME_CONFLICT' } },
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(en.com_marketplace_error_name_conflict),
+    );
+  });
+
+  it('refetches the saved actions, even unmounted, after an agent install', async () => {
+    const client = new QueryClient();
+    const spy = jest.spyOn(client, 'invalidateQueries').mockResolvedValue();
+
+    await invalidate(client, 'l1', 'agent');
+
+    expect(spy).toHaveBeenCalledWith([QueryKeys.actions], { refetchType: 'all' });
+  });
+});

@@ -11,6 +11,7 @@ import type { AgentBuilderWrites } from '~/agents/builder';
 import { registerAgentBuilderTools, GET_AGENT_TOOL_NAME } from '~/agents/builder';
 import { executionFixture } from '~/agents/authority/execution.helper';
 import { showsApprovalCard } from '~/agents/authority/pause';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createRun } from '~/agents/run';
 
 /**
@@ -210,6 +211,10 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
     expect(approvalHooks(configured.config)).toBe(0);
     expect(configured.config.humanInTheLoop).toBeUndefined();
     expect(configured.config.eagerEventToolExecution).toMatchObject({ enabled: true });
+    /** Never from arguments that are still arriving: these publish. */
+    expect(configured.config.eagerEventToolExecution).toMatchObject({
+      excludeToolNames: expect.arrayContaining(['create_artifact', 'update_artifact']),
+    });
     expect(configured.config.graphConfig.compileOptions).toBeUndefined();
   });
 
@@ -361,7 +366,7 @@ describe('showsApprovalCard', () => {
   it('is true for a chat request and false for a schedule or trigger', () => {
     expect(showsApprovalCard(request())).toBe(true);
     expect(showsApprovalCard(undefined)).toBe(false);
-    expect(showsApprovalCard(request({ _isScheduledFire: true }))).toBe(false);
-    expect(showsApprovalCard(request({ _isAgentTrigger: true }))).toBe(false);
+    expect(showsApprovalCard(request({ ...asTurn({ scheduled: true }) }))).toBe(false);
+    expect(showsApprovalCard(request({ ...asTurn({ triggered: true }) }))).toBe(false);
   });
 });

@@ -94,7 +94,9 @@ jest.mock('../ConversationEndpointIcon', () => ({
 
 jest.mock('../ConvoLink', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <span>{title}</span>,
+  default: ({ title, href }: { title: string; href: string }) => (
+    <span data-href={href}>{title}</span>
+  ),
 }));
 
 jest.mock('../RenameForm', () => ({
@@ -120,17 +122,19 @@ const conversation = {
   title: 'Mobile UI redesign',
 } as TConversation;
 
+const conversationRow = (isGenerating: boolean, row: TConversation) => (
+  <DndProvider backend={HTML5Backend}>
+    <Conversation
+      conversation={row}
+      isGenerating={isGenerating}
+      retainView={jest.fn()}
+      toggleNav={mockToggleNav}
+    />
+  </DndProvider>
+);
+
 const renderRow = (isGenerating = false, row = conversation) =>
-  render(
-    <DndProvider backend={HTML5Backend}>
-      <Conversation
-        conversation={row}
-        isGenerating={isGenerating}
-        retainView={jest.fn()}
-        toggleNav={mockToggleNav}
-      />
-    </DndProvider>,
-  );
+  render(conversationRow(isGenerating, row));
 
 describe('Conversation row on touch', () => {
   beforeEach(() => {
@@ -301,6 +305,15 @@ describe('Conversation title ownership rollout', () => {
     fireEvent.contextMenu(screen.getByTestId('convo-item'));
     expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
   });
+  it('localizes a placeholder until the user claims the same title', () => {
+    const row = { ...conversation, title: 'New Chat' };
+    const { rerender } = renderRow(true, row);
+    expect(screen.getByText('com_ui_new_chat')).toBeInTheDocument();
+
+    rerender(conversationRow(true, { ...row, titleSetByUser: true }));
+    expect(screen.getByText('New Chat')).toBeInTheDocument();
+  });
+
   it('also fences an unowned placeholder after a final-timing stream ends', () => {
     mockOwnershipEnabled = false;
     renderRow(false, { ...conversation, title: 'New Chat' });
@@ -400,9 +413,10 @@ describe('Conversation row activation', () => {
     try {
       renderRow();
       fireEvent.click(screen.getByText(conversation.title!));
-      mockToggleNav.mock.calls[0][0]();
-      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(asked).toHaveLength(1);
+      expect(mockToggleNav).not.toHaveBeenCalled();
       asked[0]();
+      mockToggleNav.mock.calls[0][0]();
       expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
     } finally {
       getDefaultStore().set(leaveGuardAtom, null);
@@ -433,6 +447,7 @@ describe('Conversation row activation', () => {
       fireEvent.click(screen.getByText(conversation.title!), { ctrlKey: true });
 
       expect(open).toHaveBeenCalledWith(`${window.location.origin}/chat/c/convo-1`, '_blank');
+      expect(screen.getByText(conversation.title!)).toHaveAttribute('data-href', '/chat/c/convo-1');
     } finally {
       base.remove();
     }

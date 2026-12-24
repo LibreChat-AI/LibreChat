@@ -3,10 +3,15 @@ import { ProviderTextProtectionError } from '@librechat/agents';
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import {
   getUpstreamModelErrorMetadata,
+  getUserFacingRequestError,
   getUserFacingGenerationError,
   createTerminalRunErrorObserver,
 } from './terminal';
 import { ContentFilterError } from '../../middleware/contentFilter';
+import { validateEndpointURL } from '~/auth/domain';
+import { SdkAgentRuntimeError } from '../sdk';
+import { getHostErrorMessage } from './host';
+import { A2ARunError } from '../a2a/errors';
 
 describe('terminal agent-run error logging', () => {
   it('logs stable upstream metadata and deterministic trace correlation', () => {
@@ -600,6 +605,21 @@ describe('getUserFacingGenerationError', () => {
     expect(text).not.toBe('Generation failed');
   });
 
+  it('answers every refused base URL of a user alike, in the chat and the agents API', async () => {
+    const urls = ['http://10.0.0.5:11434/v1', 'https://unknown.invalid/v1', 'not-a-url'];
+    const errors = await Promise.all(
+      urls.map((url) => validateEndpointURL(url, 'Mine').catch((error: unknown) => error)),
+    );
+    const type = ErrorTypes.INVALID_BASE_URL;
+    for (const error of errors) {
+      expect(JSON.parse(getUserFacingGenerationError(error, {}, 'x'))).toEqual({
+        type,
+        message: 'The base URL for Mine cannot be used.',
+      });
+      expect(getHostErrorMessage(error)).toBe(JSON.stringify({ type }));
+    }
+  });
+
   it('keeps a typed payload the client maps to localized copy under protection', () => {
     const typed = JSON.stringify({ type: ErrorTypes.NO_USER_KEY });
     const violation = JSON.stringify({ type: ViolationTypes.TOKEN_BALANCE, balance: 0 });
@@ -731,4 +751,49 @@ it('preserves the assistant policy decision when the model boundary observed it'
     expect.stringContaining('Upstream model error'),
     expect.anything(),
   );
+});
+
+it('maps OutputTruncationError to the tool_call_truncated code across request and generation boundaries', () => {
+  const truncationError = Object.assign(
+    new Error(
+      'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+    ),
+    { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+  );
+  const expected = JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: true,
+  });
+
+  expect(observer.getUserFacingError(truncationError, () => 'fallback')).toBe(expected);
+  expect(
+    getUserFacingRequestError('An error occurred while processing the request', truncationError, {
+      messageFilter: { pii: { starterPatterns: ['email'] } },
+    }),
+  ).toBe(expected);
+  expect(
+    getUserFacingGenerationError(
+      truncationError,
+      { messageFilter: { pii: { starterPatterns: ['email'] } } },
+      'Generation failed',
+    ),
+  ).toBe(expected);
+});
+
+it.each([
+  [new A2ARunError(ErrorTypes.A2A_TASK_FAILED), ErrorTypes.A2A_TASK_FAILED],
+  [new SdkAgentRuntimeError('sdk_runtime_forbidden'), ErrorTypes.SDK_RUNTIME_FORBIDDEN],
+  [new SdkAgentRuntimeError('sdk_runtime_unavailable'), ErrorTypes.SDK_RUNTIME_UNAVAILABLE],
+  [new SdkAgentRuntimeError('sdk_runtime_extension_required'), ErrorTypes.SDK_RUNTIME_INVALID],
+])('names the failure of what an agent runs on by a code: %s', (error, type) => {
+  const expected = JSON.stringify({ type });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: false,
+  });
+  expect(observer.getUserFacingError(error, () => 'fallback')).toBe(expected);
+  expect(getUserFacingRequestError('An error occurred', error, {})).toBe(expected);
 });

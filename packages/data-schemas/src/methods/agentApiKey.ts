@@ -1,4 +1,3 @@
-import type { ClientSession } from 'mongoose';
 import type { Types } from 'mongoose';
 import type {
   AgentApiKeyCreateResult,
@@ -7,9 +6,8 @@ import type {
   IAgentApiKey,
   AgentApiKeyBinding,
 } from '~/types';
-import { startRequiredTransactionSession } from '~/utils/transactions';
+import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
 import { hashToken, getRandomValues } from '~/crypto';
 import logger from '~/config/winston';
@@ -28,6 +26,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
   validateAgentApiKey: (apiKey: string) => Promise<{
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null>;
   /** Private grant lookup; its caller must authorize the binding before authentication. */
   validateBoundAgentApiKey: (apiKey: string) => Promise<{
@@ -76,32 +76,25 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         keyHash,
         keyPrefix,
         expiresAt: data.expiresAt || undefined,
+        ...(data.mcpStrict != null && { mcpStrict: data.mcpStrict }),
+        ...(data.ownChatsOnly && { ownChatsOnly: true }),
         ...(data.binding ? { binding: data.binding } : {}),
         ...(data.binding && tenantId ? { tenantId } : {}),
-      };
-      const persist = async (session?: ClientSession): Promise<IAgentApiKey> => {
-        const [created] = await AgentApiKey.create([record], session ? { session } : {});
-        return created;
       };
       let apiKeyDoc: IAgentApiKey;
       if (data.binding) {
         await ensureBoundKeyIndexes();
-        const admit = await prepareChannelOwnerAdmission(mongoose, {
-          userId: String(data.userId),
-          tenantId,
-        });
-        const session = await startRequiredTransactionSession(mongoose);
-        try {
-          const created = await session.withTransaction(async () => {
-            if (!(await admit(session))) throw new Error('Bound-key owner unavailable');
-            return persist(session);
-          });
-          if (!created) throw new Error('Bound-key write did not commit');
-          apiKeyDoc = created;
-        } finally {
-          await session.endSession();
+        const owner = { userId: String(data.userId), tenantId };
+        if (!(await openChannelOwner(mongoose, owner)))
+          throw new Error('Bound-key owner unavailable');
+        apiKeyDoc = await AgentApiKey.create({ ...record, unchecked: true });
+        // Deletion closes the account before it looks for keys. Nobody has seen this one yet.
+        if (await isChannelOwnerClosed(mongoose, owner)) {
+          await AgentApiKey.deleteOne({ _id: apiKeyDoc._id });
+          throw new Error('Bound-key owner unavailable');
         }
-      } else apiKeyDoc = await persist();
+        await AgentApiKey.updateOne({ _id: apiKeyDoc._id }, { $unset: { unchecked: 1 } });
+      } else apiKeyDoc = await AgentApiKey.create(record);
 
       return {
         id: String(apiKeyDoc._id),
@@ -110,6 +103,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         key,
         createdAt: apiKeyDoc.createdAt,
         expiresAt: apiKeyDoc.expiresAt,
+        ...(apiKeyDoc.mcpStrict != null && { mcpStrict: apiKeyDoc.mcpStrict }),
+        ...(apiKeyDoc.ownChatsOnly && { ownChatsOnly: true }),
       };
     } catch (error) {
       logger.error('[createAgentApiKey] Error creating API key:', error);
@@ -121,6 +116,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null> {
     const AgentApiKey = mongoose.models.AgentApiKey;
     const keyHash = await keyDigest(apiKey, apiKey.startsWith('sk-bound-'));
@@ -146,6 +143,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
       userId: keyDoc.userId,
       keyId: keyDoc._id as Types.ObjectId,
       ...(keyDoc.binding ? { binding: keyDoc.binding } : {}),
+      ...(keyDoc.mcpStrict != null && { mcpStrict: keyDoc.mcpStrict }),
+      ...(keyDoc.ownChatsOnly && { ownChatsOnly: true }),
     };
   }
 
@@ -153,10 +152,19 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
   async function validateAgentApiKey(apiKey: string): Promise<{
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null> {
     if (apiKey.startsWith('sk-bound-')) return null;
     const key = await lookupKey(apiKey);
-    return key ? { userId: key.userId, keyId: key.keyId } : null;
+    return key
+      ? {
+          userId: key.userId,
+          keyId: key.keyId,
+          ...(key.mcpStrict != null && { mcpStrict: key.mcpStrict }),
+          ...(key.ownChatsOnly && { ownChatsOnly: true }),
+        }
+      : null;
   }
 
   async function validateBoundAgentApiKey(apiKey: string): Promise<{
@@ -186,6 +194,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         expiresAt: key.expiresAt,
         createdAt: key.createdAt,
         ...(key.binding != null && { bound: true }),
+        ...(key.mcpStrict != null && { mcpStrict: key.mcpStrict }),
+        ...(key.ownChatsOnly && { ownChatsOnly: true }),
       }));
     } catch (error) {
       logger.error('[listAgentApiKeys] Error listing API keys:', error);
@@ -241,6 +251,8 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         expiresAt: keyDoc.expiresAt,
         createdAt: keyDoc.createdAt,
         ...(keyDoc.binding ? { binding: keyDoc.binding } : {}),
+        ...(keyDoc.mcpStrict != null && { mcpStrict: keyDoc.mcpStrict }),
+        ...(keyDoc.ownChatsOnly && { ownChatsOnly: true }),
       };
     } catch (error) {
       logger.error('[getAgentApiKeyById] Error getting API key:', error);

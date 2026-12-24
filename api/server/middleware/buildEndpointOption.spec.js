@@ -26,6 +26,8 @@ jest.mock('@librechat/data-schemas', () => {
 
 const { EModelEndpoint, parseCompactConvo } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
+const { isTriggered, readEventBinding } = require('@librechat/api');
+const { asTurn, setTurn } = require('../../test/helpers/turn');
 
 const mockAgentBuildOptions = jest.fn((_req, endpoint, parsedBody) => ({
   ...parsedBody,
@@ -646,12 +648,14 @@ describe('buildEndpointOption - enforced server continuations', () => {
           const req = createReq(JSON.parse(init.body), config);
           req.baseUrl = '/api/agents/chat';
           req.user = { id: 'user-1', tenantId: 'tenant-1' };
-          req._isAgentTrigger = isAgentTriggerRequest({
-            headers: Object.fromEntries(
-              Object.entries(init.headers).map(([key, value]) => [key.toLowerCase(), value]),
-            ),
+          setTurn(req, {
+            triggered: isAgentTriggerRequest({
+              headers: Object.fromEntries(
+                Object.entries(init.headers).map(([key, value]) => [key.toLowerCase(), value]),
+              ),
+            }),
           });
-          expect(req._isAgentTrigger).toBe(true);
+          expect(isTriggered(req)).toBe(true);
           expect(req.body).not.toHaveProperty('spec');
           const next = jest.fn();
           // A cached authorization marker supplies no conversation document.
@@ -742,12 +746,12 @@ describe('buildEndpointOption - enforced server continuations', () => {
           const headers = Object.fromEntries(
             Object.entries(init.headers).map(([key, value]) => [key.toLowerCase(), value]),
           );
-          req._isAgentTrigger = isAgentTriggerRequest({ headers });
+          setTurn(req, { triggered: isAgentTriggerRequest({ headers }) });
           req.get = (name) => headers[name.toLowerCase()];
           const next = jest.fn();
           await guard(req, createRes(), next);
           expect(next).toHaveBeenCalledWith();
-          expect(req._agentEventBindingId).toBe(bindingId);
+          expect(readEventBinding(req)?.bindingId).toBe(bindingId);
           expect(req.resolvedConversation.user).toBe('user-1');
           expect(req.resolvedConversation.spec).toBe(storedSpec);
           next.mockClear();
@@ -809,7 +813,7 @@ describe('buildEndpointOption - enforced server continuations', () => {
         endpoint: EModelEndpoint.agents,
         agent_id: 'agent-1',
         conversationId: 'conversation-1',
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         agentContinuationAdmission: { source: 'agent-queued-turn', spec: savedSpec.name },
         agentCompletion: { version: 1, sourceId: 'subagent-completion' },
         agentTrigger: {
@@ -826,8 +830,10 @@ describe('buildEndpointOption - enforced server continuations', () => {
     req.baseUrl = '/api/agents/chat';
     req.user = { id: 'user-1', tenantId: 'tenant-1' };
     req.resolvedConversation = conversation;
-    req._isAgentTrigger = isAgentTriggerRequest({
-      headers: { 'x-lc-agent-trigger': '1', authorization: 'Bearer forged' },
+    setTurn(req, {
+      triggered: isAgentTriggerRequest({
+        headers: { 'x-lc-agent-trigger': '1', authorization: 'Bearer forged' },
+      }),
     });
     const res = createRes();
     const next = jest.fn();
@@ -854,7 +860,7 @@ describe('buildEndpointOption - enforced server continuations', () => {
           },
         },
       );
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       req.resolvedConversation = conversation;
       const res = createRes();
       const next = jest.fn();

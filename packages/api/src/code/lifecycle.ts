@@ -1,10 +1,13 @@
-import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
 import { createMethods, logger, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig, CodeEnvironmentDocument } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { GetAppConfigOptions } from '~/app/service';
 import type { CodeBridgeFetch } from './bridge';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
-import { readCodeBridgeSecret, revokeCodeBridgeWorker } from './bridge';
+import { isShutdownInProgress } from '~/app/shutdown';
+import { revokePairedWorker } from './revocation';
+import { readCodeBridgeSecret } from './bridge';
 import { isLeader } from '~/cluster';
 
 const RECONCILE_INTERVAL_MS = 60_000;
@@ -17,6 +20,7 @@ const REGISTRATION_STALE_MS = 5 * 60_000;
 const REGISTRATION_RETRY_MS = 5 * 60_000;
 const REVOCATION_RETRY_MS = 5 * 60_000;
 let reconcileLoop: ReturnType<typeof createIdleRecoveryLoop> | undefined;
+let reconcileStop: Promise<void> | undefined;
 
 function agentReferenceFilter(environmentId: string, tenantId?: string) {
   return {
@@ -33,12 +37,14 @@ function agentReferenceFilter(environmentId: string, tenantId?: string) {
  */
 export async function reconcileCodeEnvironmentLifecycle({
   mongoose,
+  getAppConfig,
   readSecret = readCodeBridgeSecret,
   fetchImpl,
   limit = 25,
   onRetryAt,
 }: {
   mongoose: typeof import('mongoose');
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
   readSecret?: (name: string) => string | undefined;
   fetchImpl?: CodeBridgeFetch;
   limit?: number;
@@ -51,6 +57,8 @@ export async function reconcileCodeEnvironmentLifecycle({
     const CodeEnvironment = mongoose.models.CodeEnvironment;
     const AclEntry = mongoose.models.AclEntry;
     if (CodeEnvironment == null || AclEntry == null) return true;
+    /** Read before anything is claimed: a removal must not go on as if librechat.yaml were empty. */
+    const deploymentConfig = await getAppConfig({ baseOnly: true });
     let idle = true;
     const methods = createMethods(mongoose);
     const now = new Date();
@@ -151,18 +159,13 @@ export async function reconcileCodeEnvironmentLifecycle({
         }
       };
       try {
-        if (environment.workerPrincipal?.type === 'user') {
-          const tokenEnv = environment.revocationTokenEnv;
-          const token = tokenEnv != null ? readSecret(tokenEnv)?.trim() : undefined;
-          if (!token || environment.workerId == null) {
-            retryRemoval();
-            continue;
-          }
-          await revokeCodeBridgeWorker({
-            baseURL: environment.baseURL,
-            token,
-            workerId: environment.workerId,
+        const { workerId } = environment;
+        if (environment.workerPrincipal?.type === 'user' && workerId != null) {
+          await revokePairedWorker({
+            worker: { ...environment, workerId },
             fetchImpl,
+            readSecret,
+            deploymentConfig,
           });
         }
         await methods.commitCodeEnvironmentRemoval(environment._id, leaseId);
@@ -229,7 +232,7 @@ export async function reconcileCodeEnvironmentLifecycle({
             registrationLeaseExpiresAt: new Date(leaseNow.getTime() + RECONCILE_LEASE_MS),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<CodeEnvironmentDocument>();
       if (environment == null) continue;
       const deferRegistration = async (): Promise<void> => {
@@ -242,19 +245,14 @@ export async function reconcileCodeEnvironmentLifecycle({
         );
         onRetryAt?.(registrationRetryAt);
       };
-      const tokenEnv = environment.revocationTokenEnv;
-      const token = tokenEnv != null ? readSecret(tokenEnv)?.trim() : undefined;
-      if (environment.workerId != null && environment.workerPrincipal?.type !== 'deployment') {
-        if (!token) {
-          await deferRegistration();
-          continue;
-        }
+      const { workerId } = environment;
+      if (workerId != null && environment.workerPrincipal?.type !== 'deployment') {
         try {
-          await revokeCodeBridgeWorker({
-            baseURL: environment.baseURL,
-            token,
-            workerId: environment.workerId,
+          await revokePairedWorker({
+            worker: { ...environment, workerId },
             fetchImpl,
+            readSecret,
+            deploymentConfig,
           });
         } catch {
           await deferRegistration();
@@ -384,18 +382,15 @@ export async function reconcileCodeEnvironmentLifecycle({
           },
           $inc: { revocationAttempts: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<CodeEnvironmentDocument>();
       if (environment == null || environment.workerId == null) continue;
-      const tokenEnv = environment.revocationTokenEnv;
-      const token = tokenEnv != null ? readSecret(tokenEnv)?.trim() : undefined;
       try {
-        if (!token) throw new Error('Code environment revocation token is unavailable');
-        await revokeCodeBridgeWorker({
-          baseURL: environment.baseURL,
-          token,
-          workerId: environment.workerId,
+        await revokePairedWorker({
+          worker: { ...environment, workerId: environment.workerId },
           fetchImpl,
+          readSecret,
+          deploymentConfig,
         });
         await AclEntry.deleteMany({
           resourceType: ResourceType.CODE_ENVIRONMENT,
@@ -434,7 +429,7 @@ export function startCodeEnvironmentLifecycleReconciler(
   },
   deps: { reconcile?: typeof reconcileCodeEnvironmentLifecycle } = {},
 ): void {
-  if (reconcileLoop != null) return;
+  if (reconcileLoop != null || isShutdownInProgress()) return;
   const { idleCeilingMs, ...pass } = options;
   const reconcile = deps.reconcile ?? reconcileCodeEnvironmentLifecycle;
   reconcileLoop = createIdleRecoveryLoop({
@@ -461,8 +456,18 @@ export function noteCodeEnvironmentLifecycleWork(): void {
 
 export async function stopCodeEnvironmentLifecycleReconciler(): Promise<void> {
   const loop = reconcileLoop;
-  reconcileLoop = undefined;
-  await loop?.stop();
+  if (loop != null) {
+    reconcileLoop = undefined;
+    const stopping = loop.stop().finally(() => {
+      if (reconcileStop === stopping) {
+        reconcileStop = undefined;
+      }
+    });
+    reconcileStop = stopping;
+    await stopping;
+    return;
+  }
+  await reconcileStop;
 }
 
 export async function revokeUserCodeEnvironmentWorkers({
@@ -474,13 +479,12 @@ export async function revokeUserCodeEnvironmentWorkers({
 }: {
   mongoose: typeof import('mongoose');
   userId: string;
+  /** The `baseOnly` config: only librechat.yaml decides where a revocation is sent. */
   appConfig: AppConfig;
   readSecret?: (name: string) => string | undefined;
   fetchImpl?: CodeBridgeFetch;
 }): Promise<number> {
   const environments = await createMethods(mongoose).findCodeEnvironmentsByCreator(userId);
-  const controlPlanes =
-    appConfig.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments ?? [];
   const targets = environments.filter(
     (environment) => environment.workerPrincipal?.type === 'user' && environment.workerId != null,
   );
@@ -503,26 +507,11 @@ export async function revokeUserCodeEnvironmentWorkers({
           `Code environment worker id is unavailable for ${environment.environmentId}`,
         );
       }
-      const fallbackControlPlane = controlPlanes.find(
-        (candidate) =>
-          candidate.id === environment.controlPlaneId &&
-          candidate.owner === 'deployment' &&
-          candidate.type === 'attached' &&
-          candidate.pairing?.allowPrincipalWorkers === true &&
-          candidate.baseURL === environment.baseURL,
-      );
-      const tokenEnv = environment.revocationTokenEnv ?? fallbackControlPlane?.pairing?.tokenEnv;
-      const token = tokenEnv != null ? readSecret(tokenEnv)?.trim() : undefined;
-      if (!token) {
-        throw new Error(
-          `Code environment revocation is unavailable for ${environment.environmentId}`,
-        );
-      }
-      await revokeCodeBridgeWorker({
-        baseURL: environment.baseURL,
-        token,
-        workerId,
+      await revokePairedWorker({
+        worker: { ...environment, workerId },
         fetchImpl,
+        readSecret,
+        deploymentConfig: appConfig,
       });
       return environment.environmentId;
     }),

@@ -108,9 +108,10 @@ beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   grants = createSubscriptionGrantStorage(mongoose, { now: () => NOW });
   Rows = mongoose.models.AgentEventSubscription as Model<SubscriptionRecord>;
-  /** A fresh model starts its own background index build; finish it before any test records
-   * the exact commands it sends. */
-  await Rows.init();
+  /** Every registered model builds its indexes in the background, the watch model that
+   * `createSubscriptions` registers included; finish them all before any test records the
+   * exact commands it sends. */
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   await runAsSystem(async () => Rows.deleteMany({}));
 });
 
@@ -463,5 +464,44 @@ describe('an edit and the grant', () => {
       configRevision: 1,
       enrollment: { scheduleRevision: 1 },
     });
+  });
+});
+
+describe('an edit that carries a renewed grant', () => {
+  const renewed = (revision: number) => whole(revision, { revision: 'grant-2' });
+
+  it('stores both in one write, and only over the grant the renewal was decided against', async () => {
+    const subscription = await made();
+    const basis = whole(0);
+    await confirm(identityOf(subscription), basis);
+    const edit = (renewal: { enrollment: typeof basis; basis: typeof basis }, expected: number) =>
+      as(TENANT_A, async () =>
+        subscriptions.update(subscription.id, owner, { enabled: true }, expected, renewal),
+      );
+    await expect(
+      edit({ enrollment: renewed(1), basis: whole(0, { revision: 'another' }) }, 0),
+    ).resolves.toEqual({ ok: false, error: { code: 'conflict' } });
+    await expect(edit({ enrollment: renewed(1), basis }, 0)).resolves.toMatchObject({
+      ok: true,
+      value: { revision: 1 },
+    });
+    const row = await runAsSystem(async () => Rows.findOne({ id: subscription.id }).lean());
+    expect(row?.grant).toMatchObject({ revision: 'grant-2', scheduleRevision: 1 });
+    // A grant for another revision than the edit makes would be stored already stale, or early.
+    await expect(edit({ enrollment: renewed(5), basis: renewed(1) }, 1)).rejects.toThrow(
+      'revision its edit makes',
+    );
+  });
+
+  it('is never taken from the edit itself', async () => {
+    const subscription = await made();
+    await as(TENANT_A, async () =>
+      subscriptions.update(subscription.id, owner, {
+        prompt: 'Read it again.',
+        ...({ grant: whole(1), authorization: whole(1) } as object),
+      }),
+    );
+    const row = await runAsSystem(async () => Rows.findOne({ id: subscription.id }).lean());
+    expect(row).not.toHaveProperty('grant');
   });
 });

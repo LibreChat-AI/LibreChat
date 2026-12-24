@@ -31,11 +31,19 @@ jest.mock('@librechat/api', () => ({
   }),
   createAgentTriggerIngressHandlers: () => ({ enqueueEvent: jest.fn(), getEvent: jest.fn() }),
   createMessageFilterPii: () => mockStep('pii'),
+  createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
+  createRemoteModeration: () => mockStep('moderation'),
   createStoredToolContinuation: () => mockStep('continue'),
+  createStoredChatReader: () => mockStep('stored'),
+  createChatContinuationCheck: () => (_req, _res, next) => next(),
   keyRunContext: (_req, _res, next) => next(),
+  restoreResponseToolSchemas: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({ getMessage: jest.fn() }));
 jest.mock('~/server/controllers/agents/openai', () => ({
   OpenAIChatCompletionController: mockRun('completion'),
@@ -64,7 +72,8 @@ jest.mock('~/server/middleware', () => {
     jest.requireActual('@librechat/api');
   return {
     checkBan: (_req, _res, next) => next(),
-    configMiddleware: (_req, _res, next) => next(),
+    strictConfigMiddleware: (req, _res, next) =>
+      next(req.get('x-test-no-config') ? new Error('override lookup failed') : undefined),
     requireTermsAcceptance: (_req, _res, next) => next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
     agentRunLimiters: createAgentRunRateLimiters({
@@ -78,8 +87,32 @@ jest.mock('~/server/middleware', () => {
     }),
   };
 });
+const mockAgentCheck = (req, res, next) => {
+  mockOrder.push('permission');
+  if (req.get('x-test-deny')) return res.status(404).json({ error: 'denied' });
+  next();
+};
+jest.mock('~/server/services/A2A', () => ({
+  gate: (_req, _res, next) => next(),
+  signIn: (authenticate) => authenticate,
+  access: (...args) => mockAgentCheck(...args),
+  card: mockStep('card'),
+  read: (req, res, next) => (req.get('x-test-read') ? res.json({ read: true }) : next()),
+  start: (_req, _res, next) => {
+    mockOrder.push('start');
+    next();
+  },
+  reply: (_req, res) => res.json({ ok: true }),
+  missing: (_req, res) => res.status(404).json({}),
+  fail: (error, _req, _res, next) => next(error),
+}));
 jest.mock('../middleware', () => ({
   preAuthTenantMiddleware: (_req, _res, next) => next(),
+  requireAgentKeyAuth: (req, _res, next) => {
+    req.user = { id: req.get('x-test-user') };
+    req.apiKeyId = req.get('x-test-key');
+    next();
+  },
   requireRemoteAgentAuth: (req, _res, next) => {
     req.user = { id: req.get('x-test-user') };
     const key = req.get('x-test-key');
@@ -97,6 +130,7 @@ jest.mock('../middleware', () => ({
 
 const openai = require('../openai');
 const responses = require('../responses');
+const a2a = require('../a2a');
 
 const paths = {
   completion: '/api/agents/v1/chat/completions',
@@ -108,6 +142,7 @@ describe('agent run route limits', () => {
   app.use(express.json());
   app.use('/api/agents/v1/responses', responses);
   app.use('/api/agents/v1', openai);
+  app.use('/api/agents/a2a/v1', a2a);
 
   /** Each test takes its own users and keys, so the shared rate windows never overlap. */
   let id = 0;
@@ -169,7 +204,7 @@ describe('agent run route limits', () => {
       expect(busy.headers['retry-after']).toBe('5');
       expect(busy.body.error).toMatchObject({ code: 'concurrent_runs_exceeded' });
       expect(mockOrder).not.toContain(run);
-      expect(mockOrder.at(-1)).toBe('permission');
+      expect(mockOrder.slice(-2)).toEqual(['permission', 'moderation']);
       mockHolds.get(hold)();
       expect((await first).status).toBe(200);
       mockOrder = [];
@@ -191,4 +226,55 @@ describe('agent run route limits', () => {
       expect(mockOrder.at(-1)).toBe(run);
     },
   );
+
+  it.each([
+    ['post', paths.completion],
+    ['post', paths.response],
+    ['post', '/api/agents/v1/events'],
+    ['get', '/api/agents/v1/models'],
+    ['get', '/api/agents/v1/responses/models'],
+    ['post', '/api/agents/a2a/v1/agent'],
+  ])(
+    "%s %s does nothing while the caller's own configuration is unavailable",
+    async (method, path) => {
+      const headers = { 'x-test-user': fresh('user'), 'x-test-no-config': '1' };
+      await request(app)[method](path).set(headers).send().expect(500);
+      expect(mockOrder).toEqual([]);
+    },
+  );
+
+  describe('a message of an A2A client', () => {
+    const path = '/api/agents/a2a/v1/agent';
+
+    it('passes the same checks in the same order as a response, after the agent is checked', async () => {
+      await post(paths.response, { 'x-test-user': fresh('user') }).expect(200);
+      const response = mockOrder.filter((step) => step !== 'permission' && step !== 'response');
+      mockOrder = [];
+
+      await post(path, { 'x-test-user': fresh('user'), 'x-test-key': fresh('key') }).expect(200);
+
+      expect(mockOrder).toEqual(['permission', ...response, 'start']);
+      expect(response).toEqual(['output', 'moderation', 'continue']);
+    });
+
+    it('counts against the limit of its key, and a call that starts no run does not', async () => {
+      const key = fresh('key');
+      const send = (headers) =>
+        post(path, { 'x-test-user': fresh('user'), 'x-test-key': key, ...headers });
+      for (let read = 0; read < 5; read++) await send({ 'x-test-read': '1' }).expect(200);
+      await send().expect(200);
+      await send().expect(200);
+      mockOrder = [];
+
+      await send().expect(429);
+
+      expect(mockOrder).toEqual(['permission']);
+      await send({ 'x-test-read': '1' }).expect(200);
+    });
+
+    it('starts nothing for an agent that is not open to the caller', async () => {
+      await post(path, { 'x-test-user': fresh('user'), 'x-test-deny': '1' }).expect(404);
+      expect(mockOrder).toEqual(['permission']);
+    });
+  });
 });

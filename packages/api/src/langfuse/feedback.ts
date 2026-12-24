@@ -3,13 +3,16 @@ import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { AppConfig, IMessage } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import type { LangfuseScoreDestination } from './destinations';
+import type { TraceMask } from './mask';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
-import { allowsProtectedTrace } from '~/protection/telemetry';
+import { protectsChatTelemetry } from '~/protection/telemetry';
+import { runDirectoryOperation } from '~/acl/directory';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
 import { traceIdForMessage } from './trace';
+import { getTraceMask } from './mask';
 
 export type LangfuseFeedback = {
   rating?: 'thumbsUp' | 'thumbsDown';
@@ -154,15 +157,33 @@ function buildScorePayload({
   };
 }
 
-function allowsFeedbackScore(
-  appConfig: AppConfig | undefined,
-  isTemporary: boolean | null | undefined,
-  traceId: string,
-): boolean {
-  return (
-    isLangfuseTraceAllowed(appConfig, isTemporary) &&
-    (appConfig?.filters?.feedback?.pii == null || allowsProtectedTrace(undefined, traceId))
-  );
+/**
+ * A protected chat's score carries what its trace does: the rating and ids as
+ * they are, the tag and text after the mask has read them, and no sender. Each
+ * is read on its own, as the feedback filter reads them, before the comment
+ * joins them: a pattern anchored to the start of the text would not match
+ * behind a tag. Text the mask cannot read is replaced.
+ */
+async function maskFeedback(
+  feedback: LangfuseFeedback,
+  mask: TraceMask,
+): Promise<LangfuseFeedback> {
+  const read = async (text: string | undefined): Promise<string | undefined> =>
+    text ? mask.text(text).catch(() => mask.redaction) : text;
+  return { ...feedback, tag: await read(feedback.tag), text: await read(feedback.text) };
+}
+
+/**
+ * Whether feedback was taken back on a message whose trace recorded where it went. Removing the
+ * score sends no content, only its id, to projects that already hold it, so a policy set since
+ * the export must not keep it there. Without that record the policy still decides.
+ */
+function isRecordedRemoval({
+  feedback,
+  sampled,
+  destinationIds,
+}: Pick<SendFeedbackScoreParams, 'feedback' | 'sampled' | 'destinationIds'>): boolean {
+  return !feedback?.rating && sampled === true && destinationIds != null;
 }
 
 export async function sendFeedbackScore({
@@ -182,17 +203,21 @@ export async function sendFeedbackScore({
 }: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (
-    !traceId ||
-    destinationIds?.length === 0 ||
-    !allowsFeedbackScore(appConfig, isTemporary, traceId)
-  ) {
+  if (!traceId || destinationIds?.length === 0) {
+    return;
+  }
+  const removal = isRecordedRemoval({ feedback, sampled, destinationIds });
+  if (!removal && !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+    return;
+  }
+  const mask = protectsChatTelemetry(appConfig) ? getTraceMask(appConfig) : undefined;
+  if (!removal && protectsChatTelemetry(appConfig) && mask == null) {
     return;
   }
 
   const destinationIdSet = destinationIds == null ? undefined : new Set(destinationIds);
   const destinations = (
-    await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled })
+    await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled, removal })
   ).filter(({ id }) => destinationIdSet == null || (id != null && destinationIdSet.has(id)));
   assertActive?.();
   signal?.throwIfAborted();
@@ -201,17 +226,22 @@ export async function sendFeedbackScore({
   }
 
   const scoreId = requestedScoreId ?? `feedback-${traceId}`;
-  const payload = feedback?.rating
-    ? buildScorePayload({
-        scoreId,
-        scoreTimestamp,
-        traceId,
-        feedback,
-        metadata,
-        observationId,
-        metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
-      })
-    : undefined;
+  const rated = feedback?.rating ? feedback : undefined;
+  const exported = rated != null && mask != null ? await maskFeedback(rated, mask) : rated;
+  assertActive?.();
+  signal?.throwIfAborted();
+  const payload =
+    exported == null
+      ? undefined
+      : buildScorePayload({
+          scoreId,
+          scoreTimestamp,
+          traceId,
+          feedback: exported,
+          metadata: mask == null ? metadata : { ...metadata, sender: undefined },
+          observationId,
+          metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
+        });
 
   const operation = payload ? 'create' : 'delete';
   const method = payload ? 'POST' : 'DELETE';
@@ -261,12 +291,35 @@ type BrowserFeedbackMessage = Pick<
   | 'langfuseCentralTraceExportEnabled'
 > & { feedback?: LangfuseFeedback | IMessage['feedback'] | null };
 
-/** Best-effort export of saved feedback; neither policy denial nor sink failure changes the local write. */
+/** Bounds one export, so a stalled dependency cannot hold back the exports queued behind it. */
+const EXPORT_TIMEOUT_MS = 10_000;
+
+const queued = new Map<string, Promise<void>>();
+
+/** Runs the tasks of one key one after another, in the order they were asked for. */
+function inOrder(key: string, task: () => Promise<void>): Promise<void> {
+  const run = (queued.get(key) ?? Promise.resolve()).then(task);
+  const settle = () => {
+    if (queued.get(key) === tail) queued.delete(key);
+  };
+  const tail: Promise<void> = run.then(settle, settle);
+  queued.set(key, tail);
+  return run;
+}
+
+/**
+ * Best-effort export of saved feedback; neither policy denial nor sink failure changes the local
+ * write. Exports of one message run in order and each sends the feedback stored at that moment.
+ */
 export async function exportBrowserFeedback(
   req: { user?: AppConfigUserLike | null; config?: AppConfig },
   message: BrowserFeedbackMessage,
   read: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>,
-  retentionDeadline?: Date,
+  retentionDeadline: Date | undefined,
+  getMessage: (filter: {
+    user: string;
+    messageId: string;
+  }) => Promise<Pick<BrowserFeedbackMessage, 'feedback'> | null>,
 ): Promise<void> {
   const user = req.user;
   const {
@@ -310,38 +363,59 @@ export async function exportBrowserFeedback(
     if (feedback?.success === false) return;
     const traceId = traceIdForMessage(message.langfuseRunId ?? message.messageId);
     const temporary = isTemporary || retentionDeadline != null;
-    if (!allowsFeedbackScore(req.config, temporary, traceId)) return;
-    // The ordinary config middleware can fall back; only a strict read can permit export.
-    const appConfig = await resolveStrictAppConfig(
-      (options) => read({ ...options, skipRuntimeAugmentation: true }),
-      user,
-    );
-    if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
+    if (
+      !isRecordedRemoval({ feedback: feedback?.data, sampled, destinationIds }) &&
+      !isLangfuseTraceAllowed(req.config, temporary)
+    ) {
       return;
     }
-    await sendFeedbackScore({
-      traceId,
-      sampled,
-      destinationIds,
-      centralTraceExportEnabled,
-      isTemporary: temporary,
-      appConfig,
-      assertActive: () => {
-        if (expired()) throw new Error('Feedback source expired');
-      },
-      feedback: feedback?.data,
-      metadata: {
-        messageId: message.messageId,
-        parentMessageId: message.parentMessageId,
-        conversationId: message.conversationId,
-        sessionId: message.conversationId,
-        userId: user.id,
-        tenantId,
-        endpoint: message.endpoint,
-        sender: message.sender,
-        isCreatedByUser: message.isCreatedByUser,
-        tokenCount: message.tokenCount,
-      },
+    const userId = user.id;
+    await inOrder(`${tenantId ?? ''}:${userId}:${message.messageId}`, () => {
+      const signal = AbortSignal.timeout(EXPORT_TIMEOUT_MS);
+      return runDirectoryOperation(signal, async () => {
+        // The ordinary config middleware can fall back; only a strict read can permit export.
+        const appConfig = await resolveStrictAppConfig(
+          (options) => read({ ...options, skipRuntimeAugmentation: true }),
+          user,
+        );
+        if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
+          return;
+        }
+        const stored = await getMessage({ user: userId, messageId: message.messageId });
+        /** A message that is gone has nothing left to rate, though its score can still be removed. */
+        if (!stored && feedback) {
+          return;
+        }
+        const current = stored?.feedback == null ? null : feedbackSchema.safeParse(stored.feedback);
+        if (current?.success === false) {
+          return;
+        }
+        await sendFeedbackScore({
+          signal,
+          traceId,
+          sampled,
+          destinationIds,
+          centralTraceExportEnabled,
+          isTemporary: temporary,
+          appConfig,
+          assertActive: () => {
+            if (expired()) throw new Error('Feedback source expired');
+          },
+          feedback: current?.data,
+          metadata: {
+            messageId: message.messageId,
+            parentMessageId: message.parentMessageId,
+            conversationId: message.conversationId,
+            sessionId: message.conversationId,
+            userId,
+            tenantId,
+            endpoint: message.endpoint,
+            sender: message.sender,
+            isCreatedByUser: message.isCreatedByUser,
+            tokenCount: message.tokenCount,
+          },
+        });
+      });
     });
   } catch (error) {
     logger.warn('[langfuse] Browser feedback export failed', getSafeErrorMetadata(error));

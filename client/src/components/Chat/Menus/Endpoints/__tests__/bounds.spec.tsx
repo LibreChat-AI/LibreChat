@@ -2,8 +2,8 @@ import React from 'react';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, configSchema, EModelEndpoint } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryKeys, dataService, configSchema, EModelEndpoint } from 'librechat-data-provider';
 import type {
   TConversation,
   TEndpointsConfig,
@@ -24,6 +24,11 @@ import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
 import AnnouncerContext from '~/Providers/AnnouncerContext';
 import ModelSelector from '../ModelSelector';
 import store from '~/store';
+
+jest.mock('~/hooks/AuthContext', () => ({
+  ...jest.requireActual('~/hooks/AuthContext'),
+  useAuthContext: () => ({ user: undefined, isAuthenticated: true }),
+}));
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -408,6 +413,42 @@ describe('model selector trigger bounds and resolution', () => {
     expect(screen.getByRole('combobox')).toHaveAttribute('id', 'model-search');
     expect(getModels).toHaveBeenCalled();
 
+    queryClient.clear();
+  });
+
+  it('keeps the trigger settled while a loaded catalog refetches for an endpoint without a model', async () => {
+    const { queryClient, setConversation } = renderRealModelSelector();
+    const trigger = screen.getByTestId('model-selector-button');
+    act(() => {
+      setConversation({
+        conversationId: 'new',
+        title: 'New Chat',
+        endpoint: EModelEndpoint.openAI,
+        model: '',
+        createdAt: '',
+        updatedAt: '',
+      });
+    });
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const key = [QueryKeys.models, EModelEndpoint.openAI];
+    await waitFor(() => expect(queryClient.getQueryData(key)).toBeDefined());
+    await waitFor(() => expect(trigger).not.toHaveAttribute('aria-busy'));
+
+    const refetch = deferred<Awaited<ReturnType<typeof dataService.getModels>>>();
+    getModels.mockReturnValue(refetch.promise);
+    act(() => {
+      void queryClient.invalidateQueries([QueryKeys.models]);
+    });
+    await waitFor(() => expect(queryClient.isFetching(key)).toBe(1));
+    expect(trigger).not.toHaveAttribute('aria-busy');
+    expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
+
+    await act(async () => {
+      refetch.resolve({ [EModelEndpoint.openAI]: ['gpt-4o'] });
+      await refetch.promise;
+    });
     queryClient.clear();
   });
 

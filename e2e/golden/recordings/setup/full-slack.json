@@ -1,0 +1,800 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "background": true,
+        "completed_at": null,
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "queued",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": null,
+        "user": null
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "read": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1101,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 101,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1102,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 102,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1201,
+              "model": "golden-child",
+              "modelSource": "runtime_reported",
+              "outputTokens": 201,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1202,
+              "model": "golden-child",
+              "modelSource": "runtime_reported",
+              "outputTokens": 202,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": true,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"value\":\"one\"}",
+            "call_id": "call_golden_101_1",
+            "id": "<item:1>",
+            "name": "echo_mcp_bound",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_101_1",
+            "id": "<item:2>",
+            "output": "bound echo one",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "arguments": "{}",
+            "call_id": "call_golden_102_1",
+            "id": "<item:3>",
+            "name": "lc_transfer_to_<agent child>",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "arguments": "{\"value\":\"two\"}",
+            "call_id": "call_golden_201_1",
+            "id": "<item:4>",
+            "name": "echo_mcp_plain",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_201_1",
+            "id": "<item:5>",
+            "output": "plain echo two",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "It said two",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:6>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 4606,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 606,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 4606,
+            "output_tokens": 606,
+            "total_tokens": 5212
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 5212
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {
+        "agent": "<agent main>",
+        "conversation": "<id:1>",
+        "message": "<resp:1>",
+        "user": "<user>"
+      },
+      "method": "tools/call",
+      "server": "bound",
+      "tool": "echo"
+    },
+    {
+      "args": {
+        "value": "two"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-slack: About picked\n- golden-always-slack: About always",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [
+        "ask_user_question",
+        "create_file",
+        "echo_mcp_bound",
+        "edit_file",
+        "lc_transfer_to_<agent child>",
+        "read_file",
+        "skill"
+      ],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-slack: About picked\n- golden-always-slack: About always",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_bound"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "bound echo one",
+          "name": "echo_mcp_bound",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [
+        "ask_user_question",
+        "create_file",
+        "echo_mcp_bound",
+        "edit_file",
+        "lc_transfer_to_<agent child>",
+        "read_file",
+        "skill"
+      ],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Multi-Agent Workflow\nYou are \"Golden child\", transferred from \"Golden main\".\nExecute only tasks relevant to your role. Routing is already handled if requested, unless you can route further.\n\nLook it up.\n\n## Available Skills\n\n- golden-other-slack: About other",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_bound"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "bound echo one",
+          "name": "echo_mcp_bound",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "echo_mcp_plain", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1201,
+        "output": 201
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Multi-Agent Workflow\nYou are \"Golden child\", transferred from \"Golden main\".\nExecute only tasks relevant to your role. Routing is already handled if requested, unless you can route further.\n\nLook it up.\n\n## Available Skills\n\n- golden-other-slack: About other",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-slack\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-slack\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-slack/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_bound"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "bound echo one",
+          "name": "echo_mcp_bound",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"two\"}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_201_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain echo two",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_201_1"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "echo_mcp_plain", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1202,
+        "output": 202
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": true,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 4606,
+        "keyId": "<object:3>",
+        "outputTokens": 606,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Hand it over",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "[{\"type\":\"text\",\"text\":\"Hand it over\"}]",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "mcpServerName": "bound",
+              "name": "echo_mcp_bound",
+              "output": "bound echo one",
+              "roundId": "<step:1>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "tool_call": {
+              "args": "{\"value\":\"two\"}",
+              "id": "call_golden_201_1",
+              "mcpServerName": "plain",
+              "name": "echo_mcp_plain",
+              "output": "plain echo two",
+              "roundId": "<step:2>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "It said two",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1101,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 101,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1102,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 102,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1201,
+                  "model": "golden-child",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 201,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1202,
+                  "model": "golden-child",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 202,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": true,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:1>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:2>",
+                "type": "function_call_output"
+              },
+              {
+                "callId": "call_golden_102_1",
+                "id": "<item:3>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_201_1",
+                "id": "<item:4>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_201_1",
+                "id": "<item:5>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:6>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "usage": {
+              "input_tokens": 4606,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 606,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 4606,
+                "output_tokens": 606,
+                "total_tokens": 5212
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 5212
+            }
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Agent",
+        "text": "It said two",
+        "tokenCount": 606,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1201,
+        "tokenType": "prompt",
+        "tokenValue": -7206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1202,
+        "tokenType": "prompt",
+        "tokenValue": -7212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -201,
+        "tokenType": "completion",
+        "tokenValue": -1206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -202,
+        "tokenType": "completion",
+        "tokenValue": -1212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

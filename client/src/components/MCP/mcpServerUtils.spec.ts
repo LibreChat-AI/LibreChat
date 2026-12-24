@@ -104,6 +104,28 @@ describe('shouldShowActionButton', () => {
     expect(shouldShowActionButton({ ...baseProps, hasCustomUserVars: true })).toBe(true);
     expect(shouldShowActionButton({ ...baseProps, hasCustomUserVars: false })).toBe(false);
   });
+
+  it.each([
+    ['disconnected', 'configure', 'connect'],
+    ['error', 'configure', 'connect'],
+    ['connected', 'configure', undefined],
+    ['connecting', undefined, undefined],
+  ] as const)('gives the one action of a %s server', (connectionState, withVars, withoutVars) => {
+    const props = {
+      serverName: 'server',
+      serverStatus: {
+        ...status(connectionState, 'not_required'),
+        configurationState: 'configured',
+      },
+      isInitializing: false,
+      canCancel: false,
+      onCancel: jest.fn(),
+      onConfigClick: jest.fn(),
+    } as const;
+
+    expect(getMCPServerAction({ ...props, hasCustomUserVars: true })).toBe(withVars);
+    expect(getMCPServerAction({ ...props, hasCustomUserVars: false })).toBe(withoutVars);
+  });
 });
 
 it('preserves connected readiness from older replicas without configurationState', () => {
@@ -185,7 +207,7 @@ it('uses the existing error and retry presentation for a failed reconnect over o
   const raw = status('connected', 'not_required');
   const view = { state: 'failed', canUse: false, observation: raw } as const;
 
-  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_nav_mcp_status_error');
+  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_ui_mcp_status_failed');
   expect(getStatusColor('mcp', { mcp: raw }, undefined, view)).toBe('bg-status-error');
   expect(getMCPControlState(raw, view)).toBe('error');
 });

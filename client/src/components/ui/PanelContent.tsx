@@ -1,4 +1,5 @@
 import React from 'react';
+import { LiveStatus } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import EdgeFades, { fadeInset } from './EdgeFades';
@@ -32,15 +33,7 @@ const PanelContent = React.forwardRef<
 
   const renderContent = () => {
     if (isLoading) {
-      /** Skeleton rows are decorative, so a live region carries the announcement */
-      return (
-        <>
-          <span className="sr-only" aria-live="polite" aria-atomic="true">
-            {localize('com_ui_loading')}
-          </span>
-          {skeleton}
-        </>
-      );
+      return skeleton;
     }
     if (isEmpty === true && empty != null) {
       return empty;
@@ -54,7 +47,7 @@ const PanelContent = React.forwardRef<
         ref={ref}
         aria-busy={isLoading}
         className={cn(
-          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto',
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col',
           className,
           /* After the caller's classes: a panel's own `pb-3` must not leave its last row under
              the bottom fade. */
@@ -65,6 +58,8 @@ const PanelContent = React.forwardRef<
       >
         {renderContent()}
       </div>
+      {/* Skeleton rows are decorative, so a live region carries the announcement */}
+      <LiveStatus message={isLoading ? localize('com_ui_loading') : ''} />
       <EdgeFades surface={workspace ? 'page' : 'sidebar'} />
     </div>
   );

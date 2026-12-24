@@ -12,7 +12,7 @@ import { SERVERS_KEY, ServersChip, ServersCatalog, useServersEntry } from './Ser
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import useToolFavorites from '~/hooks/Input/useToolFavorites';
-import useChipPacking from '~/hooks/Input/useChipPacking';
+import useChipWidths from '~/hooks/Input/useChipWidths';
 import { useBadgeRowContext } from '~/Providers';
 import TokenUsage from '../TokenUsage';
 import { useLocalize } from '~/hooks';
@@ -70,9 +70,21 @@ export function chipMenuModes(modes?: PaletteMode[]) {
   return modes?.filter((mode) => mode.icon == null) ?? [];
 }
 
-/** Projects palette state into the persistent quick controls in one pass. */
+/** Projects palette state into bar chips: pinned shortcuts first, then unpinned active tools. */
 export function projectBarEntries(entries: PaletteEntry[]): PaletteEntry[] {
-  return entries.filter((entry) => entry.section !== 'skill' && (entry.active || entry.pinned));
+  const pinned: PaletteEntry[] = [];
+  const active: PaletteEntry[] = [];
+  for (const entry of entries) {
+    if (entry.section === 'skill') {
+      continue;
+    }
+    if (entry.pinned) {
+      pinned.push(entry);
+    } else if (entry.active) {
+      active.push(entry);
+    }
+  }
+  return [...pinned, ...active];
 }
 
 interface RoundButtonProps {
@@ -305,9 +317,7 @@ function Bar({
     const projected = projectBarEntries(entries);
     return serversEntry != null ? [serversEntry, ...projected] : projected;
   }, [entries, serversEntry]);
-  /* Catalog order puts long skill and MCP names mid-row, stranding the rest of
-     that row; packing widest-first fills the rows instead. */
-  const { ordered: packedEntries, rootRef, widths } = useChipPacking(barEntries);
+  const { rootRef, widths } = useChipWidths(barEntries);
 
   const { ref: plusRef, width: plusWidth } = useElementSize<HTMLSpanElement>();
   const { ref: controlsRef, width: controlsWidth } = useElementSize<HTMLDivElement>();
@@ -319,8 +329,8 @@ function Bar({
      chat opens or closes, and the bar must not render for each of them. */
   const chipsFitRow = useCallback(
     ({ width }: { width: number }) =>
-      chipsFitInline(packedEntries, widths, width - plusWidth - controlsWidth - CHIP_GAP * 2),
-    [packedEntries, widths, plusWidth, controlsWidth],
+      chipsFitInline(barEntries, widths, width - plusWidth - controlsWidth - CHIP_GAP * 2),
+    [barEntries, widths, plusWidth, controlsWidth],
   );
   const { ref: rowRef, value: inlineChips } = useElementSizeSelect<HTMLDivElement, boolean>(
     chipsFitRow,
@@ -335,7 +345,9 @@ function Bar({
   if (dictation.transcribing) {
     dictationStatus = localize('com_ui_transcribing');
   } else if (dictating) {
-    dictationStatus = localize('com_ui_listening');
+    dictationStatus = localize(
+      dictation.unattended ? 'com_ui_microphone_on_escape' : 'com_ui_listening',
+    );
   }
 
   /* The arrangement is frozen for the length of a recording. The controls
@@ -348,8 +360,8 @@ function Bar({
     setRestingInline(inlineChips);
   }
   const chipsInline = dictating ? restingInline : inlineChips;
-  const above = chipsInline ? EMPTY_ENTRIES : packedEntries;
-  const inline = chipsInline ? packedEntries : EMPTY_ENTRIES;
+  const above = chipsInline ? EMPTY_ENTRIES : barEntries;
+  const inline = chipsInline ? barEntries : EMPTY_ENTRIES;
 
   const rowClass = 'flex flex-wrap items-center gap-1.5';
   const barClass = 'flex flex-col gap-1.5 px-2 pb-2';

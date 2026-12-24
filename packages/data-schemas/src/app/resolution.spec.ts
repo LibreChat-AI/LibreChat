@@ -270,6 +270,34 @@ describe('mergeConfigOverrides', () => {
     }
   });
 
+  it('keeps private egress exemptions on deployment YAML across override layers', () => {
+    const allowedAddresses = ['internal.example:443'];
+    const alternate = ['other.example:443'];
+    const base = {
+      actions: { allowedAddresses },
+      endpoints: { allowedAddresses },
+      mcpSettings: { allowedAddresses },
+      ocr: { allowedAddresses },
+      speech: { tts: { allowedAddresses }, stt: { allowedAddresses } },
+      webSearch: { allowedAddresses },
+    } as AppConfig;
+    const overrides = {
+      actions: { allowedAddresses: alternate },
+      endpoints: { allowedAddresses: alternate },
+      mcpSettings: { allowedAddresses: alternate },
+      ocr: { allowedAddresses: alternate },
+      speech: { tts: { allowedAddresses: alternate }, stt: { allowedAddresses: alternate } },
+      webSearch: { allowedAddresses: alternate },
+    };
+    for (const principal of [BASE_CONFIG_PRINCIPAL_ID, 'role:ADMIN', 'user:untrusted']) {
+      const write = fakeConfig(overrides, 0, undefined, principal);
+      expect(mergeConfigOverrides(base, [write])).toMatchObject(base);
+      const deleted = fakeConfig({}, 0, Object.keys(overrides), principal);
+      expect(mergeConfigOverrides(base, [deleted])).toMatchObject(base);
+      expect(mergeConfigOverrides({} as AppConfig, [write])).not.toMatchObject(overrides);
+    }
+  });
+
   it('keeps the admin catalog model-list lifetime on librechat.yaml', () => {
     const base = { endpoints: { catalogModelsTtlMs: 600_000 } } as unknown as AppConfig;
     const read = (configs: IConfig[]) => mergeConfigOverrides(base, configs).endpoints;
@@ -380,6 +408,33 @@ describe('mergeConfigOverrides', () => {
       publicKey: 'pk-base',
       privacy,
     });
+  });
+
+  it('keeps the librechat.yaml protected-trace policy against what the base principal stores', () => {
+    const stored = (protectedTraces?: object) =>
+      fakeConfig(
+        { langfuse: { enabled: true, publicKey: 'pk-base', protectedTraces } },
+        10,
+        undefined,
+        BASE_CONFIG_PRINCIPAL_ID,
+      );
+    const off = { mode: 'off', maxCharacters: 1_024 };
+    const base = { ...baseConfig, langfuse: { protectedTraces: off } } as AppConfig;
+
+    expect(mergeConfigOverrides(base, [stored({ mode: 'masked' })]).langfuse).toEqual({
+      enabled: true,
+      publicKey: 'pk-base',
+      protectedTraces: off,
+    });
+    expect(mergeConfigOverrides(base, [stored()]).langfuse?.protectedTraces).toEqual(off);
+    expect(
+      mergeConfigOverrides(baseConfig, [stored({ mode: 'off' })]).langfuse?.protectedTraces,
+    ).toBeUndefined();
+    expect(
+      mergeConfigOverrides(base, [
+        fakeConfig({}, 10, ['langfuse.protectedTraces'], BASE_CONFIG_PRINCIPAL_ID),
+      ]).langfuse?.protectedTraces,
+    ).toEqual(off);
   });
 
   it('ignores tenant-wide Langfuse tombstones outside the base principal', () => {
@@ -4538,6 +4593,29 @@ describe('issue params', () => {
   });
 });
 
+describe('artifact library overrides', () => {
+  it('switches the library on for one role and keeps every other value', async () => {
+    const base = await AppService({ config: {} });
+    expect(base.exhibits).toMatchObject({ enabled: false, maxFiles: 200, uploadConcurrency: 5 });
+    const merged = mergeConfigOverrides(base, [
+      fakeConfig(
+        {
+          exhibits: {
+            enabled: true,
+            maxFiles: 10,
+            uploadConcurrency: 50,
+            sweep: { batchSize: 1 },
+            origin: { url: 'https://other.example.com' },
+            tools: { checkStartMs: 300_000 },
+          },
+        },
+        10,
+      ),
+    ]);
+    expect(merged.exhibits).toEqual({ ...base.exhibits, enabled: true, maxFiles: 10 });
+  });
+});
+
 describe('deployment-only paths in the merge', () => {
   const yamlValue = (path: string) => `yaml:${path}`;
 
@@ -4600,6 +4678,26 @@ describe('deployment-only paths in the merge', () => {
     for (const path of Object.keys(DEPLOYMENT_ONLY_CONFIG_PATHS)) {
       expect([path, at(merged, path)]).toEqual([path, yamlValue(path)]);
     }
+  });
+
+  it('ignores an image signing limit an override sets above its maximum', () => {
+    const base = {
+      config: {},
+      fileConfig: { imageGeneration: { contentCredentials: { timeoutMs: 5000, maxSizeMB: 20 } } },
+    } as unknown as AppConfig;
+    const merge = (contentCredentials: object) =>
+      mergeConfigOverrides(base, [
+        fakeConfig({ fileConfig: { imageGeneration: { contentCredentials } } }, 10),
+      ]).fileConfig?.imageGeneration?.contentCredentials;
+
+    expect(merge({ timeoutMs: 60_000, maxSizeMB: 100 })).toEqual({
+      timeoutMs: 60_000,
+      maxSizeMB: 100,
+    });
+    expect(merge({ timeoutMs: 60_001, maxSizeMB: 101 })).toEqual({
+      timeoutMs: 5000,
+      maxSizeMB: 20,
+    });
   });
 
   it('puts librechat.yaml’s value back below a tombstone of the parent, and hides the rest', () => {

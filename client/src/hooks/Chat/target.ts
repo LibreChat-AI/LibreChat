@@ -3,15 +3,18 @@ import { getDefaultStore } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useGetEndpointModelsQuery } from 'librechat-data-provider/react-query';
 import {
-  dataService,
   QueryKeys,
+  dataService,
+  Permissions,
   PermissionBits,
+  PermissionTypes,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isRetiredEndpoint,
 } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { Dispatch, SetStateAction } from 'react';
+import type { Preference } from '~/utils/buildDefaultConvo';
 import {
   useGetStartupConfig,
   useGetEndpointsQuery,
@@ -19,8 +22,10 @@ import {
   useListAgentsQuery,
 } from '~/data-provider';
 import { updateConvoInAllQueries, conversationTarget, hasRetiredSavedSpec } from '~/utils/convos';
+import { pickModel, rememberedModel } from '~/utils/buildDefaultConvo';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { getResponseStatus } from '~/utils/errors';
+import useHasAccess from '../Roles/useHasAccess';
 
 const viewAgents = { requiredPermission: PermissionBits.VIEW };
 
@@ -36,7 +41,7 @@ export function targetIdentity(conversation: TConversation | null | undefined): 
 
 /** Resolves the active target. Discovery may fill a missing choice, never replace one. */
 export default function useTarget(
-  conversation: TConversation | null,
+  conversation: (TConversation & Preference) | null,
   setConversation: Dispatch<SetStateAction<TConversation | null>>,
 ) {
   const queryClient = useQueryClient();
@@ -50,6 +55,10 @@ export default function useTarget(
   const isSavedAgent = !!agentId && !isEphemeralAgentId(agentId);
   const agent = useGetAgentByIdQuery(agentId, { enabled: isSavedAgent });
   const needsAgent = isAgent && !agentId;
+  const canUseAgents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
   const needsModel = !!endpoint && !isSavedAgent && !readOnly && !conversation?.model;
   const agents = useListAgentsQuery(viewAgents, { enabled: needsAgent });
   const models = useGetEndpointModelsQuery(endpoint, {
@@ -61,7 +70,9 @@ export default function useTarget(
   const recovery = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => recovery.current?.abort(), [identity]);
   const defaultAgent = needsAgent ? agents.data?.data[0]?.id : undefined;
-  const defaultModel = needsModel ? models.data?.[endpoint]?.[0] : undefined;
+  const defaultModel = needsModel
+    ? pickModel(models.data?.[endpoint], conversation?.[rememberedModel])
+    : undefined;
   useEffect(() => {
     const patch: Partial<TConversation> = {};
     if (defaultAgent) patch.agent_id = defaultAgent;
@@ -70,7 +81,9 @@ export default function useTarget(
     setConversation((current) => {
       if (targetIdentity(current) !== identity || !current) return current;
       if (Object.entries(patch).every(([key, value]) => current[key] === value)) return current;
-      return { ...current, ...patch };
+      const next: TConversation & Preference = { ...current, ...patch };
+      delete next[rememberedModel];
+      return next;
     });
   }, [identity, defaultAgent, defaultModel, setConversation]);
 
@@ -87,7 +100,7 @@ export default function useTarget(
     endpoints.isError ||
     missingEndpoint ||
     (isSavedAgent && agent.isError) ||
-    (needsAgent && agents.isError) ||
+    (needsAgent && (agents.isError || !canUseAgents)) ||
     (needsModel && models.isError);
   const agentStatus = isSavedAgent && agent.isError ? getResponseStatus(agent.error) : undefined;
   /** The server refused the selected agent rather than failing to load it. Retry still applies:
@@ -144,7 +157,12 @@ export default function useTarget(
     if (startup.isError) void startup.refetch();
     if (!recover && (endpoints.isError || missingEndpoint)) void endpoints.refetch();
     if (isSavedAgent) void agent.refetch();
-    if (needsAgent) void agents.refetch();
+    if (needsAgent) {
+      /** A refetch runs even while the query is disabled, so a role without access re-reads
+       *  its permissions instead: access can be granted while the chat stays open. */
+      if (canUseAgents) void agents.refetch();
+      else void queryClient.invalidateQueries([QueryKeys.roles]);
+    }
     if (needsModel) void models.refetch();
   };
   const retry = useCallback(() => retryRef.current(), []);

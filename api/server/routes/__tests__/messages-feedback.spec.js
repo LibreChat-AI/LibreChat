@@ -150,6 +150,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       }),
       getAppConfig,
       undefined,
+      expect.any(Function),
     );
     expect(applyForcedRetention.mock.invocationCallOrder[0]).toBeLessThan(
       exportBrowserFeedback.mock.invocationCallOrder[0],
@@ -180,6 +181,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       expect.objectContaining({ isTemporary: true }),
       getAppConfig,
       deadline,
+      expect.any(Function),
     );
   });
 
@@ -207,6 +209,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       expect.objectContaining({ langfuseRunId: 'run-1', messageId: 'user-1_' }),
       getAppConfig,
       undefined,
+      expect.any(Function),
     );
   });
 

@@ -30,9 +30,7 @@ const OPTION_LABEL_MAX = 280;
 const OPTION_VALUE_MAX = 500;
 const OPTIONS_MAX = 12;
 
-const OPTION_LABEL_DESCRIPTION =
-  `Short choice shown to the user. Maximum ${OPTION_LABEL_MAX} characters; ` +
-  'put supporting context in the question description.';
+const OPTION_LABEL_DESCRIPTION = `Short choice shown to the user. Maximum ${OPTION_LABEL_MAX} characters.`;
 const OPTION_LABEL_MAX_ERROR =
   `Option labels must be ${OPTION_LABEL_MAX} characters or fewer. ` +
   'Shorten the label and retry.';
@@ -44,14 +42,34 @@ const ASK_USER_QUESTION_DESCRIPTION = [
   'other tools. Put every related question in this ONE tool call, and NEVER call this tool in',
   'parallel with any other tool call. Use stable, concise ids matching',
   '[A-Za-z][A-Za-z0-9_-]{0,63}. When the realistic',
-  'answers are enumerable, provide 2-6 concise options; set multiSelect to true only when',
-  'several options may sensibly apply at once (the selected option values are returned joined',
-  `by ", "). Keep every option label within ${OPTION_LABEL_MAX} characters and put supporting`,
-  'context in the question description. The user can always type a free-form answer instead — so',
-  'do NOT include a',
-  "catch-all option like 'Other' or 'Something else': the answer UI always offers free-form",
-  'input on its own.',
+  'answers are enumerable, provide 2-6 concise options. Every option needs two fields: "label",',
+  'the text shown to the user, and "value", a short name returned as the answer, e.g.',
+  '{"label":"Birthday","value":"birthday"}. Set multiSelect to true only when several options may',
+  'sensibly apply at once (the selected option values are returned joined by ", ").',
+  'The user can always type a free-form answer instead — so do NOT include a catch-all option',
+  "like 'Other' or 'Something else': the answer UI always offers free-form input on its own.",
 ].join(' ');
+
+/** Models often leave out `value`. The label is a usable answer, so it stands in instead of
+ *  failing the call; everything after validation still sees both fields. */
+const askUserQuestionOptionSchema: z.ZodPipe<
+  z.ZodObject<{ label: z.ZodString; value: z.ZodOptional<z.ZodString> }>,
+  z.ZodTransform<{ label: string; value: string }, { label: string; value?: string }>
+> = z
+  .object({
+    label: z
+      .string()
+      .min(1)
+      .max(OPTION_LABEL_MAX, OPTION_LABEL_MAX_ERROR)
+      .describe(OPTION_LABEL_DESCRIPTION),
+    value: z
+      .string()
+      .min(1)
+      .max(OPTION_VALUE_MAX)
+      .optional()
+      .describe('Value returned as the answer if this option is picked.'),
+  })
+  .transform(({ label, value = label }) => ({ label, value }));
 
 /**
  * Mirrors the SDK's `AskUserQuestionsRequest`; the validated input is passed to
@@ -63,7 +81,7 @@ const askUserQuestionItemSchema: z.ZodObject<{
   header: z.ZodOptional<z.ZodString>;
   question: z.ZodString;
   description: z.ZodOptional<z.ZodString>;
-  options: z.ZodOptional<z.ZodArray<z.ZodObject<{ label: z.ZodString; value: z.ZodString }>>>;
+  options: z.ZodOptional<z.ZodArray<typeof askUserQuestionOptionSchema>>;
   multiSelect: z.ZodOptional<z.ZodBoolean>;
 }> = z.object({
   id: z
@@ -87,20 +105,7 @@ const askUserQuestionItemSchema: z.ZodObject<{
     .optional()
     .describe('Optional context rendered alongside the question (why you are asking).'),
   options: z
-    .array(
-      z.object({
-        label: z
-          .string()
-          .min(1)
-          .max(OPTION_LABEL_MAX, OPTION_LABEL_MAX_ERROR)
-          .describe(OPTION_LABEL_DESCRIPTION),
-        value: z
-          .string()
-          .min(1)
-          .max(OPTION_VALUE_MAX)
-          .describe('Value returned as the answer if this option is picked.'),
-      }),
-    )
+    .array(askUserQuestionOptionSchema)
     .max(OPTIONS_MAX)
     .optional()
     .describe(
@@ -252,7 +257,7 @@ export const AskUserQuestionToolDefinition: AskUserQuestionToolDefinitionShape =
                     description: 'Value returned if this option is picked.',
                   },
                 },
-                required: ['label', 'value'],
+                required: ['label'],
               },
             },
             multiSelect: {
