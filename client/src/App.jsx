@@ -4,7 +4,7 @@ import { DndProvider } from 'react-dnd';
 import { RouterProvider } from 'react-router-dom';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { LazyImportProvider } from '@librechat/chat/react';
-import { IconMotion, Toaster, ToastProvider, useInputModality } from '@librechat/client';
+import { IconMotion, ToastProvider, useInputModality } from '@librechat/client';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
 import { FilesHostProvider, appFilesHost } from '~/Providers/FilesHostContext';
 import { ScreenshotProvider, useApiErrorBoundary } from './hooks';
@@ -13,6 +13,7 @@ import QueryDevtoolsGate from '~/components/QueryDevtoolsGate';
 import LanguageSync from '~/components/System/LanguageSync';
 import DeploymentTheme from '~/Providers/DeploymentTheme';
 import UiScaleSync from '~/components/System/UiScaleSync';
+import Notifications from './components/Notifications';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { initializeFontSize } from '~/store/fontSize';
 import { reopenTermsOnRefusal } from '~/utils/terms';
@@ -93,7 +94,7 @@ const App = () => {
                     <WakeLockManager />
                     <QueryDevtoolsGate />
                     {/* Settings makes the app's root inert, so toasts live beside it. */}
-                    <Toaster container={document.body} />
+                    <Notifications container={document.body} />
                   </DndProvider>
                 </ToastProvider>
               </DeploymentTheme>

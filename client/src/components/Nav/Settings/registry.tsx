@@ -24,6 +24,7 @@ import {
 } from '../SettingsTabs/Speech/STT';
 import { EngineSTTSetting, EngineTTSSetting, SpeechInputPresetSetting } from './SpeechControls';
 import EnableTwoFactorItem from '../SettingsTabs/Account/TwoFactorAuthentication';
+import NotificationPosition from '../SettingsTabs/General/NotificationPosition';
 import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
@@ -287,6 +288,14 @@ export const registry: SettingEntry[] = [
         }
       },
     }),
+  },
+  {
+    id: 'notificationPosition',
+    tab: GENERAL,
+    section: 'notifications',
+    labelKey: 'com_nav_notification_position',
+    keywords: ['toast', 'corner', 'placement'],
+    Component: NotificationPosition,
   },
   // General · Accessibility
   {
