@@ -88,6 +88,38 @@ describe('MCPTokenStorage.storeTokens expiry handling', () => {
 
     expect(stored.expiresIn).toBe(DEFAULT_TTL_SECONDS);
   });
+
+  it('parses a numeric string expires_in instead of falling back to JWT exp or default TTL', async () => {
+    const expSeconds = Math.floor(Date.now() / 1000) + 1800;
+    const opaqueStored = await storeAndCapture({
+      access_token: 'opaque-entra-access-token',
+      token_type: 'Bearer',
+      expires_in: '3599' as unknown as number,
+    });
+    const jwtStored = await storeAndCapture({
+      access_token: makeJwt(expSeconds),
+      token_type: 'Bearer',
+      expires_in: '3599' as unknown as number,
+    });
+
+    expect(opaqueStored.expiresIn).toBe(3599);
+    expect(jwtStored.expiresIn).toBe(3599);
+  });
+
+  it.each([
+    { label: 'zero string', raw: '0', expected: 0 },
+    { label: 'negative string', raw: '-60', expected: -60 },
+    { label: 'non-numeric string', raw: 'not-a-number', expected: DEFAULT_TTL_SECONDS },
+    { label: 'empty string', raw: '', expected: DEFAULT_TTL_SECONDS },
+  ])('handles $label expires_in consistently', async ({ raw, expected }) => {
+    const stored = await storeAndCapture({
+      access_token: 'opaque-access-token',
+      token_type: 'Bearer',
+      expires_in: raw as unknown as number,
+    });
+
+    expect(stored.expiresIn).toBe(expected);
+  });
 });
 
 describe('MCPTokenStorage.storeTokens refresh token expiry', () => {

@@ -11,6 +11,7 @@
  * Also tests the happy path: access token expired but refresh succeeds.
  */
 
+import http from 'http';
 import { Keyv } from 'keyv';
 import jwt from 'jsonwebtoken';
 import { logger } from '@librechat/data-schemas';
@@ -224,6 +225,48 @@ describe('Persisted access-token expiry', () => {
         obtained_at: Date.now(),
       }),
     ).resolves.toBe(ONE_YEAR_SECONDS);
+  });
+
+  it('stores the declared lifetime when a refresh response sends expires_in as a numeric string', async () => {
+    const tokenServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'opaque-refreshed-entra-token',
+          token_type: 'Bearer',
+          expires_in: '3599',
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => tokenServer.listen(0, '127.0.0.1', resolve));
+    const address = tokenServer.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind local token test server');
+    }
+    const host = `127.0.0.1:${address.port}`;
+    try {
+      const refreshed = await MCPOAuthHandler.refreshOAuthTokens(
+        'existing-refresh-token',
+        {
+          serverName: 'entra-srv',
+          serverUrl: `http://${host}/mcp`,
+          clientInfo: { client_id: 'test-client' },
+          storedTokenEndpoint: `http://${host}/token`,
+        },
+        {},
+        undefined,
+        [host],
+        [host],
+      );
+
+      const lifetime = await persistedLifetimeSeconds(
+        refreshed as unknown as Record<string, unknown>,
+      );
+      expect(lifetime).toBeGreaterThanOrEqual(3597);
+      expect(lifetime).toBeLessThanOrEqual(3599);
+    } finally {
+      await new Promise<void>((resolve) => tokenServer.close(() => resolve()));
+    }
   });
 });
 
