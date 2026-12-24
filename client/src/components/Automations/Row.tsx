@@ -162,6 +162,8 @@ export default function Row({
         icon: <Pencil aria-hidden="true" />,
         onClick: () => onOpen(rowButtonRef.current),
       });
+    }
+    if (canWrite && item.finished !== true) {
       entries.push({
         id: `automation-toggle-${item.id}`,
         label: localize(
@@ -210,6 +212,7 @@ export default function Row({
     item.id,
     item.enabled,
     item.kind,
+    item.finished,
     item.subscription,
     canWrite,
     canDelete,
@@ -302,7 +305,7 @@ export default function Row({
       </Button>
       <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
-          {scheduled && <span className="sr-only">{state} </span>}
+          {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
           {renderStatus()}
         </span>
         {hasMenu && (

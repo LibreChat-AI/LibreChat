@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { isCronCadence } from 'librechat-data-provider';
 import { logger, FixedScheduleConflict } from '@librechat/data-schemas';
+import { isCronCadence, isOnceCadence, ONCE_MAX_DAYS } from 'librechat-data-provider';
 import type {
   TCreateSchedule,
   TUpdateSchedule,
   TScheduleCadence,
+  TScheduleOrigin,
   ScheduleMCPOutcome,
   ScheduledMCPIdentity,
   ScheduleAuthorization,
@@ -15,6 +16,8 @@ import type { ScheduleUserContext, ScheduleMCPPreflight, ScheduleLimits } from '
 import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ServerRequest } from '~/types';
 import {
+  onceAt,
+  storeCadence,
   isValidTimezone,
   computeNextRunAt,
   isValidCronExpression,
@@ -65,12 +68,15 @@ export type RefusalCode =
   | 'invalid_timezone'
   | 'invalid_cron'
   | 'interval_too_short'
+  | 'time_passed'
+  | 'too_far_ahead'
   | 'agent_not_accessible'
   | 'files_not_found'
   | 'project_pinned'
   | 'project_required'
   | 'project_not_found'
   | 'limit_reached'
+  | 'chat_limit_reached'
   | 'request_reused'
   | 'gone'
   | 'fixed_schedule_disabled'
@@ -113,6 +119,15 @@ export const ABORTED: Refusal = refuse(499, 'aborted', {});
 export const FILES_NOT_KEPT: Refusal = refuse(500, 'unavailable', {
   error: 'Failed to retain schedule attachments',
 });
+/** The moment of a one-time schedule is already behind. */
+export const TIME_PASSED: Refusal = refuse(400, 'time_passed', {
+  error: 'The schedule has no run left: its time has passed',
+  code: 'time_passed',
+});
+const TOO_FAR_AHEAD = refuse(400, 'too_far_ahead', {
+  error: `A schedule that runs once can be at most ${ONCE_MAX_DAYS} days ahead`,
+  code: 'too_far_ahead',
+});
 const ACCOUNT_DELETING = refused(410, 'account_deleting', {
   error: 'This account is being deleted',
 });
@@ -120,9 +135,15 @@ const GONE = refused(410, 'gone', { error: 'Schedule no longer exists' });
 const CREATE_FAILED = refused(500, 'unavailable', {
   error: 'Failed to create schedule. Please retry.',
 });
-const limitReached = (limits: ScheduleLimits): Refusal =>
+export const limitReached = (limits: ScheduleLimits): Refusal =>
   refuse(400, 'limit_reached', {
     error: `Schedule limit reached (${limits.maxPerUser}). Delete a schedule to add another.`,
+  });
+
+const chatLimitReached = (max: number): Refusal =>
+  refuse(400, 'chat_limit_reached', {
+    error: `A chat may have ${max} unfinished schedules here`,
+    code: 'chat_limit_reached',
   });
 
 /** The owner's choice no longer fits what can be offered, or never did. Nothing is written. */
@@ -175,6 +196,16 @@ async function compensateLateCreate(
 
 /** Bounded attempts to extend the upload hold on a schedule's attachments. */
 const FILE_RETAIN_ATTEMPTS = 3;
+const DAY_MS = 24 * 60 * 60_000;
+
+function digestCadence(cadence: TScheduleCadence): Record<string, unknown> {
+  if (isOnceCadence(cadence)) return { frequency: cadence.frequency, at: cadence.at };
+  if (isCronCadence(cadence)) {
+    return { frequency: cadence.frequency, expression: cadence.expression };
+  }
+  const { frequency, hour, minute, daysOfWeek } = cadence;
+  return { frequency, hour, minute, daysOfWeek: daysOfWeek ?? null };
+}
 
 /**
  * Digest of a create payload's FULL intent, stamped on the row at insert and never
@@ -198,14 +229,7 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     // with it the digest, for every schedule already out there: a create that
     // committed before a deploy and lost its response would then retry against a
     // digest that no longer matches and be refused as key reuse.
-    cadence: isCronCadence(payload.cadence)
-      ? { frequency: 'cron' as const, expression: payload.cadence.expression }
-      : {
-          frequency: payload.cadence.frequency,
-          hour: payload.cadence.hour,
-          minute: payload.cadence.minute,
-          daysOfWeek: payload.cadence.daysOfWeek ?? null,
-        },
+    cadence: digestCadence(payload.cadence),
     file_ids: payload.file_ids ?? null,
     // `!== undefined`, NOT `!= null`: an OMITTED field still digests byte-identically
     // to a payload from before project scope existed, so an in-flight create retried
@@ -246,11 +270,15 @@ function sameCadenceShape(
   if (existing == null) {
     return false;
   }
+  // Only rows from before the digest are compared this way, and none of them runs once.
+  if (isOnceCadence(payload)) {
+    return false;
+  }
   if (isCronCadence(payload)) {
-    return isCronCadence(existing) && existing.expression === payload.expression;
+    return existing.frequency === 'cron' && existing.expression === payload.expression;
   }
   return (
-    !isCronCadence(existing) &&
+    existing.frequency !== 'cron' &&
     existing.hour === payload.hour &&
     existing.minute === payload.minute &&
     sameList(existing.daysOfWeek, payload.daysOfWeek)
@@ -293,9 +321,14 @@ function matchesCreateIntent(
   return matchesCreatedSchedule(existing, payload);
 }
 
+/** The chat an agent makes a schedule from, and how many unfinished ones it may have there. */
+export interface ScheduleSource extends TScheduleOrigin {
+  maxPerChat: number;
+}
+
 export interface ScheduleWriter {
   canCreateFixed: (limits: ScheduleLimits) => Promise<boolean>;
-  checkInterval: (
+  checkTiming: (
     cadence: TScheduleCadence,
     timezone: string,
     limits: ScheduleLimits,
@@ -327,6 +360,7 @@ export interface ScheduleWriter {
     req: ServerRequest,
     payload: TCreateSchedule,
     signal: AbortSignal,
+    source?: ScheduleSource,
   ) => Promise<WriteResult<CreatedSchedule>>;
 }
 
@@ -343,12 +377,18 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
    * payload. Applied only once a create is known to be a genuinely new row: an admin
    * raising the floor between a create committing and its lost response being retried
    * must not turn that retry into a 400 for a schedule that already exists.
+   *
+   * One run at one moment has no interval, but a limit of its own: `ONCE_MAX_DAYS`.
    */
-  function checkInterval(
+  function checkTiming(
     cadence: TScheduleCadence,
     timezone: string,
     limits: ScheduleLimits,
   ): Refusal | null {
+    if (isOnceCadence(cadence)) {
+      const ahead = new Date(cadence.at).getTime() - Date.now();
+      return ahead > ONCE_MAX_DAYS * DAY_MS ? TOO_FAR_AHEAD : null;
+    }
     if (cadenceIntervalMinutes(cadence, timezone) >= limits.minIntervalMinutes) {
       return null;
     }
@@ -539,12 +579,14 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
 
   /**
    * Creates one schedule for the requesting user. The one place a schedule is made, whoever
-   * asks.
+   * asks: the Automations panel through its route, or an agent through its tool.
    */
   async function create(
     req: ServerRequest,
     payload: TCreateSchedule,
     signal: AbortSignal,
+    /** Set for one that an agent makes. Never part of a payload, which a client writes. */
+    source?: ScheduleSource,
   ): Promise<WriteResult<CreatedSchedule>> {
     const user = requestUser(req);
     if (await deps.isUserDeleting(user.id)) return ACCOUNT_DELETING;
@@ -700,15 +742,13 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
     // Past the replay lookup, so this is a genuinely new row and the current floor
     // applies to it. BEFORE the next-run computation below, which is a croner walk
     // wasted on a request this check refuses.
-    const tooOften = checkInterval(payload.cadence, payload.timezone, limits);
-    if (tooOften) return { ok: false, error: tooOften };
-    const nextRunAt = payload.enabled
-      ? computeNextRunAt({
-          cadence: payload.cadence,
-          timezone: payload.timezone,
-          scheduleId: id,
-        })
-      : undefined;
+    const untimely = checkTiming(payload.cadence, payload.timezone, limits);
+    if (untimely) return { ok: false, error: untimely };
+    const cadence = storeCadence(payload.cadence, payload.timezone);
+    const next = computeNextRunAt({ cadence, timezone: payload.timezone, scheduleId: id });
+    // Also for one created turned off: with its time gone it could never be turned on.
+    if (next == null && onceAt(cadence) != null) return { ok: false, error: TIME_PASSED };
+    const nextRunAt = payload.enabled ? next : undefined;
     // Retain attachments BEFORE creating, so a persisted (claimable) schedule never
     // references uploads still eligible for TTL expiry: that leaves no create-then-
     // retain window where a crash or a failed rollback makes the two inconsistent.
@@ -735,6 +775,8 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
         {
           ...fields,
           ...consent,
+          cadence,
+          ...(source && { origin: { conversationId: source.conversationId } }),
           chatProjectId: project.value,
           id,
           user: user.id as never,
@@ -742,6 +784,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
           clientRequestDigest: digest,
         },
         limits.maxPerUser,
+        source?.maxPerChat,
       )
       .catch((error) => {
         if (!(error instanceof FixedScheduleConflict)) throw error;
@@ -752,7 +795,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
         code: 'fixed_schedule_target_unavailable',
       });
     }
-    if (created === 'limit') {
+    if (created === 'limit' || created === 'chat_limit') {
       // A CONCURRENT first attempt with this key can be what filled the last slot;
       // resolve to it rather than refusing the retry for being at capacity.
       const raced = await deps.methods.getScheduleByClientRequestId(
@@ -762,7 +805,13 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
       if (raced != null) {
         return replay(raced);
       }
-      return { ok: false, error: limitReached(limits) };
+      return {
+        ok: false,
+        error:
+          created === 'chat_limit' && source
+            ? chatLimitReached(source.maxPerChat)
+            : limitReached(limits),
+      };
     }
     if (created.id !== id) {
       // The allocator hit the idempotency index: a concurrent attempt with this key
@@ -841,7 +890,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
 
   return {
     canCreateFixed,
-    checkInterval,
+    checkTiming,
     checkMCP,
     checkPayload,
     resolveProject,

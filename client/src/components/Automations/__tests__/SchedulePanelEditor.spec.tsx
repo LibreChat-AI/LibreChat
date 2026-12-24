@@ -12,6 +12,7 @@ import {
   Permissions,
   PermissionTypes,
   QueryKeys,
+  isOnceCadence,
 } from 'librechat-data-provider';
 import type { RunGrantView, TSchedule, TUser } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -274,6 +275,37 @@ describe('SchedulePanelEditor', () => {
     );
     expect(screen.queryByLabelText('com_ui_schedule_destination')).not.toBeInTheDocument();
     expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
+  });
+
+  it('creates a schedule that runs once, and refuses a time that has passed', async () => {
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, once: true },
+    });
+    service.createSchedule.mockResolvedValueOnce(sampleSchedule);
+    const { container } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release check' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), { target: { value: 'Is it out?' } });
+    fireEvent.click(await screen.findByRole('radio', { name: 'com_ui_schedule_once' }));
+
+    const date = screen.getByLabelText('com_ui_date');
+    fireEvent.change(date, { target: { value: '2020-01-01' } });
+    expect(await screen.findByText('com_ui_schedule_time_passed')).toHaveAttribute('role', 'alert');
+    expect(date).toBeInvalid();
+    expect(date).toHaveAccessibleDescription('com_ui_schedule_time_passed');
+
+    fireEvent.change(date, { target: { value: '2099-07-01' } });
+    expect(await screen.findByText(/^com_ui_schedule_too_far/)).toHaveAttribute('role', 'alert');
+
+    const day = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(date, { target: { value: day } });
+    await waitFor(() => expect(date).toBeValid());
+    expect(container.querySelector('#schedule-cadence-message')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(service.createSchedule).toHaveBeenCalled());
+    const { cadence } = service.createSchedule.mock.calls[0][0];
+    const at = isOnceCadence(cadence) ? Date.parse(cadence.at) : NaN;
+    expect(Math.abs(at - Date.parse(`${day}T12:00:00Z`))).toBeLessThan(86_400_000);
   });
 
   it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {

@@ -65,11 +65,31 @@ const TERMINAL_CARD_STATUSES = [
   'skipped_balance',
 ] as const satisfies readonly ScheduleRunStatus[];
 
-/** A duplicate-key error whose conflict is the per-user {user, slot} cap index. */
+/** A duplicate-key error whose conflict is one of the cap indexes, per user or per chat. */
 function isSlotConflict(error: unknown): boolean {
   const err = error as DuplicateKeyError;
-  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
+  return (
+    err?.code === DUPLICATE_KEY &&
+    err.keyPattern != null &&
+    ('slot' in err.keyPattern || 'origin.place' in err.keyPattern)
+  );
 }
+
+/** The lowest number no row holds, or null once `max` rows are there. */
+function freePlace(rows: ReadonlyArray<number | undefined>, max: number): number | null {
+  if (rows.length >= max) return null;
+  const taken = new Set(rows);
+  let place = 0;
+  while (taken.has(place)) place++;
+  return place < max ? place : null;
+}
+
+/**
+ * How long after its moment a one-time schedule counts as armed for the next one. A replica
+ * that reads one run as a yearly cadence arms this year's up to two minutes late, and that
+ * occurrence is still the run that was meant.
+ */
+const REARMED_AFTER_MS = 5 * 60_000;
 
 /** A duplicate-key error whose conflict is the per-user create-idempotency index. */
 function isClientRequestConflict(error: unknown): boolean {
@@ -214,7 +234,8 @@ export type ScheduleMethods = {
   createScheduleWithSlot: (
     data: Partial<ISchedule>,
     maxPerUser: number,
-  ) => Promise<ISchedule | 'limit'>;
+    maxPerChat?: number,
+  ) => Promise<ISchedule | 'limit' | 'chat_limit'>;
   updateScheduleById: (
     id: string,
     userId: string | Types.ObjectId,
@@ -222,6 +243,30 @@ export type ScheduleMethods = {
     unset?: Record<string, 1>,
     options?: UpdateScheduleOptions,
   ) => Promise<ISchedule | null>;
+  /** The same edit for a finished schedule that is turned back on, which takes one of its
+   *  owner's places again. */
+  updateScheduleWithSlot: (
+    id: string,
+    userId: string | Types.ObjectId,
+    update: Partial<ISchedule>,
+    unset: Record<string, 1> | undefined,
+    options: UpdateScheduleOptions,
+    maxPerUser: number,
+  ) => Promise<ISchedule | 'limit' | null>;
+  /**
+   * Ends an enabled schedule that has no run left: it is turned off, keeps its last result
+   * and gives its place back. Does nothing while a run is still due. Returns whether this
+   * call ended it.
+   */
+  finishSchedule: (id: string, reason?: 'missed') => Promise<boolean>;
+  /** Enabled one-time schedules with no run left, apart from those whose run waits for its
+   *  owner. */
+  getEndedSchedules: (limit: number) => Promise<ISchedule[]>;
+  /** Finished schedules nobody has kept: the ones that ended before `before`. */
+  getFinishedSchedules: (
+    before: Date,
+    limit: number,
+  ) => Promise<Array<Pick<ISchedule, 'id' | 'user'>>>;
   deleteUnarmedSchedule: (
     id: string,
     userId: string | Types.ObjectId,
@@ -1345,48 +1390,36 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * concurrent creates that pick the same slot collide (duplicate key) and one
    * retries the next free slot — no read-then-count window, no drift. Returns
    * 'limit' when all slots in [0, maxPerUser) are held by the user's live schedules.
+   *
+   * With `maxPerChat`, the unfinished schedules made from the same chat (`origin`) are held to
+   * that number in the same way, and 'chat_limit' says that they fill it.
    */
   async function createScheduleWithSlot(
     data: Partial<ISchedule>,
     maxPerUser: number,
-  ): Promise<ISchedule | 'limit'> {
+    maxPerChat?: number,
+  ): Promise<ISchedule | 'limit' | 'chat_limit'> {
     await validateTarget(data);
-    const userId = data.user;
+    const { user: userId, origin } = data;
+    const chat =
+      origin != null && maxPerChat != null
+        ? { conversationId: origin.conversationId, max: maxPerChat }
+        : undefined;
     let held = false;
-    // Bound the retries by maxPerUser+1: each collision advances to a distinct
-    // slot, so a caller can lose at most (slots occupied) races before it either
-    // wins a free slot or finds every slot taken.
-    for (let attempt = 0; attempt <= maxPerUser; attempt++) {
-      const used = await Schedule()
-        .find({ user: userId, deleting: { $ne: true } })
-        .select('slot')
-        .lean<Array<{ slot?: number }>>();
-      const taken = new Set(
-        used.map((s) => s.slot).filter((s): s is number => typeof s === 'number'),
-      );
-      // Every live row consumes capacity, including legacy/internal rows created
-      // before the slot allocator existed. Slots remain the atomic collision key.
-      if (used.length >= maxPerUser) {
-        return 'limit';
-      }
-      let slot = 0;
-      while (taken.has(slot)) {
-        slot++;
-      }
-      if (slot >= maxPerUser) {
-        return 'limit';
-      }
+    const create = async (slot: number, place?: number): Promise<ISchedule> => {
       if (!held) {
         await hold(userId, data.file_ids);
         held = true;
       }
       try {
-        const doc = await Schedule().create({ ...data, slot, deleting: false });
+        const doc = await Schedule().create({
+          ...data,
+          slot,
+          ...(origin != null && place != null && { origin: { ...origin, place } }),
+          deleting: false,
+        });
         return doc.toObject();
       } catch (error) {
-        if (isSlotConflict(error)) {
-          continue;
-        }
         // A RETRY of a create whose first attempt already committed. Hand back the
         // original row so the caller re-arms and reports that one, instead of minting a
         // second recurring schedule for a single user intent.
@@ -1399,6 +1432,48 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           }
         }
         throw error;
+      }
+    };
+    return withSlot(userId, maxPerUser, create, chat);
+  }
+
+  /** Runs a write with the lowest free slot of its owner (and place in its chat), and again
+   *  with the next one when another write took it first. */
+  async function withSlot<T>(
+    userId: ISchedule['user'] | string | undefined,
+    maxPerUser: number,
+    write: (slot: number, place?: number) => Promise<T>,
+    chat?: { conversationId: string; max: number },
+  ): Promise<T | 'limit' | 'chat_limit'> {
+    // Bound the retries: each collision advances to a distinct slot or place, so a
+    // caller can lose at most (slots and places occupied) races before it either
+    // wins a free one or finds every one taken.
+    for (let attempt = 0; attempt <= maxPerUser + (chat?.max ?? 0); attempt++) {
+      const used = await Schedule()
+        .find({ user: userId, deleting: { $ne: true }, finishedAt: { $exists: false } })
+        .select('slot origin')
+        .lean<Array<Pick<ISchedule, 'slot' | 'origin'>>>();
+      // Every live row consumes capacity, including legacy/internal rows created
+      // before the slot allocator existed. Slots remain the atomic collision key.
+      const slot = freePlace(
+        used.map((row) => row.slot),
+        maxPerUser,
+      );
+      if (slot == null) return 'limit';
+      const inChat = used.filter(
+        ({ origin }) => chat != null && origin?.conversationId === chat.conversationId,
+      );
+      const place = chat
+        ? freePlace(
+            inChat.map(({ origin }) => origin?.place),
+            chat.max,
+          )
+        : undefined;
+      if (place === null) return 'chat_limit';
+      try {
+        return await write(slot, place);
+      } catch (error) {
+        if (!isSlotConflict(error)) throw error;
       }
     }
     return 'limit';
@@ -1516,6 +1591,20 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<ISchedule>();
   }
 
+  async function updateScheduleWithSlot(
+    id: string,
+    userId: string | Types.ObjectId,
+    update: Partial<ISchedule>,
+    unset: Record<string, 1> | undefined,
+    options: UpdateScheduleOptions,
+    maxPerUser: number,
+  ): Promise<ISchedule | 'limit' | null> {
+    const revived = await withSlot(userId, maxPerUser, (slot) =>
+      updateScheduleById(id, userId, { ...update, slot }, unset, options),
+    );
+    return revived === 'chat_limit' ? 'limit' : revived;
+  }
+
   /**
    * Rolls back a fresh create whose arming write failed — but ONLY while the row is
    * still the unarmed, unedited revision this attempt inserted. An
@@ -1587,7 +1676,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   async function countSchedulesByUser(userId: string | Types.ObjectId): Promise<number> {
-    return Schedule().countDocuments({ user: userId, deleting: { $ne: true } });
+    return Schedule().countDocuments({
+      user: userId,
+      deleting: { $ne: true },
+      finishedAt: { $exists: false },
+    });
   }
 
   /**
@@ -2254,6 +2347,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         { $unset: { disabledReason: 1 } },
       );
     }
+    // Before the policy below: a schedule whose last run failed is over, not switched off.
+    await finishSchedule(params.scheduleId);
     // Auto-disable is a POLICY re-evaluated on EVERY call (idempotent), NOT gated
     // on the count guard — so if a crash landed the $inc but not the disable, the
     // reconciler's replay still disables. Reads current state after the count.
@@ -2306,6 +2401,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       params.scheduledFor,
       revisionFilter,
     );
+    await finishSchedule(params.scheduleId);
     if (params.balanceSkipDisableThreshold == null) {
       return;
     }
@@ -2382,6 +2478,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       { id: params.scheduleId, ...revisionFilter, ...orderFilter },
       { $set: { balanceSkipCount: 0, countersAsOf: params.scheduledFor } },
     );
+    await finishSchedule(params.scheduleId);
   }
 
   /**
@@ -2991,7 +3088,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    */
   async function getUnarmedSchedules(limit: number): Promise<ISchedule[]> {
     return Schedule()
-      .find({ enabled: true, deleting: { $ne: true }, nextRunAt: { $exists: false } })
+      .find({
+        enabled: true,
+        deleting: { $ne: true },
+        nextRunAt: { $exists: false },
+        // A one-time schedule has a sweep of its own: unarmed is also how its run leaves it.
+        'cadence.at': { $exists: false },
+      })
       .limit(limit)
       .lean<ISchedule[]>();
   }
@@ -3022,6 +3125,55 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       { $set: { nextRunAt } },
     );
     return (result.modifiedCount ?? 0) > 0;
+  }
+
+  /**
+   * An enabled one-time schedule with no run left. A `nextRunAt` well past its moment is a
+   * replica from before one-time schedules arming next year's; it is over all the same.
+   */
+  function ended(now: Date): QueryFilter<ISchedule> {
+    return {
+      enabled: true,
+      deleting: { $ne: true },
+      'cadence.at': { $exists: true },
+      $or: [
+        { nextRunAt: { $exists: false } },
+        {
+          'cadence.at': { $lte: new Date(now.getTime() - REARMED_AFTER_MS) },
+          nextRunAt: { $gt: now },
+        },
+      ],
+    };
+  }
+
+  async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
+    const now = new Date();
+    const result = await Schedule().updateOne(
+      { id, ...ended(now) },
+      {
+        $set: { enabled: false, finishedAt: now, ...(reason && { disabledReason: reason }) },
+        $unset: { slot: 1, 'origin.place': 1, nextRunAt: 1, leaseUntil: 1, leaseBy: 1 },
+      },
+    );
+    return result.modifiedCount > 0;
+  }
+
+  async function getEndedSchedules(limit: number): Promise<ISchedule[]> {
+    return Schedule()
+      .find({ ...ended(new Date()), 'lastRun.status': { $ne: 'requires_action' } })
+      .limit(limit)
+      .lean<ISchedule[]>();
+  }
+
+  async function getFinishedSchedules(
+    before: Date,
+    limit: number,
+  ): Promise<Array<Pick<ISchedule, 'id' | 'user'>>> {
+    return Schedule()
+      .find({ finishedAt: { $lte: before }, deleting: { $ne: true } })
+      .select('id user')
+      .limit(limit)
+      .lean<Array<Pick<ISchedule, 'id' | 'user'>>>();
   }
 
   /** Soft-deleted schedules awaiting erasure (drained of active runs). ROUND-ROBIN
@@ -3202,6 +3354,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     createSchedule,
     createScheduleWithSlot,
     updateScheduleById,
+    updateScheduleWithSlot,
+    finishSchedule,
+    getEndedSchedules,
+    getFinishedSchedules,
     deleteUnarmedSchedule,
     getScheduleById,
     getSchedulesByUser,

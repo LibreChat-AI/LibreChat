@@ -4,7 +4,9 @@ import type {
   ScheduleRunStatus,
   ScheduleTarget,
   ScheduleDisabledReason,
-  TScheduleCadence,
+  TStructuredCadence,
+  TScheduleOrigin,
+  TCronCadence,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -39,6 +41,14 @@ export type FixedSchedulePause = FixedSchedulePrivateDrain & { actionId: string 
 export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
+/**
+ * A cadence as it is stored. A single run at one moment is a yearly cron expression for that
+ * moment plus the moment itself, `at`: a replica from before one-time schedules reads the
+ * expression and still runs it on time, where a frequency it did not know would make it turn
+ * the schedule off.
+ */
+export type StoredCadence = TStructuredCadence | (TCronCadence & { at?: Date });
+
 export interface ISchedule {
   _id?: Types.ObjectId;
   id: string;
@@ -47,7 +57,7 @@ export interface ISchedule {
   name: string;
   prompt: string;
   agent_id: string;
-  cadence: TScheduleCadence;
+  cadence: StoredCadence;
   timezone: string;
   target: ScheduleTarget;
   targetConversationId?: string;
@@ -65,6 +75,11 @@ export interface ISchedule {
   /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
   mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
+  /** Set once no run is left, which also gives the schedule's place back. */
+  finishedAt?: Date;
+  /** The chat an agent made the schedule from, and the place it takes among that chat's
+   *  unfinished ones. */
+  origin?: TScheduleOrigin & { place?: number };
   nextRunAt?: Date;
   leaseUntil?: Date;
   leaseBy?: string;

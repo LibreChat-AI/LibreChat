@@ -14,6 +14,7 @@ const LIMITS: ScheduleLimits = {
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 /**
@@ -70,6 +71,11 @@ function makeMethods(schedule: FireableSchedule) {
     armSchedule: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => true),
     finalizeBookkeeping: jest.fn(async () => undefined),
+    finishSchedule: jest.fn(async (_id: string, _reason?: 'missed') => true),
+    getEndedSchedules: jest.fn(async (): Promise<FireableSchedule[]> => []),
+    getFinishedSchedules: jest.fn(async (): Promise<Array<{ id: string; user: string }>> => []),
+    getActiveRunsForSchedule: jest.fn(async (): Promise<unknown[]> => []),
+    markScheduleDeleting: jest.fn(async () => null),
   };
 }
 
@@ -1006,5 +1012,103 @@ describe('reconciliation preserves the intended outcome', () => {
     expect(methods.recordRunOutcome).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'success' }),
     );
+  });
+});
+
+describe('one-time schedules', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  /** A one-time schedule due `minutes` ago, as it is stored. */
+  const once = (minutes: number, over: Partial<FireableSchedule> = {}) => {
+    const at = minutesAgo(minutes);
+    return makeClaimedSchedule({
+      cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+      nextRunAt: at,
+      ...over,
+    });
+  };
+  const lateBy = (lateMinutes: number) => ({
+    getLimits: async () => ({ ...LIMITS, once: { ...LIMITS.once, lateMinutes } }),
+  });
+
+  it('still runs a one-time schedule that a stopped server slept through', async () => {
+    const methods = makeMethods(once(5 * 60));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    // The run's own checks began, which a skipped occurrence never reaches.
+    expect(agentAccess).toHaveBeenCalled();
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+  });
+
+  it('counts it as missed once it is later than the operator allows', async () => {
+    const methods = makeMethods(once(5 * 60));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { ...lateBy(60), agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed');
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+  });
+
+  it('runs one that an older replica armed with its jitter', async () => {
+    const methods = makeMethods(once(3, { nextRunAt: minutesAgo(1) }));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).toHaveBeenCalled();
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+  });
+
+  it("does not run the next year's occurrence that an older replica armed", async () => {
+    const lastRun = { scheduledFor: minutesAgo(525_600), status: 'success' } as never;
+    const methods = makeMethods(once(525_600, { nextRunAt: minutesAgo(1), lastRun }));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+  });
+
+  describe('in the sweep', () => {
+    it('finishes one that ran, tells a missed one apart, and waits for a run', async () => {
+      const at = minutesAgo(5);
+      const ran = once(5, { id: 'ran', lastRun: { scheduledFor: at, status: 'success' } as never });
+      const missed = once(5, { id: 'missed' });
+      const busy = once(5, { id: 'busy' });
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getEndedSchedules.mockResolvedValue([ran, missed, busy]);
+      methods.getActiveRunsForSchedule.mockImplementation((async (id: string) =>
+        id === 'busy' ? [{}] : []) as never);
+      await reconcileOnce(makeDeps(methods));
+      // Startup makes a pass of its own, so each call may be there twice.
+      const finished = methods.finishSchedule.mock.calls.map(
+        ([id, reason]) => [id, reason] as const,
+      );
+      expect(new Map(finished)).toEqual(
+        new Map([
+          ['ran', undefined],
+          ['missed', 'missed'],
+        ]),
+      );
+    });
+
+    it('arms one whose creation stopped before it was armed', async () => {
+      const at = new Date(Date.now() + 60 * 60_000);
+      const ahead = once(0, {
+        cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+        nextRunAt: undefined,
+      });
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getEndedSchedules.mockResolvedValue([ahead]);
+      await reconcileOnce(makeDeps(methods));
+      expect(methods.armSchedule).toHaveBeenCalledWith('sched-1', at);
+      expect(methods.finishSchedule).not.toHaveBeenCalled();
+    });
+
+    it('removes finished ones after the days the operator keeps them', async () => {
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getFinishedSchedules.mockResolvedValue([{ id: 'old', user: 'user-1' }]);
+      await reconcileOnce(makeDeps(methods));
+      const [before] = methods.getFinishedSchedules.mock.calls[0] as unknown as [Date];
+      expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(30 * 86_400_000);
+      expect(methods.markScheduleDeleting).toHaveBeenCalledWith('old', 'user-1');
+    });
   });
 });

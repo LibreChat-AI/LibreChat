@@ -5,6 +5,8 @@ import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useToastContext } from '@librechat/client';
 import {
+  ONCE_MAX_DAYS,
+  isOnceCadence,
   PermissionBits,
   nextRunInstants,
   scheduleFrequencies,
@@ -36,12 +38,14 @@ import {
   scheduleMCPErrorOutcomes,
   scheduleAuthorizationRejected,
 } from './errors';
-import { FREQUENCY_LABELS, PREVIEW_RUN_COUNT, getDefaultValues, buildCadence } from './values';
+import { buildCadence, FREQUENCY_LABELS, getDefaultValues, PREVIEW_RUN_COUNT } from './values';
 import { useLocalize, useClockFormat, useWeekStart, useProjectsAccess } from '~/hooks';
 import { useChatProjectPicker } from './useScheduleProjects';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { renderAgentAvatar } from '~/utils/agents';
 import { rotateWeekFrom } from '~/utils/clock';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Everything one schedule editor needs: the form, what it is validated against, what it
@@ -94,6 +98,7 @@ export default function useScheduleForm({
   const minute = watch('minute');
   const daysOfWeek = watch('daysOfWeek');
   const expression = watch('expression');
+  const date = watch('date');
   const timezone = watch('timezone');
   const selectedAgentId = watch('agent_id');
   const selectedProjectId = watch('chatProjectId');
@@ -209,13 +214,16 @@ export default function useScheduleForm({
     (fetchedProject?._id === projectId ? fetchedProject.name : undefined) ??
     projectId;
 
+  const isOnce = frequency === 'once';
+  const wasOnce = schedule != null && isOnceCadence(schedule.cadence);
+  /** An older server refuses a one-time schedule. */
+  const offersOnce = schedulesData?.limits.once === true || wasOnce;
   const frequencyOptions = useMemo(
     () =>
-      scheduleFrequencies.map((value) => ({
-        value,
-        label: localize(FREQUENCY_LABELS[value]),
-      })),
-    [localize],
+      scheduleFrequencies
+        .filter((value) => value !== 'once' || offersOnce)
+        .map((value) => ({ value, label: localize(FREQUENCY_LABELS[value]) })),
+    [localize, offersOnce],
   );
 
   const timezoneItems = useMemo(() => {
@@ -306,7 +314,10 @@ export default function useScheduleForm({
     dirtyFields.hour === true ||
     dirtyFields.minute === true ||
     dirtyFields.daysOfWeek != null ||
-    dirtyFields.expression === true;
+    dirtyFields.expression === true ||
+    dirtyFields.date === true ||
+    // The date and time shown are the zone's, so another zone makes them another moment.
+    (isOnce && dirtyFields.timezone === true);
   /** Whether this submit changes the schedule's TIMING. The zone alone re-times
    *  every occurrence (the server recomputes the next run and re-measures the
    *  interval floor against the effective cadence/zone pair), so the floor below
@@ -325,8 +336,12 @@ export default function useScheduleForm({
       onFailed?.();
       return;
     }
+    const cadence = buildCadence(values);
+    if (cadence == null) {
+      onFailed?.();
+      return;
+    }
     if (schedule) {
-      const cadence = buildCadence(values);
       // PATCH only the fields the user actually touched: submitting the whole form
       // snapshot silently overwrites fields another tab or session edited while this
       // editor sat open (the server's revision fence reads the CURRENT revision, so it
@@ -344,6 +359,8 @@ export default function useScheduleForm({
           : {}),
         ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
         ...(cadenceTouched ? { cadence } : {}),
+        // A finished schedule is off, and giving it time to run again is asking it to.
+        ...(timingTouched && schedule.finishedAt != null ? { enabled: true } : {}),
         ...(dirtyFields.timezone === true ? { timezone: values.timezone } : {}),
         ...(dirtyFields.mcpStrict === true ? { mcpStrict: values.mcpStrict } : {}),
       };
@@ -390,7 +407,7 @@ export default function useScheduleForm({
         ? { chatProjectId: values.chatProjectId }
         : {}),
       ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
-      cadence: buildCadence(values),
+      cadence,
       timezone: values.timezone,
       ...(values.targetConversationId !== ''
         ? { target: 'fixed' as const, targetConversationId: values.targetConversationId }
@@ -424,9 +441,9 @@ export default function useScheduleForm({
   /** Read by the summary, the preview and the interval floor, each of which walks
    *  croner. Memoized so a name or prompt keystroke does not re-derive all three. */
   const previewCadence = useMemo(
-    () => buildCadence({ frequency, hour, minute, daysOfWeek, expression }),
+    () => buildCadence({ frequency, hour, minute, daysOfWeek, expression, date, timezone }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `daysKey` IS `daysOfWeek`
-    [frequency, hour, minute, daysKey, expression],
+    [frequency, hour, minute, daysKey, expression, date, timezone],
   );
 
   /** Weekly with nothing selected is expressible in the form but not on the wire (the
@@ -443,7 +460,7 @@ export default function useScheduleForm({
 
   const previewRuns = useMemo(
     () =>
-      frequency === 'cron' && cronIsValid && daysAreValid
+      frequency === 'cron' && cronIsValid && daysAreValid && previewCadence != null
         ? nextRunInstants(previewCadence, timezone, PREVIEW_RUN_COUNT)
         : [],
     [frequency, cronIsValid, daysAreValid, previewCadence, timezone],
@@ -466,12 +483,29 @@ export default function useScheduleForm({
       cronIsValid &&
       daysAreValid &&
       minIntervalMinutes != null &&
+      previewCadence != null &&
       cadenceIntervalMinutes(previewCadence, timezone) < minIntervalMinutes,
     [floorApplies, cronIsValid, daysAreValid, minIntervalMinutes, previewCadence, timezone],
   );
 
+  /** Checked where a time was just chosen: a stored one that has passed may still be renamed. */
+  const timeIsNew = schedule == null || timingTouched;
+  const dateIsValid = previewCadence != null;
+  const ahead =
+    timeIsNew && previewCadence != null && isOnceCadence(previewCadence)
+      ? new Date(previewCadence.at).getTime() - Date.now()
+      : null;
+  const hasPassed = ahead != null && ahead <= 0;
+  const isTooFar = ahead != null && ahead > ONCE_MAX_DAYS * DAY_MS;
+
   let cadenceError: string | null = null;
-  if (!daysAreValid) {
+  if (!dateIsValid) {
+    cadenceError = localize('com_ui_schedule_date_required');
+  } else if (hasPassed) {
+    cadenceError = localize('com_ui_schedule_time_passed');
+  } else if (isTooFar) {
+    cadenceError = localize('com_ui_schedule_too_far', { days: ONCE_MAX_DAYS });
+  } else if (!daysAreValid) {
     cadenceError = localize('com_ui_schedule_days_required');
   } else if (belowFloor && minIntervalMinutes != null) {
     cadenceError = localize('com_ui_schedule_min_interval', { minutes: minIntervalMinutes });
@@ -479,6 +513,9 @@ export default function useScheduleForm({
   const canSubmit =
     cronIsValid &&
     daysAreValid &&
+    dateIsValid &&
+    !hasPassed &&
+    !isTooFar &&
     !belowFloor &&
     !isLoading &&
     (schedule != null || targetConversationId === '' || canChooseTarget) &&
@@ -493,9 +530,18 @@ export default function useScheduleForm({
   /** The offset disambiguates two similar names, which matters now that the zone is
    *  something the user picks rather than the browser's own. */
   const timezoneOffset = useMemo(() => formatTimezoneOffset(timezone, locale), [timezone, locale]);
-  const summary = `${describeCadence(previewCadence, localize, locale, prefersMeridiem, weekStartsOn)} · ${
-    timezoneOffset ? `${timezone} (${timezoneOffset})` : timezone
-  }`;
+  const zoneLabel = timezoneOffset ? `${timezone} (${timezoneOffset})` : timezone;
+  const summary =
+    previewCadence == null
+      ? zoneLabel
+      : `${describeCadence(
+          previewCadence,
+          localize,
+          locale,
+          prefersMeridiem,
+          weekStartsOn,
+          timezone,
+        )} · ${zoneLabel}`;
 
   return {
     form,

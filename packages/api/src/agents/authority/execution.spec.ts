@@ -496,6 +496,17 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   expect(await decide(reads.execution, 'create_artifact')).toEqual(refused);
   expect(await decide(reads.execution, 'update_artifact')).toEqual(refused);
 
+  // And that of the schedule tools. Whether the run holds those that write is decided before
+  // (`resolveRunApproval`).
+  const schedules = await executionFixture('invoke', readTool, undefined, {
+    tools: ['schedule', 'web_search'],
+    allowTools: ['schedule'],
+  });
+  for (const name of ['list_schedules', 'create_schedule', 'cancel_schedule']) {
+    expect(await decide(schedules.execution, name)).toEqual({});
+    expect(await decide(f.execution, name)).toEqual(refused);
+  }
+
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
     allowTools: ['web_search'],

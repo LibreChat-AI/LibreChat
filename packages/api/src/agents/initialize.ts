@@ -189,12 +189,14 @@ import { readUpstreamSource } from '~/auth/openid/upstream';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
+import { registerScheduleTools } from '~/schedules/tools';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
 import { keepsSkillReferences } from '~/skills/codeEnv';
+import { deferByDefault } from './automations/settings';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { shouldGuideSkill } from '~/skills/learning';
@@ -1068,6 +1070,8 @@ export interface InitializeAgentParams {
     agentBuilderEnabled?: boolean;
     /** The same for the `artifact_tools` marker, which also needs an artifact origin. */
     artifactToolsEnabled?: boolean;
+    /** The agent carries the `schedule` marker and the loader allowed it. */
+    scheduleToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
     /** MCP servers the load went without because the user has to sign in. */
     mcpSignIns?: MCPSignIn[];
@@ -2553,6 +2557,7 @@ export async function initializeAgent(
     deferredToolsEnabled,
     agentBuilderEnabled,
     artifactToolsEnabled,
+    scheduleToolsEnabled,
     mcpToolAliases,
     mcpSignIns: loadedSignIns,
     actionsEnabled,
@@ -2797,6 +2802,22 @@ export async function initializeAgent(
     toolDefinitions = artifactResult.toolDefinitions;
     hasArtifactTools = artifactResult.toolNames.length > 0;
     recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
+  }
+
+  /** Deferred unless the agent says otherwise: most turns schedule nothing. */
+  let deferralOptions = agent.tool_options;
+  if (scheduleToolsEnabled === true && db.getRoleByName) {
+    const scheduleResult = await registerScheduleTools({
+      config: appConfig,
+      toolRegistry,
+      toolDefinitions,
+      user,
+      req: params.req,
+      getRoleByName: db.getRoleByName,
+    });
+    toolDefinitions = scheduleResult.toolDefinitions;
+    recordCapabilityToolNames(AgentCapabilities.schedule, scheduleResult.toolNames);
+    deferralOptions = deferByDefault(deferralOptions, AgentCapabilities.schedule);
   }
 
   if (skillAuthoringAvailable) {
@@ -3187,7 +3208,7 @@ export async function initializeAgent(
     const deferral = applyDeferredToolLoading({
       toolDefinitions,
       toolRegistry,
-      toolOptions: agent.tool_options,
+      toolOptions: deferralOptions,
       capabilityToolNames,
       provider: agent.provider,
       hasDeferredTools,

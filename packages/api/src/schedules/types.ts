@@ -43,6 +43,9 @@ export interface ScheduleLimits {
    *  stores, at write time and at fire time alike — the pin is a policy about where
    *  scheduled runs land, and a stored id from before the pin must not outrank it. */
   projectId?: string;
+  /** How long after its moment a one-time schedule may still run, and how long a finished
+   *  schedule is kept. */
+  once: { lateMinutes: number; keepDays: number };
   /** Run history pages in Automations: runs per page by default, and the most one may hold. */
   history?: { pageSize: number; maxPageSize: number };
 }
@@ -60,6 +63,7 @@ export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 5 * 60_000,
   requireProject: false,
+  once: { lateMinutes: 24 * 60, keepDays: 30 },
 };
 
 /**

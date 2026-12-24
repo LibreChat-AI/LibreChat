@@ -1,6 +1,7 @@
 import type { ChatTurnFacts } from './origin';
+import { hasOtherReaders, readMemoryReader } from './state';
+import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { applyTurnMemoryPolicy } from './policy';
-import { readMemoryReader } from './state';
 import { asTurn } from './turn.helper';
 
 type Restored = Parameters<typeof applyTurnMemoryPolicy>[1];
@@ -13,7 +14,7 @@ const event = (type: string, id = `${type}-1`) => ({
 });
 const key = { subject: { kind: 'key', id: 'key-1' } } as const;
 
-function read(
+function open(
   body: Record<string, unknown>,
   facts: Partial<ChatTurnFacts> = { triggered: true },
   restored?: Restored,
@@ -26,8 +27,10 @@ function read(
   applyTurnMemoryPolicy(req);
   /** What the resume controller does once it has read the paused run. */
   if (restored) applyTurnMemoryPolicy(req, restored);
-  return readMemoryReader(req);
+  return req;
 }
+const read = (...turn: Parameters<typeof open>) => readMemoryReader(open(...turn));
+const isShared = (...turn: Parameters<typeof open>) => hasOtherReaders(open(...turn));
 
 describe('who a turn of the chat route answers', () => {
   const posted = event('remote_api_key');
@@ -59,7 +62,7 @@ describe('who a turn of the chat route answers', () => {
   });
 
   it.each<[string, Record<string, unknown>]>([
-    ['an event of a subscription', { agentTrigger: { event: event('agent_event_subscription') } }],
+    ['an event of a subscription', { agentTrigger: { event: event(SUBSCRIPTION_SOURCE) } }],
     [
       'a queued message',
       { agentEvent: event('internal'), agentContinuationAdmission: { source: 'queued-turn' } },
@@ -95,5 +98,63 @@ describe('who a turn of the chat route answers', () => {
     expect(read({}, approval, { subject: { kind: 'schedule', id: 'schedule-1' } })).toBe('person');
     expect(read({}, approval, { subject: { kind: 'subscription', id: 's-1' } })).toBe('person');
     expect(read({}, approval, { delivery })).toBe('person');
+  });
+});
+
+describe('whether others can read the answer', () => {
+  const discord = { ...event('discord'), type: 'discord.ask' };
+  const asked = { delivery: { event: { id: 'event-1', type: 'discord.ask', occurredAt: 1 } } };
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a Discord message', { agentTrigger: { event: discord } }],
+    [
+      'work that a Discord message sent to the background',
+      {
+        agentEvent: event('internal'),
+        agentCompletion: { version: 1, trigger: { origin: asked } },
+      },
+    ],
+    ['an event of a subscription', { agentTrigger: { event: event(SUBSCRIPTION_SOURCE) } }],
+    ['an event that an API key sent', { agentTrigger: { event: event('remote_api_key') } }],
+    [
+      'a subscription event that does not say which',
+      {
+        agentTrigger: {
+          event: {
+            ...event(SUBSCRIPTION_SOURCE),
+            source: { type: SUBSCRIPTION_SOURCE },
+          },
+        },
+      },
+    ],
+  ])('says so for %s', (_name, body) => {
+    expect(isShared(body)).toBe(true);
+  });
+
+  it('says so for an API caller that keeps memories out', () => {
+    expect(hasOtherReaders({ body: { memory: 'none' } })).toBe(true);
+    expect(hasOtherReaders({ body: {} })).toBe(false);
+    expect(hasOtherReaders(undefined)).toBe(false);
+  });
+
+  it('does not for what only the person reads', () => {
+    const triggered = { triggered: true };
+    const schedule = { scheduleId: 'schedule-1', scheduledFor: '2026-01-01T00:00:00.000Z' };
+    expect(isShared({}, { triggered: false })).toBe(false);
+    expect(isShared({ agentTrigger: { event: discord } }, { triggered: false })).toBe(false);
+    expect(isShared(schedule, { ...triggered, schedule: { ...schedule, manual: false } })).toBe(
+      false,
+    );
+    expect(isShared({ agentEvent: event('internal'), agentCompletion: { version: 1 } })).toBe(
+      false,
+    );
+  });
+
+  it('stays the same when the person answers what a paused run asks', () => {
+    const approval = { triggered: false };
+    expect(isShared({}, approval, asked)).toBe(true);
+    expect(isShared({}, approval, key)).toBe(true);
+    expect(isShared({}, approval, { subject: { kind: 'subscription', id: 's-1' } })).toBe(true);
+    expect(isShared({}, approval, { subject: { kind: 'schedule', id: 's-1' } })).toBe(false);
   });
 });

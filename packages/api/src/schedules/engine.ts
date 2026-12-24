@@ -1,13 +1,13 @@
 import { logger, runAsSystem } from '@librechat/data-schemas';
 import { projectScheduleMCPReceipt, readScheduleMCPReceipts } from 'librechat-data-provider';
-import type { IScheduleRun } from '@librechat/data-schemas';
-import type { ScheduleEngineDeps, JobState } from './types';
+import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
+import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
+import { onceAt, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
-import { computeNextRunAt } from './cadence';
 
 const TICK_MS = 30_000;
 const TICK_JITTER_MS = 2_000;
@@ -19,6 +19,15 @@ const RECONCILE_BATCH = 100;
 // Occurrences due more than this long ago (server downtime / paused engine) are
 // skipped forward instead of fired, so a restart doesn't burst stale chats.
 const MISFIRE_GRACE_MS = 15 * 60_000;
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+
+/** Why a one-time schedule ends without a run: its moment was missed. */
+function endReason(schedule: ISchedule): 'missed' | undefined {
+  const at = onceAt(schedule.cadence);
+  const last = schedule.lastRun?.scheduledFor ?? schedule.lastRun?.firedAt;
+  return at != null && (last == null || last.getTime() < at.getTime()) ? 'missed' : undefined;
+}
 
 /**
  * Whether the job currently at a run's conversationId is THIS occurrence's
@@ -471,10 +480,40 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           });
         }
       });
+      await runAsSystem(() => sweepEnded(limits));
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
   }, 'schedule');
+
+  /**
+   * Finishes one-time schedules with no run left, and removes the ones that finished long ago.
+   * A run's own outcome finishes its schedule at once; this covers a crash, an occurrence that
+   * was let go without a run, and one an older replica settled.
+   */
+  const sweepEnded = async (limits: ScheduleLimits): Promise<void> => {
+    for (const schedule of await deps.methods.getEndedSchedules(RECONCILE_BATCH)) {
+      try {
+        // Inserted and never armed: its moment is still ahead, so it only needs arming.
+        const next = computeNextRunAt({ ...schedule, scheduleId: schedule.id });
+        if (next != null) {
+          await deps.methods.armSchedule(schedule.id, next);
+          continue;
+        }
+        if ((await deps.methods.getActiveRunsForSchedule(schedule.id)).length > 0) continue;
+        await deps.methods.finishSchedule(schedule.id, endReason(schedule));
+      } catch (error) {
+        logger.warn(`[schedules] failed to finish ${schedule.id}:`, error);
+      }
+    }
+    const before = new Date(Date.now() - limits.once.keepDays * DAY_MS);
+    for (const { id, user } of await deps.methods.getFinishedSchedules(before, RECONCILE_BATCH)) {
+      // Hidden now, and erased with its run history by the sweep above once it is drained.
+      await deps.methods.markScheduleDeleting(id, user).catch((error) => {
+        logger.warn(`[schedules] failed to remove finished ${id}:`, error);
+      });
+    }
+  };
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system
@@ -555,7 +594,15 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           // Misfire skip-forward: an occurrence overdue past the grace window (the
           // engine was down/paused) is advanced to the next FUTURE occurrence
           // without firing, so a restart doesn't launch stale or bursty chats.
-          if (dbNow - scheduledFor.getTime() > MISFIRE_GRACE_MS) {
+          // A one-time schedule has no later occurrence to make up for it, so it may still
+          // run for as long as the operator allows.
+          const once = onceAt(schedule.cadence);
+          const graceMs = once != null ? limits.once.lateMinutes * MINUTE_MS : MISFIRE_GRACE_MS;
+          // Next year's run, armed by a replica that reads one run as a yearly cadence. Such a
+          // replica also adds its jitter to this year's, which is still the run that was meant.
+          const over =
+            once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS;
+          if (over || dbNow - scheduledFor.getTime() > graceMs) {
             const next = computeNextRunAt({
               cadence: schedule.cadence,
               timezone: schedule.timezone,
@@ -564,6 +611,14 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               // otherwise compute another already-due occurrence and reclaim the row.
               after: new Date(dbNow),
             });
+            if (once != null) {
+              await advanceClaim(null);
+              await deps.methods
+                .finishSchedule(schedule.id, endReason(schedule))
+                .catch((err) => logger.warn(`[schedules] failed to finish ${schedule.id}:`, err));
+              logger.info(`[schedules] ${schedule.id} ended with no run left`);
+              return false;
+            }
             if (next == null) {
               // Uncomputable cadence is NOT transient, so this occurrence can never run.
               // The advance below would clear nextRunAt AND the lease; doing that after a
@@ -630,7 +685,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               // reschedule to an already-due occurrence and reclaim the same row.
               after: new Date(dbNow),
             });
-            if (next == null) {
+            // A one-time schedule keeps this occurrence due, as any other retry does.
+            if (next == null && once == null) {
               const disabled = await deps.methods
                 .disableSchedule(schedule.id, 'invalid_schedule', schedule.claimToken)
                 .then(() => true)

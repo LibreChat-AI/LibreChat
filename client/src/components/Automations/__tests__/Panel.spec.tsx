@@ -414,6 +414,20 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
+  it('offers no way to turn a finished schedule on, and still lets it be deleted', () => {
+    const [schedule] = sampleSchedules;
+    const finished = { ...schedule, enabled: false, finishedAt: '2026-12-01T08:00:00Z' };
+    mockSchedulesState = {
+      ...mockSchedulesState,
+      data: { schedules: [finished], limits: { maxPerUser: 1 } },
+    };
+    renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: `More options: ${schedule.name}` }));
+    expect(screen.queryByRole('menuitem', { name: /^Turn o/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+  });
+
   it('renders loading, error with retry, and empty states cleanly', async () => {
     mockSchedulesState.isLoading = true;
     const { rerender } = renderPanel();

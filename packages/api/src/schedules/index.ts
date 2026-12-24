@@ -17,6 +17,9 @@ export * from './reference';
 export * from './issuance';
 export * from './types';
 export * from './mcp';
+export * from './names';
+export * from './tools';
+export { createScheduleWriter } from './write';
 
 export * from './authorization/host';
 

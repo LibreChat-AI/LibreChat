@@ -51,18 +51,24 @@ export default function Overview({
       )}
       <Rows>
         <RowHead id="schedule-enabled-label" label={localize('com_ui_schedule_enabled')}>
-          <Switch
-            checked={schedule.enabled}
-            onCheckedChange={(checked) => {
-              if (toggling || saving) {
-                return;
-              }
-              toggle(checked);
-            }}
-            disabled={!canWrite || toggling || saving}
-            aria-busy={toggling}
-            aria-labelledby="schedule-enabled-label"
-          />
+          {schedule.finishedAt != null ? (
+            <span className="text-text-secondary text-sm">
+              {localize('com_ui_schedule_finished')}
+            </span>
+          ) : (
+            <Switch
+              checked={schedule.enabled}
+              onCheckedChange={(checked) => {
+                if (toggling || saving) {
+                  return;
+                }
+                toggle(checked);
+              }}
+              disabled={!canWrite || toggling || saving}
+              aria-busy={toggling}
+              aria-labelledby="schedule-enabled-label"
+            />
+          )}
         </RowHead>
         {nextRun != null && (
           <RowHead label={localize('com_ui_schedule_next_runs')}>
@@ -71,14 +77,24 @@ export default function Overview({
         )}
         {schedule.lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            {rowState.label != null && rowState.tone !== 'paused' && (
-              <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{rowState.label}</Chip>
-            )}
+            {rowState.label != null &&
+              (rowState.tone === 'error' || rowState.tone === 'warning') && (
+                <Chip tone={rowState.tone}>{rowState.label}</Chip>
+              )}
             {conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>
               </Button>
             )}
+          </RowHead>
+        )}
+        {schedule.origin != null && (
+          <RowHead label={localize('com_ui_schedule_origin')}>
+            <Button asChild variant="outline" size="xs">
+              <GuardedLink to={`/c/${encodeURIComponent(schedule.origin.conversationId)}`}>
+                {localize('com_ui_open')}
+              </GuardedLink>
+            </Button>
           </RowHead>
         )}
         <RowHead label={localize('com_ui_automations_recent_runs')}>

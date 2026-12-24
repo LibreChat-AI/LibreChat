@@ -1,4 +1,5 @@
 import type { OpenAPIV3 } from 'openapi-types';
+import type { TAutomationLimits } from '../config';
 
 export type Schema = OpenAPIV3.SchemaObject & { description?: string };
 export type Reference = OpenAPIV3.ReferenceObject & { description?: string };
@@ -148,6 +149,8 @@ export type ToolOptions = {
    * @default false
    */
   describe_intent?: boolean;
+  /** Set on a capability whose tools make automations, such as `schedule`. */
+  limits?: TAutomationLimits;
 };
 
 /**

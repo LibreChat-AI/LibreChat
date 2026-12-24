@@ -26,6 +26,7 @@ export type BuiltinId =
   /** Capability markers in `agent.tools`, toggled like `ask_user_question`. */
   | `${AgentCapabilities.agent_builder}`
   | `${AgentCapabilities.artifact_tools}`
+  | `${AgentCapabilities.schedule}`
   | `${AgentCapabilities.subagent_graphs}`
   | `${AgentCapabilities.subagents}`
   | 'handoffs';

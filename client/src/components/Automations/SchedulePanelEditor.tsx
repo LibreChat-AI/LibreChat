@@ -31,6 +31,7 @@ import {
   useUnloadGuard,
 } from '~/components/Workspace/Page/guard';
 import {
+  describeLateness,
   formatRunInstant,
   formatScheduleDay,
   formatScheduleDayNarrow,
@@ -46,6 +47,7 @@ import { DEFAULT_CRON } from '~/components/SidePanel/Schedules/values';
 import useScheduleView from '~/components/SidePanel/Schedules/view';
 import useScheduleForm from '~/components/SidePanel/Schedules/form';
 import { ToolFields } from '~/components/SidePanel/Schedules/Tools';
+import DateField from '~/components/SidePanel/Schedules/DateField';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -266,7 +268,7 @@ function SchedulePanelBody({
       {
         id: `last:${current.id}:${current.lastRun.firedAt}`,
         scheduleId: current.id,
-        scheduledFor: current.lastRun.firedAt,
+        scheduledFor: current.lastRun.scheduledFor ?? current.lastRun.firedAt,
         firedAt: current.lastRun.firedAt,
         status: current.lastRun.status,
         conversationId: current.lastRun.conversationId,
@@ -577,6 +579,19 @@ function SchedulePanelBody({
                   />
                 </div>
               )}
+              {frequency === 'once' && (
+                <div className="flex flex-col gap-1">
+                  <Label id="schedule-panel-date-label" variant="secondary">
+                    {localize('com_ui_date')}
+                  </Label>
+                  <DateField
+                    f={f}
+                    id="schedule-panel-date"
+                    labelledBy="schedule-panel-date-label"
+                    describedBy={problem ? 'schedule-panel-cadence-message' : undefined}
+                  />
+                </div>
+              )}
               {!isCron && (
                 <div className="flex flex-col gap-1">
                   <Label id="schedule-panel-time-label" variant="secondary">
@@ -873,20 +888,47 @@ function SchedulePanelBody({
                     </span>
                   )}
                 </div>
-                <Switch
-                  id="schedule-panel-enabled"
-                  aria-labelledby="schedule-panel-enabled-label"
-                  checked={current.enabled}
-                  disabled={!canWrite || busy}
-                  aria-busy={actions.toggling}
-                  onCheckedChange={(checked) => {
-                    if (busy) {
-                      return;
-                    }
-                    actions.toggle(checked);
-                  }}
-                />
+                {current.finishedAt != null ? (
+                  <span className="text-text-secondary text-sm">
+                    {localize('com_ui_schedule_finished')}
+                  </span>
+                ) : (
+                  <Switch
+                    id="schedule-panel-enabled"
+                    aria-labelledby="schedule-panel-enabled-label"
+                    checked={current.enabled}
+                    disabled={!canWrite || busy}
+                    aria-busy={actions.toggling}
+                    onCheckedChange={(checked) => {
+                      if (busy) {
+                        return;
+                      }
+                      actions.toggle(checked);
+                    }}
+                  />
+                )}
               </div>
+              {current.origin != null && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-text-secondary text-xs">
+                    {localize('com_ui_schedule_origin')}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      askBeforeLeaving(() =>
+                        navigateMain(
+                          `/c/${encodeURIComponent(current.origin?.conversationId ?? '')}`,
+                        ),
+                      )
+                    }
+                  >
+                    {localize('com_ui_open')}
+                  </Button>
+                </div>
+              )}
 
               {canInspectConsent && (
                 <div>
@@ -952,6 +994,7 @@ function SchedulePanelBody({
                         i18n.language,
                         prefersMeridiem,
                       );
+                      const lateness = describeLateness(run, localize, i18n.language);
                       const isOk = run.status === 'success';
                       const isErr =
                         run.status === 'error' ||
@@ -970,6 +1013,7 @@ function SchedulePanelBody({
                           />
                           <span className="text-text-primary truncate">
                             {localize(activityRunLabels[run.status])}
+                            {lateness != null && ` · ${lateness}`}
                           </span>
                           {run.conversationId != null && CHAT_RUNS.has(run.status) && (
                             <Button

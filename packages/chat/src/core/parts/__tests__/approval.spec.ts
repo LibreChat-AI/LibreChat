@@ -1,3 +1,4 @@
+import { SCHEDULE_AGENT_LABEL } from 'librechat-data-provider';
 import { buildApprovalPreview, buildApprovalPreviews } from '../approval';
 
 describe('buildApprovalPreview', () => {
@@ -252,5 +253,61 @@ describe('buildApprovalPreview', () => {
       expect(preview.skill).toBeUndefined();
       expect(preview.body).toContain('"path": "skills/notes/SKILL.md"');
     });
+  });
+});
+
+describe('a proposed schedule', () => {
+  const propose = (args: Record<string, unknown>) =>
+    buildApprovalPreview({ name: 'create_schedule', tool_call_id: 'call-1', arguments: args });
+
+  test('shows its name, prompt and time', () => {
+    const preview = propose({ name: 'Check', prompt: 'Check\u202e again', in_minutes: 5 });
+    expect(preview).toMatchObject({
+      kind: 'schedule',
+      target: 'Check',
+      body: 'Check\\u202e again',
+      schedule: { minutes: 5, here: false },
+    });
+  });
+
+  test('is never cut, whatever its length, its lines or the rest of the batch', () => {
+    const prompt = `${'line\n'.repeat(400)}${'x'.repeat(29_000)}END`;
+    const request = {
+      name: 'create_schedule',
+      tool_call_id: 'call-1',
+      arguments: { name: 'Check', prompt, in_minutes: 5 },
+    };
+    const noise = {
+      name: 'other',
+      tool_call_id: 'call-0',
+      arguments: { text: 'y'.repeat(20_000) },
+    };
+    const previews = buildApprovalPreviews([noise, noise, noise, noise, noise, request, request]);
+    for (const preview of previews.slice(-2)) {
+      expect(preview).toMatchObject({ target: 'Check', body: prompt, truncated: false });
+    }
+  });
+
+  test('takes the name of its agent from the description, and no other text', () => {
+    const args = { name: 'Check', prompt: 'Check again', in_minutes: 5 };
+    const describe = (description: string) =>
+      buildApprovalPreview({
+        name: 'create_schedule',
+        tool_call_id: 'call-1',
+        arguments: args,
+        description,
+      });
+    const named = describe(`${SCHEDULE_AGENT_LABEL}Release\u202e helper`);
+    expect(named).toMatchObject({ agent: 'Release\\u202e helper', description: undefined });
+    expect(describe('Policy says so')).toMatchObject({ description: 'Policy says so' });
+    expect(describe('Policy says so').agent).toBeUndefined();
+  });
+
+  test('falls back to the raw arguments for a call it cannot show in full', () => {
+    const args = { name: 'Check', prompt: 'Check again', in_minutes: 5, extra: 'hidden' };
+    const preview = propose(args);
+    expect(preview).toMatchObject({ kind: 'generic' });
+    expect(preview.schedule).toBeUndefined();
+    expect(JSON.parse(preview.body)).toEqual(args);
   });
 });

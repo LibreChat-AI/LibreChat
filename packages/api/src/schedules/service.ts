@@ -585,6 +585,7 @@ export function createScheduleLimitsResolver(
         config.mcpPreflightConcurrency ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightConcurrency,
       mcpPreflightTimeoutMs:
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
+      once: { ...DEFAULT_SCHEDULE_LIMITS.once, ...config.once },
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
       history: runHistoryPage(config.history),

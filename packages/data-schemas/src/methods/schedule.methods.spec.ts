@@ -3991,3 +3991,112 @@ it('acknowledges peer-erased schedules without deleting orphan history or live s
   await expect(methods.eraseScheduleIfDrained(live.id)).resolves.toBe(false);
   expect(await Schedule.findOne({ id: live.id }).lean()).not.toBeNull();
 });
+
+describe('one-time schedules', () => {
+  const HOUR_MS = 60 * 60_000;
+  const past = new Date(Date.now() - HOUR_MS);
+  const ahead = new Date(Date.now() + HOUR_MS);
+  const cadence = { frequency: 'cron' as const, expression: '0 9 1 7 *', at: past };
+
+  const insert = async (overrides: Partial<ISchedule> = {}, unarmed = true): Promise<ISchedule> => {
+    const { nextRunAt, ...data } = scheduleData({ cadence, slot: 1, ...overrides });
+    const row = await Schedule.create(unarmed ? data : { ...data, nextRunAt });
+    return row.toObject() as ISchedule;
+  };
+
+  it('finishes one with no run left, keeps its result and frees its places', async () => {
+    const lastRun = { status: 'success', firedAt: past } as ISchedule['lastRun'];
+    const origin = { conversationId: 'chat-1', place: 0 };
+    const { id, user } = await insert({ lastRun, origin });
+    expect(await methods.finishSchedule(id)).toBe(true);
+
+    const row = await methods.getScheduleById(id, user);
+    expect(row).toMatchObject({ enabled: false, lastRun: { status: 'success' } });
+    expect(row?.finishedAt).toBeInstanceOf(Date);
+    expect(row?.slot).toBeUndefined();
+    expect(row?.origin).toEqual({ conversationId: 'chat-1' });
+    expect(row?.disabledReason).toBeUndefined();
+    expect(await methods.countSchedulesByUser(user)).toBe(0);
+    expect(await methods.finishSchedule(id)).toBe(false);
+  });
+
+  it('finishes none whose run is still due, and none that repeats', async () => {
+    const due = await insert({ nextRunAt: past }, false);
+    const endless = await insert({ cadence: { frequency: 'daily', hour: 9, minute: 0 } });
+    expect(await methods.finishSchedule(due.id)).toBe(false);
+    expect(await methods.finishSchedule(endless.id)).toBe(false);
+  });
+
+  it('finds the ended ones, also where an older replica armed the next year', async () => {
+    const ended = await insert();
+    const armed = await insert({ nextRunAt: ahead }, false);
+    await insert({ cadence: { ...cadence, at: ahead }, nextRunAt: ahead }, false);
+    // Armed for this year by such a replica, up to two minutes after the moment itself.
+    const now = new Date();
+    const jittered = { cadence: { ...cadence, at: now }, nextRunAt: ahead };
+    await insert(jittered, false);
+    await insert({ enabled: false });
+    await insert({ lastRun: { status: 'requires_action', firedAt: past } as ISchedule['lastRun'] });
+    const found = (await methods.getEndedSchedules(10)).map(({ id }) => id).sort();
+    expect(found).toEqual([ended.id, armed.id].sort());
+  });
+
+  it('finds the finished ones to remove by the time they ended', async () => {
+    const old = await insert({ enabled: false, finishedAt: past });
+    await insert({ enabled: false, finishedAt: ahead });
+    const found = await methods.getFinishedSchedules(new Date(), 10);
+    expect(found.map(({ id }) => id)).toEqual([old.id]);
+  });
+
+  it('gives a revived one a place again, or says that there is none', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const { id, configRevision } = await insert({
+      user,
+      enabled: false,
+      finishedAt: past,
+      slot: undefined,
+    });
+    await insert({ user, slot: 0 });
+    const revive = (maxPerUser: number) =>
+      methods.updateScheduleWithSlot(
+        id,
+        user,
+        { enabled: true, cadence: { ...cadence, at: ahead } },
+        { finishedAt: 1 },
+        { expectedConfigRevision: configRevision } as never,
+        maxPerUser,
+      );
+    expect(await revive(1)).toBe('limit');
+    const revived = await revive(2);
+    expect(revived).toMatchObject({ enabled: true });
+    expect((revived as ISchedule).finishedAt).toBeUndefined();
+    expect(await methods.countSchedulesByUser(user)).toBe(2);
+  });
+});
+
+describe('schedules made from one chat', () => {
+  const create = (user: ISchedule['user'], conversationId: string, maxPerChat: number) =>
+    methods.createScheduleWithSlot(
+      scheduleData({ user, origin: { conversationId } }),
+      10,
+      maxPerChat,
+    );
+
+  it('are held to their number however many are made at once', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const made = await Promise.all(Array.from({ length: 6 }, () => create(user, 'chat-1', 2)));
+    expect(made.filter((result) => result === 'chat_limit')).toHaveLength(4);
+    expect(await methods.countSchedulesByUser(user)).toBe(2);
+    expect(await create(user, 'chat-2', 2)).not.toBe('chat_limit');
+    expect(await create(new mongoose.Types.ObjectId(), 'chat-1', 2)).not.toBe('chat_limit');
+  });
+
+  it('give their place back when one is deleted', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const first = await create(user, 'chat-1', 1);
+    expect(await create(user, 'chat-1', 1)).toBe('chat_limit');
+    if (typeof first === 'string') throw new Error(first);
+    await methods.markScheduleDeleting(first.id, user);
+    expect(await create(user, 'chat-1', 1)).not.toBe('chat_limit');
+  });
+});

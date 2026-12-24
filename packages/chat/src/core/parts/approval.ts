@@ -1,11 +1,14 @@
 import {
   skillEditTitle,
   skillChangeTitle,
+  SCHEDULE_AGENT_LABEL,
   SCHEDULE_APPROVAL_REASON,
   HOOK_FAILURE_APPROVAL_REASON,
   SUBSCRIPTION_APPROVAL_REASON,
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
+import type { ScheduleRequest } from './schedule';
+import { readScheduleRequest } from './schedule';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
 const MAX_PREVIEW_LINES = 200;
@@ -17,13 +20,17 @@ const MAX_TOOL_NAME_CHARS = 256;
 const SKILL_FILE_PREFIX = 'skills/';
 
 export interface ApprovalPreview {
-  kind: 'command' | 'create' | 'edit' | 'generic';
+  kind: 'command' | 'create' | 'edit' | 'schedule' | 'generic';
   toolName: string;
   description?: string;
   target?: string;
   workspace?: string;
   /** Set when a create or edit writes a file of this skill; `body` is then a diff of the change. */
   skill?: string;
+  /** When and where a proposed schedule runs; `target` is its name and `body` its prompt. */
+  schedule?: ScheduleRequest;
+  /** The agent a proposed schedule runs. */
+  agent?: string;
   body: string;
   truncated: boolean;
 }
@@ -251,13 +258,21 @@ export function buildApprovalPreview(
     rawBody = stringifyArguments(parsed.edits ?? parsed);
   }
 
+  const schedule = readScheduleRequest(request.name, parsed);
+  if (schedule != null) {
+    kind = 'schedule';
+    target = schedule.name;
+    rawBody = schedule.prompt;
+  }
+
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
   const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
   if (diff != null) {
     rawBody = diff.body;
   }
 
-  const totalBudget = Math.max(0, maxChars);
+  /** A prompt runs later with nobody watching, so it is never cut; its length has a limit. */
+  const totalBudget = schedule != null ? MAX_PREVIEW_CHARS : Math.max(0, maxChars);
   const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
     request.name,
@@ -279,16 +294,25 @@ export function buildApprovalPreview(
       ? undefined
       : boundApprovalLabel(target, Math.min(MAX_TARGET_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedTarget?.label.length ?? 0));
-  const boundedBody = boundPreview(rawBody, remainingBudget);
+  const boundedBody =
+    schedule != null
+      ? { body: revealControlCharacters(rawBody), truncated: false }
+      : boundPreview(rawBody, remainingBudget);
+  const agent =
+    schedule != null && boundedDescription?.label.startsWith(SCHEDULE_AGENT_LABEL)
+      ? boundedDescription.label.slice(SCHEDULE_AGENT_LABEL.length)
+      : undefined;
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {
     kind,
     toolName: boundedToolName.label,
-    description: boundedDescription?.label,
+    description: agent == null ? boundedDescription?.label : undefined,
     target: boundedTarget?.label,
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
     ...(skill != null && { skill }),
+    ...(schedule != null && { schedule }),
+    ...(agent != null && { agent }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||
@@ -304,6 +328,7 @@ export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): A
   let remainingChars = MAX_BATCH_PREVIEW_CHARS;
   return requests.map((request) => {
     const preview = buildApprovalPreview(request, Math.min(MAX_PREVIEW_CHARS, remainingChars));
+    if (preview.schedule != null) return preview;
     remainingChars = Math.max(
       0,
       remainingChars -

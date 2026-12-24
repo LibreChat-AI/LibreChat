@@ -14,6 +14,7 @@ import {
 } from '@librechat/agents';
 import {
   hasActivePiiPatterns,
+  CREATE_SCHEDULE,
   KnownEndpoints,
   EModelEndpoint,
   ReasoningEffort,
@@ -217,6 +218,11 @@ import {
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
 import {
+  removeRunTools,
+  resolveRunApproval,
+  createScheduleReview,
+} from '~/agents/automations/approval';
+import {
   createRunFileTools,
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
@@ -226,7 +232,6 @@ import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/ope
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { getSummaryKey, loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
-import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
@@ -4258,16 +4263,20 @@ export async function createRun({
   }
 
   /**
-   * Builder writes ask before each call, only in a run that holds one now and shows cards. A
-   * run under a saved grant holds none.
+   * Builder writes and new schedules ask before each call, only in a run that holds such a tool
+   * now and shows cards. A run under a saved grant holds none.
    */
-  const builderApproval = resolveAgentBuilderRunApproval({
+  const runApproval = resolveRunApproval({
     config: appConfig?.endpoints?.[EModelEndpoint.agents],
     agents: [...codeFileAgents.values()],
     approvalCard: approvalCard && hitlCapable,
     grant: granted || grantExecution?.enrolled === true,
+    allows: toolApprovalAllows,
   });
-  removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
+  removeRunTools([...codeFileAgents.values()], runApproval.removed);
+  const scheduleReview = runApproval.asks.includes(CREATE_SCHEDULE)
+    ? createScheduleReview((id) => codeFileAgents.get(id ?? agents[0].id)?.name)
+    : undefined;
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
   /** Context usage per agent, measured by the SDK before each of its model calls. */
@@ -5000,7 +5009,7 @@ export async function createRun({
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
     skillLearning: skillLearning?.layer,
-    asks: sessionSendApprovalAsks(builderApproval.asks, ...sessionTools.map(({ entry }) => entry)),
+    asks: sessionSendApprovalAsks(runApproval.asks, ...sessionTools.map(({ entry }) => entry)),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -5064,12 +5073,12 @@ export async function createRun({
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
-    sessionTools.length > 0
+    sessionTools.length > 0 || scheduleReview != null
       ? (input, signal) => {
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
-          return found?.hook(input, signal) ?? {};
+          return (found?.hook ?? scheduleReview)?.(input, signal) ?? {};
         }
       : undefined,
     (input) => signInTools.covers(input),
@@ -5108,7 +5117,7 @@ export async function createRun({
   }
   registerResolvedMCPToolAliases = (resolvedAgent) => {
     /** The policy was fixed at run start; a write tool it does not ask about cannot arrive. */
-    removeAgentBuilderTools([resolvedAgent], builderApproval.removed);
+    removeRunTools([resolvedAgent], runApproval.removed);
     /**
      * The machine policy hook exists only if a machine was known when the run was built,
      * and adding to its collections below does nothing without it. An agent that reaches a

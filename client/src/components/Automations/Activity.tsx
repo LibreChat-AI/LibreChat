@@ -131,6 +131,7 @@ export default function Activity() {
       eventEntries,
       nameOf,
       localize,
+      locale: i18n.language,
     });
   }, [
     includeScheduleRuns,
@@ -140,6 +141,7 @@ export default function Activity() {
     schedulesById,
     nameOf,
     localize,
+    i18n.language,
   ]);
 
   const automationOptions = useMemo(() => {

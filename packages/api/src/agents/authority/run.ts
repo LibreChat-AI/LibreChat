@@ -14,6 +14,7 @@ import { isStatefulCodeEnvironmentToolName } from '~/agents/hitl/byom';
 import { AGENT_BUILDER_READ_TOOL_NAMES } from '~/agents/builder';
 import { ARTIFACT_READ_TOOL_NAMES } from '~/exhibit/tools/names';
 import { CHECK_BACKGROUND_TASK_NAME } from '~/agents/background';
+import { SCHEDULE_TOOL_NAMES } from '~/schedules/names';
 import { WATCH_TOOLS } from '~/agents/events/controls';
 import { getMCPSignInRunner } from '~/mcp/signin';
 import { RunGrantPolicyError } from './policy';
@@ -182,7 +183,7 @@ export function createRunPolicy(
    * the owner allows run as tools of other names: the code environment's tools are all allowed
    * by code execution, the two memory tools by memory, and the tools an agent reads and
    * runs its skills with by skills, and the read tools of the Agent Builder and of the
-   * artifact library by their markers.
+   * artifact library, and the schedule tools the run holds, by their markers.
    */
   const allowsTool = (agentId: string, name: string): boolean =>
     execution.grantsTool(agentId, name) ||
@@ -193,7 +194,9 @@ export function createRunPolicy(
     (AGENT_BUILDER_READ_TOOL_NAMES.has(name) &&
       execution.grantsTool(agentId, AgentCapabilities.agent_builder)) ||
     (ARTIFACT_READ_TOOL_NAMES.has(name) &&
-      execution.grantsTool(agentId, AgentCapabilities.artifact_tools));
+      execution.grantsTool(agentId, AgentCapabilities.artifact_tools)) ||
+    // All of them: a run without the operator's leave to write holds only the one that lists.
+    (SCHEDULE_TOOL_NAMES.has(name) && execution.grantsTool(agentId, AgentCapabilities.schedule));
   // A run held without a grant starts nothing in the background: what it started would
   // finish in a turn of its own, after this hook. Under a grant whose subject that turn can
   // find again (`detaches`), the turn resolves the grant itself, so background work is

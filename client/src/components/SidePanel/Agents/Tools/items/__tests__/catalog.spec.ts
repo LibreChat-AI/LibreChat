@@ -17,6 +17,7 @@ const emptyInputs: BuildCatalogInputs = {
     fileSearch: true,
     agentBuilder: true,
     artifacts: true,
+    schedules: true,
   },
 };
 
@@ -430,4 +431,19 @@ test('offers graph teams only under their own capability', () => {
   expect(
     buildCatalog(emptyInputs).some((item) => item.id === AgentCapabilities.subagent_graphs),
   ).toBe(false);
+});
+
+describe('the schedule card', () => {
+  test.each([
+    [true, true, true],
+    [false, true, false],
+    [true, false, false],
+  ])('with capability %s and permission %s it shows: %s', (capability, schedules, shown) => {
+    const items = buildCatalog({
+      ...emptyInputs,
+      agentsConfig: { capabilities: capability ? [AgentCapabilities.schedule] : [] },
+      permissions: { ...emptyInputs.permissions, schedules },
+    });
+    expect(items.some(({ id }) => id === AgentCapabilities.schedule)).toBe(shown);
+  });
 });

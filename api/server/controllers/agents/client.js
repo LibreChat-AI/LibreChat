@@ -100,7 +100,7 @@ const {
   prepareSessionRunSpend,
   runSessionAssistantSideEffect,
   handleSessionRunFailure,
-  resolveAgentBuilderRunApproval,
+  resolveRunApproval,
   resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
@@ -3941,7 +3941,7 @@ class AgentClient extends BaseClient {
         ownerApproval: runGrant?.mayAsk === true,
         skillLearning: skillLearning?.layer,
         asks: sessionSendApprovalAsks(
-          resolveAgentBuilderRunApproval({
+          resolveRunApproval({
             config: agentsEConfig,
             agents: topLevelAgents,
             approvalCard: showsApprovalCard(this.options.req),

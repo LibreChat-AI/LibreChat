@@ -1,0 +1,67 @@
+import { SCHEDULE_PROMPT_MAX } from 'librechat-data-provider';
+import { readRepetition, readScheduleRequest } from '../schedule';
+
+const base = { name: 'Check', prompt: 'Check again' };
+const read = (args: Record<string, unknown>) =>
+  readScheduleRequest('create_schedule', { ...base, ...args });
+
+describe('readScheduleRequest', () => {
+  test('reads each kind of time and the place', () => {
+    expect(read({ in_minutes: 120 })).toEqual({ ...base, minutes: 120, here: false });
+    expect(read({ at: '2099-07-01T09:00', timezone: 'Asia/Tokyo', where: 'this_chat' })).toEqual({
+      ...base,
+      at: '2099-07-01T09:00',
+      timezone: 'Asia/Tokyo',
+      here: true,
+    });
+    expect(read({ cron: '0 9 * * *', where: 'new_chat' })).toEqual({
+      ...base,
+      cron: '0 9 * * *',
+      here: false,
+    });
+  });
+
+  test.each([
+    ['a field it does not know', { in_minutes: 5, mcpStrict: true }],
+    ['no time', {}],
+    ['two times', { in_minutes: 5, at: '2099-07-01T09:00' }],
+    ['a time of another type', { in_minutes: '5' }],
+    ['a place it does not know', { in_minutes: 5, where: 'elsewhere' }],
+    ['a zone that hides text', { in_minutes: 5, timezone: 'UTC\u202e' }],
+    ['a zone that is too long', { in_minutes: 5, timezone: 'x'.repeat(101) }],
+    [
+      'a prompt longer than the server takes',
+      { prompt: 'x'.repeat(SCHEDULE_PROMPT_MAX + 1), in_minutes: 5 },
+    ],
+    ['a name of another type', { in_minutes: 5, name: 1 }],
+  ])('reads nothing from a call with %s', (_name, args) => {
+    expect(read(args)).toBeUndefined();
+  });
+
+  test('reads no other tool', () => {
+    expect(readScheduleRequest('list_schedules', { ...base, in_minutes: 5 })).toBeUndefined();
+    expect(readScheduleRequest('create_schedule', undefined)).toBeUndefined();
+  });
+});
+
+describe('readRepetition', () => {
+  const daily = { ...base, here: false, cron: '0 9 * * *' };
+
+  test("is in the call's zone, or the reader's", () => {
+    const hour = (zone: string, timezone?: string) =>
+      readRepetition({ ...daily, timezone }, zone)?.runs[0].getUTCHours();
+    expect(hour('UTC')).toBe(9);
+    expect(hour('UTC', 'Asia/Tokyo')).toBe(0);
+  });
+
+  test('says what an unusual expression amounts to', () => {
+    const often = readRepetition({ ...daily, cron: '*/20 9 * * *' }, 'UTC');
+    expect(often).toMatchObject({ gap: 20, cadence: { frequency: 'cron' } });
+    expect(often?.runs).toHaveLength(3);
+  });
+
+  test('is unknown where the expression or the zone says nothing', () => {
+    expect(readRepetition({ ...daily, cron: 'daily' }, 'UTC')).toBeUndefined();
+    expect(readRepetition({ ...daily, timezone: 'Mars/Base' }, 'UTC')).toBeUndefined();
+  });
+});

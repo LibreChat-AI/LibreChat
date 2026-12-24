@@ -322,10 +322,14 @@ function childRunOf(configurable: unknown): string | undefined {
  * the response message, the agent and its run as a subagent, since several can answer in one
  * message, the tool and its arguments. Without an id there is no key.
  */
-function readRuntime(
+export function readRuntime(
   runtime: unknown,
   call: { userId: string; agentId?: string; name: string; input: unknown },
-) {
+): {
+  key?: string;
+  origin: { messageId?: string; toolCallId?: string; conversationId?: string };
+  signal?: AbortSignal;
+} {
   const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
   const metadata = isRecord(runtime) ? runtime.metadata : undefined;
   const configurable = isRecord(runtime) ? runtime.configurable : undefined;

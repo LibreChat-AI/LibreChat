@@ -1,4 +1,10 @@
-import { Constants, splitToolCallName } from 'librechat-data-provider';
+import {
+  Constants,
+  LIST_SCHEDULES,
+  CREATE_SCHEDULE,
+  CANCEL_SCHEDULE,
+  splitToolCallName,
+} from 'librechat-data-provider';
 
 /**
  * Shared tool-name parsing + friendly-label mapping used by the main
@@ -30,6 +36,9 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_list_artifacts'
   | 'com_ui_tool_name_inspect_artifact'
   | 'com_ui_tool_name_artifact_guide'
+  | 'com_ui_tool_name_create_schedule'
+  | 'com_ui_tool_name_list_schedules'
+  | 'com_ui_tool_name_cancel_schedule'
   | 'com_ui_tool_name_read_file';
 
 let toolFriendlyNameKeys: Readonly<Record<string, ToolFriendlyNameKey>> | undefined;
@@ -64,6 +73,9 @@ export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyN
     list_artifacts: 'com_ui_tool_name_list_artifacts',
     inspect_artifact: 'com_ui_tool_name_inspect_artifact',
     artifact_guide: 'com_ui_tool_name_artifact_guide',
+    [CREATE_SCHEDULE]: 'com_ui_tool_name_create_schedule',
+    [LIST_SCHEDULES]: 'com_ui_tool_name_list_schedules',
+    [CANCEL_SCHEDULE]: 'com_ui_tool_name_cancel_schedule',
   };
   return toolFriendlyNameKeys;
 }

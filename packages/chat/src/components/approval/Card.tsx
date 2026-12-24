@@ -2,9 +2,11 @@ import { useMemo } from 'react';
 import { X, Check, Pencil, MessageSquare } from 'lucide-react';
 import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
+import type { Repetition, ScheduleRequest } from '../../core/parts/schedule';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
+import { readRepetition } from '../../core/parts/schedule';
 import { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
@@ -22,6 +24,7 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   command: 'com_ui_proposed_command',
   create: 'com_ui_proposed_contents',
   edit: 'com_ui_proposed_replacements',
+  schedule: 'com_ui_prompt',
   generic: 'com_ui_proposed_arguments',
 };
 
@@ -38,7 +41,112 @@ function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): s
       ? localize('com_ui_review_edit_file', { 0: preview.target })
       : localize('com_ui_review_edit_file_generic');
   }
+  if (preview.kind === 'schedule') {
+    return localize('com_ui_review_create_schedule', { 0: preview.target ?? '' });
+  }
   return preview.toolName;
+}
+
+/** Two hours reads better than 120 minutes, but 90 minutes is said exactly. */
+function relativeTime(minutes: number): string {
+  const format = new Intl.RelativeTimeFormat(undefined);
+  if (minutes >= 1440 && minutes % 1440 === 0) return format.format(minutes / 1440, 'day');
+  return minutes >= 60 && minutes % 60 === 0
+    ? format.format(minutes / 60, 'hour')
+    : format.format(minutes, 'minute');
+}
+
+/** The shortest time between two runs, in the largest unit that says it well. */
+function duration(minutes: number): string {
+  const format = (value: number, unit: 'day' | 'hour' | 'minute') =>
+    new Intl.NumberFormat(undefined, { style: 'unit', unit, unitDisplay: 'long' }).format(value);
+  if (minutes >= 1440) return format(Math.round(minutes / 1440), 'day');
+  return minutes % 60 === 0 ? format(minutes / 60, 'hour') : format(minutes, 'minute');
+}
+
+/** Any time in this week will do, since only its clock and its weekday are written out. */
+const clock = (hour: number, minute: number): string =>
+  new Date(2026, 0, 4, hour, minute).toLocaleTimeString(undefined, { timeStyle: 'short' });
+const weekday = (day: number): string =>
+  new Date(2026, 0, 4 + day).toLocaleDateString(undefined, { weekday: 'long' });
+
+function repeats({ cadence, gap }: Repetition, localize: ApprovalReviewCopy): string {
+  if (cadence.frequency === 'cron') {
+    return localize('com_ui_approval_schedule_cron', {
+      cron: cadence.expression,
+      gap: duration(gap),
+    });
+  }
+  const { frequency, hour, minute, daysOfWeek = [] } = cadence;
+  if (frequency === 'hourly') {
+    return localize('com_ui_schedule_runs_hourly', { minute: String(minute).padStart(2, '0') });
+  }
+  return localize(`com_ui_schedule_runs_${frequency}`, {
+    time: clock(hour, minute),
+    days: daysOfWeek.map(weekday).join(', '),
+  });
+}
+
+function schedulePlace({ here, cron }: ScheduleRequest): string {
+  if (here) return 'com_ui_approval_schedule_here';
+  return cron == null ? 'com_ui_approval_schedule_new_chat' : 'com_ui_approval_schedule_new_chats';
+}
+
+function scheduleTime(schedule: ScheduleRequest, localize: ApprovalReviewCopy): string {
+  const { minutes, at, cron = '', timezone } = schedule;
+  if (minutes != null) {
+    return localize('com_ui_approval_schedule_in', { time: relativeTime(minutes) });
+  }
+  const zone = timezone ?? localize('com_ui_approval_schedule_your_zone');
+  if (at != null) {
+    return localize('com_ui_approval_schedule_at', { time: at.replace('T', ' '), zone });
+  }
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const repetition = readRepetition(schedule, local);
+  if (repetition == null) return localize('com_ui_schedule_runs_cron', { expression: cron });
+  const runs = repetition.runs.map((run) =>
+    run.toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: timezone ?? local,
+    }),
+  );
+  return localize('com_ui_approval_schedule_repeats', {
+    how: repeats(repetition, localize),
+    runs: runs.join(' · '),
+    zone,
+  });
+}
+
+/** What the person decides on besides the prompt: what runs, when, and where the answer goes. */
+function ScheduleTerms({
+  schedule,
+  agent,
+  localize,
+}: {
+  schedule: ScheduleRequest;
+  agent?: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  return (
+    <dl
+      data-testid="approval-schedule"
+      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-3 pb-3 text-sm"
+    >
+      {agent != null && (
+        <>
+          <dt className="text-text-secondary">{localize('com_ui_agent')}</dt>
+          <dd className="text-text-primary wrap-anywhere">
+            <bdi>{agent}</bdi>
+          </dd>
+        </>
+      )}
+      <dt className="text-text-secondary">{localize('com_ui_approval_schedule_when')}</dt>
+      <dd className="text-text-primary wrap-anywhere">{scheduleTime(schedule, localize)}</dd>
+      <dt className="text-text-secondary">{localize('com_ui_approval_schedule_where')}</dt>
+      <dd className="text-text-primary">{localize(schedulePlace(schedule))}</dd>
+    </dl>
+  );
 }
 
 /** What a recorded decision puts in the card's mark, in place of the tool's own icon. */
@@ -136,6 +244,10 @@ export default function ApprovalCard({
     skillFolder != null && preview.target?.startsWith(skillFolder)
       ? preview.target.slice(skillFolder.length)
       : preview.target;
+  /** Commands, code and JSON read left to right in every locale; a prompt follows its own text. */
+  const codeDirection = preview.body ? 'ltr' : undefined;
+  const direction = preview.kind === 'schedule' ? 'auto' : codeDirection;
+
   return (
     <section
       aria-labelledby={titleId}
@@ -168,6 +280,9 @@ export default function ApprovalCard({
           )}
         </div>
       </div>
+      {preview.schedule != null && (
+        <ScheduleTerms schedule={preview.schedule} agent={preview.agent} localize={localize} />
+      )}
       {diff != null && target ? (
         <DiffBand
           file={target}
@@ -187,10 +302,17 @@ export default function ApprovalCard({
             {localize(KIND_LABELS[preview.kind])}
           </p>
           <pre
-            /* Commands, code and JSON read left to right in every locale; the empty-state
-             * sentence follows the page. */
-            dir={preview.body ? 'ltr' : undefined}
-            className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
+            /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
+            {...(preview.kind === 'schedule' && {
+              role: 'region',
+              tabIndex: 0,
+              'aria-label': localize(KIND_LABELS.schedule),
+            })}
+            dir={direction}
+            className={classes(
+              'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
+              preview.kind === 'schedule' ? 'font-sans' : 'font-mono',
+            )}
           >
             {preview.body || localize('com_ui_no_arguments')}
           </pre>

@@ -20,6 +20,7 @@ const systemTools = new Set<string>([
   Tools.memory,
   AgentCapabilities.agent_builder,
   AgentCapabilities.artifact_tools,
+  AgentCapabilities.schedule,
 ]);
 
 export interface AgentToolAuthorization {

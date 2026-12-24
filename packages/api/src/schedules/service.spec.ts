@@ -176,6 +176,7 @@ describe('manual Run Now lease cleanup', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     ).rejects.toThrow('user lookup failed');
 

@@ -19,6 +19,7 @@ const LIMITS: ScheduleLimits = {
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 function makeSchedule(overrides: Partial<FireableSchedule> = {}): FireableSchedule {

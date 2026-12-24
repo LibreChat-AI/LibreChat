@@ -117,6 +117,7 @@ jest.mock('../hooks', () => {
           fileSearch: true,
           agentBuilder: true,
           artifacts: true,
+          schedules: true,
         },
         showMemory: mockCapabilities.includes('memory'),
       });

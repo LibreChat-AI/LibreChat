@@ -56,6 +56,7 @@ const limits = {
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 describe('v1 experimental gate, asserted at real entry points', () => {

@@ -10,6 +10,7 @@ import {
   SkillsScope,
   getMaxSubagents,
   agentGitIdentitySchema,
+  automationLimitsSchema,
   resolveModelCatalogKey,
   ViolationTypes,
   ErrorTypes,
@@ -154,6 +155,7 @@ export const toolOptionsSchema: z.ZodObject<{
   describe_intent: z.ZodOptional<z.ZodBoolean>;
   approval_mode: z.ZodOptional<EnumOf<'ask' | 'allow' | 'chat' | 'always'>>;
   approval_revision: z.ZodOptional<z.ZodString>;
+  limits: z.ZodOptional<typeof automationLimitsSchema>;
 }> = z.object({
   defer_loading: z.boolean().optional(),
   allowed_callers: z.array(z.enum(['direct', 'code_execution'])).optional(),
@@ -161,6 +163,7 @@ export const toolOptionsSchema: z.ZodObject<{
   describe_intent: z.boolean().optional(),
   approval_mode: z.enum(['ask', 'allow', 'chat', 'always']).optional(),
   approval_revision: z.string().uuid().optional(),
+  limits: automationLimitsSchema.optional(),
 });
 
 /** Agent tool options - map of tool_id to tool options */

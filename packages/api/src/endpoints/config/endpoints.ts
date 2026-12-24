@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES,
   EModelEndpoint,
   isAgentsEndpoint,
+  AgentCapabilities,
   orderEndpointsConfig,
   defaultAgentCapabilities,
   resolveSkillLearningConfig,
@@ -13,7 +14,6 @@ import type {
   TAzureConfig,
   TAzureGroupMap,
   TEndpointsConfig,
-  AgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestBody, TCustomEndpointsConfig } from '~/types';
@@ -22,6 +22,7 @@ import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
+import { areSchedulesConfigured } from '~/schedules/configured';
 import { getServingConfig } from '~/agents/a2a/server/config';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { listA2AAgents } from '~/agents/a2a/context';
@@ -156,6 +157,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         fileSharing,
         linkedInstructions,
         promptCache,
+        schedule,
         skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
       const a2aAgents = listA2AAgents(appConfig.endpoints[EModelEndpoint.agents], req.user?.role);
@@ -212,9 +214,18 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         allowedProviders,
         disableBuilder,
         /** Advertised only where it works, so nobody is offered a switch without effect. */
-        capabilities: isArtifactToolsConfigured(appConfig)
-          ? capabilities
-          : capabilities?.filter((name) => name !== ARTIFACT_TOOLS_MARKER),
+        capabilities: capabilities?.filter(
+          (name) =>
+            (name !== ARTIFACT_TOOLS_MARKER || isArtifactToolsConfigured(appConfig)) &&
+            (name !== AgentCapabilities.schedule || areSchedulesConfigured(appConfig)),
+        ),
+        /** The operator's limits, which an agent's own cannot loosen. */
+        ...(schedule && {
+          schedule: {
+            maxPerChat: schedule.maxPerChat,
+            minIntervalMinutes: schedule.minIntervalMinutes,
+          },
+        }),
         statefulCodeSessions: clientStatefulCodeSessions,
         maxSubagents,
         fileSharing,

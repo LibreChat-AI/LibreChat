@@ -6,7 +6,7 @@ import type {
   ScheduledMCPIdentity,
   ScheduledMCPEnrollment,
 } from 'librechat-data-provider';
-import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
+import type { ISchedule, IScheduleRun, UpdateScheduleOptions } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type {
   ScheduleDeleteResult,
@@ -18,11 +18,18 @@ import type {
 import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ScheduleWriteDeps, Refusal } from './write';
 import type { ServerRequest } from '~/types';
-import { requestUser, refuseConsent, FILES_NOT_KEPT, createScheduleWriter } from './write';
+import {
+  requestUser,
+  TIME_PASSED,
+  limitReached,
+  refuseConsent,
+  FILES_NOT_KEPT,
+  createScheduleWriter,
+} from './write';
+import { onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { preflightCode } from '~/agents/authority/preflight';
 import { RunGrantError } from '~/agents/authority/service';
-import { computeNextRunAt } from './cadence';
 
 export { computeCreateDigest } from './write';
 
@@ -65,7 +72,6 @@ export type WireSchedule = Pick<
   | 'name'
   | 'prompt'
   | 'agent_id'
-  | 'cadence'
   | 'timezone'
   | 'target'
   | 'targetConversationId'
@@ -75,6 +81,7 @@ export type WireSchedule = Pick<
   | 'enabled'
   | 'mcpStrict'
   | 'disabledReason'
+  | 'finishedAt'
   | 'nextRunAt'
   | 'lastRun'
   | 'runCount'
@@ -83,7 +90,7 @@ export type WireSchedule = Pick<
   | 'createdAt'
   | 'updatedAt'
 > &
-  Pick<TSchedule, 'hasMCPConsent'> & {
+  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin'> & {
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
   };
@@ -139,7 +146,7 @@ export function toWireSchedule(
     name: schedule.name,
     prompt: schedule.prompt,
     agent_id: schedule.agent_id,
-    cadence: schedule.cadence,
+    cadence: readCadence(schedule.cadence, schedule.timezone),
     timezone: schedule.timezone,
     target: schedule.target,
     ...(schedule.targetConversationId != null && {
@@ -151,6 +158,10 @@ export function toWireSchedule(
     enabled: schedule.enabled,
     ...(schedule.mcpStrict === true && { mcpStrict: true }),
     disabledReason: schedule.disabledReason,
+    ...(schedule.finishedAt != null && { finishedAt: schedule.finishedAt }),
+    ...(schedule.origin != null && {
+      origin: { conversationId: schedule.origin.conversationId },
+    }),
     nextRunAt: schedule.nextRunAt,
     lastRun: schedule.lastRun,
     runCount: schedule.runCount,
@@ -294,6 +305,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         ...(limits.projectId != null && { projectId: limits.projectId }),
         // This server fills a prompt's placeholders when it runs, so the dialog may offer them.
         placeholders: true,
+        once: true,
         codeWorkspaces: limits.mcpConsent?.enabled === true,
       },
     });
@@ -426,8 +438,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       sendRefusal(res, refuseConsent(new RunGrantError('consent_invalid')));
       return;
     }
-    const cadence = parsed.data.cadence ?? existing.cadence;
     const timezone = parsed.data.timezone ?? existing.timezone;
+    const wire = parsed.data.cadence ?? readCadence(existing.cadence, existing.timezone);
+    // Stored again for a changed zone too: a one-time cadence is kept as that zone's clock.
+    const cadence = storeCadence(wire, timezone);
     const enabled = parsed.data.enabled ?? existing.enabled;
     // Timing is the CADENCE AND THE ZONE it is read in: the same expression is a
     // different schedule in another zone, and `0 0,12 * * *` moved from UTC into
@@ -436,13 +450,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // does, whatever the row's enabled state; checking only a SUBMITTED cadence let a
     // disabled row be retimed under the floor and rejected later at enable.
     const timingChanged = parsed.data.cadence != null || parsed.data.timezone != null;
+    const at = onceAt(cadence);
     // Measured on the EFFECTIVE pair, so a bare {enabled:true} still cannot re-enable
     // a schedule that now runs too often, and a pure rename of a disabled row below a
     // raised floor is still left alone: it changes no timing and the API accepts it.
-    const tooOften =
-      timingChanged || enabled ? writer.checkInterval(cadence, timezone, limits) : null;
-    if (tooOften) {
-      sendRefusal(res, tooOften);
+    const untimely = timingChanged || enabled ? writer.checkTiming(wire, timezone, limits) : null;
+    if (untimely) {
+      sendRefusal(res, untimely);
       return;
     }
     // A supplied agent_id is validated in validatePayload; when an edit omits it
@@ -564,15 +578,21 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       }
       chatProjectId = resolved.value;
     }
-    const cadenceChanged =
-      parsed.data.cadence != null || parsed.data.timezone != null || parsed.data.enabled != null;
+    const cadenceChanged = timingChanged || parsed.data.enabled != null;
     const reEnabled = parsed.data.enabled === true && existing.enabled === false;
     // RECOVERY: an enabled schedule with no nextRunAt is inert — claimDueSchedule sorts
     // on nextRunAt and can never select it. Creation arms in a second write, so a crash
     // or a failed arm leaves exactly this state; re-arm on ANY edit rather than only a
     // cadence one, or a name/prompt edit would silently leave it dead.
     const needsArming = existing.nextRunAt == null;
-    const update: Partial<ISchedule> = { ...editedFields } as Partial<ISchedule>;
+    // `chatProjectId` is resolved, not copied: an operator pin rewrites it even when
+    // this PATCH never mentioned the field, so the row converges on the policy
+    // instead of drifting until the owner happens to touch the picker.
+    const { cadence: _cadence, chatProjectId: _project, ...plain } = editedFields;
+    const update: Partial<ISchedule> = {
+      ...plain,
+      ...(timingChanged && { cadence }),
+    };
     // Editing a schedule its owner never authorized ends its exemption: from here on its
     // MCP tools need a grant. Pausing or resuming it is not an edit.
     if (regrant) update.mcpConsent = regrant;
@@ -583,10 +603,6 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       Object.keys(editedFields).some((key) => key !== 'enabled')
     )
       update.mcpConsentRequired = true;
-    // `chatProjectId` is resolved, not copied: an operator pin rewrites it even when
-    // this PATCH never mentioned the field, so the row converges on the policy
-    // instead of drifting until the owner happens to touch the picker.
-    delete (update as { chatProjectId?: unknown }).chatProjectId;
     // ONLY an explicit `null` clears the scope. A disabling edit resolves nothing and
     // must leave the stored destination intact, or turning a schedule off would
     // silently forget where its runs used to land.
@@ -596,12 +612,18 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     }
     if (enabled && (cadenceChanged || needsArming)) {
       const nextRunAt = computeNextRunAt({ cadence, timezone, scheduleId: existing.id });
-      if (nextRunAt == null) {
-        res.status(400).json({ error: 'Schedule has no computable next run' });
+      // A rename while its one run is still going leaves nothing to arm, which is right.
+      const running =
+        existing.enabled && at != null && at.getTime() === onceAt(existing.cadence)?.getTime();
+      if (nextRunAt == null && !running) {
+        if (at != null) sendRefusal(res, TIME_PASSED);
+        else res.status(400).json({ error: 'Schedule has no computable next run' });
         return;
       }
-      update.nextRunAt = nextRunAt;
+      if (nextRunAt != null) update.nextRunAt = nextRunAt;
     }
+    /** A finished schedule gave its place back, so turning it on takes one again. */
+    const revived = reEnabled && existing.finishedAt != null;
     if (reEnabled) {
       update.failureCount = 0;
       update.balanceSkipCount = 0;
@@ -609,6 +631,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     const unset =
       reEnabled || clearsProject || regrant
         ? {
+            ...(revived && { finishedAt: 1 as const }),
             ...(reEnabled && { disabledReason: 1 as const }),
             ...(clearsProject && { chatProjectId: 1 as const }),
             // Authorized again in this write: it no longer waits for its owner.
@@ -660,7 +683,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // propagates the bad occurrence rather than repairing it). configRevision is already
     // the row's edit generation and is $inc'd inside the same atomic update, so the
     // loser simply retries against fresh state.
-    const schedule = await deps.methods.updateScheduleById(existing.id, user.id, update, unset, {
+    const options: UpdateScheduleOptions = {
       expectedConfigRevision: existing.configRevision,
       // Consent writes do not move the edit generation: the new grant replaces the stored
       // one only if that is still the grant it was decided against, untouched since.
@@ -673,7 +696,21 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         (chatProjectId == null || chatProjectId === existing.chatProjectId) && {
           preserveMCPConsentRevision: existing.mcpConsent.revision,
         }),
-    });
+    };
+    const schedule = revived
+      ? await deps.methods.updateScheduleWithSlot(
+          existing.id,
+          user.id,
+          update,
+          unset,
+          options,
+          limits.maxPerUser,
+        )
+      : await deps.methods.updateScheduleById(existing.id, user.id, update, unset, options);
+    if (schedule === 'limit') {
+      sendRefusal(res, limitReached(limits));
+      return;
+    }
     if (schedule == null) {
       // Either the row is gone, or a concurrent edit moved the revision. Distinguish
       // them so the owner sees a retryable conflict rather than a phantom 404.
