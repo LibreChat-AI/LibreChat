@@ -62,6 +62,8 @@ const CREDENTIAL_ROUTES = [
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,
+  // What the user saved for a server, such as an account or workspace name.
+  /\/api\/mcp\/[^/]+\/auth-values\/?$/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/agents\/actions(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,

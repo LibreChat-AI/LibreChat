@@ -30,7 +30,7 @@ jest.mock('~/hooks', () => ({
     availableMCPServers: [{ serverName: 'server' }],
     availableMCPServersMap: mockServersMap,
     connectionStatus: { server: mockConnectionStatus() },
-    revokeOAuthForServer: jest.fn(),
+    disconnectServer: jest.fn(),
   }),
 }));
 

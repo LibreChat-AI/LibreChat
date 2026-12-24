@@ -554,6 +554,9 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
         oauthUrl: 'https://auth.example.test',
         oauthStartTime: Date.now(),
         connectionDeferred: false,
+        failure: null,
+        attempt: null,
+        removing: null,
       },
     });
     renderProvider();

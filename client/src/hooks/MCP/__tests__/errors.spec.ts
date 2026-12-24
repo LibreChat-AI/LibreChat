@@ -50,8 +50,8 @@ describe('getMCPReinitializeErrorMessage', () => {
       localize,
     );
 
-    expect(message).toBe('com_ui_mcp_reauthentication_required');
-    expect(localize).toHaveBeenCalledWith('com_ui_mcp_reauthentication_required', {
+    expect(message).toBe('com_ui_mcp_error_sign_in');
+    expect(localize).toHaveBeenCalledWith('com_ui_mcp_error_sign_in', {
       0: 'ClickHouse',
     });
   });
@@ -69,8 +69,8 @@ describe('getMCPReinitializeErrorMessage', () => {
   it('uses the localized fallback instead of exposing unknown backend messages', () => {
     const message = getMCPReinitializeErrorMessage(createResponse(), localize);
 
-    expect(message).toBe('com_ui_mcp_init_failed');
+    expect(message).toBe('com_ui_mcp_error_connect');
     expect(message).not.toContain('Raw backend message');
-    expect(localize).toHaveBeenCalledWith('com_ui_mcp_init_failed');
+    expect(localize).toHaveBeenCalledWith('com_ui_mcp_error_connect');
   });
 });

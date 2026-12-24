@@ -1,5 +1,7 @@
 import type { MCPReinitializeResponse } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { LocalizeFunction } from '~/common';
+import type { MCPFailure } from '~/store/mcp';
 
 export function getMCPReinitializeErrorMessage(
   response: MCPReinitializeResponse,
@@ -15,10 +17,27 @@ export function getMCPReinitializeErrorMessage(
         1: response.missingUserVars?.join(', ') ?? '',
       });
     case 'oauth_required':
-      return localize('com_ui_mcp_reauthentication_required', { 0: title });
+      return localize('com_ui_mcp_error_sign_in', { 0: title });
     case 'credentials_rejected':
       return localize('com_ui_mcp_credentials_rejected', { 0: title });
     default:
-      return localize('com_ui_mcp_init_failed');
+      return localize('com_ui_mcp_error_connect');
   }
 }
+
+/** The failure the server's dialog reports for a response that did not connect. */
+export function getMCPFailure(reason: MCPReinitializeResponse['failureReason']): MCPFailure {
+  if (reason === 'credentials_rejected') return 'rejected';
+  if (reason === 'oauth_required') return 'sign_in';
+  return 'connect';
+}
+
+export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
+  save: 'com_ui_mcp_error_save',
+  disconnect: 'com_ui_mcp_error_disconnect',
+  remove: 'com_ui_mcp_error_remove',
+  rejected: 'com_ui_mcp_error_rejected',
+  sign_in: 'com_ui_mcp_error_sign_in',
+  timeout: 'com_ui_mcp_error_timeout',
+  connect: 'com_ui_mcp_error_connect',
+};

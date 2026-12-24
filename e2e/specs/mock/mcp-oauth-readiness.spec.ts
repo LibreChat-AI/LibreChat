@@ -154,7 +154,7 @@ test.describe('MCP OAuth readiness', () => {
     await dismissOAuthDialog(page);
 
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible();
-    await expect(page.getByText('Failed to initialize MCP server')).toHaveCount(0);
+    await expect(page.getByText("Couldn't connect. Try again.")).toHaveCount(0);
 
     await readinessStarted;
 
@@ -430,7 +430,7 @@ test.describe('MCP OAuth readiness', () => {
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible({
       timeout: 8000,
     });
-    await expect(page.getByText('Failed to initialize MCP server')).toHaveCount(0);
+    await expect(page.getByText("Couldn't connect. Try again.")).toHaveCount(0);
     await expect(
       page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`).first(),
     ).toBeVisible({ timeout: 20000 });
