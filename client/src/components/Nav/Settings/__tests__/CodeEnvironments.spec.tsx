@@ -30,6 +30,42 @@ describe('CodeEnvironments', () => {
     jest.restoreAllMocks();
   });
 
+  const planes = [{ id: 'personal-computers', name: 'Personal computers' }];
+
+  test('offers the two setup commands first when a computer can be approved in the browser', async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    jest.spyOn(axios, 'get').mockResolvedValue({
+      data: {
+        controlPlanes: planes,
+        environments: [],
+        setupInstance: 'https://chat.example.com',
+      },
+    });
+    renderCodeEnvironments();
+
+    expect(await screen.findByText('Connect a computer')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to clipboard' }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        'npm install -g @librechat/code\nlc-code setup https://chat.example.com',
+      ),
+    );
+    expect(screen.queryByRole('button', { name: 'Connect VM' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Use a pairing code instead' }));
+    expect(await screen.findByRole('button', { name: 'Connect VM' })).toBeInTheDocument();
+  });
+
+  test('keeps only the pairing form when approval in the browser is off', async () => {
+    jest
+      .spyOn(axios, 'get')
+      .mockResolvedValue({ data: { controlPlanes: planes, environments: [] } });
+    renderCodeEnvironments();
+
+    expect(await screen.findByRole('button', { name: 'Connect VM' })).toBeInTheDocument();
+    expect(screen.queryByText('Connect a computer')).not.toBeInTheDocument();
+  });
+
   test('shows status discovery while the worker is being checked', async () => {
     jest.spyOn(axios, 'get').mockImplementation((url) => {
       if (url === '/api/code-environments') {

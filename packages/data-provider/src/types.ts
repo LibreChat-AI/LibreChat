@@ -746,6 +746,8 @@ export type TCodeControlPlane = {
 export type TCodeEnvironmentsResponse = {
   environments: TCodeEnvironmentSummary[];
   controlPlanes: TCodeControlPlane[];
+  /** The address `lc-code setup` takes, when this user may approve a computer in the browser. */
+  setupInstance?: string;
 };
 
 export type TCodeEnvironmentPairingResponse = {
