@@ -61,7 +61,7 @@ npx playwright test --config=e2e/playwright.config.mock.ts idle-animations.spec.
 
 The component tests cover the complementary invariants: `RunCode.test.tsx`
 checks that the spinner exists only during execution, including success, failure,
-and retry, with fake timers and controlled HTTP completion. `QuoteButton.test.tsx`
+and retry, with fake timers and controlled HTTP completion. `Menu.spec.tsx`
 uses a React Profiler to assert zero commits for selection and positioning events.
 
 Keep the browser timing measurements above as diagnostic evidence rather than a

@@ -4,20 +4,27 @@ import { useAtom, useAtomValue } from 'jotai';
 import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
-import { PastedTextDialog, QuoteButton, composerHintId } from '@librechat/chat/components';
-import { Constants, Permissions, PermissionTypes, isAgentsEndpoint } from 'librechat-data-provider';
+import { PastedTextDialog, composerHintId } from '@librechat/chat/components';
 import {
-  useSteering,
-  useComposerItems,
-  showStopButtonByIndex,
-  useComposerRestoreHost,
-} from '@librechat/chat/react';
+  Constants,
+  Permissions,
+  PermissionTypes,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
 import {
   submitFromComposer,
   composerClearance,
   ComposerFrame,
   ComposerFieldPlaceholder,
 } from '@librechat/chat/components';
+import {
+  useSteering,
+  SIDE_CHAT_PANE,
+  useComposerItems,
+  showStopButtonByIndex,
+  useComposerRestoreHost,
+} from '@librechat/chat/react';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
 import type { SetterOrUpdater } from 'recoil';
@@ -77,6 +84,7 @@ import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
+import Selection from './Composer/Selection';
 import AutoPlayAudio from './AutoPlayAudio';
 import Actions from './Composer/Actions';
 import Queue from './Composer/Queue';
@@ -729,8 +737,27 @@ const ChatForm = memo(function ChatForm({
       isTemporary={isTemporary}
       surfaceRef={composerBoxRef}
       onFocusDraft={focusTextArea}
-      /* Primary composer owns the selection popup so split-view doesn't double it. */
-      quote={index === 0 && <QuoteButton conversationId={conversationId} />}
+      /* One menu for the main chat, so split-view doesn't double it, and one for the side chat. */
+      quote={
+        (routed || index === SIDE_CHAT_PANE) && (
+          <Selection
+            index={index}
+            conversationId={conversationId}
+            dictation={dictation}
+            canDictate={
+              speechToText && !speechDisabled && !dictation.active && !dictation.startDisabled
+            }
+            canAskBeside={
+              routed &&
+              !isNewConversation &&
+              !isRetiredEndpoint(conversation?.endpoint) &&
+              !isRetiredEndpoint(conversation?.endpointType)
+            }
+            isSubmitting={isSubmitting}
+            onFocusComposer={focusTextArea}
+          />
+        )
+      }
       queue={
         <Queue
           steering={steering}

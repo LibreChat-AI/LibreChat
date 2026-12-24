@@ -2,12 +2,15 @@
  * @jest-environment jsdom
  */
 import React, { Profiler, useState } from 'react';
+import { ToastContext } from '@librechat/client';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore, useAtomValue } from 'jotai';
+import type { SelectionMenuProps } from './Menu';
 import { pendingQuotesByConvoId } from '../../../react/composer';
+import { SIDE_CHAT_PANE } from '../../../react/side/state';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { mainTextareaId } from '../../../core/composer';
-import QuoteButton from '../QuoteButton';
+import SelectionMenu from './Menu';
 
 beforeAll(initEnglish);
 
@@ -54,12 +57,14 @@ function pointer(target: Document | HTMLElement, type: string) {
   fireEvent(target, event);
 }
 
-describe('QuoteButton', () => {
+const action = (name: string) => screen.getByRole('button', { name, hidden: true });
+
+describe('SelectionMenu', () => {
   afterEach(() => {
     window.getSelection()?.removeAllRanges();
   });
 
-  it('shows, moves, and dismisses selections without React commits, then commits a touch quote', () => {
+  it('shows, moves, and dismisses selections without React commits, then quotes from a tap', () => {
     jest.useFakeTimers();
     let rangeRect = rect({ top: 100, bottom: 120, left: 200, right: 260 });
     const buttonRect = rect({ top: 0, bottom: 30, left: 0, right: 100 });
@@ -67,7 +72,7 @@ describe('QuoteButton', () => {
     const elementRect = jest
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
-        return this instanceof HTMLButtonElement
+        return this.closest('[data-testid="selection-menu"]')
           ? buttonRect
           : rect({ top: 0, bottom: 0, left: 0, right: 0 });
       });
@@ -83,8 +88,8 @@ describe('QuoteButton', () => {
           <div className="message-render">{SELECTED_TEXT}</div>
           <textarea id={mainTextareaId} />
           <Quotes />
-          <Profiler id="quote-button" onRender={onRender}>
-            <QuoteButton conversationId={CONVO_ID} />
+          <Profiler id="selection-menu" onRender={onRender}>
+            <SelectionMenu conversationId={CONVO_ID} />
           </Profiler>
         </JotaiRoot>,
       );
@@ -102,48 +107,48 @@ describe('QuoteButton', () => {
 
       fireEvent.mouseUp(document);
 
-      expect(screen.getByTestId('add-to-chat-button')).toHaveStyle({
+      expect(screen.getByTestId('selection-menu')).toHaveStyle({
         top: '62px',
         left: '180px',
       });
-      const button = screen.getByTestId('add-to-chat-button');
-      expect(button).toBeVisible();
+      const menu = screen.getByTestId('selection-menu');
+      expect(menu).toBeVisible();
       expect(onRender).not.toHaveBeenCalled();
 
       rangeRect = rect({ top: 200, bottom: 220, left: 200, right: 260 });
       fireEvent.scroll(document);
       act(() => jest.advanceTimersByTime(20));
-      expect(button).toHaveStyle({ top: '162px' });
+      expect(menu).toHaveStyle({ top: '162px' });
       expect(onRender).not.toHaveBeenCalled();
 
       window.getSelection()?.removeAllRanges();
       fireEvent(document, new Event('selectionchange'));
-      expect(button).not.toBeVisible();
+      expect(menu).not.toBeVisible();
       expect(onRender).not.toHaveBeenCalled();
 
       pointer(document, 'pointerdown');
       window.getSelection()?.addRange(range);
       fireEvent(document, new Event('selectionchange'));
       act(() => jest.advanceTimersByTime(300));
-      expect(button).toBeVisible();
-      expect(button).toHaveAttribute('data-touch', 'true');
-      expect(button).toHaveStyle({ top: '228px' });
+      expect(menu).toBeVisible();
+      expect(menu).toHaveAttribute('data-touch', 'true');
+      expect(menu).toHaveStyle({ top: '248px' });
 
       range.setEnd(textNode, 8);
       fireEvent(document, new Event('selectionchange'));
-      expect(button).not.toBeVisible();
+      expect(menu).not.toBeVisible();
       act(() => jest.advanceTimersByTime(300));
-      expect(button).toBeVisible();
+      expect(menu).toBeVisible();
       expect(onRender).not.toHaveBeenCalled();
 
-      pointer(button, 'pointerdown');
+      pointer(action('Quote'), 'pointerdown');
       window.getSelection()?.removeAllRanges();
       fireEvent(document, new Event('selectionchange'));
-      expect(button).toBeVisible();
-      pointer(button, 'pointerup');
-      expect(button).not.toBeVisible();
+      expect(menu).toBeVisible();
+      pointer(action('Quote'), 'pointerup');
+      expect(menu).not.toBeVisible();
       expect(screen.getByTestId('quotes')).toHaveTextContent('["Selected"]');
-      expect(screen.getByRole('textbox')).toHaveFocus();
+      expect(screen.getByRole('textbox')).not.toHaveFocus();
     } finally {
       jest.useRealTimers();
       elementRect.mockRestore();
@@ -169,7 +174,7 @@ describe('QuoteButton', () => {
       const elementRect = jest
         .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
         .mockImplementation(function (this: HTMLElement) {
-          if (this instanceof HTMLButtonElement) {
+          if (this.closest('[data-testid="selection-menu"]')) {
             return rect({ top: 0, bottom: 30, left: 0, right: 100 });
           }
           if (this.tagName === 'PRE') {
@@ -200,7 +205,7 @@ describe('QuoteButton', () => {
             </div>
             <textarea id={mainTextareaId} />
             <Quotes />
-            <QuoteButton conversationId={CONVO_ID} />
+            <SelectionMenu conversationId={CONVO_ID} />
           </JotaiRoot>,
         );
         const code = document.querySelector('.message-render code')?.firstChild;
@@ -242,8 +247,8 @@ describe('QuoteButton', () => {
         expect(quote).toContain(proseText);
 
         fireEvent.mouseUp(document);
-        const button = screen.getByTestId('add-to-chat-button');
-        expect(button).toHaveStyle({ left: '260px', top: '62px' });
+        const menu = screen.getByTestId('selection-menu');
+        expect(menu).toHaveStyle({ left: '260px', top: '62px' });
 
         codeLeft = -400;
         const scroller = code.parentElement?.closest('pre');
@@ -252,8 +257,8 @@ describe('QuoteButton', () => {
         }
         fireEvent.scroll(scroller);
         act(() => jest.advanceTimersByTime(20));
-        expect(button).toHaveStyle({ left: '420px', top: codeFirst ? '162px' : '62px' });
-        fireEvent.click(button);
+        expect(menu).toHaveStyle({ left: '420px', top: codeFirst ? '162px' : '62px' });
+        fireEvent.click(action('Quote'));
         expect(JSON.parse(screen.getByTestId('quotes').textContent ?? '[]')).toEqual([quote]);
       } finally {
         jest.useRealTimers();
@@ -278,7 +283,7 @@ describe('QuoteButton', () => {
     const elementRect = jest
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
-        if (this instanceof HTMLButtonElement) {
+        if (this.closest('[data-testid="selection-menu"]')) {
           return rect({ top: 0, bottom: 30, left: 0, right: 100 });
         }
         if (this.tagName === 'PRE') {
@@ -301,7 +306,7 @@ describe('QuoteButton', () => {
           </div>
           <textarea id={mainTextareaId} />
           <Quotes />
-          <QuoteButton conversationId={CONVO_ID} />
+          <SelectionMenu conversationId={CONVO_ID} />
         </JotaiRoot>,
       );
       const code = document.querySelector('.message-render code');
@@ -314,23 +319,23 @@ describe('QuoteButton', () => {
       window.getSelection()?.addRange(range);
 
       fireEvent.mouseUp(document);
-      const button = screen.getByTestId('add-to-chat-button');
-      expect(button).toHaveStyle({ top: '62px', left: '220px' });
+      const menu = screen.getByTestId('selection-menu');
+      expect(menu).toHaveStyle({ top: '62px', left: '220px' });
 
       rangeRect = rect({ top: 100, bottom: 120, left: -200, right: 1860 });
       fireEvent.scroll(code.closest('pre')!);
       act(() => jest.advanceTimersByTime(20));
-      expect(button).toHaveStyle({ left: '200px' });
+      expect(menu).toHaveStyle({ left: '200px' });
 
       rangeRect = rect({ top: 100, bottom: 120, left: -2200, right: -140 });
       fireEvent.scroll(code.closest('pre')!);
       act(() => jest.advanceTimersByTime(20));
-      expect(button).not.toBeVisible();
+      expect(menu).not.toBeVisible();
 
       rangeRect = rect({ top: 140, bottom: 240, left: 310, right: 2200 });
       fireEvent.mouseUp(document);
-      expect(button).toHaveStyle({ top: '102px', left: '305px' });
-      fireEvent.click(button);
+      expect(menu).toHaveStyle({ top: '102px', left: '305px' });
+      fireEvent.click(action('Quote'));
       expect(JSON.parse(screen.getByTestId('quotes').textContent ?? '[]')).toEqual([
         codeLine.trim(),
       ]);
@@ -349,7 +354,7 @@ describe('QuoteButton', () => {
   });
 });
 
-describe('QuoteButton lifecycle', () => {
+describe('SelectionMenu lifecycle', () => {
   const originalRangeRect = Range.prototype.getBoundingClientRect;
 
   beforeEach(() => {
@@ -379,7 +384,7 @@ describe('QuoteButton lifecycle', () => {
         <div className="message-render">{SELECTED_TEXT}</div>
         <textarea id={mainTextareaId} />
         <Quotes />
-        <QuoteButton conversationId={conversationId} />
+        <SelectionMenu conversationId={conversationId} />
       </JotaiRoot>
     );
     const view = render(content(CONVO_ID));
@@ -389,44 +394,45 @@ describe('QuoteButton lifecycle', () => {
     window.getSelection()?.addRange(range);
     return {
       ...view,
-      button: screen.getByTestId('add-to-chat-button'),
+      menu: screen.getByTestId('selection-menu'),
       navigate: () => view.rerender(content('convo-2')),
     };
   }
 
   it('supports keyboard selection and activation', () => {
-    const { button } = setup();
+    const { menu } = setup();
     fireEvent.keyDown(document, { key: 'Shift' });
-    fireEvent.keyUp(document, { key: 'Shift' });
-    expect(button).toBeVisible();
-    expect(button).toHaveAccessibleName('Add to chat');
-    expect(button).toHaveAttribute('data-touch', 'false');
-    fireEvent.click(button, { detail: 0 });
+    fireEvent(document, new Event('selectionchange'));
+    act(() => jest.advanceTimersByTime(300));
+    expect(menu).toBeVisible();
+    expect(menu).toHaveAccessibleName('Selected text');
+    expect(menu).toHaveAttribute('data-touch', 'false');
+    fireEvent.click(action('Quote'), { detail: 0 });
     expect(screen.getByTestId('quotes')).toHaveTextContent(JSON.stringify([SELECTED_TEXT]));
     expect(screen.getByRole('textbox')).toHaveFocus();
-    expect(button).not.toBeVisible();
+    expect(menu).not.toBeVisible();
   });
 
   it('dismisses a canceled touch press without adding a quote', () => {
-    const { button } = setup();
+    const { menu } = setup();
     fireEvent.mouseUp(document);
-    pointer(button, 'pointerdown');
+    pointer(action('Quote'), 'pointerdown');
     window.getSelection()?.removeAllRanges();
     fireEvent(document, new Event('selectionchange'));
-    pointer(button, 'pointercancel');
-    expect(button).not.toBeVisible();
+    pointer(action('Quote'), 'pointercancel');
+    expect(menu).not.toBeVisible();
     expect(screen.getByTestId('quotes')).toHaveTextContent('[]');
   });
 
   it('clears visible and pending selections when the conversation changes', () => {
-    const { button, navigate } = setup();
+    const { menu, navigate } = setup();
     fireEvent.mouseUp(document);
-    expect(button).toBeVisible();
+    expect(menu).toBeVisible();
     fireEvent(document, new Event('selectionchange'));
     navigate();
-    expect(button).not.toBeVisible();
+    expect(menu).not.toBeVisible();
     act(() => jest.advanceTimersByTime(500));
-    expect(button).not.toBeVisible();
+    expect(menu).not.toBeVisible();
     expect(screen.getByTestId('quotes')).toHaveTextContent('[]');
   });
 
@@ -438,6 +444,253 @@ describe('QuoteButton lifecycle', () => {
     readSelection.mockClear();
     act(() => jest.advanceTimersByTime(500));
     expect(readSelection).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('add-to-chat-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('selection-menu')).not.toBeInTheDocument();
+  });
+});
+
+describe('SelectionMenu actions', () => {
+  const originalRangeRect = Range.prototype.getBoundingClientRect;
+  let visible = true;
+
+  beforeEach(() => {
+    visible = true;
+    jest.useFakeTimers();
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        visible
+          ? rect({ top: 100, bottom: 120, left: 200, right: 260 })
+          : rect({ top: -120, bottom: -100, left: 200, right: 260 }),
+    });
+  });
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    jest.useRealTimers();
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: originalRangeRect,
+    });
+  });
+
+  const PASSAGES = Array.from({ length: 11 }, (_, i) => `Passage number ${i}`);
+
+  function setup(props: Partial<SelectionMenuProps> = {}, answer: React.ReactNode = 'An answer') {
+    const showToast = jest.fn();
+    const content = (body: React.ReactNode) => (
+      <JotaiRoot>
+        <ToastContext.Provider value={{ showToast }}>
+          {PASSAGES.map((text, i) => (
+            <div key={text} id={`message-${i}`} className="message-render">
+              <h2 style={{ userSelect: 'none' }}>Author</h2>
+              <p>{text}</p>
+            </div>
+          ))}
+          <div id="answer" className="message-render">
+            {body}
+          </div>
+          <div data-chat-pane={SIDE_CHAT_PANE}>
+            <div className="message-render">Beside</div>
+          </div>
+          <textarea id={mainTextareaId} />
+          <Quotes />
+          <SelectionMenu conversationId={CONVO_ID} {...props} />
+        </ToastContext.Provider>
+      </JotaiRoot>
+    );
+    const view = render(content(answer));
+    return {
+      showToast,
+      menu: screen.getByTestId('selection-menu'),
+      redraw: (body: React.ReactNode) => view.rerender(content(body)),
+      quotes: (): string[] => JSON.parse(screen.getByTestId('quotes').textContent ?? '[]'),
+    };
+  }
+
+  function select(from: Node, to: Node = from, end = to.childNodes.length) {
+    const range = document.createRange();
+    range.setStart(from, 0);
+    range.setEnd(to, end);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    fireEvent.mouseUp(document);
+  }
+
+  const passage = (i: number) => screen.getByText(PASSAGES[i]);
+
+  it('stays on a triple-clicked last paragraph, whose selection ends in the next message', () => {
+    const { menu, quotes } = setup();
+    /** Where Chromium ends it: in the next message's text, past the author line. */
+    select(passage(0), passage(1), 0);
+    expect(menu).toBeVisible();
+    fireEvent(document, new Event('selectionchange'));
+    expect(menu).toBeVisible();
+    fireEvent.click(action('Quote'));
+    expect(quotes()).toHaveLength(1);
+  });
+
+  it('is not offered for text of two messages', () => {
+    const { menu } = setup();
+    select(passage(0), passage(1));
+    expect(menu).not.toBeVisible();
+  });
+
+  it('keeps the selection when the end of an answer draws its text again', () => {
+    const { menu, redraw, quotes } = setup({}, <p key="live">An answer being written</p>);
+    const text = screen.getByText('An answer being written').firstChild;
+    if (!text) {
+      throw new Error('The answer was not rendered');
+    }
+    const range = document.createRange();
+    range.setStart(text, 3);
+    range.setEnd(text, 9);
+    window.getSelection()?.addRange(range);
+    fireEvent.mouseUp(document);
+    expect(menu).toBeVisible();
+
+    redraw(<p key="final">An answer being written to its end</p>);
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+    fireEvent(document, new Event('selectionchange'));
+    expect(window.getSelection()?.toString()).toBe('answer');
+    expect(menu).toBeVisible();
+    fireEvent.click(action('Quote'));
+    expect(quotes()).toEqual(['answer']);
+  });
+
+  it('leaves the selection alone when the reader ends it', () => {
+    const { menu } = setup();
+    select(passage(0));
+    window.getSelection()?.collapse(passage(0), 0);
+    fireEvent(document, new Event('selectionchange'));
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+    expect(menu).not.toBeVisible();
+  });
+
+  it('comes back with a selection that was scrolled out of view', () => {
+    const { menu } = setup();
+    select(passage(0));
+    visible = false;
+    fireEvent.scroll(document);
+    act(() => jest.advanceTimersByTime(20));
+    expect(menu).not.toBeVisible();
+    visible = true;
+    fireEvent.scroll(document);
+    act(() => jest.advanceTimersByTime(20));
+    expect(menu).toBeVisible();
+  });
+
+  it('collects quotes from several messages, and says when one is repeated or too many', () => {
+    const { quotes, showToast } = setup();
+    for (const i of [0, 1, 0]) {
+      select(passage(i));
+      fireEvent.click(action('Quote'));
+    }
+    expect(quotes()).toEqual([PASSAGES[0], PASSAGES[1]]);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'This passage is already quoted.' }),
+    );
+
+    for (let i = 2; i < 10; i++) {
+      select(passage(i));
+      fireEvent.click(action('Quote'));
+    }
+    expect(screen.getByText('Quote added, 10 of 10')).toHaveAttribute('role', 'status');
+    select(passage(10));
+    fireEvent.click(action('Quote'));
+    expect(quotes()).toHaveLength(10);
+    expect(showToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: 'A message can hold 10 quotes. Remove one to add another.',
+      }),
+    );
+  });
+
+  it('offers only what the host can do', () => {
+    setup();
+    expect(screen.queryByRole('button', { name: 'Ask in side chat', hidden: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dictate a reply', hidden: true })).toBeNull();
+  });
+
+  it('quotes the passage and starts dictation, also when it is quoted already', () => {
+    const onDictate = jest.fn();
+    const { quotes, showToast } = setup({ onDictate });
+    for (let i = 1; i <= 2; i++) {
+      select(passage(0));
+      fireEvent.click(action('Dictate a reply'));
+      expect(onDictate).toHaveBeenCalledTimes(i);
+    }
+    expect(quotes()).toEqual([PASSAGES[0]]);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('asks beside the chat once per passage, and goes away once that is open', async () => {
+    let settle: (opened: boolean) => void = () => undefined;
+    const onAskBeside = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+    const { menu, quotes } = setup({ onAskBeside });
+    select(passage(3));
+    const ask = action('Ask in side chat');
+    fireEvent.click(ask);
+    fireEvent.click(ask);
+    expect(onAskBeside).toHaveBeenCalledTimes(1);
+    expect(onAskBeside).toHaveBeenCalledWith({ text: PASSAGES[3], messageId: 'message-3' });
+    expect(ask).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => settle(false));
+    expect(ask).toHaveAttribute('aria-busy', 'false');
+    expect(menu).toBeVisible();
+
+    fireEvent.click(ask);
+    await act(async () => settle(true));
+    expect(menu).not.toBeVisible();
+    expect(quotes()).toEqual([]);
+  });
+
+  it('acts once on a tap that the browser follows with a click', () => {
+    const onDictate = jest.fn();
+    setup({ onDictate });
+    select(passage(0));
+    const mic = action('Dictate a reply');
+    jest
+      .spyOn(mic, 'getBoundingClientRect')
+      .mockReturnValue(rect({ top: 0, bottom: 44, left: 0, right: 100 }));
+    pointer(mic, 'pointerdown');
+    pointer(mic, 'pointerup');
+    fireEvent.click(mic, { detail: 1 });
+    expect(onDictate).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('textbox')).not.toHaveFocus();
+  });
+
+  it('is entered and left by keyboard, and stays away from the text it was closed on', () => {
+    const { menu } = setup({ onDictate: jest.fn() });
+    const scroller = passage(0).parentElement;
+    scroller?.setAttribute('tabindex', '0');
+    scroller?.focus();
+    select(passage(0));
+    const selected = document.createRange();
+    selected.selectNodeContents(passage(0));
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'F10', altKey: true });
+    expect(action('Quote')).toHaveFocus();
+    fireEvent.keyDown(action('Quote'), { key: 'ArrowRight' });
+    expect(action('Dictate a reply')).toHaveFocus();
+    fireEvent.keyDown(action('Dictate a reply'), { key: 'Escape' });
+    expect(menu).not.toBeVisible();
+    expect(scroller).toHaveFocus();
+    /** jsdom lets go of the selection when the focus moves; browsers keep it. */
+    window.getSelection()?.addRange(selected);
+    fireEvent(document, new Event('selectionchange'));
+    act(() => jest.advanceTimersByTime(300));
+    expect(menu).not.toBeVisible();
+  });
+
+  it.each([
+    [0, false],
+    [SIDE_CHAT_PANE, true],
+  ])('serves the pane of its composer: %s', (index, offered) => {
+    const { menu } = setup({ index });
+    select(screen.getByText('Beside'));
+    expect(menu.hidden).toBe(!offered);
+    select(passage(0));
+    expect(menu.hidden).toBe(offered);
   });
 });

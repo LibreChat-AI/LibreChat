@@ -6,12 +6,12 @@ import '@testing-library/jest-dom';
 import { PortalProvider } from '@librechat/client';
 import { render, screen, fireEvent } from '@testing-library/react';
 import ImagePreview from '../composer/files/ImagePreview';
-import QuoteButton from '../composer/QuoteButton';
+import SelectionMenu from '../composer/selection/Menu';
 import DialogImage from '../parts/DialogImage';
 
 /**
  * What the package renders outside the document flow without one of the client library's
- * surfaces: two lightboxes on Radix's own portal and the quote button on React's. An app that
+ * surfaces: two lightboxes on Radix's own portal and the selection menu on React's. An app that
  * names an element with `PortalProvider` gets all of them inside it, as it gets the library's.
  */
 describe('surfaces the package portals itself', () => {
@@ -47,8 +47,8 @@ describe('surfaces the package portals itself', () => {
     expect(scope).toContainElement(screen.getByRole('dialog'));
   });
 
-  it('keeps the quote button inside the named element', () => {
-    render(<QuoteButton conversationId="convo-1" />, { wrapper: named });
+  it('keeps the selection menu inside the named element', () => {
+    render(<SelectionMenu conversationId="convo-1" />, { wrapper: named });
     expect(scope.querySelector('button')).not.toBeNull();
   });
 });
