@@ -567,7 +567,8 @@ describe('createLocalRegistration', () => {
 
       expect(result).toEqual({
         status: 503,
-        message: 'The server is still preparing its database. Try again in a moment.',
+        code: 'REGISTRATION_NOT_READY',
+        message: 'The server is still starting up and needs a moment.',
       });
       expect(await User.countDocuments()).toBe(0);
     } finally {

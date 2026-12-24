@@ -1,4 +1,4 @@
-import { SystemRoles } from 'librechat-data-provider';
+import { REGISTRATION_NOT_READY_CODE, SystemRoles } from 'librechat-data-provider';
 import type { AppConfig, BalanceConfig, NewUserData, UserRecord } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -6,7 +6,7 @@ import { withBootstrapRole } from './bootstrap';
 
 type UserId = UserRecord['_id'];
 type Input = { email: string; password: string; name?: string; username?: string };
-type Result = { status: number; message: string; userCreated?: true };
+type Result = { status: number; message: string; code?: string; userCreated?: true };
 type Admission =
   | { ok: true; user: Pick<UserRecord, '_id' | 'emailVerified'>; initialAdmin: boolean }
   | { ok: false; result: Result };
@@ -158,7 +158,8 @@ export function createLocalRegistration(
       if (isStartingUp(error)) {
         return {
           status: 503,
-          message: 'The server is still preparing its database. Try again in a moment.',
+          code: REGISTRATION_NOT_READY_CODE,
+          message: 'The server is still starting up and needs a moment.',
         };
       }
       return { status: 500, message: 'Something went wrong' };
