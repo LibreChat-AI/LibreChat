@@ -429,6 +429,17 @@
   }
 }
 
+/* The passage a reply is being written to. The field takes the page's own selection along with the
+   focus, and no utility reaches a range of text that is not an element. */
+::highlight(librechat-passage) {
+  background-color: rgb(var(--surface-active-alt));
+}
+
+html.high-contrast ::highlight(librechat-passage) {
+  background-color: rgb(var(--text-primary));
+  color: rgb(var(--surface-primary));
+}
+
 /* Staged-context chip row in the composer tray: one grid track owns the
    form's height reveal and collapse so the auto-height composer surface
    follows in one continuous motion. */

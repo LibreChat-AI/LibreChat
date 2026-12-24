@@ -24,6 +24,7 @@ import {
   useComposerItems,
   showStopButtonByIndex,
   useComposerRestoreHost,
+  pendingRepliesByConvoId,
 } from '@librechat/chat/react';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
@@ -526,6 +527,11 @@ const ChatForm = memo(function ChatForm({
    *  values and cannot consume files, so an empty draft must stay unsubmittable
    *  there rather than enabling a button whose submit is silently dropped. */
   const submittableFileCount = composerReserved ? 0 : files.size;
+  /** Replies to quoted passages are text of the message, so they can go out with nothing else. */
+  const replies = useAtomValue(pendingRepliesByConvoId(conversationId));
+  const hasReplies = !composerReserved && replies.length > 0;
+  /** One menu for the main chat, so split-view doesn't double it, and one for the side chat. */
+  const servesSelection = routed || index === SIDE_CHAT_PANE;
   const hasInlinePaste = useMemo(() => {
     if (composerReserved || filesLoading) return false;
     for (const file of files.values()) if (isInlineablePastedText(file)) return true;
@@ -533,7 +539,7 @@ const ChatForm = memo(function ChatForm({
   }, [composerReserved, filesLoading, files]);
 
   const { ref, ...registerProps } = methods.register('text', {
-    required: submittableFileCount === 0,
+    required: submittableFileCount === 0 && !hasReplies,
     onChange: useCallback(
       (e: React.ChangeEvent<HTMLTextAreaElement>) =>
         methods.setValue('text', e.target.value, { shouldValidate: true }),
@@ -541,7 +547,7 @@ const ChatForm = memo(function ChatForm({
     ),
   });
 
-  const composerItems = useComposerItems(conversationId, true);
+  const composerItems = useComposerItems(conversationId, true, servesSelection);
   const attachTarget = useAttachTarget(conversation, disableInputs);
   const hasPromptsAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -625,6 +631,7 @@ const ChatForm = memo(function ChatForm({
         enterToSend={enterToSend}
         fileCount={submittableFileCount}
         hasInlinePaste={hasInlinePaste}
+        hasReplies={hasReplies}
         sendDisabled={
           draftBlocked || filesBusy || !target.ready || routePending || !codeWorkspace.canSubmit
         }
@@ -647,6 +654,7 @@ const ChatForm = memo(function ChatForm({
       enterToSend,
       submittableFileCount,
       hasInlinePaste,
+      hasReplies,
       filesBusy,
       isPreparingFromUrl,
       draftBlocked,
@@ -737,16 +745,13 @@ const ChatForm = memo(function ChatForm({
       isTemporary={isTemporary}
       surfaceRef={composerBoxRef}
       onFocusDraft={focusTextArea}
-      /* One menu for the main chat, so split-view doesn't double it, and one for the side chat. */
       quote={
-        (routed || index === SIDE_CHAT_PANE) && (
+        servesSelection && (
           <Selection
             index={index}
             conversationId={conversationId}
-            dictation={dictation}
-            canDictate={
-              speechToText && !speechDisabled && !dictation.active && !dictation.startDisabled
-            }
+            canSpeak={speechToText && !speechDisabled}
+            canDictate={!dictation.active && !dictation.startDisabled}
             canAskBeside={
               routed &&
               !isNewConversation &&
@@ -859,6 +864,7 @@ const ChatForm = memo(function ChatForm({
       hints={
         <DraftHints
           control={methods.control}
+          hasReplies={hasReplies}
           index={index}
           enterToSend={enterToSend}
           isSubmitting={isSubmitting}

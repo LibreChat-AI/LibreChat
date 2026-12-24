@@ -14,8 +14,8 @@ import { expect, test } from '../fixtures';
 
 /**
  * What the menu for selected text does beyond quoting (`quotes.spec.ts`): ask about the passage
- * in a side chat, and answer it by voice. Both leave the passage as a quote in the composer the
- * reader goes on in, and neither adds a turn to the chat on screen.
+ * in a side chat, and reply to it, typed or by voice. Neither adds a turn to the chat on screen
+ * until the message is sent.
  */
 test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false });
 
@@ -34,6 +34,10 @@ async function selectWord(page: Page, text: string) {
   expect(word).not.toBe('');
   return word;
 }
+
+const bubble = (page: Page) => page.getByRole('dialog', { name: en.com_ui_quote_reply });
+const replyField = (page: Page) =>
+  page.getByRole('textbox', { name: en.com_ui_quote_reply_placeholder });
 
 const isFork = (url: string) => new URL(url).pathname === '/api/convos/fork';
 
@@ -211,7 +215,7 @@ test.describe('dictating a reply', () => {
     }, allowed);
   }
 
-  test('quotes the passage and records with the composer @scenario:selection-dictated-reply', async ({
+  test('records into the field for the reply, not into the message box @scenario:selection-dictated-reply', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -221,20 +225,32 @@ test.describe('dictating a reply', () => {
     const word = await selectWord(page, replyText(label));
     await menuButton(page, en.com_ui_dictate_reply).click();
 
-    const form = mainForm(page);
-    const stop = form.getByRole('button', { name: en.com_ui_stop, exact: true });
+    const stop = bubble(page).getByRole('button', { name: en.com_ui_stop, exact: true });
     await expect(stop).toBeVisible();
-    await expect(form.getByTestId('composer-chip-quote')).toContainText(word);
-    /** A take is running, so there is no second one to start from the menu. */
-    await expect(menuButton(page, en.com_ui_dictate_reply)).toHaveCount(0);
+    await expect(bubble(page)).toContainText(word);
+    /** The one microphone is taken, so the message box says so instead of recording too. */
+    await mainForm(page).getByRole('button', { name: en.com_ui_use_micrphone }).click();
+    await expect(page.getByText(en.com_ui_speech_in_use).first()).toBeVisible();
 
     await page.waitForTimeout(1000);
     await stop.click();
-    await expect(form.getByTestId('text-input')).toHaveValue('dictated about the passage');
-    await expect(form.getByTestId('composer-chip-quote')).toHaveCount(1);
+    await expect(replyField(page)).toHaveValue('dictated about the passage');
+    await expect(replyField(page)).toBeFocused();
+    await expect(mainForm(page).getByTestId('text-input')).toHaveValue('');
+    await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(0);
+
+    /** Enter during a take adds the reply once its words are in. */
+    await bubble(page).getByRole('button', { name: en.com_ui_dictate_reply }).click();
+    await expect(stop).toBeVisible();
+    await page.waitForTimeout(1000);
+    await replyField(page).press('Enter');
+    await expect(bubble(page)).toHaveCount(0);
+    await expect(mainForm(page).getByTestId('composer-chip-quote')).toContainText(
+      'dictated about the passage dictated about the passage',
+    );
   });
 
-  test('says when the microphone is blocked, as the composer does @scenario:selection-dictation-blocked', async ({
+  test('says at the field when the microphone is blocked, which can still be typed in @scenario:selection-dictation-blocked', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -243,7 +259,157 @@ test.describe('dictating a reply', () => {
     await startChat(page, label);
     await selectWord(page, replyText(label));
     await menuButton(page, en.com_ui_dictate_reply).click();
-    await expect(page.getByText(en.com_ui_microphone_unavailable).first()).toBeVisible();
-    await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(1);
+    await expect(bubble(page).getByRole('alert')).toHaveText(en.com_ui_microphone_unavailable);
+    await expect(replyField(page)).toBeFocused();
+    await page.keyboard.type('typed instead');
+    await page.keyboard.press('Enter');
+    await expect(mainForm(page).getByTestId('composer-chip-quote')).toContainText('typed instead');
   });
+});
+
+test('passages are replied to one by one and go out together @scenario:selection-replies', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const first = uniqueLabel('reply-first');
+  const second = uniqueLabel('reply-second');
+  await startChat(page, first);
+  await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${second}`);
+  const chips = mainForm(page).getByTestId('composer-chip-quote');
+  const input = mainForm(page).getByRole('textbox', { name: 'Message input' });
+
+  const quoteLine = async (text: string) => {
+    const line = messagesView(page).getByText(replyText(text)).last();
+    await line.scrollIntoViewIfNeeded();
+    await line.click({ clickCount: 3 });
+    await menuButton(page, en.com_ui_quote).click();
+    await expect(replyField(page)).toBeFocused();
+  };
+
+  await quoteLine(first);
+  await page.keyboard.type('about the first');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('```');
+  await page.keyboard.press('Enter');
+  await expect(chips).toHaveCount(1);
+  await expect(input).toBeFocused();
+
+  /** Closed by accident: what was typed is there again with the same passage. */
+  await quoteLine(second);
+  await page.keyboard.type('half a thought');
+  await page.keyboard.press('Escape');
+  await expect(bubble(page)).toHaveCount(0);
+  await expect(chips).toHaveCount(1);
+  await quoteLine(second);
+  await expect(replyField(page)).toHaveValue('half a thought');
+  await page.keyboard.press('Enter');
+  await expect(chips).toHaveCount(2);
+
+  /** Changed at its chip. */
+  await chips
+    .nth(1)
+    .getByRole('button', { name: /edit the reply/i })
+    .click();
+  await expect(replyField(page)).toHaveValue('half a thought');
+  await replyField(page).fill('a whole thought');
+  await page.keyboard.press('Enter');
+  await expect(chips.nth(1)).toContainText('a whole thought');
+
+  /** The caret is in the message box, and the replies are enough to send. */
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await page.keyboard.press('Enter');
+  await expect(chips).toHaveCount(0);
+
+  const sent = messagesView(page).locator('.message-render').filter({ hasText: 'a whole thought' });
+  const check = async () => {
+    await expect(sent.locator('blockquote')).toHaveCount(2);
+    await expect(sent.locator('blockquote').first()).toContainText(replyText(first));
+    await expect(sent.locator('blockquote').last()).toContainText(replyText(second));
+    /** The code block left open in the first reply ends with it. */
+    await expect(sent.locator('p', { hasText: 'a whole thought' })).toBeVisible();
+  };
+  await check();
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+  await page.reload();
+  await check();
+});
+
+test('a reply alone can be sent while an answer is still being written @scenario:selection-reply-while-writing', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const label = uniqueLabel('reply-during');
+  await startChat(page, label);
+  await sendMessage(page, `E2E_SLOW_REPLY:${uniqueLabel('slow')}`);
+  await expect(messagesView(page).getByText('chunk-003')).toBeVisible({ timeout: 20_000 });
+  await selectWord(page, replyText(label));
+  await menuButton(page, en.com_ui_quote).click();
+  await page.keyboard.type('said meanwhile');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+  await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(0);
+  await expect(page.getByText('said meanwhile').first()).toBeVisible();
+});
+
+test('a reply in the side chat goes to its own message box @scenario:selection-reply-in-side-chat', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const label = uniqueLabel('reply-beside');
+  await startChat(page, label);
+  await selectWord(page, replyText(label));
+  await menuButton(page, en.com_ui_side_chat_ask).click();
+  const beside = sideChat(page);
+  const line = beside.getByText(replyText(label)).last();
+  await expect(line).toBeVisible({ timeout: 30_000 });
+  await line.click({ clickCount: 3 });
+  await page.getByRole('button', { name: en.com_ui_quote, exact: true }).click();
+  await page.keyboard.type('only here');
+  await page.keyboard.press('Enter');
+  await expect(beside.getByTestId('composer-chip-quote')).toHaveCount(2);
+  await expect(beside.getByTestId('composer-chip-quote').last()).toContainText('only here');
+  await expect(beside.getByRole('textbox', { name: 'Message input' })).toBeFocused();
+  await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(0);
+});
+
+test.describe('replying on a small phone', () => {
+  test.use({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+
+  for (const direction of ['ltr', 'rtl'] as const) {
+    test(`stays on screen above the keyboard, ${direction} @scenario:selection-reply-phone-${direction}`, async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      const label = uniqueLabel('reply-phone');
+      await startChat(page, label);
+      await page.evaluate((dir) => {
+        document.documentElement.dir = dir;
+      }, direction);
+      const line = messagesView(page).getByText(replyText(label)).first();
+      await line.tap();
+      await line.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await menuButton(page, en.com_ui_quote).tap();
+      await expect(replyField(page)).toBeFocused();
+
+      /** The keyboard takes its part of the page. */
+      await page.setViewportSize({ width: 320, height: 330 });
+      const inside = async () => {
+        const box = await bubble(page).boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.y).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(330);
+      };
+      await expect(inside).toPass();
+      await replyField(page).fill('one\ntwo\nthree\nfour\nfive\nsix\nseven');
+      await expect(inside).toPass();
+      await expect(replyField(page)).toBeFocused();
+      await bubble(page).getByRole('button', { name: en.com_ui_quote_reply_add }).tap();
+      await expect(mainForm(page).getByTestId('composer-chip-quote')).toHaveCount(1);
+    });
+  }
 });

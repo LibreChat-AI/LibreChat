@@ -98,12 +98,21 @@ export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/r
 export type { RestoreToComposer, RewakeDrain, ComposerRestoreHost } from './react/steer/restore';
 export {
   getReasoningStateKey,
+  replyDraftsByConvoId,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   clearPendingComposerContext,
   pendingReasoningOverrideFamily,
   clearPendingReasoningOverrides,
 } from './react/composer';
+export {
+  stagePassage,
+  countPassages,
+  canStagePassage,
+  replyTargetByConvoId,
+} from './react/replies';
+export type { Anchor, ReplyTarget, StageOutcome } from './react/replies';
 export {
   submissionByIndex,
   clearSubmissions,

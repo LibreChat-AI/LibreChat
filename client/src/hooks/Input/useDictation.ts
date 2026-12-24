@@ -2,13 +2,19 @@ import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useToastContext } from '@librechat/client';
 import { isFocusedChatPane } from '@librechat/chat';
 import type { TAskFunction } from '~/common';
-import { useChatFormContext } from '~/Providers';
 import useSpeechToText from './useSpeechToText';
 import { globalAudioId } from '~/common';
 import useLocalize from '../useLocalize';
 
 /** How the in-flight transcription should be spent once recording ends. */
 type StopMode = 'compose' | 'send' | 'cancel';
+
+/** The part of a form a take is written into. */
+export interface DictationField {
+  getValues: (name: 'text') => string;
+  setValue: (name: 'text', text: string, options?: { shouldValidate?: boolean }) => void;
+  reset: (values: { text: string }) => void;
+}
 
 export interface Dictation {
   active: boolean;
@@ -46,12 +52,13 @@ export default function useDictation({
   disabled = false,
   autoSendText,
   speechToText,
+  shortcut = true,
   index = 0,
 }: {
   ask: TAskFunction;
   /** Optional host route for a take that completes while generation is active. */
   duringRunSubmit?: (text: string) => boolean | void;
-  methods: ReturnType<typeof useChatFormContext>;
+  methods: DictationField;
   isSubmitting: boolean;
   /** Attachments still uploading. Send and steer both refuse to submit while
    *  this is true, and a dictated turn must not be the one path that lets a
@@ -66,6 +73,8 @@ export default function useDictation({
   autoSendText: number;
   /** Host-owned Speech to Text preference. */
   speechToText: boolean;
+  /** Whether it answers the page's shortcut to dictate. */
+  shortcut?: boolean;
   /** The chat pane this composer belongs to; only the focused pane answers the shortcut. */
   index?: number;
 }): Dictation {
@@ -294,6 +303,9 @@ export default function useDictation({
   const stopAndSend = useCallback(() => stopWith('send'), [stopWith]);
 
   useEffect(() => {
+    if (!shortcut) {
+      return;
+    }
     const handleShortcut = (event: KeyboardEvent) => {
       if (
         disabled ||
@@ -316,7 +328,7 @@ export default function useDictation({
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [disabled, index, speechToText, start, stopToComposer]);
+  }, [disabled, index, shortcut, speechToText, start, stopToComposer]);
 
   /* Memoized so `memo(Bar)` has something that can compare equal: a fresh
      object here re-rendered the whole bar on every keystroke in the composer. */

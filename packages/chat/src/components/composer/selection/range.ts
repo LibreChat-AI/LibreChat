@@ -1,16 +1,9 @@
+import type { Anchor } from '../../../react/replies';
+
 /** Only selections inside one rendered chat message are read. */
 const MESSAGE_SELECTOR = '.message-render';
 /** Max characters captured per excerpt (backend re-caps as defense-in-depth). */
 const MAX_QUOTE_LENGTH = 1500;
-
-/** Viewport-relative bounds. Both axes, since a selection can also be scrolled sideways out of
- *  a wide table or code block. */
-export type Anchor = {
-  top: number;
-  bottom: number;
-  left: number;
-  right: number;
-};
 
 /** A run of selected text clipped by the same ancestors. */
 type Fragment = {
@@ -203,7 +196,7 @@ const splitByClippers = (range: Range): Fragment[] => {
 };
 
 /** Use only the visible part of a run: a long code line can extend far beyond its scroll
- *  container even while partly selected. */
+ *  container even while partly selected, and be scrolled out of it sideways. */
 const visibleBounds = ({ range, clippers }: Fragment): Anchor | null => {
   const rect = range.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) {
@@ -246,6 +239,23 @@ export const measure = (fragments: Fragment[]): Anchor | null => {
   return visible;
 };
 
+const locate = (range: Range, message: HTMLElement): Pick<Reading, 'fragments' | 'place'> => {
+  const before = document.createRange();
+  before.setStart(message, 0);
+  before.setEnd(range.startContainer, range.startOffset);
+  return {
+    fragments: splitByClippers(range),
+    place: {
+      offset: before.toString().length,
+      text: range.toString(),
+      start: range.startContainer,
+      end: range.endContainer,
+      startText: range.startContainer.nodeValue,
+      endText: range.endContainer.nodeValue,
+    },
+  };
+};
+
 /** The selection as an excerpt of one message, or null when it is not one. */
 export const readSelection = (): Reading | null => {
   const live = liveRange();
@@ -274,31 +284,20 @@ export const readSelection = (): Reading | null => {
     return null;
   }
 
-  const before = document.createRange();
-  before.setStart(message, 0);
-  before.setEnd(range.startContainer, range.startOffset);
   return {
     text: text.slice(0, MAX_QUOTE_LENGTH),
     message,
     range: source,
-    fragments: splitByClippers(range),
-    place: {
-      offset: before.toString().length,
-      text: range.toString(),
-      start: range.startContainer,
-      end: range.endContainer,
-      startText: range.startContainer.nodeValue,
-      endText: range.endContainer.nodeValue,
-    },
+    ...locate(range, message),
   };
 };
 
 /**
- * Selects the same text again after a render changed the nodes it was in, which collapses the
- * selection though the reader did nothing: the end of an answer redraws its blocks. Only when
- * the message still reads the same at the same place.
+ * The same text again after a render changed the nodes it was in: the end of an answer redraws
+ * its blocks. Null while the nodes are the ones that were read, and unless the message still
+ * reads the same at the same place.
  */
-export const reselect = ({ message, place }: Reading): boolean => {
+const relocate = ({ message, place }: Pick<Reading, 'message' | 'place'>): Range | null => {
   const { start, end, startText, endText, offset, text } = place;
   const untouched =
     start.isConnected &&
@@ -306,12 +305,12 @@ export const reselect = ({ message, place }: Reading): boolean => {
     start.nodeValue === startText &&
     end.nodeValue === endText;
   if (untouched || text === '' || !message.isConnected) {
-    return false;
+    return null;
   }
   const content = document.createRange();
   content.selectNodeContents(message);
   if (!content.toString().startsWith(text, offset)) {
-    return false;
+    return null;
   }
   const range = document.createRange();
   const last = offset + text.length;
@@ -328,8 +327,38 @@ export const reselect = ({ message, place }: Reading): boolean => {
     }
     passed += length;
   }
+  return range;
+};
+
+/** Selects the text again when a render took the selection away though the reader did nothing. */
+export const reselect = (reading: Reading): boolean => {
+  const range = relocate(reading);
+  if (!range) {
+    return false;
+  }
   const selection = window.getSelection();
   selection?.removeAllRanges();
   selection?.addRange(range);
   return true;
+};
+
+/** Keeps track of the text once it is no longer selected. */
+export const follow = ({
+  message,
+  fragments,
+  place,
+}: Reading): { measure: () => Anchor | null; ranges: () => Range[] } => {
+  let current = { fragments, place };
+  let ranges = fragments.map((fragment) => fragment.range);
+  return {
+    measure: () => {
+      const moved = relocate({ message, place: current.place });
+      if (moved) {
+        current = locate(moved, message);
+        ranges = current.fragments.map((fragment) => fragment.range);
+      }
+      return measure(current.fragments);
+    },
+    ranges: () => ranges,
+  };
 };

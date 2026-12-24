@@ -16,6 +16,7 @@ import type { QueueEnqueue } from '../enqueue';
 import type { SubmitSteer } from '../submit';
 import {
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '../../composer';
@@ -269,6 +270,29 @@ describe('during-run pasted text fallback', () => {
     expect(isComposerFileTaken('done-file')).toBe(true);
     expect(isComposerFileTaken('pending-paste')).toBe(true);
   });
+
+  it.each(['steer', 'queue', 'interrupt'] as const)(
+    'takes the replies to quoted passages along through %s, and keeps them when refused',
+    (effectiveAction) => {
+      const replies = [{ quote: 'passage', reply: 'reply' }];
+      const atom = pendingRepliesByConvoId(conversationId);
+      const chat = setupSteering({ files: new Map(), effectiveAction });
+      chat.store.set(atom, replies);
+      act(() => {
+        expect(chat.actions.submitDuringRun('')).toBe(true);
+      });
+      const taken = effectiveAction === 'queue' ? chat.enqueue : chat.submitSteer;
+      expect(taken.mock.calls[0][0]).toBe('> passage\n\nreply');
+      expect(chat.store.get(atom)).toEqual([]);
+
+      const refused = setupSteering({ files: new Map(), effectiveAction, filesLoading: true });
+      refused.store.set(atom, replies);
+      act(() => {
+        expect(refused.actions.submitDuringRun('more')).toBe(false);
+      });
+      expect(refused.store.get(atom)).toEqual(replies);
+    },
+  );
 
   it('preserves attachments, quotes and draft on a refused steer', () => {
     const files = createFiles();

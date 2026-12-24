@@ -2,11 +2,12 @@
  * @jest-environment jsdom
  */
 import React, { Profiler, useState } from 'react';
-import { ToastContext } from '@librechat/client';
+import { ToastContext, useToastContext } from '@librechat/client';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore, useAtomValue } from 'jotai';
+import type { ReplyField, UseReplyDictation } from './Reply';
 import type { SelectionMenuProps } from './Menu';
-import { pendingQuotesByConvoId } from '../../../react/composer';
+import { pendingQuotesByConvoId, pendingRepliesByConvoId } from '../../../react/composer';
 import { SIDE_CHAT_PANE } from '../../../react/side/state';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { mainTextareaId } from '../../../core/composer';
@@ -42,7 +43,13 @@ const rect = ({
 
 function Quotes() {
   const quotes = useAtomValue(pendingQuotesByConvoId(CONVO_ID));
-  return <output data-testid="quotes">{JSON.stringify(quotes)}</output>;
+  const replies = useAtomValue(pendingRepliesByConvoId(CONVO_ID));
+  return (
+    <>
+      <output data-testid="quotes">{JSON.stringify(quotes)}</output>
+      <output data-testid="replies">{JSON.stringify(replies)}</output>
+    </>
+  );
 }
 
 /** A fresh Jotai store per mount, so a quote committed by one test never reaches the next. */
@@ -57,7 +64,22 @@ function pointer(target: Document | HTMLElement, type: string) {
   fireEvent(target, event);
 }
 
+function mouse(type: string) {
+  const event = new MouseEvent(type, { bubbles: true });
+  Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+  return event;
+}
+
 const action = (name: string) => screen.getByRole('button', { name, hidden: true });
+const field = () => screen.getByRole('textbox', { name: 'Write a reply' });
+const composer = () => document.getElementById(mainTextareaId);
+
+/** Quotes what is selected, with a reply or without. */
+function quote(reply = '') {
+  fireEvent.click(action('Quote'));
+  fireEvent.change(field(), { target: { value: reply } });
+  fireEvent.keyDown(field(), { key: 'Enter' });
+}
 
 describe('SelectionMenu', () => {
   afterEach(() => {
@@ -147,8 +169,12 @@ describe('SelectionMenu', () => {
       expect(menu).toBeVisible();
       pointer(action('Quote'), 'pointerup');
       expect(menu).not.toBeVisible();
+      /** Typing is the point, so the keyboard opens: the field has the focus within the tap. */
+      expect(field()).toHaveFocus();
+      expect(screen.getByTestId('quotes')).toHaveTextContent('[]');
+      fireEvent.click(action('Add to message'));
       expect(screen.getByTestId('quotes')).toHaveTextContent('["Selected"]');
-      expect(screen.getByRole('textbox')).not.toHaveFocus();
+      expect(composer()).toHaveFocus();
     } finally {
       jest.useRealTimers();
       elementRect.mockRestore();
@@ -242,9 +268,9 @@ describe('SelectionMenu', () => {
         });
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
-        const quote = window.getSelection()?.toString().trim();
-        expect(quote).toContain(codeText.trim());
-        expect(quote).toContain(proseText);
+        const text = window.getSelection()?.toString().trim();
+        expect(text).toContain(codeText.trim());
+        expect(text).toContain(proseText);
 
         fireEvent.mouseUp(document);
         const menu = screen.getByTestId('selection-menu');
@@ -258,8 +284,8 @@ describe('SelectionMenu', () => {
         fireEvent.scroll(scroller);
         act(() => jest.advanceTimersByTime(20));
         expect(menu).toHaveStyle({ left: '420px', top: codeFirst ? '162px' : '62px' });
-        fireEvent.click(action('Quote'));
-        expect(JSON.parse(screen.getByTestId('quotes').textContent ?? '[]')).toEqual([quote]);
+        quote();
+        expect(JSON.parse(screen.getByTestId('quotes').textContent ?? '[]')).toEqual([text]);
       } finally {
         jest.useRealTimers();
         elementRect.mockRestore();
@@ -335,7 +361,7 @@ describe('SelectionMenu', () => {
       rangeRect = rect({ top: 140, bottom: 240, left: 310, right: 2200 });
       fireEvent.mouseUp(document);
       expect(menu).toHaveStyle({ top: '102px', left: '305px' });
-      fireEvent.click(action('Quote'));
+      quote();
       expect(JSON.parse(screen.getByTestId('quotes').textContent ?? '[]')).toEqual([
         codeLine.trim(),
       ]);
@@ -408,8 +434,10 @@ describe('SelectionMenu lifecycle', () => {
     expect(menu).toHaveAccessibleName('Selected text');
     expect(menu).toHaveAttribute('data-touch', 'false');
     fireEvent.click(action('Quote'), { detail: 0 });
+    expect(field()).toHaveFocus();
+    fireEvent.keyDown(field(), { key: 'Enter' });
     expect(screen.getByTestId('quotes')).toHaveTextContent(JSON.stringify([SELECTED_TEXT]));
-    expect(screen.getByRole('textbox')).toHaveFocus();
+    expect(composer()).toHaveFocus();
     expect(menu).not.toBeVisible();
   });
 
@@ -475,7 +503,26 @@ describe('SelectionMenu actions', () => {
 
   const PASSAGES = Array.from({ length: 11 }, (_, i) => `Passage number ${i}`);
 
+  const dictation = {
+    active: false,
+    transcribing: false,
+    startDisabled: false,
+    unavailable: null as string | null,
+    start: jest.fn(),
+    stopToComposer: jest.fn(),
+    stopAndSend: jest.fn(),
+  };
+  /** What the open field hands the host's dictation, and how the host tells it something. */
+  let heard: { field: ReplyField; say: (message: string) => void };
+  const useDictation: UseReplyDictation = (replyField) => {
+    const { showToast } = useToastContext();
+    heard = { field: replyField, say: (message) => showToast({ message }) };
+    return dictation;
+  };
+
   function setup(props: Partial<SelectionMenuProps> = {}, answer: React.ReactNode = 'An answer') {
+    Object.assign(dictation, { active: false, transcribing: false, unavailable: null });
+    jest.clearAllMocks();
     const showToast = jest.fn();
     const content = (body: React.ReactNode) => (
       <JotaiRoot>
@@ -504,6 +551,9 @@ describe('SelectionMenu actions', () => {
     const view = render(content(answer));
     return {
       showToast,
+      dictation,
+      redo: () => view.rerender(content(answer)),
+      replies: (): unknown => JSON.parse(screen.getByTestId('replies').textContent ?? '[]'),
       menu: screen.getByTestId('selection-menu'),
       redraw: (body: React.ReactNode) => view.rerender(content(body)),
       quotes: (): string[] => JSON.parse(screen.getByTestId('quotes').textContent ?? '[]'),
@@ -528,7 +578,7 @@ describe('SelectionMenu actions', () => {
     expect(menu).toBeVisible();
     fireEvent(document, new Event('selectionchange'));
     expect(menu).toBeVisible();
-    fireEvent.click(action('Quote'));
+    quote();
     expect(quotes()).toHaveLength(1);
   });
 
@@ -556,7 +606,7 @@ describe('SelectionMenu actions', () => {
     fireEvent(document, new Event('selectionchange'));
     expect(window.getSelection()?.toString()).toBe('answer');
     expect(menu).toBeVisible();
-    fireEvent.click(action('Quote'));
+    quote();
     expect(quotes()).toEqual(['answer']);
   });
 
@@ -586,7 +636,7 @@ describe('SelectionMenu actions', () => {
     const { quotes, showToast } = setup();
     for (const i of [0, 1, 0]) {
       select(passage(i));
-      fireEvent.click(action('Quote'));
+      quote();
     }
     expect(quotes()).toEqual([PASSAGES[0], PASSAGES[1]]);
     expect(showToast).toHaveBeenCalledTimes(1);
@@ -596,11 +646,12 @@ describe('SelectionMenu actions', () => {
 
     for (let i = 2; i < 10; i++) {
       select(passage(i));
-      fireEvent.click(action('Quote'));
+      quote();
     }
     expect(screen.getByText('Quote added, 10 of 10')).toHaveAttribute('role', 'status');
     select(passage(10));
     fireEvent.click(action('Quote'));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(quotes()).toHaveLength(10);
     expect(showToast).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -623,7 +674,7 @@ describe('SelectionMenu actions', () => {
     expect(ask).not.toBeVisible();
     fireEvent.keyDown(document, { key: 'F10', altKey: true });
     expect(action('Quote')).toHaveFocus();
-    fireEvent.click(action('Quote'));
+    quote();
     expect(quotes()).toEqual(['Thread']);
 
     select(passage(0));
@@ -649,18 +700,6 @@ describe('SelectionMenu actions', () => {
     }
   });
 
-  it('quotes the passage and starts dictation, also when it is quoted already', () => {
-    const onDictate = jest.fn();
-    const { quotes, showToast } = setup({ onDictate });
-    for (let i = 1; i <= 2; i++) {
-      select(passage(0));
-      fireEvent.click(action('Dictate a reply'));
-      expect(onDictate).toHaveBeenCalledTimes(i);
-    }
-    expect(quotes()).toEqual([PASSAGES[0]]);
-    expect(showToast).not.toHaveBeenCalled();
-  });
-
   it('asks beside the chat once per passage, and goes away once that is open', async () => {
     let settle: (opened: boolean) => void = () => undefined;
     const onAskBeside = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
@@ -684,8 +723,7 @@ describe('SelectionMenu actions', () => {
   });
 
   it('acts once on a tap that the browser follows with a click', () => {
-    const onDictate = jest.fn();
-    setup({ onDictate });
+    const { dictation } = setup({ useDictation });
     select(passage(0));
     const mic = action('Dictate a reply');
     jest
@@ -694,12 +732,13 @@ describe('SelectionMenu actions', () => {
     pointer(mic, 'pointerdown');
     pointer(mic, 'pointerup');
     fireEvent.click(mic, { detail: 1 });
-    expect(onDictate).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('textbox')).not.toHaveFocus();
+    expect(dictation.start).toHaveBeenCalledTimes(1);
+    /** Swallowed: the browser would send the click to whatever is there by then. */
+    expect(fireEvent.touchEnd(mic)).toBe(false);
   });
 
   it('is entered and left by keyboard, and stays away from the text it was closed on', () => {
-    const { menu } = setup({ onDictate: jest.fn() });
+    const { menu } = setup({ useDictation });
     const scroller = passage(0).parentElement;
     scroller?.setAttribute('tabindex', '0');
     scroller?.focus();
@@ -729,5 +768,236 @@ describe('SelectionMenu actions', () => {
     expect(menu.hidden).toBe(!offered);
     select(passage(0));
     expect(menu.hidden).toBe(offered);
+  });
+
+  describe('replying', () => {
+    const open = (i: number, name = 'Quote') => {
+      select(passage(i));
+      fireEvent.click(action(name));
+    };
+    const type = (value: string) => fireEvent.change(field(), { target: { value } });
+
+    it('writes several replies, each kept with its passage', () => {
+      const { menu, quotes, replies } = setup();
+      open(0);
+      expect(menu).not.toBeVisible();
+      expect(screen.getByRole('dialog', { name: 'Reply to the quoted passage' })).toBeVisible();
+      expect(screen.getByRole('dialog')).toHaveTextContent(PASSAGES[0]);
+      type('first\nreply');
+      fireEvent.keyDown(field(), { key: 'Enter', shiftKey: true });
+      expect(replies()).toEqual([]);
+      fireEvent.keyDown(field(), { key: 'Enter', isComposing: true });
+      expect(replies()).toEqual([]);
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      expect(composer()).toHaveFocus();
+
+      open(1);
+      expect(field()).toHaveValue('');
+      type('second reply');
+      fireEvent.click(action('Add to message'));
+      open(2);
+      fireEvent.click(action('Add to message'));
+
+      expect(replies()).toEqual([
+        { quote: PASSAGES[0], reply: 'first\nreply' },
+        { quote: PASSAGES[1], reply: 'second reply' },
+      ]);
+      expect(quotes()).toEqual([PASSAGES[2]]);
+      expect(screen.getByText('Quote added, 3 of 10')).toHaveAttribute('role', 'status');
+    });
+
+    it('changes the reply of a passage quoted again, and drops it when it is emptied', () => {
+      const { quotes, replies, showToast } = setup();
+      open(0);
+      type('draft');
+      fireEvent.click(action('Add to message'));
+      open(0);
+      expect(field()).toHaveValue('draft');
+      type('better');
+      fireEvent.click(action('Add to message'));
+      expect(replies()).toEqual([{ quote: PASSAGES[0], reply: 'better' }]);
+      expect(showToast).not.toHaveBeenCalled();
+      open(0);
+      type('');
+      fireEvent.click(action('Add to message'));
+      expect(replies()).toEqual([]);
+      expect(quotes()).toEqual([PASSAGES[0]]);
+    });
+
+    it.each([
+      ['Escape', () => fireEvent.keyDown(field(), { key: 'Escape' })],
+      ['a press outside', () => fireEvent(document.body, mouse('pointerdown'))],
+    ])('keeps what was typed when %s closes it', (_name, close) => {
+      const { replies, quotes, showToast } = setup();
+      open(0);
+      type('half a thought');
+      close();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('Your reply is kept.') }),
+      );
+      expect(replies()).toEqual([]);
+      expect(quotes()).toEqual([]);
+
+      open(1);
+      expect(field()).toHaveValue('');
+      close();
+      expect(showToast).toHaveBeenCalledTimes(1);
+      open(0);
+      expect(field()).toHaveValue('half a thought');
+      fireEvent.click(action('Add to message'));
+      open(0);
+      expect(field()).toHaveValue('half a thought');
+    });
+
+    it('stays for a touch that scrolls the page, and closes for a tap', () => {
+      setup();
+      open(0);
+      pointer(document.body, 'pointerdown');
+      pointer(document.body, 'pointercancel');
+      expect(screen.getByRole('dialog')).toBeVisible();
+      pointer(document.body, 'pointerdown');
+      pointer(document.body, 'pointerup');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('stays where it is while its passage is scrolled out of view', () => {
+      setup();
+      open(0);
+      const bubble = screen.getByRole('dialog');
+      const { top } = bubble.style;
+      visible = false;
+      fireEvent.scroll(document);
+      act(() => jest.advanceTimersByTime(20));
+      expect(bubble).toBeVisible();
+      expect(bubble).toHaveStyle({ top });
+    });
+
+    it('stays above an on-screen keyboard that covers the page', () => {
+      const visual = Object.assign(new EventTarget(), {
+        offsetTop: 40,
+        offsetLeft: 0,
+        width: 320,
+        height: 100,
+      });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: visual });
+      const box = jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(rect({ top: 0, bottom: 60, left: 0, right: 288 }));
+      try {
+        setup();
+        open(0);
+        /** From 40 to 140 px is on screen, and there is no room at either side of the passage. */
+        expect(screen.getByRole('dialog')).toHaveStyle({ top: '56px', left: '16px' });
+        visual.offsetTop = 0;
+        act(() => {
+          visual.dispatchEvent(new Event('scroll'));
+          jest.advanceTimersByTime(20);
+        });
+        expect(screen.getByRole('dialog')).toHaveStyle({ top: '24px' });
+      } finally {
+        box.mockRestore();
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
+      }
+    });
+
+    it('is typed in without drawing the page around it', () => {
+      setup();
+      const drawn = jest.fn();
+      open(0);
+      const list = passage(1).closest('[data-chat-pane]');
+      const observer = new MutationObserver(drawn);
+      observer.observe(list ?? document.body, { subtree: true, childList: true, attributes: true });
+      type('a');
+      type('ab');
+      expect(observer.takeRecords()).toEqual([]);
+      observer.disconnect();
+    });
+
+    it('goes away with its conversation', () => {
+      const { unmount } = render(
+        <JotaiRoot>
+          <div className="message-render">Alone</div>
+          <textarea id={mainTextareaId} />
+          <SelectionMenu conversationId="other" />
+        </JotaiRoot>,
+      );
+      select(screen.getByText('Alone'));
+      fireEvent.click(action('Quote'));
+      expect(screen.getByRole('dialog')).toBeVisible();
+      unmount();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  describe('dictating a reply', () => {
+    const open = (name: string) => {
+      select(passage(0));
+      fireEvent.click(action(name));
+    };
+
+    it('records at once from the menu, and only when asked in the field', () => {
+      const { dictation: take } = setup({ useDictation });
+      open('Quote');
+      expect(take.start).not.toHaveBeenCalled();
+      fireEvent.keyDown(field(), { key: 'Escape' });
+      open('Dictate a reply');
+      expect(take.start).toHaveBeenCalledTimes(1);
+      expect(field()).toHaveFocus();
+    });
+
+    it('writes the words in the field, and adds them once they are in', () => {
+      const { dictation: take, redo, replies } = setup({ useDictation });
+      open('Dictate a reply');
+      take.active = true;
+      act(() => heard.field.write('spoken'));
+      redo();
+      expect(field()).toHaveValue('spoken');
+      expect(composer()).toHaveValue('');
+      const stop = action('Stop');
+      expect(stop).toHaveAttribute('aria-pressed', 'true');
+      stop.focus();
+      fireEvent.click(stop);
+      expect(take.stopToComposer).toHaveBeenCalledTimes(1);
+      expect(field()).toHaveFocus();
+
+      /** A stray press does not cost the recording. */
+      fireEvent(document.body, mouse('pointerdown'));
+      expect(screen.getByRole('dialog')).toBeVisible();
+
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      expect(take.stopAndSend).toHaveBeenCalledTimes(1);
+      expect(replies()).toEqual([]);
+      act(() => {
+        heard.field.submit('spoken words');
+      });
+      expect(replies()).toEqual([{ quote: PASSAGES[0], reply: 'spoken words' }]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('says at the field why it cannot record, and can still be typed in', () => {
+      const { dictation: take, replies, showToast } = setup({ useDictation });
+      take.unavailable = 'No engine here';
+      open('Dictate a reply');
+      expect(screen.getByRole('alert')).toHaveTextContent('No engine here');
+      act(() => heard.say('Microphone is not available'));
+      expect(screen.getByRole('alert')).toHaveTextContent('Microphone is not available');
+      expect(showToast).not.toHaveBeenCalled();
+      fireEvent.change(field(), { target: { value: 'typed' } });
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      expect(replies()).toEqual([{ quote: PASSAGES[0], reply: 'typed' }]);
+    });
+
+    it('takes the shortcut to dictate from the composer while the caret is in the field', () => {
+      const { dictation: take } = setup({ useDictation });
+      const page = jest.fn();
+      window.addEventListener('keydown', page);
+      open('Quote');
+      fireEvent.keyDown(field(), { key: 'L', code: 'KeyL', altKey: true, shiftKey: true });
+      expect(take.start).toHaveBeenCalledTimes(1);
+      expect(page).not.toHaveBeenCalled();
+      window.removeEventListener('keydown', page);
+    });
   });
 });

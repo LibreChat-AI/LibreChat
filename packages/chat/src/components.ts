@@ -334,6 +334,11 @@ export {
   default as QuoteButton,
 } from './components/composer/selection/Menu';
 export type { Excerpt, SelectionMenuProps } from './components/composer/selection/Menu';
+export type {
+  ReplyField,
+  ReplyDictation,
+  UseReplyDictation,
+} from './components/composer/selection/Reply';
 export { default as ComposerHints } from './components/composer/bar/Hints';
 export { default as ComposerWaveform } from './components/composer/bar/Waveform';
 export {

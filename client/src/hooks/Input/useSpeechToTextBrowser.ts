@@ -4,6 +4,7 @@ import { useToastContext } from '@librechat/client';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
 import useBrowserSTTBlock, { noteSpeechError, noteSpeechHeard } from './useBrowserSTTBlock';
+import { claimMicrophone, isMicrophoneFree, releaseMicrophone } from './microphone';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -28,12 +29,6 @@ const speechRecognitionModule = SpeechRecognitionImport as SpeechRecognitionModu
 const SpeechRecognition = hasSpeechRecognitionController(speechRecognitionModule)
   ? speechRecognitionModule
   : speechRecognitionModule.default;
-
-/**
- * The composer holding the page's recognizer. There is one microphone to listen to, so one
- * composer at a time: a second one that claimed it too would be handed the first one's words.
- */
-let holder: object | null = null;
 
 /** The same functions every time, so adding them on each start registers them once. */
 const onRecognitionError = (event: Event) =>
@@ -70,9 +65,9 @@ const useSpeechToTextBrowser = (
   const setOwns = useCallback(
     (value: boolean) => {
       if (value) {
-        holder = self;
-      } else if (holder === self) {
-        holder = null;
+        claimMicrophone(self);
+      } else {
+        releaseMicrophone(self);
       }
       ownsRef.current = value;
       setOwnsState(value);
@@ -173,6 +168,13 @@ const useSpeechToTextBrowser = (
     }
   }, [listening, owns, setOwns]);
 
+  /** The person, or the browser for them, has just refused this take the microphone. */
+  useEffect(() => {
+    if (owns && !isMicrophoneAvailable) {
+      showToast({ message: localize('com_ui_microphone_unavailable'), status: 'error' });
+    }
+  }, [owns, isMicrophoneAvailable, showToast, localize]);
+
   const startRecording = useCallback(
     (takeId?: number) => {
       activeTakeIdRef.current = takeId;
@@ -205,7 +207,7 @@ const useSpeechToTextBrowser = (
       }
 
       /** Another composer is recording. Its take is not this one's to share or to end. */
-      if (holder != null && holder !== self) {
+      if (!isMicrophoneFree(self)) {
         showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
         return;
       }
@@ -287,9 +289,7 @@ const useSpeechToTextBrowser = (
         return;
       }
       ownsRef.current = false;
-      if (holder === self) {
-        holder = null;
-      }
+      releaseMicrophone(self);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;

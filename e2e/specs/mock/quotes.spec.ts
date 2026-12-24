@@ -325,6 +325,8 @@ const quoteButton = (page: Page) =>
  * spends the whole retry budget in one attempt. Failing it lets the next attempt select again.
  */
 const POPUP_PRESS_TIMEOUT = 3000;
+/** Where a reply to the quoted passage is typed. Enter adds the passage, with a reply or without. */
+const replyField = (page: Page) => page.getByRole('textbox', { name: 'Write a reply' });
 const pendingChips = (page: Page) => page.getByTestId('composer-chip-quote');
 const messageQuotes = (page: Page) => messagesView(page).getByTestId('message-quotes');
 
@@ -379,6 +381,7 @@ async function addQuote(page: Page, needle: string, expectedCount: number) {
     const button = quoteButton(page);
     await expect(button).toBeVisible({ timeout: 3000 });
     await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
     await expect(pendingChips(page)).toHaveCount(expectedCount);
   }).toPass({ timeout: 30000 });
 }
@@ -440,6 +443,7 @@ test.describe('quote references', () => {
       const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 3000 });
       await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -464,6 +468,7 @@ test.describe('quote references', () => {
       const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 3000 });
       await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -484,6 +489,7 @@ test.describe('quote references', () => {
     await page.waitForTimeout(SETTLE_OBSERVATION_MS);
     await expect(quoteButton(page)).toBeVisible();
     await quoteButton(page).click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toHaveCount(1);
     await expect(pendingChips(page)).toContainText(PARAGRAPHS_PROMPT);
   });
@@ -513,6 +519,7 @@ test.describe('quote references', () => {
     expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(selected);
     await expect(quoteButton(page)).toBeVisible();
     await quoteButton(page).click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toContainText(selected ?? '');
   });
 
@@ -538,6 +545,8 @@ test.describe('quote references', () => {
     await expect(quoteButton(page)).toBeVisible();
     const before = await measureNeedle(page, OPENING_PARAGRAPH);
     await quoteButton(page).click();
+    await expect(replyField(page)).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(pendingChips(page)).toHaveCount(1);
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeFocused();
     await page.waitForTimeout(SETTLE_OBSERVATION_MS);
@@ -572,6 +581,7 @@ test.describe('quote references', () => {
 
     // The marks still answer the pointer.
     await quoteButton(page).click();
+    await replyField(page).press('Enter');
     await expect(quoteButton(page)).toBeHidden();
     const top = await messagesView(page).getByText(PARAGRAPHS_PROMPT).first().boundingBox();
     await rail.locator('[data-msg-id]').nth(1).click();
@@ -660,6 +670,7 @@ test.describe('quote references', () => {
 
     // Still the right excerpt after travelling with the text.
     await quoteButton(page).click();
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toContainText(OPENING_PARAGRAPH);
   });
 
@@ -903,11 +914,15 @@ test.describe('quote references on touch devices', () => {
     // Tapping has to commit before the tap dismisses the selection out from
     // under the click, the second reason this was unusable on a phone.
     await quoteButton(page).tap();
+    // The caret is in the field for the reply, which is what opens a phone's keyboard, and stays
+    // there: the click a browser sends after a tap must not land on what has just opened.
+    await expect(replyField(page)).toBeFocused();
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    await expect(replyField(page)).toBeFocused();
+    await expect(pendingChips(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add to message' }).tap();
     await expect(pendingChips(page)).toHaveCount(1);
     await expect(pendingChips(page)).toContainText(CLOSING_PARAGRAPH);
-
-    // The caret stays out of the composer, so no keyboard rises over what is being read.
-    await expect(page.getByTestId('text-input')).not.toBeFocused();
   });
 
   test('carries a touch-selected excerpt through to the model', async ({ page }) => {
@@ -925,6 +940,9 @@ test.describe('quote references on touch devices', () => {
       const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 5000 });
       await button.tap({ timeout: POPUP_PRESS_TIMEOUT });
+      await page
+        .getByRole('button', { name: 'Add to message' })
+        .tap({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -1105,6 +1123,7 @@ test.describe('quote references on touch devices', () => {
 
     await expect(quoteButton(page)).toBeVisible();
     await quoteButton(page).tap();
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toContainText(OPENING_PARAGRAPH);
   });
 });

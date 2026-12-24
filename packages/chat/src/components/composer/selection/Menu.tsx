@@ -1,24 +1,21 @@
 import { memo, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
-import { useStore } from 'jotai';
-import { createPortal } from 'react-dom';
+import { useAtom, useStore } from 'jotai';
+import { flushSync, createPortal } from 'react-dom';
 import { Mic, TextQuote, MessagesSquare } from 'lucide-react';
 import { cn, Spinner, useLocalize, useToastContext, usePortalContainer } from '@librechat/client';
 import type { MouseEvent, PointerEvent, KeyboardEvent, NamedExoticComponent } from 'react';
-import type { Anchor, Reading } from './range';
+import type { UseReplyDictation } from './Reply';
+import type { Reading } from './range';
+import { follow, measure, liveRange, sameRange, reselect, readSelection } from './range';
 import { bindingFromEvent, bindingHash, parseBinding } from '../../../core/shortcuts';
-import { measure, liveRange, sameRange, reselect, readSelection } from './range';
-import { pendingQuotesByConvoId } from '../../../react/composer';
+import { canStagePassage, replyTargetByConvoId } from '../../../react/replies';
 import { MAX_QUOTE_COUNT } from '../../../core/steer/steer';
 import { SIDE_CHAT_PANE } from '../../../react/side/state';
 import { mainTextareaId } from '../../../core/composer';
 import { getChatPane } from '../../../core/pane';
+import { spotAt } from './position';
+import Reply from './Reply';
 
-/** Vertical gap (px) between the selection and the menu. */
-const GAP = 8;
-/** The same gap under a selection made by touch, whose handle hangs below its last line. */
-const HANDLE_GAP = 28;
-/** Keep the menu this far (px) from the viewport edges. */
-const EDGE_MARGIN = 16;
 /** Quiet period before a mouse-less selection (touch long-press, native handle drag, keyboard
  *  extend) is treated as final. Every change restarts it, so the menu lands once the selection
  *  stops moving instead of chasing a handle. */
@@ -41,8 +38,11 @@ export type SelectionMenuProps = {
   /** Opens a side chat about the passage and resolves to whether it did. Without it the menu
    *  does not offer one. */
   onAskBeside?: (excerpt: Excerpt) => Promise<boolean>;
-  /** Starts the composer's own dictation. Without it the menu has no microphone. */
-  onDictate?: () => void;
+  /** The host's dictation, for the field a reply is written in. Without it that field has no
+   *  microphone. */
+  useDictation?: UseReplyDictation;
+  /** Whether the menu itself offers to dictate, such as not while another recording runs. */
+  canDictate?: boolean;
 };
 
 const focusMainComposer = (): void => document.getElementById(mainTextareaId)?.focus();
@@ -58,32 +58,14 @@ const actionButtons = (menu: HTMLElement): HTMLElement[] => [
   ...menu.querySelectorAll<HTMLElement>('[data-action]:not([hidden])'),
 ];
 
-/** Place the menu on the preferred side, falling back to the other side and finally clamping
- *  into the viewport. */
-const resolveTop = (anchor: Anchor, height: number, touch: boolean): number => {
-  const above = anchor.top - GAP - height;
-  const below = anchor.bottom + (touch ? HANDLE_GAP : GAP);
-  const maxTop = Math.max(EDGE_MARGIN, window.innerHeight - height - EDGE_MARGIN);
-  const fits = (value: number) => value >= EDGE_MARGIN && value <= maxTop;
-
-  /** Touch selections carry an OS callout above them, so the menu goes below. */
-  const [preferred, fallback] = touch ? [below, above] : [above, below];
-  if (fits(preferred)) {
-    return preferred;
-  }
-  if (fits(fallback)) {
-    return fallback;
-  }
-  return Math.min(Math.max(preferred, EDGE_MARGIN), maxTop);
-};
-
 /** With comfortable tap targets when the selection came from a finger. */
 const itemClassName =
   'text-text-primary hover:bg-surface-tertiary focus-visible:ring-border-xheavy inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
 
 /**
- * The floating menu for text selected inside chat messages: quote it, ask about it in a side
- * chat, or answer it by voice.
+ * The floating menu for text selected inside chat messages: write a reply to it, ask about it in
+ * a side chat, or dictate the reply. Replying opens a field at the text, which adds the passage
+ * and the reply to the next message.
  *
  * Pointer and touch platforms surface selections through different events: a mouse drag ends in
  * `mouseup`, but a long-press or a drag of the native selection handles emits no mouse event at
@@ -101,12 +83,14 @@ function SelectionMenu({
   onFocusComposer = focusMainComposer,
   shortcut = 'Alt+F10',
   onAskBeside,
-  onDictate,
+  useDictation,
+  canDictate = useDictation != null,
 }: SelectionMenuProps): React.ReactPortal | null {
   const store = useStore();
   const localize = useLocalize();
   const portals = usePortalContainer();
   const { showToast } = useToastContext();
+  const [target, setTarget] = useAtom(replyTargetByConvoId(conversationId));
   const menuRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
   /** The selection the menu is about. Kept while it is scrolled out of view, so the menu comes
@@ -144,11 +128,8 @@ function SelectionMenu({
       sizeRef.current = null;
     }
     sizeRef.current ??= menu.getBoundingClientRect();
-    const { width, height } = sizeRef.current;
-    const center = (anchor.left + anchor.right) / 2;
-    const maxLeft = Math.max(EDGE_MARGIN, window.innerWidth - width - EDGE_MARGIN);
-    const left = Math.min(Math.max(center - width / 2, EDGE_MARGIN), maxLeft);
-    menu.style.top = `${resolveTop(anchor, height, menu.dataset.touch === 'true')}px`;
+    const { top, left } = spotAt(anchor, sizeRef.current, menu.dataset.touch === 'true');
+    menu.style.top = `${top}px`;
     menu.style.left = `${left}px`;
   }, []);
 
@@ -348,7 +329,8 @@ function SelectionMenu({
   useLayoutEffect(() => {
     pressRef.current = null;
     hide();
-  }, [conversationId, hide]);
+    return () => setTarget(null);
+  }, [conversationId, hide, setTarget]);
 
   /** The passage has been dealt with: the page goes back to nothing selected. */
   const finish = () => {
@@ -357,30 +339,35 @@ function SelectionMenu({
     window.getSelection()?.removeAllRanges();
   };
 
-  /** Adds the passage to the ones the next message goes out with. False when there is no room. */
-  const stage = (text: string, repeatable: boolean): boolean => {
-    const quotes = store.get(pendingQuotesByConvoId(conversationId));
-    if (quotes.includes(text)) {
-      if (!repeatable) {
-        showToast({ message: localize('com_ui_quote_repeated'), status: 'info' });
-      }
-      return true;
+  const announce = useCallback((text: string) => {
+    if (statusRef.current) {
+      statusRef.current.textContent = text;
     }
-    if (quotes.length >= MAX_QUOTE_COUNT) {
+  }, []);
+
+  /** Opens the field for a reply to the passage. */
+  const reply = (reading: Reading, dictate: boolean, touch: boolean) => {
+    if (!canStagePassage(store, conversationId, reading.text)) {
       showToast({
         message: localize('com_ui_quote_limit', { 0: MAX_QUOTE_COUNT }),
         status: 'warning',
       });
-      return false;
+      return;
     }
-    store.set(pendingQuotesByConvoId(conversationId), [...quotes, text]);
-    if (statusRef.current) {
-      statusRef.current.textContent = localize('com_ui_quote_added', {
-        0: quotes.length + 1,
-        1: MAX_QUOTE_COUNT,
-      });
-    }
-    return true;
+    const origin = originRef.current;
+    finish();
+    /** Drawn before the press is over: a phone opens its keyboard only for a field that gets the
+     *  focus while the press is being handled. */
+    flushSync(() =>
+      setTarget({
+        ...follow(reading),
+        quote: reading.text,
+        source: reading.message,
+        dictate,
+        touch,
+        origin,
+      }),
+    );
   };
 
   const ask = async (button: HTMLElement, reading: Reading) => {
@@ -405,17 +392,7 @@ function SelectionMenu({
       void ask(button, reading);
       return;
     }
-    if (!stage(reading.text, action === 'dictate')) {
-      return;
-    }
-    finish();
-    /** Not after a tap: the caret would raise the keyboard over what is read, after each quote. */
-    if (!touch) {
-      onFocusComposer();
-    }
-    if (action === 'dictate') {
-      onDictate?.();
-    }
+    reply(reading, action === 'dictate', touch);
   };
 
   const handleClick = (event: MouseEvent) => {
@@ -519,6 +496,9 @@ function SelectionMenu({
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={abandon}
+        /** A tap has been acted on when the finger is lifted. The click that follows it would
+         *  land on whatever is there by then, such as the field that just opened. */
+        onTouchEnd={(event) => event.preventDefault()}
         /** Keep the selection alive while a mouse click lands. */
         onMouseDown={(event) => event.preventDefault()}
         style={{ top: 0, left: 0 }}
@@ -538,7 +518,7 @@ function SelectionMenu({
           <TextQuote className="size-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{localize('com_ui_quote')}</span>
         </button>
-        {onDictate && (
+        {canDictate && (
           <button
             type="button"
             data-action="dictate"
@@ -550,6 +530,17 @@ function SelectionMenu({
           </button>
         )}
       </div>
+      {target && (
+        <Reply
+          key={target.quote}
+          target={target}
+          announce={announce}
+          useDictation={useDictation}
+          conversationId={conversationId}
+          onFocusComposer={onFocusComposer}
+          onClose={() => setTarget(null)}
+        />
+      )}
       <div ref={statusRef} role="status" className="sr-only" />
     </>,
     portals ?? document.body,

@@ -5,6 +5,7 @@ import { useStore, useAtomValue, useSetAtom } from 'jotai';
 import { QueryKeys, ForkOptions } from 'librechat-data-provider';
 import { MAX_QUOTE_COUNT, composerTextareaId } from '@librechat/chat';
 import {
+  stagePassage,
   sideChatAtom,
   SIDE_CHAT_PANE,
   requestSideChat,
@@ -89,16 +90,12 @@ export default function useAskBeside({
         last.id === shown &&
         (last.branch.includes(messageId) || last.branch[0] === branch[0])
       ) {
-        const quotes = store.get(pendingQuotesByConvoId(last.id));
-        if (!quotes.includes(text)) {
-          if (quotes.length >= MAX_QUOTE_COUNT) {
-            showToast({
-              message: localize('com_ui_quote_limit', { 0: MAX_QUOTE_COUNT }),
-              status: 'warning',
-            });
-            return false;
-          }
-          store.set(pendingQuotesByConvoId(last.id), [...quotes, text]);
+        if (stagePassage(store, last.id, text) === 'limit') {
+          showToast({
+            message: localize('com_ui_quote_limit', { 0: MAX_QUOTE_COUNT }),
+            status: 'warning',
+          });
+          return false;
         }
         if (!isTouchFirst()) {
           document.getElementById(composerTextareaId(SIDE_CHAT_PANE))?.focus();

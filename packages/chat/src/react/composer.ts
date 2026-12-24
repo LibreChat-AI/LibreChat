@@ -3,6 +3,7 @@ import { atomFamily } from 'jotai/utils';
 import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { PrimitiveAtom, createStore } from 'jotai';
+import type { QuoteReply } from '../core/turns/replies';
 import type { Family } from './steer/family';
 
 /** Unsaved split panes share the sentinel conversation id, so include the pane
@@ -47,6 +48,17 @@ export const pendingQuotesByConvoId: Family<string[]> = atomFamily((_conversatio
   atom<string[]>([]),
 );
 
+/** Quoted passages the person wrote a reply to. They become part of the next message's text, so
+ * each reply stays with its passage; passages without one stay in `pendingQuotesByConvoId`. */
+export const pendingRepliesByConvoId: Family<QuoteReply[]> = atomFamily((_conversationId: string) =>
+  atom<QuoteReply[]>([]),
+);
+
+/** Replies that were closed before they were added, by the passage they are to. */
+export const replyDraftsByConvoId: Family<Record<string, string>> = atomFamily(
+  (_conversationId: string) => atom<Record<string, string>>({}),
+);
+
 /** Release every staged reasoning selection except the `keep` keys. A selection
  * survives navigation by design, so members of conversations no longer on
  * screen still hold one; clearing only the mounted panes would carry them
@@ -79,6 +91,18 @@ export const clearPendingComposerContext = (
       }
       jotaiStore.set(family(key), []);
       family.remove(key);
+    }
+  }
+  for (const key of Array.from(pendingRepliesByConvoId.getParams())) {
+    if (!keep.has(key)) {
+      jotaiStore.set(pendingRepliesByConvoId(key), []);
+      pendingRepliesByConvoId.remove(key);
+    }
+  }
+  for (const key of Array.from(replyDraftsByConvoId.getParams())) {
+    if (!keep.has(key)) {
+      jotaiStore.set(replyDraftsByConvoId(key), {});
+      replyDraftsByConvoId.remove(key);
     }
   }
 };
