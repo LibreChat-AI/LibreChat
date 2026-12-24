@@ -118,6 +118,7 @@ export function projectCanonicalResponseTurn(
           intent.parentMessageId,
           intent.mcpServerNames,
           privateReasoning,
+          record.sourceKeyId,
         ),
         ...intent.trace,
         isCreatedByUser: false,

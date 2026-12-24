@@ -74,6 +74,7 @@ const { listResponseModels: listModels } = createAgentModelHandlers({
 const getResponse = createStoredForegroundResponseReader({
   getMessage: db.getMessage,
   getMessages: db.getMessages,
+  findKeyAnswer: db.findKeyAnswer,
   getConvo: db.getConvo,
   logger,
 });

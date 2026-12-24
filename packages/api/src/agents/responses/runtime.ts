@@ -214,6 +214,7 @@ export interface ResponseExecutionRuntime {
   resolveContinuation: (envelope: ResponsesRunEnvelope) => Promise<{
     conversationId: string;
     parentMessageId: string;
+    ownBranch?: boolean;
   }>;
 }
 
@@ -1135,7 +1136,8 @@ export function createResponseExecutionRuntime(
         envelope.payload.model !== record.agentId
       )
         throw new Error('Background response principal changed');
-      return { conversationId: record.conversationId, parentMessageId: record.parentMessageId };
+      const { conversationId, parentMessageId, ownBranch } = record;
+      return { conversationId, parentMessageId, ownBranch };
     },
   };
 }

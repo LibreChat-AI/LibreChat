@@ -228,6 +228,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:1>",
             "outputLayout": [
               {
                 "id": "<item:1>",

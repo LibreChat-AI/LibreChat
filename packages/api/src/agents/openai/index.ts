@@ -37,7 +37,12 @@ export {
 
 export { createServerToolResults } from './results';
 
-export { createStoredChatReader, saveStoredChatCompletion, ChatStorageError } from './stored';
+export {
+  ChatStorageError,
+  createStoredChatReader,
+  saveStoredChatCompletion,
+  createChatContinuationCheck,
+} from './stored';
 
 export {
   createChatCompletionOutput,

@@ -192,7 +192,12 @@ const reasoningEntry = z.object({
 });
 
 export async function loadForegroundResponseHistory(
-  input: { conversationId: string; userId: string; previousResponseId?: string },
+  input: {
+    conversationId: string;
+    userId: string;
+    previousResponseId?: string;
+    ownBranch?: boolean;
+  },
   deps: {
     getMessages: (
       query: {
@@ -208,8 +213,9 @@ export async function loadForegroundResponseHistory(
     const messages = selectResponseHistory(
       (await deps.getMessages({ conversationId: input.conversationId, user: input.userId })) ?? [],
       input.previousResponseId,
+      input.ownBranch,
     );
-    if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
+    if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && messages.length === 0)
       throw new ResponsePersistenceError();
     // A source can hold a whole document, and the branch is known only after the first read. So
     // the private bytes come in a second one, for that branch, and only when it has files.
@@ -301,11 +307,14 @@ export function projectStoredResponseMessage(
   parentMessageId: string,
   mcpServerNames?: Readonly<Record<string, string>>,
   privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
+  /** The API key that receives this answer. */
+  keyId?: string,
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
+      keyId?: string;
       toolsJson?: string;
       incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
@@ -322,6 +331,7 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       responseReceipt: {
+        ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output
           .flatMap((item): StoredResponseOutputLayout[] => {
@@ -726,6 +736,8 @@ export interface ResponseStageInput {
   response: Response;
   conversationId: string;
   agentId: string;
+  /** The API key that asked, kept with the answer it receives. */
+  keyId?: string;
   agent: { id?: string; name?: string | null; model?: string | null };
   codeEnvironmentDecision?: ConversationCodeEnvironmentDecision;
   messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
@@ -782,6 +794,7 @@ export function createResponsePersistence(
     request,
     conversationId,
     agentId,
+    keyId,
     agent,
     codeEnvironmentDecision,
     messages,
@@ -908,6 +921,8 @@ export function createResponsePersistence(
             result,
             parentMessageId,
             resolveOutputServerNames(result),
+            undefined,
+            keyId,
           ),
           isTemporary: isTemporaryTurn(request),
         },
@@ -953,6 +968,8 @@ export function createResponsePersistence(
               result,
               parentMessageId,
               resolveOutputServerNames(result),
+              undefined,
+              keyId,
             ),
             isCreatedByUser: false,
             ...traceFields,

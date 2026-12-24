@@ -47,6 +47,7 @@ import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
+import { getLimitedKeyId } from '~/apiKeys/chats';
 import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
 import { isTriggered } from '../chat/origin';
@@ -275,6 +276,7 @@ export function createBackgroundResponsesHost(
 
   function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
+    const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
       getFileCipher: deps.getFileCipher,
@@ -283,6 +285,7 @@ export function createBackgroundResponsesHost(
       onDispatchError: deps.onError,
       deliveryKey: queue.deliveryKey,
       authorize: (owner, agentId, keyId) => authorize(owner, agentId, keyId, user),
+      ...(limited && { reaches: (record) => record.sourceKeyId === limited }),
       resolveContinuation: async (owner, previous) => {
         const continuation =
           storedToolContinuationReference(req, owner, previous) ??

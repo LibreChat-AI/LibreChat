@@ -372,6 +372,8 @@ export type TAgentApiKeyCreateRequest = {
   expiresAt?: string | null;
   /** Refuse this key's runs when an MCP server does not load; unset follows the deployment. */
   mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyCreateResponse = {
@@ -382,6 +384,8 @@ export type TAgentApiKeyCreateResponse = {
   createdAt: string;
   expiresAt?: string;
   mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyListItem = {
@@ -395,6 +399,8 @@ export type TAgentApiKeyListItem = {
   createdAt: string;
   /** The key's own choice whether its runs need every MCP server; absent when unset. */
   mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyListResponse = {

@@ -28,6 +28,7 @@ const {
   createRemoteModeration,
   admitChatCompletionOutputProtection,
   createStoredChatReader,
+  createChatContinuationCheck,
 } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
@@ -66,6 +67,7 @@ const eventBindingHandlers = createAgentEventBindingHandlers({
   getConvo: db.getConvo,
   getBinding: db.getAgentEventBinding,
   getMessage: db.getMessage,
+  findKeyAnswer: db.findKeyAnswer,
   deleteConvos: db.deleteConvos,
   reserveThread: db.reserveSubagentThread,
 });
@@ -140,6 +142,7 @@ router.post(
   ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
+  createChatContinuationCheck({ findKeyAnswer: db.findKeyAnswer }),
   backgroundSignIn.attach,
   createRemoteModeration('chat.completions', process.env),
   agentRunConcurrency.admit,

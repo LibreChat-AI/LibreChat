@@ -27,6 +27,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null>;
   /** Private grant lookup; its caller must authorize the binding before authentication. */
   validateBoundAgentApiKey: (apiKey: string) => Promise<{
@@ -76,6 +77,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         keyPrefix,
         expiresAt: data.expiresAt || undefined,
         ...(data.mcpStrict != null && { mcpStrict: data.mcpStrict }),
+        ...(data.ownChatsOnly && { ownChatsOnly: true }),
         ...(data.binding ? { binding: data.binding } : {}),
         ...(data.binding && tenantId ? { tenantId } : {}),
       };
@@ -102,6 +104,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         createdAt: apiKeyDoc.createdAt,
         expiresAt: apiKeyDoc.expiresAt,
         ...(apiKeyDoc.mcpStrict != null && { mcpStrict: apiKeyDoc.mcpStrict }),
+        ...(apiKeyDoc.ownChatsOnly && { ownChatsOnly: true }),
       };
     } catch (error) {
       logger.error('[createAgentApiKey] Error creating API key:', error);
@@ -114,6 +117,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null> {
     const AgentApiKey = mongoose.models.AgentApiKey;
     const keyHash = await keyDigest(apiKey, apiKey.startsWith('sk-bound-'));
@@ -140,6 +144,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
       keyId: keyDoc._id as Types.ObjectId,
       ...(keyDoc.binding ? { binding: keyDoc.binding } : {}),
       ...(keyDoc.mcpStrict != null && { mcpStrict: keyDoc.mcpStrict }),
+      ...(keyDoc.ownChatsOnly && { ownChatsOnly: true }),
     };
   }
 
@@ -148,6 +153,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null> {
     if (apiKey.startsWith('sk-bound-')) return null;
     const key = await lookupKey(apiKey);
@@ -156,6 +162,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
           userId: key.userId,
           keyId: key.keyId,
           ...(key.mcpStrict != null && { mcpStrict: key.mcpStrict }),
+          ...(key.ownChatsOnly && { ownChatsOnly: true }),
         }
       : null;
   }
@@ -188,6 +195,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         createdAt: key.createdAt,
         ...(key.binding != null && { bound: true }),
         ...(key.mcpStrict != null && { mcpStrict: key.mcpStrict }),
+        ...(key.ownChatsOnly && { ownChatsOnly: true }),
       }));
     } catch (error) {
       logger.error('[listAgentApiKeys] Error listing API keys:', error);
@@ -244,6 +252,7 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         createdAt: keyDoc.createdAt,
         ...(keyDoc.binding ? { binding: keyDoc.binding } : {}),
         ...(keyDoc.mcpStrict != null && { mcpStrict: keyDoc.mcpStrict }),
+        ...(keyDoc.ownChatsOnly && { ownChatsOnly: true }),
       };
     } catch (error) {
       logger.error('[getAgentApiKeyById] Error getting API key:', error);

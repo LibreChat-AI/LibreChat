@@ -286,6 +286,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:3>",
             "outputLayout": [
               {
                 "id": "<item:1>",

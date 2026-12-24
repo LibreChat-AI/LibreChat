@@ -411,8 +411,11 @@ export async function runRemoteResponse(
     `${LOG_PREFIX} Request ${responseId} started for agent ${agentId}, stream: ${request.stream === true}`,
   );
 
-  const { conversationId, parentMessageId: previousMessageId } =
-    await responseRuntime.resolveContinuation(envelope);
+  const {
+    conversationId,
+    parentMessageId: previousMessageId,
+    ownBranch,
+  } = await responseRuntime.resolveContinuation(envelope);
   const turn = createResponseTurn({
     runtime: responseRuntime,
     context,
@@ -527,6 +530,7 @@ export async function runRemoteResponse(
               conversationId,
               userId: principal.userId,
               previousResponseId: previousMessageId,
+              ownBranch,
             },
             { getMessages: deps.db.getMessages },
           )
@@ -747,6 +751,7 @@ export async function runRemoteResponse(
         request: services.turn,
         conversationId,
         agentId,
+        keyId: services.keyId,
         agent,
         codeEnvironmentDecision,
         messages: inputChainMessages,

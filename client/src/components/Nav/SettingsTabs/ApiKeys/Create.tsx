@@ -31,6 +31,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
   const [nameError, setNameError] = useState(false);
   const [expiry, setExpiry] = useState(DEFAULT_EXPIRY);
   const [mcpStrict, setMCPStrict] = useState(false);
+  const [ownChatsOnly, setOwnChatsOnly] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const createMutation = useCreateAgentApiKeyMutation();
 
@@ -52,6 +53,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
         expiresAt: computeExpiresAt(expiry),
         // Unchecked leaves the choice to the deployment's default.
         ...(mcpStrict && { mcpStrict: true }),
+        ...(ownChatsOnly && { ownChatsOnly: true }),
       });
       onCreated(result);
     } catch {
@@ -121,6 +123,27 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
           </Label>
           <p id="api-key-mcp-strict-note" className="text-text-secondary text-xs">
             {localize('com_ui_api_key_mcp_strict_note')}
+          </p>
+        </div>
+      </div>
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id="api-key-own-chats"
+          checked={ownChatsOnly}
+          aria-labelledby="api-key-own-chats-label"
+          aria-describedby="api-key-own-chats-note"
+          onCheckedChange={(checked) => setOwnChatsOnly(checked === true)}
+        />
+        <div className="space-y-1">
+          <Label
+            id="api-key-own-chats-label"
+            htmlFor="api-key-own-chats"
+            className="text-sm font-medium"
+          >
+            {localize('com_ui_api_key_own_chats')}
+          </Label>
+          <p id="api-key-own-chats-note" className="text-text-secondary text-xs">
+            {localize('com_ui_api_key_own_chats_note')}
           </p>
         </div>
       </div>

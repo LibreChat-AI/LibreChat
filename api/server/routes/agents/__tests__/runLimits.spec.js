@@ -35,6 +35,7 @@ jest.mock('@librechat/api', () => ({
   createRemoteModeration: () => mockStep('moderation'),
   createStoredToolContinuation: () => mockStep('continue'),
   createStoredChatReader: () => mockStep('stored'),
+  createChatContinuationCheck: () => (_req, _res, next) => next(),
   keyRunContext: (_req, _res, next) => next(),
   restoreResponseToolSchemas: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
