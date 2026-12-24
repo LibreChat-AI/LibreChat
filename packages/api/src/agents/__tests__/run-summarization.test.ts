@@ -805,6 +805,41 @@ describe('summarizationEnabled resolution', () => {
 // Suite 4: summarizationConfig field passthrough
 // ---------------------------------------------------------------------------
 describe('summarizationConfig field passthrough', () => {
+  it("sends the summary endpoint's own tool name limit when it differs", async () => {
+    const agents = await callAndCapture({
+      summarizationConfig: { enabled: true, provider: 'anthropic', model: 'claude-3-haiku' },
+      appConfig: {
+        endpoints: { anthropic: { toolNameMaxLength: 128 } },
+      } as unknown as AppConfig,
+    });
+    const config = agents[0].summarizationConfig as Record<string, unknown>;
+    expect(config.parameters).toEqual({ toolNameMaxLength: 128 });
+  });
+
+  it.each([undefined, 'openAI'])(
+    "keeps the agent endpoint's limit for a summary on its own client (provider %s)",
+    async (provider) => {
+      const agents = await callAndCapture({
+        agents: [makeAgent({ endpoint: 'LiteLLM' })],
+        summarizationConfig: { enabled: true, provider },
+        appConfig: {
+          endpoints: {
+            custom: [
+              {
+                name: 'LiteLLM',
+                apiKey: 'key',
+                baseURL: 'https://litellm.example/v1',
+                toolNameMaxLength: 32,
+              },
+            ],
+          },
+        } as unknown as AppConfig,
+      });
+      const config = agents[0].summarizationConfig as Record<string, unknown>;
+      expect(config.parameters ?? {}).not.toHaveProperty('toolNameMaxLength');
+    },
+  );
+
   it('all fields pass through to agentInputs', async () => {
     const agents = await callAndCapture({
       summarizationConfig: {

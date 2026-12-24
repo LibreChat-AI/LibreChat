@@ -225,6 +225,7 @@ import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/op
 import { getSummaryKey, loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
+import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
@@ -243,7 +244,6 @@ import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
@@ -2513,6 +2513,19 @@ function shapeSummarizationConfig(
     }
   }
 
+  /** The SDK inherits the agent's limit, which only a summary on another client replaces. */
+  const summaryEndpoint = ownTarget != null ? rawProvider : (source ?? rawProvider);
+  if (isNonEmptyString(summaryEndpoint)) {
+    const limit = resolveToolNameMaxLength({ appConfig, endpoint: summaryEndpoint });
+    const inherited = resolveToolNameMaxLength({
+      appConfig,
+      endpoint: agentEndpoint ?? fallbackProvider,
+    });
+    if (limit !== inherited) {
+      parameters = { toolNameMaxLength: limit, ...parameters };
+    }
+  }
+
   const guardedParameters = storedTransport
     ? guardSummarizationOptions({
         provider,
@@ -4159,6 +4172,10 @@ export async function createRun({
           provider,
           streaming,
           streamUsage,
+          toolNameMaxLength: resolveToolNameMaxLength({
+            appConfig,
+            endpoint: agent.endpoint ?? agent.provider,
+          }),
         },
         modelParameters,
       ) as t.RunLLMConfig,

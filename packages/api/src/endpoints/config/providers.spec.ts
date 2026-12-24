@@ -6,6 +6,7 @@ import {
   providerConfigMap,
   resolveTitleConfig,
   resolveTitleTiming,
+  resolveToolNameMaxLength,
 } from './providers';
 
 const buildAppConfig = (
@@ -145,6 +146,33 @@ describe('getProviderConfig', () => {
     const result = getProviderConfig({ provider: 'openrouter', appConfig });
 
     expect(result.overrideProvider).toBe(Providers.ANTHROPIC);
+  });
+});
+
+describe('resolveToolNameMaxLength', () => {
+  const appConfig = {
+    endpoints: {
+      all: { toolNameMaxLength: 80 },
+      [EModelEndpoint.openAI]: { toolNameMaxLength: 64 },
+      [EModelEndpoint.google]: { titleModel: 'gemini' },
+      [EModelEndpoint.custom]: [{ name: 'Gateway', toolNameMaxLength: 128 }],
+    },
+  } as unknown as AppConfig;
+
+  it.each([
+    ['its own setting over `all`', EModelEndpoint.openAI, 64],
+    ['a custom endpoint setting', 'Gateway', 128],
+    ['`all` when it has no setting', EModelEndpoint.google, 80],
+    ['`all` when it has no configuration', EModelEndpoint.anthropic, 80],
+  ])('uses %s', (_, endpoint, expected) => {
+    expect(resolveToolNameMaxLength({ appConfig, endpoint })).toBe(expected);
+  });
+
+  it('defaults to the 64 characters major providers accept', () => {
+    expect(resolveToolNameMaxLength({ endpoint: EModelEndpoint.openAI })).toBe(64);
+    expect(resolveToolNameMaxLength({ appConfig: buildAppConfig([]), endpoint: 'missing' })).toBe(
+      64,
+    );
   });
 });
 
