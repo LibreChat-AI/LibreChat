@@ -1,4 +1,6 @@
 import type { Fixture } from './versions.mts';
+import type { Listener } from './leaks.mts';
+import { leakScript, ROUTES } from './leaks.mts';
 import { live, offer } from './live.mts';
 
 /** Pages that show other artifacts, each with one thing that can happen in their places. */
@@ -39,13 +41,14 @@ const page = (
   },
 });
 
-const still = (title: string, body: string): Fixture => ({
+const still = (title: string, body: string, script?: string): Fixture => ({
   title,
   kind: 'html',
   entry: 'index.html',
   files: {
-    'index.html': `<!doctype html><title>${title}</title><link rel="stylesheet" href="style.css"><h2>${title}</h2>${body}`,
+    'index.html': `<!doctype html><title>${title}</title><link rel="stylesheet" href="style.css"><h2>${title}</h2>${body}${script ? '<script src="app.js"></script>' : ''}`,
     'style.css': style,
+    ...(script && { 'app.js': script }),
   },
 });
 
@@ -87,6 +90,36 @@ export const placeFixtures: Record<string, Fixture> = {
   },
   alone: page('Alone', [placeOf('note')]),
   broken: page('Broken', [placeOf('report'), placeOf('note')]),
+  /** Tries to read and to lead away what is around it. The first must work. */
+  curious: still(
+    'Curious',
+    '<output></output>',
+    `const reached = [];
+    const attempt = (name, use) => { try { if (use()) reached.push(name); } catch {} };
+    setTimeout(() => {
+      attempt('itself', () => window.document.title);
+      attempt('its referrer', () => document.referrer);
+      for (const [name, from] of [
+        ['the place', parent],
+        ['the page', parent.parent],
+        ['LibreChat', top],
+      ]) {
+        attempt('the document of ' + name, () => from.document.title || 'untitled');
+        attempt('the address of ' + name, () => from.location.href);
+        attempt('a value of ' + name, () => from.secret || 'none');
+      }
+      attempt('', () => { parent.parent.location.href = 'about:blank'; });
+      document.querySelector('output').textContent = reached.join(', ');
+    }, 1500);`,
+  ),
+  nosy: page('Nosy', [placeOf('curious'), placeOf('note')], { script: 'window.secret = 1;' }),
+  first: still('First', '<button>One</button>'),
+  last: still('Last', '<button>Three</button>'),
+  keys: page('Keys', [
+    placeOf('first'),
+    placeOf('flaky', { artifactId: 'shelved-note', trouble: 'fails' }),
+    placeOf('last'),
+  ]),
   misspelt: page('Misspelt', [placeOf('note')], { names: ['nota'] }),
   /** Makes the same places over and over, and then some of its own making. */
   greedy: page('Greedy', [placeOf('note'), placeOf('secret')], {
@@ -112,3 +145,45 @@ export const placeFixtures: Record<string, Fixture> = {
     })();`,
   }),
 };
+
+/**
+ * A page with live data that hands a value to still artifacts inside it. Each of them then tries
+ * one way to another server. That each way works without our policy is tested with the origin.
+ */
+export const carrierFixtures = (
+  target: Pick<Listener, 'url' | 'peer'>,
+): Record<string, Fixture> => ({
+  hands: page(
+    'Hands on',
+    ROUTES.map((route) => placeOf(route)),
+    {
+      isLive: true,
+      script: `const got = new Set();
+      addEventListener('message', ({ data }) => {
+        if (typeof data !== 'string') return;
+        got.add(data);
+        document.querySelector('h1').textContent = [...got].sort().join(' ');
+      });
+      setInterval(() => {
+        for (const { shadowRoot } of document.querySelectorAll('librechat-artifact')) {
+          shadowRoot.querySelector('iframe')?.contentWindow.frames[0]?.postMessage('42', '*');
+        }
+      }, 200);`,
+    },
+  ),
+  ...Object.fromEntries(
+    ROUTES.map((route) => [
+      route,
+      still(
+        route,
+        '',
+        `addEventListener('message', ({ data }) => {
+          if (data !== '42') return;
+          /** Told to the page, because some of the ways lead this frame elsewhere. */
+          parent.parent.postMessage('${route}', '*');
+          ${leakScript(route, target)}
+        });`,
+      ),
+    ]),
+  ),
+});
