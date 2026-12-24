@@ -1311,6 +1311,7 @@
   "com_endpoint_message": "Message",
   "com_endpoint_message_new": "Message {{0}}",
   "com_endpoint_message_not_appendable": "Edit your message or Regenerate.",
+  "com_endpoint_my_agents": "My Agents",
   "com_endpoint_my_preset": "My Preset",
   "com_endpoint_no_presets": "No presets yet",
   "com_endpoint_no_presets_description": "Save your current model settings or import a preset to get started.",

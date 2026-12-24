@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { cn, Button } from '@librechat/client';
-import { EModelEndpoint, alternateName, getEndpointField } from 'librechat-data-provider';
+import { getProviderName } from '@librechat/chat';
+import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
 import type { ArchiveFileKey, TEndpointsConfig } from 'librechat-data-provider';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { getKeyStatus } from '~/components/Input/SetKeyDialog/utils';
@@ -34,7 +35,7 @@ export default function ProviderKeyRow({
     ? localize(
         archive.name === 'assistants' ? 'com_ui_openai_archive_key' : 'com_ui_azure_archive_key',
       )
-    : (alternateName[endpoint] ?? endpoint);
+    : getProviderName(endpoint, localize);
   const hour12 = useClockFormat();
   const status = getKeyStatus(localize, savedExpiry, hour12);
 

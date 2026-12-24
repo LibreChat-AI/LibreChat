@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
+import { getProviderName } from '@librechat/chat';
 import {
   Permissions,
-  alternateName,
   PermissionBits,
   EModelEndpoint,
   PermissionTypes,
@@ -28,6 +28,7 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { filterMentionEndpoints } from './mentions';
 import useModelSpecs from '~/hooks/Agents/specs';
+import useLocalize from '~/hooks/useLocalize';
 import { insertUserName } from '~/utils/name';
 
 /** An entry of the `@` list. Entries are many and few are on screen, so an entry says what its icon
@@ -42,6 +43,7 @@ const defaultInterface = getConfigDefaults().interface;
 
 export default function useMentions() {
   const { lang } = useChatSettings();
+  const localize = useLocalize();
   const { user } = useAuthContext();
   const viewerName = user?.name;
   const agentsReady = useCatalogReady('agents');
@@ -166,7 +168,7 @@ export default function useMentions() {
       ...(interfaceConfig.modelSelect === true ? validEndpoints : []).map((endpoint) => ({
         id: `endpoint:${endpoint}`,
         value: endpoint,
-        label: alternateName[endpoint as string] ?? endpoint ?? '',
+        label: getProviderName(endpoint, localize),
         type: 'endpoint' as const,
         face: { conversation: { endpoint } },
       })),
@@ -204,6 +206,7 @@ export default function useMentions() {
     validEndpointSet,
     endpointsConfig,
     lang,
+    localize,
     viewerName,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,

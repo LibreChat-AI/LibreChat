@@ -1,4 +1,4 @@
-import { alternateName } from 'librechat-data-provider';
+import { alternateName, EModelEndpoint } from 'librechat-data-provider';
 
 /** A value as `JSON.parse` produces it. */
 export type JsonValue = string | number | boolean | null | JsonValue[] | ErrorPayload;
@@ -38,8 +38,17 @@ export function readObject(json: ErrorPayload | undefined, key: string): ErrorPa
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 }
 
-/** The name a reader recognizes for an endpoint id. */
-export function getProviderName(endpoint: string): string {
+/** `useLocalize`, as far as naming an endpoint needs it. */
+export type NameLocalizer = (key: 'com_endpoint_my_agents' | 'com_ui_custom') => string;
+
+/** The name a reader recognizes for an endpoint id: brands as written, plain words translated. */
+export function getProviderName(endpoint: string, localize: NameLocalizer): string {
+  if (endpoint === EModelEndpoint.agents) {
+    return localize('com_endpoint_my_agents');
+  }
+  if (endpoint === EModelEndpoint.custom) {
+    return localize('com_ui_custom');
+  }
   return (alternateName as Record<string, string | undefined>)[endpoint] ?? endpoint;
 }
 

@@ -21,7 +21,7 @@ export default function ModelError({ json, message }: ErrorRendererProps): React
   const errorKey = readString(json, 'code') ?? readString(json, 'type');
   const info = readString(json, 'info');
   /** `info` is an endpoint id on these payloads; the conversation's own provider is the fallback. */
-  const provider = info != null ? getProviderName(info) : conversationProvider;
+  const provider = info != null ? getProviderName(info, localize) : conversationProvider;
 
   if (errorKey === ErrorTypes.MISSING_MODEL) {
     return provider != null
@@ -38,7 +38,9 @@ export default function ModelError({ json, message }: ErrorRendererProps): React
   if (errorKey === ViolationTypes.ILLEGAL_MODEL_REQUEST) {
     const [endpoint, model] = info?.split('|') ?? [];
     const requestedProvider =
-      endpoint != null && endpoint !== '' ? getProviderName(endpoint) : conversationProvider;
+      endpoint != null && endpoint !== ''
+        ? getProviderName(endpoint, localize)
+        : conversationProvider;
     if (model == null || model === '' || requestedProvider == null) {
       return localize('com_error_model_not_found');
     }

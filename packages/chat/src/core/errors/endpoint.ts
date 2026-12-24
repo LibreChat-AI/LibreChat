@@ -15,6 +15,7 @@ import type {
   TConversation,
   TEndpointsConfig,
 } from 'librechat-data-provider';
+import type { NameLocalizer } from './payload';
 import type { ErrorSource } from './source';
 import { getProviderName } from './payload';
 
@@ -203,6 +204,7 @@ export function resolveErrorEndpoint(
   source: ErrorSource | undefined,
   payloadEndpoint: string | undefined,
   environment: ErrorEnvironment,
+  localize: NameLocalizer,
 ): ErrorEndpoint {
   const { agentsMap, savedAgents, endpointsConfig, conversation } = environment;
   const { rowEndpoint, rowModel, conversationAgentId, partAgentId } = resolveErrorIdentity(
@@ -221,7 +223,7 @@ export function resolveErrorEndpoint(
   return {
     endpoint,
     endpointType,
-    provider: endpoint ? getProviderName(endpoint) : undefined,
+    provider: endpoint ? getProviderName(endpoint, localize) : undefined,
     model: agentRow ? agentIdentity?.model : rowModel,
     agent: agentIdentity?.agent
       ? savedAgents?.[stripAgentIdSuffix(agentIdentity.agent.id)]
