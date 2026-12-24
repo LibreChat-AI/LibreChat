@@ -44,6 +44,7 @@ import type { TurnConversationRequest } from '~/conversations/save';
 import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ContextAgent } from './systemParts';
+import type { MemoryReader } from './chat/state';
 import type { TurnCaller } from '~/agents/scope';
 import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
@@ -737,9 +738,6 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
   );
 }
 
-/** Who a run answers: the person whose memories it could read, or whoever holds their API key. */
-export type MemoryReader = 'person' | 'key';
-
 /** What the first agent of a run may do when its owner has chosen nothing. */
 const UNSET_ACCESS: Record<MemoryReader, 'read' | 'none'> = { person: 'read', key: 'none' };
 
@@ -748,7 +746,7 @@ export interface MemoryRun {
   first?: boolean;
   /** Whether the automatic memory step is on (`isMemoryAgentEnabled`): every agent then reads. */
   extracts?: boolean;
-  reader?: MemoryReader;
+  reader: MemoryReader;
 }
 
 /**
@@ -757,7 +755,7 @@ export interface MemoryRun {
  */
 export function getMemoryAccess(
   agent: InlineMemoryAgent,
-  { first = false, extracts = false, reader = 'person' }: MemoryRun = {},
+  { first = false, extracts = false, reader }: MemoryRun,
 ): 'edit' | 'read' | 'none' {
   if (agent?.memory_access === MemoryAccess.none) return 'none';
   if (agentHasInlineMemoryTools(agent)) return 'edit';

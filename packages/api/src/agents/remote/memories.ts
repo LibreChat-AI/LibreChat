@@ -1,7 +1,7 @@
 import type { AllMethods } from '@librechat/data-schemas';
 import type { RunInstructions } from '../instructions/run';
+import type { MemoryReader } from '../chat/state';
 import type { AgentWithTools } from '../context';
-import type { MemoryReader } from '../memory';
 import type { TurnCaller } from '../scope';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';

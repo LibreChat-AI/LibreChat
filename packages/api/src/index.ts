@@ -205,6 +205,7 @@ export { createDiscordRateStore } from './channels/discord/buckets';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
+export { applyTurnMemoryPolicy } from './agents/chat/policy';
 export { createDiscordAskSender } from './channels/discord/commandAuthority';
 export {
   normalizeDiscordInteraction,

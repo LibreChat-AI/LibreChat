@@ -5,6 +5,7 @@ import type { TurnContextHolder } from '../turnContext/prepare';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { MCPManager } from '~/mcp/MCPManager';
 import { createResumeContext } from './context';
+import { asTurn } from './turn.helper';
 
 type Input = Parameters<typeof createResumeContext>[0];
 
@@ -299,6 +300,7 @@ describe('createResumeContext', () => {
     const resume = (
       { first, second }: { first?: object; second?: object },
       pin: Partial<TurnContextPin>,
+      turn: object = {},
     ) => {
       const primary = { id: 'first', instructions: 'Be brief.', ...first };
       const other = {
@@ -310,6 +312,7 @@ describe('createResumeContext', () => {
       const apply = createResumeContext({
         req: {
           user,
+          ...turn,
           config: {
             ...remembering,
             endpoints: { agents: { promptCache: { stableContext: true } } },
@@ -350,6 +353,13 @@ describe('createResumeContext', () => {
       ['another one', { second: none }],
     ])('leaves them out of the instructions otherwise (%s)', async (_which, agents) => {
       expect(await resume(agents, {})).not.toContain('Likes green.');
+    });
+
+    it('gives an event of an API key none until the owner of the agent chooses', async () => {
+      const byKey = asTurn({ reader: 'key' });
+      expect(await resume({}, {}, byKey)).not.toContain('Likes green.');
+      const first = { memory_access: MemoryAccess.read };
+      expect(await resume({ first }, {}, byKey)).toContain('Likes green.');
     });
 
     it('goes on when that agent never shared the history with them', async () => {
