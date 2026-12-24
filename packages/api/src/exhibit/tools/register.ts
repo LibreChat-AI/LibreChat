@@ -400,9 +400,7 @@ export function createArtifactToolResolver({
     }
     const upstreamTokenProvider =
       given.upstreamTokenProvider ??
-      (res && !given.isUnattended
-        ? liveDeps.createUpstreamTokenProvider(req, res, person)
-        : undefined);
+      (!given.isUnattended ? liveDeps.createUpstreamTokenProvider(req, res, person) : undefined);
     const onOAuthCredentialsChanging = liveDeps.createOAuthCredentialsChanging(req);
     return {
       session: {

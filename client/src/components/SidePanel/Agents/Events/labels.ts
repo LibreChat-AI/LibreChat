@@ -9,6 +9,7 @@ import type {
   SubscriptionActors,
   AgentEventType,
   RunGrantView,
+  SubscriptionRun,
   SubscriptionRunReply,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
@@ -189,6 +190,15 @@ export const grantLabels: Partial<Record<RunGrantView['state'], TranslationKeys>
   revoked: 'com_ui_events_needs_grant',
 };
 
+/**
+ * The same for one grant read in full. An agent with nothing to allow runs as it is, so a
+ * grant it lacks is not a warning.
+ */
+export function grantWarning({ state, targets, tools }: RunGrantView): TranslationKeys | undefined {
+  const bare = targets.length === 0 && tools.offered.length === 0 && !tools.servers?.length;
+  return bare && state !== 'changed' ? undefined : grantLabels[state];
+}
+
 /** What the latest event did for a subscription, as its card says it. */
 export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   started: 'com_ui_events_run_started',
@@ -274,12 +284,40 @@ export const reasonLabels: Record<string, TranslationKeys> = {
   error_response: 'com_ui_events_reason_error_response',
 };
 
+/** Why a run went without its agent's tools, by the server's code. */
+const withheldLabels: Record<string, TranslationKeys> = {
+  consent_missing: 'com_ui_events_grant_missing',
+  consent_expired: 'com_ui_events_grant_expired',
+  consent_revoked: 'com_ui_events_withheld_revoked',
+  binding_mismatch: 'com_ui_events_withheld_changed',
+  rbac_denied: 'com_ui_events_withheld_access',
+};
+
+type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'withheld'>;
+
+/** Whether a run finished, but without tools its agent has: never shown as one that just ran. */
+export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
+  status === 'success' && withheld != null;
+
+/** A run's result, in the words of the list that shows it. */
+export const runLabel = (
+  run: RanRun,
+  words: Record<ScheduleRunStatus, TranslationKeys>,
+): TranslationKeys =>
+  ranWithoutTools(run) ? 'com_ui_automations_result_without_tools' : words[run.status];
+
+/** Why a run ended as it did, or went without tools, where the server's code has words. */
+export const runReason = ({ reason, withheld }: RanRun): TranslationKeys | undefined =>
+  (reason != null ? reasonLabels[reason] : undefined) ??
+  (withheld != null ? withheldLabels[withheld] : undefined);
+
 const errorLabels: Record<string, TranslationKeys> = {
   subscription_invalid: 'com_ui_events_error_invalid',
   subscription_placeholder: 'com_ui_events_error_placeholder',
   subscription_not_found: 'com_ui_events_error_not_found',
   subscription_conflict: 'com_ui_events_error_conflict',
   subscription_limit: 'com_ui_events_error_limit',
+  subscription_grant_changed: 'com_ui_events_error_grant',
   project_unavailable: 'com_ui_events_project_unavailable',
   project_selection_unavailable: 'com_ui_events_project_selection_unavailable',
   agent_unavailable: 'com_ui_events_error_agent',

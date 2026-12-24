@@ -668,6 +668,7 @@ describe('EventPanelEditor', () => {
     fireEvent.change(screen.getByLabelText('Instructions'), {
       target: { value: 'Concurrent draft' },
     });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() =>
@@ -728,7 +729,7 @@ describe('EventPanelEditor', () => {
     fireEvent.change(screen.getByLabelText('Instructions'), {
       target: { value: 'Discarded event draft' },
     });
-    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
     const firstNavigate = jest.fn();
     act(() => {
       first.jotaiStore.get(leaveGuardAtom)?.(firstNavigate);

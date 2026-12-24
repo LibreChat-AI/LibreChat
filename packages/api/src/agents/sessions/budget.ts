@@ -133,7 +133,7 @@ export function sessionRunBudgetPolicy(
     throw unavailable();
   if (!required && (trusted || units == null || !owner.existing)) return;
   const value = ceiling.safeParse(pinned && pinned.success ? pinned.data.ceiling : units);
-  if (!owner.user || !owner.tenant || !owner.stream || owner.createdAt == null || !value.success) {
+  if (!owner.user || !owner.stream || owner.createdAt == null || !value.success) {
     if (required) throw unavailable();
     return;
   }

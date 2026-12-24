@@ -11,7 +11,7 @@ import { isUserProvided } from '~/utils/common';
 import { loadServiceKey } from '~/utils/key';
 
 type SummaryParameters = SummarizationConfig['parameters'];
-type Environment = Readonly<Record<string, string | undefined>>;
+export type Environment = Readonly<Record<string, string | undefined>>;
 
 /** What the client of a summary needs beyond the settings in `summarization.parameters`. */
 export interface SummaryClient {
@@ -204,9 +204,12 @@ function getBedrockCredentials({ env, parameters }: SummaryTarget): SummaryCrede
   const options: Record<string, unknown> = region ? { region } : {};
   const { bedrockBearerToken, bedrockApiKey, bedrockApiSecret } = parameters ?? {};
   if (firstSet(bedrockBearerToken) || (firstSet(bedrockApiKey) && firstSet(bedrockApiSecret))) {
-    if (isUserProvided(BEDROCK_AWS_SESSION_TOKEN)) {
-      /** Empty, so the client does not send the placeholder; one the parameters set replaces it. */
-      options.bedrockApiSessionToken = '';
+    /** Empty, so the client reads none from the environment; one the parameters set replaces it. */
+    options.bedrockApiSessionToken = '';
+    options.bedrockBearerToken = '';
+    if (firstSet(env.AWS_BEARER_TOKEN_BEDROCK) && !firstSet(bedrockBearerToken)) {
+      /** The AWS client also looks for that token itself, and would prefer it to the keys. */
+      options.clientOptions = { authSchemePreference: ['sigv4'] };
     }
     return { ok: true, value: { options } };
   }

@@ -220,6 +220,8 @@ const nonPrefixClientOptionNames: readonly string[] = [
   'toolChoice',
   'parallelToolCalls',
   'functionCall',
+  /** Shortens names on the wire deterministically; the full names are hashed above. */
+  'toolNameMaxLength',
 ];
 
 const nonPrefixClientOptionKeys = normalizedKeySet(nonPrefixClientOptionNames);

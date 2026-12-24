@@ -120,6 +120,7 @@ export const liveFixtures: Record<string, Fixture> = {
   'live-connect': live([offer('sales')], {
     missing: [{ name: 'crm', server: 'crm', code: 'needs_connection' }],
   }),
+  'live-company': live([offer('sales', { getsSignIn: true })], { codes: { sales: 'sign_in' } }),
   'live-missing': live([], {
     missing: [{ name: 'crm', server: 'crm', code: 'not_allowed' }],
   }),

@@ -1,5 +1,6 @@
 import { Keyv } from 'keyv';
 import express from 'express';
+import { inspect } from 'util';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { createServer } from 'http';
@@ -21,7 +22,9 @@ import {
 import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { IncomingHttpHeaders } from 'http';
 import type { AddressInfo } from 'net';
+import type { OboTokenResolver, UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { MCPOptions, ParsedServerConfig } from '~/mcp/types';
 import type { Declared, LiveService } from './service';
 import type { AdminAuditEvent } from '~/admin/audit';
@@ -70,6 +73,7 @@ interface Received {
   tool: string;
   args: Record<string, unknown>;
   key?: string;
+  headers: IncomingHttpHeaders;
 }
 
 /** An MCP server on this computer that keeps what it receives. */
@@ -79,6 +83,9 @@ async function startServer(tools: Tools) {
   const state = {
     tools,
     received,
+    /** The headers of every request, whatever it was for. */
+    requests: [] as IncomingHttpHeaders[],
+    accepts: undefined as ((headers: IncomingHttpHeaders) => boolean) | undefined,
     running: 0,
     most: 0,
     cancelled: 0,
@@ -105,7 +112,14 @@ async function startServer(tools: Tools) {
     mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal, requestInfo }) => {
       const args = params.arguments ?? {};
       const key = requestInfo?.headers['x-key'];
-      received.push({ tool: params.name, args, ...(typeof key === 'string' && { key }) });
+      const found = { tool: params.name, args, ...(typeof key === 'string' && { key }) };
+      /** Beside the rest, so that only a test that wants to know has to look at them. */
+      received.push(
+        Object.defineProperty({ ...found, headers: {} }, 'headers', {
+          value: requestInfo?.headers ?? {},
+          enumerable: false,
+        }),
+      );
       state.running += 1;
       state.most = Math.max(state.most, state.running);
       signal.addEventListener('abort', () => (state.cancelled += 1), { once: true });
@@ -124,7 +138,8 @@ async function startServer(tools: Tools) {
   };
 
   const http = createServer(async (req, res) => {
-    if (state.isLocked) {
+    state.requests.push(req.headers);
+    if (state.isLocked || state.accepts?.(req.headers) === false) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
     }
@@ -165,6 +180,9 @@ let adjust: (name: string, config: ParsedServerConfig) => ParsedServerConfig;
 let requireAudit: boolean;
 let beforeServer: (name: string) => Promise<unknown>;
 let onAudit: () => Promise<unknown>;
+let exchange: OboTokenResolver | undefined;
+/** The sign-in of each person, as their request has it. */
+const signIns = new Map<string, UpstreamTokenProvider | undefined>();
 const audited: AdminAuditEvent[] = [];
 const logged: string[] = [];
 
@@ -214,6 +232,8 @@ async function start(): Promise<void> {
         return config && adjust(name, config);
       },
       isAppServerConfig: (...args) => registry.isAppServerConfig(...args),
+      oboTrustChecker: async () => true,
+      oboTokenResolver: exchange,
     }),
   });
   const handlers = createLiveHandlers({
@@ -226,7 +246,7 @@ async function start(): Promise<void> {
       audited.push(event);
       await onAudit();
     },
-    createUpstreamTokenProvider: () => undefined,
+    createUpstreamTokenProvider: (_req, _res, { id }) => signIns.get(String(id)),
     createOAuthCredentialsChanging: () => async () => async () => undefined,
   });
   app = express();
@@ -1207,6 +1227,485 @@ async function openSession(userId: string): Promise<LiveSession> {
   };
 }
 
+/**
+ * An identity provider on this computer. It makes a new token each time, and repeats the request in
+ * its errors, as some do.
+ */
+async function startProvider() {
+  const state = {
+    asked: [] as { signIn: string; scope: string }[],
+    made: 0,
+    answers: 'token' as 'token' | 'refused' | 'busy' | 'crowded' | 'gone' | 'nothing',
+  };
+  const http = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += String(chunk)));
+    req.on('end', () => {
+      const form = new URLSearchParams(body);
+      const signIn = form.get('assertion') ?? '';
+      const scope = form.get('scope') ?? '';
+      state.asked.push({ signIn, scope });
+      const reply = (status: number, value: object) =>
+        res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+      switch (state.answers) {
+        case 'token':
+          return reply(200, {
+            access_token: `made-${(state.made += 1)}.${signIn}.${scope}`,
+            expires_in: 3_600,
+          });
+        case 'nothing':
+          return reply(200, {});
+        case 'gone':
+          return void req.socket.destroy();
+        case 'busy':
+          return reply(503, { error: 'temporarily_unavailable', error_description: signIn });
+        case 'crowded':
+          return reply(429, { error: 'too_many_requests', error_description: signIn });
+        case 'refused':
+          return reply(400, { error: 'invalid_grant', error_description: `No consent: ${body}` });
+      }
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+  const { port } = http.address() as AddressInfo;
+  const cache = new Map<string, { access_token: string; expires_in?: number }>();
+  /**
+   * Like the service of the application and the library below it (`OboTokenService.spec.js` has the
+   * same errors): a cache, errors with all that the provider has said, no status where the answer
+   * is not one of the protocol, and one tag for whatever has failed.
+   */
+  const exchange: OboTokenResolver = async (user, signIn, scope, fromCache = true) => {
+    const key = JSON.stringify([user.id, scope, signIn]);
+    const known = fromCache && cache.get(key);
+    if (known) {
+      return known;
+    }
+    const tag = (error: object, retryable: boolean) =>
+      Object.assign(error, { retryable, oboFailureReason: 'exchange_failed' });
+    const res = await fetch(`http://127.0.0.1:${port}/token`, {
+      method: 'POST',
+      body: new URLSearchParams({ assertion: signIn, scope }),
+    }).catch((error) => {
+      throw tag(error, false);
+    });
+    const body = await res.json();
+    if (res.status >= 500) {
+      const error = new Error('unexpected HTTP response status code', { cause: body });
+      throw tag(error, false);
+    }
+    if (!res.ok) {
+      const { status } = res;
+      const error = new Error(body.error_description, { cause: body });
+      throw tag(Object.assign(error, { status, error: body.error }), status === 429);
+    }
+    if (body.access_token) {
+      cache.set(key, body);
+    }
+    return body;
+  };
+  return Object.assign(state, {
+    exchange,
+    close: async () => {
+      http.closeAllConnections();
+      await new Promise((resolve) => http.close(resolve));
+    },
+  });
+}
+
+describe('a server that needs the company sign-in', () => {
+  const SCOPES = 'api://warehouse/read';
+  const GRAPH = 'https://graph.example.com/Mail.Read';
+  const byExchange = { obo: { scopes: SCOPES } };
+  const byGraph = {
+    headers: { 'x-key': '{{KEY}}', 'x-graph': 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}' },
+  };
+  const graphScopes = process.env.GRAPH_API_SCOPES;
+  const written: string[] = [];
+  let provider: Awaited<ReturnType<typeof startProvider>>;
+
+  beforeEach(async () => {
+    process.env.GRAPH_API_SCOPES = GRAPH;
+    provider = await startProvider();
+    exchange = provider.exchange;
+    written.length = 0;
+    for (const level of ['error', 'warn', 'info', 'debug'] as const) {
+      jest.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+        written.push(inspect(args, { depth: 20, maxStringLength: null }));
+        return logger;
+      });
+    }
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await provider.close();
+    exchange = undefined;
+    if (graphScopes === undefined) {
+      delete process.env.GRAPH_API_SCOPES;
+    } else {
+      process.env.GRAPH_API_SCOPES = graphScopes;
+    }
+  });
+
+  const configure = (change: object) => {
+    adjust = (_name, config) => Object.assign({}, config, change);
+  };
+
+  async function signIn(user: string, token = `sign-in-of-${user}`): Promise<void> {
+    await mongoose.models.User.updateOne({ _id: user }, { provider: 'openid', openidId: user });
+    signIns.set(user, async () => ({ access_token: token, expires_at: Date.now() / 1_000 + 900 }));
+  }
+
+  /** The page of an author, and people who have signed in and allowed what it reads. */
+  async function setUpSignedIn(change: object, tools: Tools = { run_report: reads() }) {
+    const server = await serve(tools);
+    await start();
+    await addWarehouse(server);
+    /** It is looked at without a person when it is added. */
+    server.requests.length = 0;
+    configure(change);
+    const [author, viewer] = [await join('author'), await join('viewer')];
+    await Promise.all([signIn(author), signIn(viewer)]);
+    const page = await make(author, { sales: report }, viewer);
+    await Promise.all([agree(viewer, page), agree(author, page)]);
+    return { server, author, viewer, page };
+  }
+
+  const answersOf = async (user: string, page: Page) =>
+    (await lines(user, page)).filter((line) => 'index' in line);
+
+  it.each([
+    ['by an exchange', byExchange, 'authorization', SCOPES],
+    ['with Microsoft Graph', byGraph, 'x-graph', GRAPH],
+  ])('gets a token made for it, %s, and nobody else’s', async (_how, change, header, scope) => {
+    const { server, author, viewer, page } = await setUpSignedIn(change);
+    for (let round = 0; round < 3; round += 1) {
+      expect(await Promise.all([run(viewer, page), run(author, page)])).toEqual([['ok'], ['ok']]);
+    }
+    /** Once for each person, however often the page reads. */
+    expect(provider.asked).toHaveLength(2);
+    expect(provider.asked).toEqual(
+      expect.arrayContaining([
+        { signIn: `sign-in-of-${author}`, scope },
+        { signIn: `sign-in-of-${viewer}`, scope },
+      ]),
+    );
+    const calls = server.received.map(({ key, headers }) => [key, headers[header]]);
+    expect(calls).toHaveLength(6);
+    for (const [key, token] of calls) {
+      const person = key === 'key of author' ? author : viewer;
+      expect(token).toMatch(new RegExp(`^Bearer made-[12]\\.sign-in-of-${person}\\.`));
+    }
+    /** Also the requests that open the connection and list the tools. */
+    for (const headers of server.requests) {
+      expect(headers[header]).toMatch(/^Bearer made-/);
+      expect(JSON.stringify(headers)).not.toContain('{{');
+    }
+  });
+
+  it.each([
+    ['before the page', 0, 60],
+    ['after the page', 60, 0],
+  ])('has the token in every request while a chat uses it, %s', async (_when, first, second) => {
+    const run_report = reads({ run: async () => (await wait(100), text('done')) });
+    const { server, viewer, page } = await setUpSignedIn(byExchange, { run_report });
+    const user = await mongoose.models.User.findById(viewer);
+    const found = await registry.getServerConfig('warehouse', viewer);
+    const before = server.sessions;
+    const chat = async () => {
+      await wait(first);
+      return manager.callTool({
+        user,
+        serverName: 'warehouse',
+        serverConfig: found && adjust('warehouse', found),
+        toolName: 'run_report',
+        provider: 'openai',
+        toolArguments: { from: 'chat' },
+        customUserVars: { KEY: 'key of viewer' },
+        flowManager: new FlowStateManager(new Keyv(), { ttl: 60_000, ci: true }),
+        oboTokenResolver: provider.exchange,
+        upstreamTokenProvider: signIns.get(viewer),
+      });
+    };
+    const live = async () => (await wait(second), run(viewer, page));
+    const all = await Promise.all([chat(), live(), chat(), live(), live()]);
+    expect(all.filter((answer) => Array.isArray(answer) && answer[0] === 'ok')).toHaveLength(3);
+    expect(server.received).toHaveLength(5);
+    /** The first or the second that was made, because two people have agreed at the same time. */
+    const [token, ...others] = new Set(server.received.map(({ headers }) => headers.authorization));
+    expect(others).toEqual([]);
+    expect(token).toMatch(new RegExp(`^Bearer made-[12]\\.sign-in-of-${viewer}\\.`));
+    if (server.sessions !== before) {
+      /** The registry does not know the changed configuration, so a chat may open its own. */
+      expect(server.sessions).toBeLessThanOrEqual(before + 2);
+    }
+  });
+
+  it.each([
+    ['by an exchange', byExchange],
+    ['with Microsoft Graph in the address', { url: 'http://x/{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}' }],
+    ['of a plugin', { ...byExchange, source: 'plugin' }],
+    ['of a plugin with Microsoft Graph', { ...byGraph, source: 'plugin' }],
+    ['of a user', { ...byExchange, source: 'user' }],
+  ])('has to be the deployment’s, with the token in a header: %s', async (_how, change) => {
+    const { server, viewer, page } = await setUpSignedIn(byExchange);
+    const [requests, asked] = [server.requests.length, provider.asked.length];
+    const isUsable = change === byExchange;
+    configure(change);
+    expect(await run(viewer, page)).toEqual([isUsable ? 'ok' : 'not_allowed']);
+    expect((await ask(viewer, page)).body.offers).toHaveLength(isUsable ? 1 : 0);
+    if (!isUsable) {
+      expect(server.requests).toHaveLength(requests);
+      expect(provider.asked).toHaveLength(asked);
+    }
+  });
+
+  it('is not used without the means to exchange a sign-in', async () => {
+    const { viewer, page } = await setUpSignedIn(byExchange);
+    exchange = undefined;
+    await disconnect();
+    resetSingletons();
+    await start();
+    await addWarehouse(servers[0]);
+    expect(await run(viewer, page)).toEqual(['not_allowed']);
+  });
+
+  it.each([
+    ['by an exchange', byExchange],
+    ['with Microsoft Graph', byGraph],
+  ])('gets nothing while the exchange is refused, %s', async (_how, change) => {
+    const { server, viewer, page } = await setUpSignedIn(change);
+    const requests = server.requests.length;
+    for (const answers of ['refused', 'nothing'] as const) {
+      provider.answers = answers;
+      await signIn(viewer, `sign-in-${answers}`);
+      expect(await answersOf(viewer, page)).toEqual([
+        { index: 0, ok: false, code: 'failed', isFinal: true },
+      ]);
+    }
+    expect(server.requests).toHaveLength(requests);
+  });
+
+  it('is not asked for again after a refusal, until the person signs in again', async () => {
+    live = { enabled: true, mcp: { callsPerMinute: 500, callsPerMinuteTotal: 500 } };
+    const { viewer, page } = await setUpSignedIn(byExchange);
+    provider.answers = 'refused';
+    await signIn(viewer, 'second-sign-in');
+    provider.asked.length = 0;
+    for (let round = 0; round < 40; round += 1) {
+      expect(await run(viewer, page, Array(5).fill(EU))).toEqual(Array(5).fill('failed'));
+    }
+    expect(provider.asked.length).toBeLessThanOrEqual(5);
+    const asked = provider.asked.length;
+    /** Nor when they look at what there is to allow. */
+    await ask(viewer, page).expect(200);
+    expect(provider.asked).toHaveLength(asked);
+
+    provider.answers = 'token';
+    expect(await run(viewer, page)).toEqual(['failed']);
+    await signIn(viewer, 'third-sign-in');
+    expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
+  it.each([
+    ['cannot be reached', 'gone', byExchange],
+    ['has too much to do (429)', 'crowded', byExchange],
+    ['has too much to do (429), for Microsoft Graph', 'crowded', byGraph],
+    ['is down (503)', 'busy', byExchange],
+  ] as const)('is read at the next refresh after the provider %s', async (_what, kind, change) => {
+    const { viewer, page } = await setUpSignedIn(change);
+    provider.answers = kind;
+    await signIn(viewer, 'second-sign-in');
+    provider.asked.length = 0;
+    /** Without `isFinal` the page goes on with its refresh, and each one asks the provider. */
+    for (let round = 1; round <= 2; round += 1) {
+      expect(await answersOf(viewer, page)).toEqual([{ index: 0, ok: false, code: 'failed' }]);
+      expect(provider.asked.length).toBeGreaterThanOrEqual(round);
+    }
+    provider.answers = 'token';
+    expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
+  it('waits as long after a refusal as the deployment has set', async () => {
+    const { viewer, page } = await setUpSignedIn(byExchange);
+    live = { enabled: true, mcp: { exchangeRetrySeconds: 30 } };
+    provider.answers = 'refused';
+    await signIn(viewer, 'second-sign-in');
+    expect(await run(viewer, page)).toEqual(['failed']);
+    provider.answers = 'token';
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now');
+    clock.mockImplementation(() => now + 25_000);
+    expect(await run(viewer, page)).toEqual(['failed']);
+    clock.mockImplementation(() => now + 31_000);
+    expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
+  it('gets the token also when a chat has changed the headers of the connection', async () => {
+    const { server, viewer, page } = await setUpSignedIn(byGraph);
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const connection = manager.getUserConnections(viewer)?.get('warehouse');
+    const check = connection?.isConnected.bind(connection);
+    expect(connection).toBeDefined();
+    /** While the page's call is on its way, and after it has set its own. */
+    jest.spyOn(connection!, 'isConnected').mockImplementation(async (...args) => {
+      const isConnected = await check!(...args);
+      connection?.setRequestHeaders({ 'x-graph': 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}' });
+      return isConnected;
+    });
+    server.requests.length = 0;
+    expect(await run(viewer, page)).toEqual(['ok']);
+    expect(server.requests.length).toBeGreaterThan(0);
+    for (const headers of server.requests) {
+      expect(headers['x-graph']).toMatch(/^Bearer made-/);
+    }
+  });
+
+  it('counts a call before anything is asked, and lets a page try a busy provider again', async () => {
+    live = { enabled: true, mcp: { callsPerMinute: 3 } };
+    const { viewer, page } = await setUpSignedIn(byExchange);
+    provider.answers = 'busy';
+    await signIn(viewer, 'second-sign-in');
+    provider.asked.length = 0;
+    expect(await answersOf(viewer, page)).toEqual([{ index: 0, ok: false, code: 'failed' }]);
+    const codes = [];
+    for (let round = 0; round < 6; round += 1) {
+      codes.push(...(await run(viewer, page)));
+    }
+    expect(codes).toEqual(['failed', 'failed', 'busy', 'busy', 'busy', 'busy']);
+    expect(provider.asked).toHaveLength(3);
+  });
+
+  it.each([
+    ['by an exchange', byExchange, 'authorization'],
+    ['with Microsoft Graph', byGraph, 'x-graph'],
+  ])('gets one new token after it has refused the old one, %s', async (_how, change, header) => {
+    const { server, viewer, page } = await setUpSignedIn(change);
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const first = server.received[0].headers[header];
+    provider.asked.length = 0;
+    server.accepts = (headers) => headers[header] !== first;
+    expect(await run(viewer, page)).toEqual(['ok']);
+    expect(provider.asked).toHaveLength(1);
+
+    /** The new one is no better, so another would not be either. */
+    server.accepts = () => false;
+    provider.asked.length = 0;
+    expect(await answersOf(viewer, page)).toEqual([
+      { index: 0, ok: false, code: 'failed', isFinal: true },
+    ]);
+    expect(provider.asked).toEqual([]);
+  });
+
+  it('that takes no token costs one new one, however many calls a page makes', async () => {
+    const { server, viewer, page } = await setUpSignedIn(byExchange);
+    server.accepts = () => false;
+    provider.asked.length = 0;
+    expect(await run(viewer, page, Array(5).fill(EU))).toEqual(Array(5).fill('failed'));
+    /** Later ones are also slowed down, as for every connection that fails again and again. */
+    expect(await run(viewer, page)).toEqual(['failed']);
+    expect(provider.asked).toHaveLength(1);
+  });
+
+  it.each<[string, UpstreamTokenProvider | undefined]>([
+    ['has signed in another way', undefined],
+    ['has no token of the company', async () => null],
+    [
+      'has a session that has ended',
+      async () => {
+        throw new Error('invalid_grant');
+      },
+    ],
+  ])('says so when the person %s, and asks nobody', async (_what, tokens) => {
+    const { server, viewer, page } = await setUpSignedIn(byExchange);
+    const requests = server.requests.length;
+    provider.asked.length = 0;
+    signIns.set(viewer, tokens);
+    expect(await run(viewer, page)).toEqual(['sign_in']);
+    expect((await ask(viewer, page)).body.missing).toEqual([
+      { name: 'sales', server: 'warehouse', code: 'sign_in' },
+    ]);
+    expect(server.requests).toHaveLength(requests);
+    expect(provider.asked).toEqual([]);
+  });
+
+  it('is allowed anew when it begins to get the sign-in, or one with other rights', async () => {
+    const server = await serve({ run_report: reads() });
+    await start();
+    await addWarehouse(server);
+    const [author, viewer] = [await join('author'), await join('viewer')];
+    await signIn(viewer);
+    const page = await make(author, { sales: report }, viewer);
+    const other = { obo: { scopes: 'api://warehouse/everything' } };
+    for (const change of [{}, byExchange, other, byGraph]) {
+      configure(change);
+      if (change !== byExchange || server.received.length > 0) {
+        expect(await run(viewer, page)).toEqual(['declined']);
+      }
+      const { offers } = await agree(viewer, page);
+      expect(offers.map(({ getsSignIn }) => getsSignIn)).toEqual([
+        change === byExchange || change === other || change === byGraph ? true : undefined,
+      ]);
+      expect(await run(viewer, page)).toEqual(['ok']);
+    }
+    /** The rights for Microsoft Graph are a setting of the whole deployment. */
+    process.env.GRAPH_API_SCOPES = 'https://graph.example.com/.default';
+    expect(await run(viewer, page)).toEqual(['declined']);
+  });
+
+  it('leaves no token anywhere, also when the provider repeats the request', async () => {
+    const { server, viewer, page } = await setUpSignedIn({ ...byExchange, ...byGraph });
+    const answers = [JSON.stringify(await lines(viewer, page))];
+    server.accepts = () => false;
+    answers.push(JSON.stringify(await lines(viewer, page)));
+    /** The provider refuses the new token that a new connection asks for. */
+    await signIn(viewer, 'sign-in-twice');
+    server.accepts = undefined;
+    answers.push(JSON.stringify(await lines(viewer, page)));
+    await disconnect();
+    provider.answers = 'refused';
+    server.accepts = () => false;
+    answers.push(JSON.stringify(await lines(viewer, page)));
+    expect(answers[answers.length - 1]).toContain('"isFinal":true');
+    server.accepts = undefined;
+    for (const kind of ['refused', 'busy', 'crowded', 'gone', 'nothing'] as const) {
+      provider.answers = kind;
+      await signIn(viewer, `sign-in-${kind}`);
+      answers.push(JSON.stringify(await lines(viewer, page)));
+      answers.push(JSON.stringify((await ask(viewer, page)).body));
+    }
+    const rows = await Promise.all(
+      ((await mongoose.connection.db?.collections()) ?? []).map((all) => all.find().toArray()),
+    );
+    const everything = [...answers, ...written, ...logged, JSON.stringify([rows, audited])];
+    expect(written.length).toBeGreaterThan(0);
+    for (const secret of ['sign-in-', 'made-', 'assertion=']) {
+      expect(everything.filter((entry) => entry.includes(secret))).toEqual([]);
+    }
+  });
+
+  it('can be declared by whoever is signed in, and says so to others', async () => {
+    const { author, page } = await setUpSignedIn(byExchange);
+    const user = await mongoose.models.User.findById(author);
+    const session = (tokens: UpstreamTokenProvider | undefined): LiveSession => ({
+      config: configNow(),
+      person: user,
+      user: { id: author, role: ROLE },
+      connect: {
+        upstreamTokenProvider: tokens,
+        onOAuthCredentialsChanging: async () => async () => undefined,
+      },
+    });
+    const declared = { live: { calls: { sales: report } }, artifactId: page.id };
+    const { signal } = new AbortController();
+    expect((await service.review(session(signIns.get(author)), declared, signal)).ok).toBe(true);
+    expect(await service.review(session(undefined), declared, signal)).toMatchObject({
+      ok: false,
+      error: { errors: [{ message: expect.stringContaining('company account') }] },
+    });
+  });
+});
+
 describe('two pages that are live together', () => {
   const none = { calls: {} };
   const at = (server: string) => ({ calls: { sales: { ...report, server } } });
@@ -1527,6 +2026,15 @@ describe('limits', () => {
     expect(Date.now() - before).toBeLessThan(2500);
     await wait(100);
     expect(server.cancelled).toBe(1);
+  });
+
+  it('sends nothing about a call that is done when its time ends', async () => {
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    const { server, viewer, page } = await setUp();
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const { length } = server.requests;
+    await wait(1200);
+    expect(server.requests).toHaveLength(length);
   });
 
   it('stops the call when the page is gone', async () => {

@@ -36,7 +36,9 @@ import { Chat } from './chat.mts';
  * server sets each scene up.
  *
  * Each run records two times from sending the message: until the model receives its request,
- * which is the part the server controls, and until the browser receives the first text.
+ * which is the part the server controls, and until the browser receives the first text. The model
+ * ends its answer only after that, as a real one does: Node may send the first text only when the
+ * work at hand is done, and with a whole answer at once that includes the end of the run.
  *
  * `rule.mts` holds the rule a change must pass, and `e2e/README.md` the reasons for its numbers.
  * The rows with 5 ms added per query decide, as with a database on another machine. Without a
@@ -229,7 +231,8 @@ if (unknown.length) {
 async function measure(harness: Harness, side: Side, body: Json): Promise<Sample> {
   const { timeline, provider, owner } = harness;
   timeline.clear();
-  provider.script(MODELS.main, { text: ['Done'] });
+  const hold = new Gate();
+  provider.script(MODELS.main, { text: ['Done'], hold });
   provider.followed = new Gate();
   const start = performance.now();
   const reply = await side.client.send('/api/agents/chat/agents', {
@@ -255,6 +258,7 @@ async function measure(harness: Harness, side: Side, body: Json): Promise<Sample
   provider.followed.open();
   const model = await timeline.time('provider', MODELS.main, 1, 60_000);
   const first = await timeline.time('client', 'stream first text', 1, 60_000);
+  hold.open();
   await stream.ended;
   await idle(harness, side.client);
   return { model: model - start, text: first - start };

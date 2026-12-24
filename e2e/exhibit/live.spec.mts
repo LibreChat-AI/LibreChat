@@ -169,6 +169,21 @@ test.describe('in Chrome', REAL, () => {
     await expect(tab.getByRole('dialog')).toHaveCount(0);
   });
 
+  test('has the way to the company sign-in, which leads back to the page', async ({
+    page: tab,
+  }) => {
+    await tab.route('**/oauth/openid', (route) => route.fulfill({ body: 'the sign-in' }));
+    const id = await open(tab, 'live-company');
+    await allow(tab);
+    await expect(tile(tab, 'sales')).toHaveText('needs_connection');
+    await expect(bar(tab)).toHaveText('Sign in with your company account to see this data.');
+    await tab.getByRole('button', { name: 'Sign in' }).click();
+    await tab.waitForURL('**/oauth/openid');
+    expect(await tab.evaluate(() => sessionStorage.getItem('post_login_redirect_to'))).toBe(
+      `/a/${id}?v=1`,
+    );
+  });
+
   test('says what is wrong, and keeps the rest', async ({ page: tab }) => {
     await open(tab, 'live-failed');
     await allow(tab);

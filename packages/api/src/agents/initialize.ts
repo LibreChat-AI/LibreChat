@@ -146,6 +146,11 @@ import {
   hydrateChatProjectContextResources,
 } from '../projects/context';
 import {
+  withholdSkills,
+  narrowGrantedTools,
+  omittedSignInServers,
+} from '~/agents/authority/execution';
+import {
   CodeInterpreterSpreadsheetUnavailableError,
   isFatalAgentInitializationError,
 } from './errors';
@@ -158,7 +163,6 @@ import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './
 import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/google/llm';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
-import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
@@ -1345,6 +1349,7 @@ export async function initializeAgent(
    */
   const skillsGranted =
     narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
+  if (!skillsGranted && params.accessibleSkillIds?.length) withholdSkills(params.req);
   const accessibleSkillIds = skillsGranted ? params.accessibleSkillIds : [];
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);

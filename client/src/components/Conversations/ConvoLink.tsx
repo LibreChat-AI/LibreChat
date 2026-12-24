@@ -213,6 +213,8 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           className={cn(
             'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
             'items-center rounded-lg',
+            /* A project's chats are list items, where `li a` styles a link as inline text. */
+            'text-text-primary font-normal no-underline',
             spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}

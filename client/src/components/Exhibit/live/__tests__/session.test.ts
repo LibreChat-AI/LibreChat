@@ -194,6 +194,25 @@ describe('calls of a page', () => {
     expect(await refreshOf('often')).toBe(60);
     answers.often = no('not_allowed');
     expect(await refreshOf('often')).toBeUndefined();
+    answers.often = { ok: false, code: 'failed', isFinal: true };
+    expect(await refreshOf('often')).toBeUndefined();
+    answers.often = no('failed');
+    expect(await refreshOf('often')).toBe(60);
+  });
+
+  it('tell the page neither which sign-in is missing nor that it is of no use to go on', async () => {
+    const session = start();
+    answers.sales = no('sign_in');
+    answers.crm = { ok: false, code: 'failed', isFinal: true };
+    const [sales, crm] = await Promise.all(
+      ['sales', 'crm'].map((name) => session.answer({ name, params: {}, isFresh: false }, open)),
+    );
+    expect(sales).toEqual({ answer: { ok: false, code: 'needs_connection' } });
+    expect(crm).toEqual({ answer: { ok: false, code: 'failed' } });
+    expect(Object.fromEntries(session.read().problems)).toEqual({
+      sales: 'sign_in',
+      crm: 'failed',
+    });
   });
 
   it('are refused at once when the version does not declare them', async () => {

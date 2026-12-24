@@ -1,5 +1,9 @@
 import type { Model } from 'mongoose';
+import type { IAgentQueuedTurn, IConversation, IMessage, IMongoFile } from '~/types';
+import type { FileReferences } from './fileReferences';
+import { referencedFileIds } from './fileReferences';
 import { BATCH, scan } from './retentionFiles';
+import { UNHELD_CONTEXTS } from './fileHolds';
 import { TOOL_RESOURCE_KEYS } from './agent';
 
 /**
@@ -24,6 +28,13 @@ const PATHS: ReadonlyArray<readonly [model: string, paths: string[]]> = [
   ['SkillFile', ['file_id']],
   ['ChatProject', ['contributed.file_id']],
 ];
+
+/**
+ * Most file ids one lookup carries. Messages have no index on file ids, so each lookup reads all of
+ * the tenant's, in about the same time for one id as for thousands: a larger batch than the
+ * holders' own `BATCH` means fewer full reads when many chats are deleted at once.
+ */
+const LOOKUP = 2048;
 
 /** Every value at a dot path, through any arrays on the way. */
 function values(node: unknown, path: string[]): unknown[] {
@@ -61,12 +72,86 @@ export async function findUsedFileIds(
     }
   };
 
-  for (let start = 0; start < ids.length; start += BATCH) {
-    const batch = ids.slice(start, start + BATCH);
+  for (let start = 0; start < ids.length; start += LOOKUP) {
+    const batch = ids.slice(start, start + LOOKUP);
     await Promise.all([
       scan(mongoose, batch, { tenantId, after: new Date() }, visit),
       ...PATHS.map(([name, paths]) => read(batch, name, paths)),
     ]);
   }
   return [...used];
+}
+
+/** Where a message names a file it carries; `referencedFileIds` reads the same places. */
+const CARRIED = [
+  'files.file_id',
+  'attachments.file_id',
+  'content.file.file_id',
+  'content.image_file.file_id',
+  'content.file_id',
+  'content.files.file_id',
+];
+
+/**
+ * The ids of the files these chats carry that `user` owns: uploads, those of turns still queued
+ * included, tool and code output and generated images. A file search citation only points at a
+ * file, so it is not one of them, and an upload made for an agent, a skill or an avatar follows its
+ * own rules.
+ */
+export async function findChatFileIds(
+  mongoose: typeof import('mongoose'),
+  conversationIds: string[],
+  { user, tenantId }: { user: string; tenantId: string | null },
+): Promise<string[]> {
+  const Conversation = mongoose.models.Conversation as Model<IConversation>;
+  const Message = mongoose.models.Message as Model<IMessage>;
+  const File = mongoose.models.File as Model<IMongoFile>;
+  const QueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
+  const owned = new Set<string>();
+  const own = async (filter: object) => {
+    const files = await File.find({
+      ...filter,
+      user,
+      tenantId,
+      trashedAt: null,
+      context: { $nin: UNHELD_CONTEXTS },
+    })
+      .select('file_id')
+      .lean<Pick<IMongoFile, 'file_id'>[]>();
+    for (const file of files) owned.add(file.file_id);
+  };
+
+  for (let start = 0; start < conversationIds.length; start += BATCH) {
+    const chats = { user, conversationId: { $in: conversationIds.slice(start, start + BATCH) } };
+    const carried = new Set<string>();
+    const readMessages = async () => {
+      const messages = Message.find({
+        ...chats,
+        $or: CARRIED.map((path) => ({ [path]: { $exists: true } })),
+      })
+        .select(CARRIED.join(' '))
+        .lean<FileReferences[]>()
+        .cursor();
+      for await (const message of messages) {
+        for (const id of referencedFileIds(message)) carried.add(id);
+      }
+    };
+    const [rows, turns] = await Promise.all([
+      Conversation.find({ ...chats, 'files.0': { $exists: true } })
+        .select('files')
+        .lean<Pick<IConversation, 'files'>[]>(),
+      QueuedTurn?.find({ ...chats, tenantId, 'files.0': { $exists: true } })
+        .select('files.file_id')
+        .lean<Pick<IAgentQueuedTurn, 'files'>[]>(),
+      readMessages(),
+      own({ conversationId: chats.conversationId }),
+    ]);
+    for (const row of rows) for (const id of row.files ?? []) carried.add(id);
+    for (const turn of turns ?? []) for (const file of turn.files ?? []) carried.add(file.file_id);
+    const ids = [...carried].filter((id) => !owned.has(id));
+    for (let from = 0; from < ids.length; from += BATCH) {
+      await own({ file_id: { $in: ids.slice(from, from + BATCH) } });
+    }
+  }
+  return [...owned];
 }

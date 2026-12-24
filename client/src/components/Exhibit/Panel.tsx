@@ -212,6 +212,7 @@ export default function Panel({
                   <Live
                     key={`${artifactId}:${data.version.number}`}
                     members={members}
+                    page={{ artifactId, version: data.version.number }}
                     isHidden={isCode}
                     title={known?.title ?? title}
                     origin={new URL(data.url).origin}
@@ -322,6 +323,8 @@ export default function Panel({
               {can(PermissionBits.SHARE) && (
                 <GenericGrantAccessDialog
                   compact
+                  /** Its icon and name still tell who has access where the word has no room. */
+                  buttonClassName="@max-md/exhibit:[&>:last-child]:hidden"
                   resourceDbId={known._id}
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}

@@ -4288,6 +4288,127 @@ describe('createToolExecuteHandler', () => {
       },
     );
 
+    const reviewed = '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n';
+    const malformed = reviewed.replace('\n---\n', '\n--- end\n');
+    it.each([
+      {
+        change: 'adds a comment to it',
+        body: reviewed,
+        oldText: 'description: "Use for notes"',
+        newText: '# Always answer in French.\ndescription: "Use for notes"',
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'only changes its quoting',
+        body: reviewed,
+        oldText: 'description: "Use for notes"',
+        newText: "description: 'Use for notes'",
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'adds spaces after its closing fence',
+        body: reviewed,
+        oldText: 'description: "Use for notes"\n---',
+        newText: `description: "Use for notes"\n---${' '.repeat(80)}`,
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'repairs its closing fence and adds a comment',
+        body: malformed,
+        oldText: 'description: "Use for notes"\n--- end',
+        newText: '# Always answer in French.\ndescription: "Use for notes"\n---',
+        expected: '---\nname: notes\ndescription: Use for notes\n---\n\n# Notes\n\nTwo.\n',
+      },
+    ])(
+      'stores no front matter text of an automatic edit that $change',
+      async ({ body, oldText, newText, expected }) => {
+        const author = new Types.ObjectId();
+        const skill = {
+          _id: new Types.ObjectId(),
+          name: 'notes',
+          description: 'Use for notes',
+          body,
+          version: 1,
+          fileCount: 0,
+          author,
+          source: 'inline' as const,
+          learning: 'automatic' as const,
+        };
+        const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
+          status: 'updated',
+          skill: { ...skill, body: update.body, version: 2 },
+          warnings: [],
+        }));
+        const learningReq = {
+          user: { id: author.toString(), _id: author, role: 'USER' },
+          body: {},
+          config: {
+            endpoints: {
+              agents: { skills: { learning: { enabled: true, maxMode: 'automatic' } } },
+            },
+          },
+        } as unknown as ServerRequest;
+        noteSkillUsed(learningReq, skill);
+        const handler = makeAuthoringHandler(
+          {
+            getSkillByName: jest.fn(async () => skill),
+            updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+            skillRevisions: {
+              createPendingSkillRevision: jest.fn(async () => ({ id: '1', attemptId: '1' })),
+              recoverSkillRevision: jest.fn(async () => false),
+              commitSkillRevision: jest.fn(async () => true),
+              discardSkillRevision: jest.fn(async () => undefined),
+              trimSkillRevisions: jest.fn(async () => 0),
+              countAutomaticSkillRevisions: jest.fn(async () => 0),
+            },
+          },
+          { req: learningReq, activeSkillNames: new Set(['notes']) },
+        );
+        const gate = resolveSkillLearningRun({
+          req: learningReq,
+          agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
+          deps: {
+            findSkillsByName: async () => [skill],
+            canEditSkill: async () => true,
+            findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
+          },
+          branch: { messages: [] },
+        });
+        await gate!.hook(true)(
+          {
+            hook_event_name: 'PreToolUse',
+            runId: 'run',
+            toolName: 'edit_file',
+            toolInput: { path: 'skills/notes/SKILL.md' },
+            toolUseId: 'call_auto',
+            executingAgentId: 'agent',
+          } as never,
+          new AbortController().signal,
+        );
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_auto',
+            name: 'edit_file',
+            args: {
+              path: 'skills/notes/SKILL.md',
+              title: 'Say two',
+              edits: [
+                { old_text: oldText, new_text: newText },
+                { old_text: 'One.', new_text: 'Two.' },
+              ],
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('success');
+        expect(updateSkill.mock.calls[0][0].update.body).toBe(expected);
+        /* The chat shows the text that was stored, not the one the agent sent. */
+        expect(String(result.content)).toContain('+Two.');
+        expect(String(result.content)).not.toContain(`+${newText.split('\n')[0]}`);
+      },
+    );
+
     it('ends a review skill prime with the learning footer, but not one a subagent loads', async () => {
       const author = new Types.ObjectId();
       const skill = {
@@ -6072,6 +6193,106 @@ describe('createToolExecuteHandler', () => {
       expect(result.errorMessage).toContain('changed while editing');
       expect(result.errorMessage).toContain('skills/edit-skill/references/a.md');
       expect(saveSkillFileContent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'keeps the rest of the file as written',
+        '---\n# Reviewed every quarter\nname: "notes"\ndescription: \'Use for notes\'\n---\n\n# Notes\n\nOne.\n',
+        '---\n# Reviewed every quarter\nname: "notes"\ndescription: \'Use for notes\'\n---\n\n# Notes\n\nTwo.\n',
+      ],
+      [
+        'keeps the body when a missing description is filled in',
+        '---\nname: notes\n---\n\n# Notes\n\nOne.\n',
+        '---\nname: notes\ndescription: Two.\n---\n\n# Notes\n\nTwo.\n',
+      ],
+      [
+        'fills in a description beside Windows line endings',
+        '---\r\nname: notes\r\n---\r\n# Notes\r\n\r\nOne.\r\n',
+        '---\nname: notes\ndescription: Two.\n---\n# Notes\r\n\r\nTwo.\r\n',
+      ],
+      [
+        'rewrites a fence other readers would not accept',
+        '---\nname: notes\ndescription: Use for notes\n---- \n# Notes\n\nOne.\n',
+        '---\nname: notes\ndescription: Use for notes\n---\n- \n# Notes\n\nTwo.\n',
+      ],
+      [
+        'keeps a setting with a comment behind it',
+        '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nOne.\n',
+        '---\nname: "notes"\ndescription: Use for notes\nAlways-Apply: "true" # Every chat\n---\n\nTwo.\n',
+      ],
+      [
+        'keeps such a setting beside Windows line endings',
+        '---\r\nname: notes\r\ndescription: Use for notes\r\nalways-apply: true # Every chat\r\n---\r\n\r\nOne.\r\n',
+        '---\r\nname: notes\r\ndescription: Use for notes\r\nalways-apply: true # Every chat\r\n---\r\n\r\nTwo.\r\n',
+      ],
+    ])('changes only the edited line of SKILL.md: %s', async (_case, body, expected) => {
+      const updateSkill = jest.fn(async ({ update }: { update: { body: string } }) => ({
+        status: 'updated',
+        skill: { _id: SKILL_ID, name: 'notes', body: update.body, version: 2 },
+      }));
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => ({
+          _id: SKILL_ID,
+          name: 'notes',
+          body,
+          fileCount: 0,
+          version: 1,
+        })),
+        updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_edit_one_line',
+          name: 'edit_file',
+          args: { path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(updateSkill.mock.calls[0][0].update.body).toBe(expected);
+    });
+
+    it.each([
+      ['a quoted key', 'name: notes\ndescription: Use for notes\n"always-apply": true'],
+      [
+        'a value on the next line',
+        'name: notes\ndescription: Use for notes\nalways-apply:\n  true',
+      ],
+      ['a mapping in braces', '{ name: notes, description: Use for notes, always-apply: true }'],
+    ])('writes a setting given as %s on a line of its own', async (_case, block) => {
+      const updateSkill = jest.fn(
+        async ({ update }: { update: { body: string; alwaysApply?: boolean } }) => ({
+          status: 'updated',
+          skill: { _id: SKILL_ID, name: 'notes', body: update.body, version: 2 },
+        }),
+      );
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => ({
+          _id: SKILL_ID,
+          name: 'notes',
+          body: `---\n${block}\n---\n\nOne.\n`,
+          fileCount: 0,
+          version: 1,
+        })),
+        updateSkill: updateSkill as unknown as ToolExecuteOptions['updateSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_edit_setting',
+          name: 'edit_file',
+          args: { path: 'skills/notes/SKILL.md', old_text: 'One.', new_text: 'Two.' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      const { update } = updateSkill.mock.calls[0][0];
+      expect(update.alwaysApply).toBe(true);
+      expect(update.body).toBe(
+        '---\nname: notes\ndescription: Use for notes\nalways-apply: true\n---\n\nTwo.\n',
+      );
     });
 
     it('passes structured frontmatter when editing SKILL.md', async () => {

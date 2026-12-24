@@ -1,3 +1,8 @@
+/** How long a take waits for speech to start before it ends. */
+export const START_SILENCE_MS = 15000;
+/** How long a pause ends a take that has heard speech. */
+export const END_SILENCE_MS = 3000;
+
 /** Mean square of -55 dBFS: above the noise of a quiet room, below soft speech. */
 const FLOOR = 10 ** (-55 / 10);
 const WINDOW_SECONDS = 0.05;

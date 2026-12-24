@@ -35,13 +35,13 @@ import type { ReleaseResult } from './retentionFiles';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
+import { findChatFileIds, findUsedFileIds } from './usedFiles';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { escapeRegExp, matchStoredURL } from '~/utils/string';
 import { readResponseArtifactCatalog } from './artifacts';
 import { detachPurgedMessageFile } from './messageFiles';
 import { createFileTrashMethods } from './fileTrash';
 import { releaseHeldFiles } from './retentionFiles';
-import { findUsedFileIds } from './usedFiles';
 import logger from '../config/winston';
 
 /** A loaded file record, named by the fields that identify it: `file_id` is not unique alone. */
@@ -585,6 +585,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<IMongoFile[]>;
   getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
   getUsedFileIds: (fileIds: string[], tenantId?: string | null) => Promise<string[]>;
+  /** The ids of the files these chats carry that this user owns. */
+  getChatFileIds: (
+    conversationIds: string[],
+    scope: { userId: string; tenantId?: string | null },
+  ) => Promise<string[]>;
   getCodeGeneratedFiles: (
     conversationId: string,
     threadFileIds?: string[],
@@ -2666,6 +2671,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     getToolFilesByIds,
     getAgentUploadIds,
     getUsedFileIds: (fileIds, tenantId) => findUsedFileIds(mongoose, fileIds, tenantId ?? null),
+    getChatFileIds: (conversationIds, { userId, tenantId }) =>
+      findChatFileIds(mongoose, conversationIds, { user: userId, tenantId: tenantId ?? null }),
     getCodeGeneratedFiles,
     getUserCodeFiles,
     getOwnedFiles,

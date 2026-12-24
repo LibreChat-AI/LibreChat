@@ -251,6 +251,28 @@ describe('useSpeechToTextExternal', () => {
     expect(FakeMediaRecorder.instances[0].state).toBe('recording');
   });
 
+  it('records for one field at a time, and frees the microphone however a take ends', async () => {
+    const first = setup();
+    const second = setup();
+    await start(first.result.current.externalStartRecording);
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    expect(toastsShown()).toEqual([{ message: textOf('com_ui_speech_in_use'), status: 'warning' }]);
+
+    act(() => first.result.current.externalAbortRecording());
+    mockGetUserMedia.mockRejectedValueOnce(new Error('denied'));
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+
+    await start(first.result.current.externalStartRecording);
+    expect(first.result.current.isListening).toBe(true);
+    first.unmount();
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(true);
+    second.unmount();
+  });
+
   /* A webview can expose `getUserMedia` without `MediaRecorder`. Asking for the
      microphone first left a live capture behind a UI with no Stop control,
      because construction throws before `isListening` ever turns on. */
@@ -526,6 +548,40 @@ describe('useSpeechToTextExternal', () => {
     ]);
   });
 
+  it('waits 15 seconds for speech to start, and 3 once it paused', async () => {
+    jest.useFakeTimers();
+    let frame: FrameRequestCallback = () => undefined;
+    window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    let level = 0;
+    jest.spyOn(FakeAudioContext.prototype, 'createAnalyser').mockImplementation(() =>
+      Object.assign(new FakeAnalyser(), {
+        getByteFrequencyData: jest.fn((data: Uint8Array) => void data.fill(level)),
+      }),
+    );
+    const { result } = setup();
+    const listenFor = (seconds: number) => {
+      act(() => {
+        jest.advanceTimersByTime(seconds * 1000);
+        frame(0);
+      });
+      return result.current.isListening;
+    };
+
+    await start(result.current.externalStartRecording);
+    expect(listenFor(14)).toBe(true);
+    expect(listenFor(2)).toBe(false);
+
+    await start(result.current.externalStartRecording);
+    level = 200;
+    expect(listenFor(1)).toBe(true);
+    level = 0;
+    expect(listenFor(2)).toBe(true);
+    expect(listenFor(2)).toBe(false);
+  });
+
   /* A provider answers near-silence with a confident phrase, which lands as a message
      nobody spoke. The monitor's threshold sits above soft speech, so a take it heard
      nothing in is judged by what the recording holds. */
@@ -547,13 +603,16 @@ describe('useSpeechToTextExternal', () => {
       } as unknown as typeof OfflineAudioContext;
     };
 
-    const recordUnheard = async (hook: ReturnType<typeof setup>['result']) => {
+    const recordUnheard = async (
+      hook: ReturnType<typeof setup>['result'],
+      begin: () => void = hook.current.externalStartRecording,
+    ) => {
       let frame: FrameRequestCallback = () => undefined;
       window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
         frame = callback;
         return 1;
       });
-      await start(hook.current.externalStartRecording);
+      await start(begin);
       act(() => frame(0));
       const take = new Blob(['take'], { type: 'audio/webm' });
       act(() => FakeMediaRecorder.instances[0].emitData(take));
@@ -594,6 +653,21 @@ describe('useSpeechToTextExternal', () => {
 
       expect(mockProcessAudio).toHaveBeenCalledTimes(1);
       expect(toastsShown()).toEqual([]);
+    });
+
+    it('waits in the composer when nobody turned the microphone on', async () => {
+      decodeAs(async () => tone(0.01));
+      const { result, setText, onTranscriptionComplete } = setup({ autoSendText: 0 });
+      await recordUnheard(result, () => result.current.externalStartRecording(1, true));
+      await act(async () => result.current.externalStopRecording());
+
+      const [, { onSuccess }] = mockProcessAudio.mock.calls[0];
+      jest.useFakeTimers();
+      act(() => onSuccess({ text: 'Thank you.' }));
+      act(() => jest.runAllTimers());
+
+      expect(setText).toHaveBeenCalledWith('Thank you.', 1);
+      expect(onTranscriptionComplete).not.toHaveBeenCalled();
     });
 
     it('is not sent when it is dropped while the recording is being read', async () => {

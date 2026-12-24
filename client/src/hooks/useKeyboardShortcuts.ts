@@ -71,6 +71,14 @@ export const shortcutDefinitions = {
     ariaMac: 'Shift+Escape',
     ariaOther: 'Shift+Escape',
   },
+  focusSelection: {
+    labelKey: 'com_shortcut_focus_selection',
+    groupKey: 'com_shortcut_group_chat',
+    displayMac: '⌥ F10',
+    displayOther: 'Alt+F10',
+    ariaMac: 'Alt+F10',
+    ariaOther: 'Alt+F10',
+  },
   copyLastResponse: {
     labelKey: 'com_shortcut_copy_last_response',
     groupKey: 'com_shortcut_group_general',
@@ -332,7 +340,7 @@ function getMainScrollContainer(): Element | null {
   return document.querySelector('main[role="main"]');
 }
 
-function anyModalOpen(): boolean {
+export function anyModalOpen(): boolean {
   const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
   for (let i = 0; i < dialogs.length; i++) {
     const dialog = dialogs[i];
@@ -937,6 +945,9 @@ export function useShortcutActions(): ShortcutAction[] {
       showShortcuts: handleShowShortcuts,
       newChat: handleNewChat,
       focusChat: handleFocusChatInput,
+      /** `SelectionMenu` claims the chord itself while it is shown. Without it there is nothing
+       *  to focus. */
+      focusSelection: () => false,
       copyLastResponse: handleCopyLastResponse,
       uploadFile: handleUploadFile,
       toggleSidebar: handleToggleSidebar,

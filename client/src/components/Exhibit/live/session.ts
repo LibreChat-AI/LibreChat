@@ -1,5 +1,5 @@
 import { dataService } from 'librechat-data-provider';
-import type { TArtifactLive, TLiveCode, TLiveQuestion } from 'librechat-data-provider';
+import type { TArtifactLive, TLiveAnswer, TLiveCode, TLiveQuestion } from 'librechat-data-provider';
 import type { AnswerCall, PageReply } from './desk';
 import type { BrowserAnswer } from './browser';
 import type { Memory } from './memory';
@@ -14,6 +14,7 @@ const FINAL = new Set<TLiveCode>([
   'not_allowed',
   'invalid_params',
   'needs_connection',
+  'sign_in',
   'too_large',
 ]);
 /** So that a page cannot tell quickly that a person has none of the servers. */
@@ -90,6 +91,16 @@ const isKept = ({ isAnswered, offers, missing }: TLiveQuestion, names: string[])
   offers.every(({ name, isAllowed }) => isAllowed === names.includes(name));
 
 const refuse = (code: TLiveCode): PageReply => ({ answer: { ok: false, code } });
+
+/** A page learns that something is needed first, and not what kind of sign-in the server has. */
+const forPage = (answer: TLiveAnswer): TLiveAnswer =>
+  answer.ok
+    ? answer
+    : { ok: false, code: answer.code === 'sign_in' ? 'needs_connection' : answer.code };
+
+/** Whether asking again by itself is of no use. */
+const isLast = (answer: TLiveAnswer): boolean =>
+  !answer.ok && (answer.isFinal === true || FINAL.has(answer.code));
 
 /**
  * One display of a live artifact: answers what its page asks for, and knows what the person has to
@@ -310,8 +321,8 @@ export function createSession({
           refused.add(name);
         }
         note(name, code, at);
-        const refresh = code && FINAL.has(code) ? undefined : refreshOf(name);
-        return { answer, ...(refresh && { refresh }) };
+        const refresh = isLast(answer) ? undefined : refreshOf(name);
+        return { answer: forPage(answer), ...(refresh && { refresh }) };
       }
     },
 

@@ -22,6 +22,7 @@ import { ComposerPreferencesContext } from '~/Providers/ComposerPreferencesConte
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
 import { FIXED_RUN_PARAM } from '~/components/Automations/fixed/route';
 import { ConversationFilesProvider } from '~/Providers/MediaContext';
+import useHandsFreeSetting from '~/hooks/Input/useHandsFreeSetting';
 import FixedRunReview from '~/components/Automations/fixed/Review';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
@@ -190,6 +191,8 @@ function ChatViewPane({
   const speechToText = useRecoilValue(store.speechToText);
   const textToSpeech = useRecoilValue(store.textToSpeech);
   const automaticPlayback = useRecoilValue(store.automaticPlayback);
+  const { enabled, missing } = useHandsFreeSetting();
+  const handsFree = enabled && missing.length === 0;
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const slashCommand = useRecoilValue(store.slashCommand);
   const atCommand = useRecoilValue(store.atCommand);
@@ -228,6 +231,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,
@@ -240,6 +244,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,

@@ -13,8 +13,10 @@ import {
   activityRunLabels,
   eventLabels,
   outcomeLabels,
-  reasonLabels,
+  ranWithoutTools,
   replyLabel,
+  runLabel,
+  runReason,
   skipLabels,
 } from '~/components/SidePanel/Agents/Events/labels';
 
@@ -75,8 +77,8 @@ function classifyEvent(
   if (entry.run != null) {
     const { tone, bucket } = classifyRunStatus(entry.run.status);
     return {
-      statusLabel: localize(activityRunLabels[entry.run.status]),
-      tone,
+      statusLabel: localize(runLabel(entry.run, activityRunLabels)),
+      tone: ranWithoutTools(entry.run) ? 'warning' : tone,
       bucket,
     };
   }
@@ -105,10 +107,8 @@ function eventReason(entry: EventActivity, localize: LocalizeFunction): string |
       ? localize(known)
       : localize('com_ui_events_activity_reason_unknown', { 0: entry.reason });
   }
-  if (entry.run?.reason != null && entry.run.reason in reasonLabels) {
-    return localize(reasonLabels[entry.run.reason as keyof typeof reasonLabels]);
-  }
-  return undefined;
+  const why = entry.run != null ? runReason(entry.run) : undefined;
+  return why != null ? localize(why) : undefined;
 }
 
 export function buildActivityRows({

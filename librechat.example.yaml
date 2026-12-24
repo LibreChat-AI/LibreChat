@@ -1796,6 +1796,13 @@ endpoints:
   #   titleConvo: true
   #   titleMethod: completion
 
+  # (optional) Longest tool name sent to the provider, 64 by default because most providers
+  # reject longer ones. MCP tools with a longer name reach the provider under a shortened name
+  # and keep their full name everywhere else, including permissions and saved agents. Set it per
+  # endpoint, or under `all` for every endpoint without its own value. Minimum: 16.
+  # openAI:
+  #   toolNameMaxLength: 128
+
   # (optional) Custom request headers for the built-in OpenAI / Google endpoints.
   # Forwarded on every request to the provider (or an AI gateway / reverse proxy
   # in front of it) while keeping provider-native request shaping intact. Values
@@ -2551,6 +2558,7 @@ endpoints:
 #       parallelPerServer: 4 # Calls of one person from one artifact to one server at the same time
 #       maxActivePerServer: 20 # (optional) the same for all people, for each LibreChat process
 #       callTimeoutMs: 30000 # Time one call may take, with connecting
+#       exchangeRetrySeconds: 300 # After your identity provider refuses a token for a server, ask again. At least 30
 #       maxResultKB: 256     # A larger result is refused
 #     consentDays: 90        # Days until a person is asked again
 #     cacheSeconds: 60       # Time for which a browser uses a result again. 0 turns it off

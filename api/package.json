@@ -42,7 +42,7 @@
     "@contentauth/c2pa-wasm": "0.15.5",
     "@google/genai": "^2.8.0",
     "@keyv/redis": "5.1.6",
-    "@librechat/agents": "^4.2.40",
+    "@librechat/agents": "^4.2.41",
     "@librechat/api": "*",
     "@librechat/data-schemas": "*",
     "@microsoft/microsoft-graph-client": "^3.0.7",

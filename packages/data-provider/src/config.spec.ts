@@ -1071,6 +1071,20 @@ describe('bedrockEndpointSchema', () => {
   });
 });
 
+describe('toolNameMaxLength', () => {
+  it('is kept for every endpoint kind and rejects unreadably short limits', () => {
+    const parse = (endpoints: Record<string, unknown>) =>
+      configSchema.safeParse({ version: '1.0', endpoints });
+    const limit = { toolNameMaxLength: 80 };
+
+    const { data } = parse({ all: limit, openAI: limit, bedrock: limit });
+    expect(data?.endpoints).toMatchObject({ all: limit, openAI: limit, bedrock: limit });
+    const azure = { groups: [{ group: 'east', apiKey: 'key', models: { 'gpt-4o': true } }] };
+    expect(azureEndpointSchema.safeParse({ ...azure, ...limit }).data).toMatchObject(limit);
+    expect(parse({ all: { toolNameMaxLength: 8 } }).success).toBe(false);
+  });
+});
+
 describe('Agent Management authentication config', () => {
   const binding = {
     clientId: 'machine-client',

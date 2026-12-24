@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import type { RunGrantView } from 'librechat-data-provider';
 import type { Payload } from '../../../packages/api/src/agents/events/fixtures.helper';
 import type { RuntimeConfig } from './content-filters.helpers';
 import {
@@ -245,6 +246,18 @@ export async function subscribe(
   return created.body;
 }
 
+/** The tool access the subscription's runs hold now, as its owner reads it. */
+export async function grantOf(
+  request: APIRequestContext,
+  token: string,
+  id: string,
+): Promise<Pick<RunGrantView, 'state' | 'revision' | 'offer'>> {
+  const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
+  const view = await json<RunGrantView>(request, token, 'GET', path);
+  expect(view.status, JSON.stringify(view.body)).toBe(200);
+  return view.body;
+}
+
 /** Allows the subscription's runs the whole agent, as its owner does in the tool access dialog. */
 export async function allowTools(
   request: APIRequestContext,
@@ -252,16 +265,10 @@ export async function allowTools(
   id: string,
 ): Promise<void> {
   const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
-  const offer = await json<{ revision: string | null; offer: { digest: string } | null }>(
-    request,
-    token,
-    'GET',
-    path,
-  );
-  expect(offer.status, JSON.stringify(offer.body)).toBe(200);
+  const { offer, revision } = await grantOf(request, token, id);
   const confirmed = await json(request, token, 'POST', path, {
-    offerDigest: offer.body.offer?.digest,
-    expectedRevision: offer.body.revision,
+    offerDigest: offer?.digest,
+    expectedRevision: revision,
     lifetimeHours: 24,
     allow: {},
     everything: true,

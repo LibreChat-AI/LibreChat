@@ -7,6 +7,7 @@ import type { TLiveCode, TLiveQuestion } from 'librechat-data-provider';
 import type { Member } from '../../embed/useMembers';
 import type { BrowserAnswer } from '../browser';
 import type { Desk } from '../desk';
+import { SESSION_KEY } from '~/utils/redirect';
 import { createDesk } from '../desk';
 import Live from '../Live';
 
@@ -73,6 +74,7 @@ function show(isOn = true, isHidden = false, members = [memberOf()]) {
         <Live
           title="Sales"
           members={shown}
+          page={{ artifactId: 'page', version: 3 }}
           isHidden={isHidden}
           onReload={onReload}
           origin="https://artifacts.example.com"
@@ -160,6 +162,28 @@ it.each([
   await leave();
   await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
   expect(screen.queryByText('Sign in to warehouse')).not.toBeInTheDocument();
+});
+
+it('sends the person to the company sign-in, and knows where they come back to', async () => {
+  codes = { sales: 'sign_in', crm: 'needs_connection' };
+  show();
+  mockStartup = { ...mockStartup, openidLoginEnabled: true, serverDomain: '#https://chat.example' };
+  await ask('sales');
+  await ask('crm');
+  await says('Sign in with your company account to see this data.');
+  await userEvent.click(button('Sign in'));
+  expect(sessionStorage.getItem(SESSION_KEY)).toBe('/a/page?v=3');
+  expect(window.location.hash).toBe('#https://chat.example/oauth/openid');
+  window.location.hash = '';
+  sessionStorage.clear();
+});
+
+it('offers no company sign-in where there is none', async () => {
+  codes = { sales: 'sign_in' };
+  show();
+  await ask('sales');
+  await says('Sign in with your company account to see this data.');
+  expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
 });
 
 it('says that a person cannot use a server, without what the author calls it', async () => {
