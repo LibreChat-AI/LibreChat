@@ -36,7 +36,15 @@ const TROUBLES = {
  * Who is behind the page. Whoever published it last has written what it does. Title and names stand
  * by themselves, because inside a sentence they could pretend to be the rest of it.
  */
-function Makers({ question, title }: { question: TLiveQuestion; title: string }) {
+function Makers({
+  question,
+  title,
+  outer,
+}: {
+  question: TLiveQuestion;
+  title: string;
+  outer?: string;
+}) {
   const localize = useLocalize();
   const { data: user } = useGetUserQuery();
   const { maker, publisher, publishedAt, isCopy } = question;
@@ -50,6 +58,8 @@ function Makers({ question, title }: { question: TLiveQuestion; title: string })
     }
     return person.name === undefined ? localize('com_ui_unknown') : reveal(person.name);
   };
+  const inside: [TranslationKeys, ReactNode][] =
+    outer === undefined ? [] : [['com_ui_exhibit_live_inside', reveal(outer)]];
   const rows: [TranslationKeys, ReactNode][] = [
     ['com_ui_exhibit_live_page', reveal(title)],
     ['com_ui_exhibit_live_maker', nameOf(maker)],
@@ -58,6 +68,7 @@ function Makers({ question, title }: { question: TLiveQuestion; title: string })
   if (publisher.id !== maker.id) {
     rows.splice(2, 0, ['com_ui_exhibit_live_publisher', nameOf(publisher)]);
   }
+  rows.splice(1, 0, ...inside);
   return (
     <>
       <p>{localize(madeBy)}</p>
@@ -155,11 +166,14 @@ export default function Consent({
   session,
   state,
   title,
+  outer,
   onClosed,
 }: {
   session: LiveSession;
   state: LiveState;
   title: string;
+  /** The title of the page that shows this one inside itself. */
+  outer?: string;
   /** The dialog is gone and focus has to go somewhere. */
   onClosed: () => void;
 }) {
@@ -243,7 +257,7 @@ export default function Consent({
           </OGDialogTitle>
           <OGDialogDescription asChild>
             <div className="text-text-secondary flex flex-col gap-1 text-sm">
-              {question && <Makers question={question} title={title} />}
+              {question && <Makers question={question} title={title} outer={outer} />}
             </div>
           </OGDialogDescription>
         </OGDialogHeader>

@@ -273,6 +273,9 @@ export const chatArtifacts = (conversationId: string, targetMessageId?: string) 
   `${getSharedLink(encodeURIComponent(conversationId))}/artifacts${buildQuery({ targetMessageId })}`;
 export const sharedArtifact = (shareId: string, artifactId: string, version: number) =>
   `${shareMessages(encodeURIComponent(shareId))}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
+/** What a page shows in one of its places, for a person, a visitor or a reader of a chat. */
+export const sharedArtifactEmbeds = (shareId: string) =>
+  `${shareMessages(encodeURIComponent(shareId))}/artifacts/embeds`;
 /** Files of a shared chat, opened by what opens the chat: its link, or the project it is shared
  *  with, where `shareId` is the id of the shared chat. */
 export const sharedFile = (shareId: string, fileId: string, projectId?: string) =>
@@ -909,17 +912,21 @@ export const approveSkillSuggestion = (id: string, suggestionId: string) =>
 export const artifacts = (params: TArtifactListParams = {}) =>
   `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
 export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactEmbeds = () => `${artifacts()}/embeds`;
 export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
 export const artifactCopy = (id: string) => `${artifact(id)}/copy`;
 export const artifactLink = (id: string) => `${artifact(id)}/link`;
 export const publicArtifact = (linkId: string) =>
   `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
+export const publicArtifactEmbeds = (linkId: string) => `${publicArtifact(linkId)}/embeds`;
 export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
 export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersions(id)}/${version}`;
 export const artifactView = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersion(id, version)}/view`;
+export const artifactHidden = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersion(id, version)}/embeds`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
 export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;

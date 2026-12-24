@@ -4,6 +4,7 @@ import type {
   TArtifactError,
   TPublicArtifact,
   TArtifactLinkState,
+  TArtifactHiddenPlaces,
 } from 'librechat-data-provider';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { NextFunction, Request, Response } from 'express';
@@ -17,11 +18,13 @@ import type {
   PublicLinkFailure,
 } from './public';
 import type { LimiterDependencies } from '~/middleware/limiter';
+import type { FindHiddenPlaces } from './embed/hidden';
 import type { ServerRequest } from '~/types/http';
 import type { ArtifactCaller } from './service';
 import type { ViewLinks } from './origin';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createLimiter } from '~/middleware/limiter';
+import { embedSettingsOf } from './embed/settings';
 import { publicLinkLimitsOf } from './public';
 
 const LINK_ID = z.string().regex(/^[A-Za-z0-9_-]{32}$/);
@@ -34,6 +37,15 @@ const saveSchema = z
     replace: z.boolean().optional(),
   })
   .strict();
+
+/** `live` is the newest, as for the address of a view. */
+const versionSchema = z.union([
+  z.literal('live'),
+  z
+    .string()
+    .regex(/^[1-9]\d{0,8}$/)
+    .transform(Number),
+]);
 
 /** The one answer for every link that does not work, also when the visitor asked too often. */
 const NOT_FOUND: TArtifactError = { error: { code: 'not_found' } };
@@ -50,6 +62,8 @@ export interface LinkHandlers {
   save: Handler;
   /** Also for people who manage artifacts, and while public links are switched off. */
   withdraw: Handler;
+  /** What visitors of a link would not see in a version, for people who may share it. */
+  hidden: Handler;
   /** Without sign-in: what a link shows. Reads no session, no cookie and no header of the visitor. */
   open: Handler;
 }
@@ -57,6 +71,7 @@ export interface LinkHandlers {
 export interface LinkHandlerDeps {
   links: PublicLinks;
   openLink: OpenPublicLink;
+  findHidden: FindHiddenPlaces;
   views: ViewLinks;
   audit: (req: ServerRequest) => PublicLinkAudit;
   logger: { error: (...args: unknown[]) => void };
@@ -107,6 +122,7 @@ function setPrivate(res: Response): void {
 export function createLinkHandlers({
   links,
   openLink,
+  findHidden,
   views,
   audit,
   logger,
@@ -135,8 +151,28 @@ export function createLinkHandlers({
         res.status(status).json(body);
         return;
       }
-      const state: TArtifactLinkState = { link: outcome.value && toWire(outcome.value) };
+      const state: TArtifactLinkState = {
+        link: outcome.value && toWire(outcome.value),
+        ...(embedSettingsOf(req.config).enabled && { hasEmbeds: true }),
+      };
       res.status(200).json(state);
+    }),
+
+    hidden: handle('looking for hidden places', async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const asked = versionSchema.safeParse(req.params.number);
+      if (!asked.success) {
+        res.status(404).json(NOT_FOUND);
+        return;
+      }
+      const number = asked.data === 'live' ? undefined : asked.data;
+      const outcome = await findHidden(callerOf(req), id(req), number);
+      if (!outcome.ok) {
+        const { status, body } = failure(outcome.error);
+        res.status(status).json(body);
+        return;
+      }
+      res.status(200).json({ places: outcome.value } satisfies TArtifactHiddenPlaces);
     }),
 
     save: handle('saving a public link', async (req, res) => {

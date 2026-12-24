@@ -29,6 +29,8 @@ export interface Library {
   /** The part of LibreChat's artifact routes that the panel uses. */
   router: Router;
   find: (id: string, number: number) => Fixture | undefined;
+  /** The calls of a live version, as it declares them. */
+  callsOf: (fixture: Fixture) => object;
 }
 
 /** One of each thing that can go wrong in a page that loads. */
@@ -130,6 +132,8 @@ export function createLibrary(
   const live = createLiveRoutes((id) =>
     Object.hasOwn(shelves, id) ? shelves[id].fixture?.live?.calls : undefined,
   );
+  const callsOf = (fixture: Fixture | undefined) =>
+    fixture?.live?.calls ? live.declared(fixture.live.calls) : { calls: {} };
   const versionOf = (shelf: Shelf, number: number): TArtifactVersion => ({
     ...summaryOf(shelf, number),
     files: Object.entries(shelf.versions[number - 1]?.files ?? {}).map(([path, content]) => ({
@@ -137,7 +141,7 @@ export function createLibrary(
       sha256: '',
       size: Buffer.byteLength(content),
     })),
-    ...(shelf.fixture?.live?.calls && { live: live.declared(shelf.fixture.live.calls) }),
+    ...(shelf.fixture?.live && { live: callsOf(shelf.fixture) }),
   });
 
   const router = express.Router();
@@ -209,6 +213,7 @@ export function createLibrary(
 
   return {
     router,
+    callsOf,
     find: (id, number) => {
       const version = Object.hasOwn(shelves, id) ? shelves[id].versions[number - 1] : undefined;
       return version ? { ...dashboard, ...shelves[id].fixture, files: version.files } : undefined;

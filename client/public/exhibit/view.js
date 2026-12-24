@@ -17,6 +17,8 @@
   const MAX_NAME = 128;
   /** No value that a version can declare is longer. */
   const MAX_VALUE = 2 * 1024;
+  /** LibreChat may not have heard of a place that has no answer by then. */
+  const SILENCE_MS = 8_000;
   const LINK = /^(?:https?|mailto):/i;
   const { src, hosts, plain, links, ticket, sandbox } = document.currentScript.dataset;
   /** Only a live page has this list. What it has read must not leave in an address of its making. */
@@ -158,6 +160,12 @@
       call.sender.postMessage({ id: call.id, answer: data.answer, refresh: data.refresh });
       return;
     }
+    /** The artifact is there, but cannot run where it is. */
+    if (ticket !== undefined && data?.method === 'exhibit/hidden') {
+      frame.hidden = true;
+      say(data.params.text);
+      return;
+    }
     if (data?.method !== 'ui/notifications/host-context-changed') {
       return;
     }
@@ -168,12 +176,27 @@
 
   const reportShown = () => host.postMessage({ method: 'ui/notifications/initialized' });
 
+  /** Words in place of an artifact, with a button if it can help to ask once more. */
+  const say = (text, again) => {
+    const words = document.createElement('p');
+    words.setAttribute('role', 'status');
+    words.textContent = text;
+    if (again) {
+      const button = document.createElement('button');
+      button.textContent = again;
+      button.addEventListener('click', () => location.reload());
+      words.append(button);
+    }
+    document.body.append(words);
+  };
+
   /**
    * Shows what LibreChat has found for this place, or its words when there is nothing to show. The
    * artifact around this page may lead frames in here elsewhere, so the frame can go nowhere else
    * before there is one. There is one in any case: that artifact can count them.
    */
-  const fill = ({ url, scope, title = '', links: own, isPlain, text = '' }) => {
+  const fill = ({ url, scope, title = '', links: own, isPlain, text = '', again }) => {
+    document.querySelector('p')?.remove();
     const policy = document.createElement('meta');
     policy.httpEquiv = 'Content-Security-Policy';
     policy.content = `frame-src ${url ? scope : "'none'"}`;
@@ -189,10 +212,8 @@
         frame.addEventListener('load', reportShown);
       }
     } else {
-      const words = document.createElement('p');
-      words.textContent = text;
       frame.hidden = true;
-      document.body.append(words);
+      say(text, again);
     }
     document.body.append(frame);
   };
@@ -200,24 +221,47 @@
   /**
    * The channel is made here and sent to LibreChat by its address. The other way round LibreChat
    * would send it to whatever is in this place by then, which the artifact around it can change.
+   *
+   * The proof alone does not show that this page is ours: whoever has the address of the artifact
+   * can load it elsewhere. So LibreChat answers the first request by leading this frame to the
+   * address it is at, with a key after the `#`, and then the one that has the key.
    */
   const askWith = (proof) => {
-    for (const address of allowed) {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = ({ data }) => {
-        if (host || data?.method !== 'exhibit/embedded') {
-          return;
-        }
-        host = channel.port1;
-        host.onmessage = fromHost;
-        fill(data.params);
-      };
-      window.parent.parent.parent.postMessage(
-        { method: 'exhibit/embed', params: { ticket: proof } },
-        address,
-        [channel.port2],
-      );
-    }
+    /** What to say without an answer comes from the page around this one. It is only shown. */
+    const given = new URLSearchParams(location.hash.slice(1));
+    document.documentElement.dataset.theme = given.get('theme') ?? '';
+    const timer = setTimeout(
+      () =>
+        say(given.get('failed') ?? 'This could not be loaded', given.get('again') ?? 'Try again'),
+      SILENCE_MS,
+    );
+    const name = location.pathname.split('/').pop();
+    const ask = () => {
+      const key = new URLSearchParams(location.hash.slice(1)).get('key');
+      for (const address of allowed) {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = ({ data }) => {
+          if (host || data?.method !== 'exhibit/embedded') {
+            return;
+          }
+          clearTimeout(timer);
+          host = channel.port1;
+          host.onmessage = fromHost;
+          fill(data.params);
+        };
+        window.parent.parent.parent.postMessage(
+          { method: 'exhibit/embed', params: { ticket: proof, name, key } },
+          address,
+          [channel.port2],
+        );
+      }
+    };
+    addEventListener('hashchange', () => {
+      if (!host) {
+        ask();
+      }
+    });
+    ask();
   };
 
   addEventListener('message', ({ source, origin, data, ports }) => {

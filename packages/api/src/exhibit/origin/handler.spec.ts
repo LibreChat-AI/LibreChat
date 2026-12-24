@@ -288,6 +288,20 @@ describe('createOriginHandler', () => {
       expect((await get(other, at('files/index.html'))).text).not.toContain('data-live');
     });
 
+    it('tells the page which places it has, and an artifact in one of them nothing', async () => {
+      const embeds = [
+        { name: 'stock', artifactId: 'two' },
+        { name: 'opening-hours', artifactId: 'three' },
+      ];
+      const { app, path } = setupLive({ loadVersion: async () => ({ ...live, embeds }) });
+      const { text } = await get(app, path('files/index.html', liveGrant));
+      expect(text).toContain(' data-live data-embeds="stock opening-hours"></script>');
+      const { app: other, path: at } = setupLive();
+      expect((await get(other, at('files/index.html', liveGrant))).text).not.toContain(
+        'data-embeds',
+      );
+    });
+
     it('is loaded again when that line changes', async () => {
       const { app, path } = setupLive();
       const address = path('files/app.js', liveGrant);

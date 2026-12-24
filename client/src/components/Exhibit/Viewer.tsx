@@ -5,6 +5,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { AnswerCall } from './live/desk';
+import type { Slots } from './embed/slots';
 import Loading from './Loading';
 import Notice from './Notice';
 import { cn } from '~/utils';
@@ -32,6 +33,8 @@ export interface ViewerProps {
   onFindings: (findings: TArtifactFindings, renderId: string) => void;
   /** See `Frame`. */
   onCall?: AnswerCall;
+  /** See `Frame`. */
+  slots: Slots;
   /** See `Frame`. */
   round?: number;
   /** See `Shell`. */
@@ -63,6 +66,7 @@ export default function Viewer({
   onRenew,
   onFindings,
   onCall,
+  slots,
   round,
   onClose,
   quiet,
@@ -88,6 +92,7 @@ export default function Viewer({
               onRenew={onRenew}
               onFindings={onFindings}
               onCall={onCall}
+              slots={slots}
               round={round}
               cover={cover}
             />

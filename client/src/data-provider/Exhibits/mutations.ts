@@ -34,7 +34,10 @@ export const useSaveArtifactLinkMutation = (id: string) => {
     (payload) => dataService.saveArtifactLink(id, payload),
     {
       onSuccess: (link) =>
-        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link }),
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
+          ...state,
+          link,
+        })),
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );
@@ -46,7 +49,10 @@ export const useWithdrawArtifactLinkMutation = (id: string) => {
     () => dataService.withdrawArtifactLink(id),
     {
       onSuccess: () =>
-        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link: null }),
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
+          ...state,
+          link: null,
+        })),
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );

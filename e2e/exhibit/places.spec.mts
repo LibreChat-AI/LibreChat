@@ -1,0 +1,220 @@
+import { get } from 'node:http';
+import { test, expect } from '@playwright/test';
+import type { FrameLocator, Locator, Page } from '@playwright/test';
+import type { ExhibitServer } from './server.mts';
+import { placeFixtures } from './places.mts';
+import { startExhibitServer } from './server.mts';
+
+const REAL = { tag: '@chrome' };
+/** What a person has allowed is kept for each artifact, so each test has artifacts of its own. */
+const COPIES = 6;
+let server: ExhibitServer;
+let count = 0;
+
+test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(180_000);
+  const copies = Object.entries(placeFixtures).flatMap(([name, fixture]) =>
+    Array.from({ length: COPIES }, (_, i) => [
+      `${name}-${i}`,
+      {
+        ...fixture,
+        embeds: fixture.embeds?.map((embed) => ({
+          ...embed,
+          artifactId: `${embed.artifactId}-${i}`,
+        })),
+      },
+    ]),
+  );
+  server = await startExhibitServer({
+    port: 4287,
+    panel: true,
+    versions: Object.fromEntries(copies),
+  });
+  for (let i = 0; i < COPIES; i++) {
+    server.setAccess(`shelved-secret-${i}`, false);
+  }
+});
+test.afterAll(async () => server?.close());
+
+/** Counts what LibreChat asks the server for the places of the page. */
+async function open(tab: Page, name: string, theme = 'light'): Promise<string[]> {
+  const asked: string[] = [];
+  tab.on('request', (request) => {
+    if (request.url().endsWith('/api/artifacts/embeds')) {
+      asked.push(String(request.postDataJSON().ticket));
+    }
+  });
+  const id = `shelved-${name}-${count++ % COPIES}`;
+  await tab.goto(`${server.url}/panel/?state=${id}&theme=${theme}`);
+  return asked;
+}
+const page = (tab: Page): FrameLocator => tab.frameLocator('section iframe').frameLocator('iframe');
+const place = (tab: Page, name: string): FrameLocator =>
+  page(tab).locator(`librechat-artifact[name=${name}]`).last().frameLocator('iframe');
+const artifact = (tab: Page, name: string): FrameLocator => place(tab, name).frameLocator('iframe');
+const bar = (tab: Page): Locator => tab.locator('section p[role=status]');
+const dialog = (tab: Page): Locator =>
+  tab.getByRole('dialog', { name: 'Let this page read data for you?' });
+
+test('shows artifacts inside a page, by what the person may open', REAL, async ({ page: tab }) => {
+  const asked = await open(tab, 'wall');
+  await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+  await expect(place(tab, 'secret').getByRole('status')).toHaveText(
+    'This artifact is not available to you',
+  );
+  await expect(place(tab, 'secret').getByRole('button')).toHaveCount(0);
+  /** A live one is shown still here, and nobody is asked about it. */
+  await expect(artifact(tab, 'orders').locator('#orders')).toHaveText('off');
+  await expect(bar(tab)).toHaveCount(0);
+  await expect(tab.getByRole('dialog')).toHaveCount(0);
+  expect(asked).toHaveLength(3);
+});
+
+test('hands on the theme, also when it changes', async ({ page: tab }) => {
+  await open(tab, 'wall', 'dark');
+  await expect(artifact(tab, 'note').locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(place(tab, 'secret').locator('html')).toHaveAttribute('data-theme', 'dark');
+  await tab.getByRole('button', { name: 'Light', exact: true }).click();
+  await expect(artifact(tab, 'note').locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(place(tab, 'secret').locator('html')).toHaveAttribute('data-theme', 'light');
+});
+
+test('asks before it opens a link of an artifact inside', async ({ page: tab }) => {
+  await open(tab, 'wall');
+  await artifact(tab, 'note').getByRole('link', { name: 'Map' }).click();
+  await expect(tab.getByRole('dialog')).toContainText('https://example.com/');
+});
+
+test('ends after one level, with a way to open the artifact by itself', async ({ page: tab }) => {
+  const asked = await open(tab, 'outer');
+  const line = artifact(tab, 'wall').getByRole('link', { name: 'This contains another artifact' });
+  await expect(line).toHaveCount(3);
+  await line.first().click();
+  await expect(tab.getByRole('dialog')).toContainText('/a/shelved-wall-');
+  expect(asked).toHaveLength(1);
+});
+
+test(
+  'says so when a place has no answer or a failed one, and can try again',
+  REAL,
+  async ({ page: tab }) => {
+    await open(tab, 'troubled');
+    const flaky = place(tab, 'flaky');
+    await expect(flaky.getByRole('status')).toContainText('This artifact could not be loaded');
+    await expect(place(tab, 'late').getByRole('button', { name: 'Retry' })).toBeVisible({
+      timeout: 12_000,
+    });
+    await flaky.getByRole('button', { name: 'Retry' }).click();
+    await expect(artifact(tab, 'flaky').getByText('Monday to Friday')).toBeVisible();
+    /** An answer that comes after all is shown in place of the words. */
+    await expect(artifact(tab, 'late').getByText('Monday to Friday')).toBeVisible();
+    await expect(place(tab, 'late').getByRole('status')).toHaveCount(0);
+  },
+);
+
+test('asks once for each place, whatever the page does', REAL, async ({ page: tab }) => {
+  const asked = await open(tab, 'greedy');
+  await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 20_000 });
+  await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+  expect(asked).toHaveLength(2);
+  expect(asked.filter((ticket) => ticket.startsWith('made-up'))).toEqual([]);
+});
+
+test('tells a page nothing for a ticket that it got from outside', REAL, async ({ page: tab }) => {
+  await open(tab, 'wall');
+  await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+  const address = await page(tab)
+    .locator('librechat-artifact[name=note] iframe')
+    .evaluate((frame: HTMLIFrameElement) => frame.src);
+  const { host, port, pathname } = new URL(address);
+  const loaded = await new Promise<string>((resolve, reject) => {
+    const headers = { host, 'sec-fetch-dest': 'iframe' };
+    get({ port, headers, path: pathname, host: '127.0.0.1' }, async (response) => {
+      resolve((await response.setEncoding('utf8').toArray()).join(''));
+    }).once('error', reject);
+  });
+  const [, ticket] = /data-ticket="([^"]+)"/.exec(loaded) ?? [];
+  expect(ticket).toBeTruthy();
+  /** A frame of the page itself, with that ticket and a channel of its own. */
+  await page(tab)
+    .locator('body')
+    .evaluate((body, proof) => {
+      const params = JSON.stringify({ ticket: proof, name: 'note' });
+      const frame = document.createElement('iframe');
+      frame.id = 'forged';
+      frame.srcdoc = `<script>const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => parent.postMessage({ heard: data }, '*');
+        window.navigation?.addEventListener('navigate', ({ destination }) => parent.postMessage({ heard: destination.url }, '*'));
+        top.postMessage({ method: 'exhibit/embed', params: ${params} }, '*', [port2]);
+        parent.postMessage({ heard: 'asked' }, '*');<${'/script'}>`;
+      addEventListener('message', ({ data }) => {
+        if (data?.heard) {
+          body.dataset.heard = `${body.dataset.heard ?? ''}${JSON.stringify(data.heard)}`;
+        }
+      });
+      addEventListener('securitypolicyviolation', ({ blockedURI }) => {
+        body.dataset.heard = `${body.dataset.heard ?? ''}${blockedURI}`;
+      });
+      body.append(frame);
+    }, ticket);
+  /** It is led to our page, which shows the artifact there. */
+  const forged = page(tab).frameLocator('#forged').frameLocator('iframe');
+  await expect(forged.getByText('Monday to Friday')).toBeVisible();
+  await expect(page(tab).locator('body')).toHaveAttribute('data-heard', '"asked"');
+});
+
+test('tells the agent about a place that is not declared', async ({ page: tab }) => {
+  const told = tab.waitForRequest((request) => request.url().endsWith('/report'));
+  await open(tab, 'misspelt');
+  expect((await told).postDataJSON().errors[0].message).toContain('"nota" is not declared');
+});
+
+test.describe('with live data', REAL, () => {
+  test.beforeEach(({ browser, browserName }) => {
+    const isAble = browserName === 'chromium' && parseInt(browser.version(), 10) >= 152;
+    test.skip(!isAble, 'Live data is not shown in this browser.');
+  });
+
+  test('asks for each artifact by itself, one after the other', async ({ page: tab }) => {
+    await open(tab, 'live');
+    const allow = async (title: string) => {
+      await expect(dialog(tab)).toContainText(title);
+      await expect(dialog(tab)).toContainText('Shown insideShop today');
+      await expect(tab.getByRole('dialog')).toHaveCount(1);
+      await dialog(tab).getByRole('button', { name: 'Allow' }).click();
+    };
+    await expect(dialog(tab)).toBeVisible();
+    const isOrders = (await dialog(tab).innerText()).includes('Orders');
+    const [first, second] = isOrders ? ['orders', 'stock'] : ['stock', 'orders'];
+    const titles: Record<string, string> = { orders: 'Orders', stock: 'Stock' };
+    await allow(titles[first]);
+    await expect(artifact(tab, first).locator(`#${first}`)).toHaveText(/^\d+$/);
+    /** A no to one leaves the other as it is. */
+    await expect(dialog(tab)).toContainText(titles[second]);
+    await tab.keyboard.press('Escape');
+    await expect(artifact(tab, second).locator(`#${second}`)).toHaveText('declined');
+    await expect(artifact(tab, first).locator(`#${first}`)).toHaveText(/^\d+$/);
+
+    /** The one line speaks for both, and the list has both. */
+    await expect(bar(tab)).toHaveText('This page asks for data that you have not allowed.');
+    await tab.getByRole('button', { name: 'Access', exact: true }).click();
+    await expect(tab.getByRole('menuitem')).toHaveCount(2);
+    await tab.getByRole('menuitem', { name: titles[second] }).click();
+    const access = tab.getByRole('dialog', { name: 'What this page may read for you' });
+    await access.getByRole('checkbox').check();
+    await access.getByRole('button', { name: 'Save' }).click();
+    await expect(artifact(tab, second).locator(`#${second}`)).toHaveText(/^\d+$/);
+    await expect(artifact(tab, first).locator(`#${first}`)).toHaveText(/^\d+$/);
+    await expect(bar(tab)).toHaveText(/^Live data, read at /);
+    await expect(tab.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('says what cannot be shown there', async ({ page: tab }) => {
+    await open(tab, 'live');
+    await expect(place(tab, 'scripted').getByRole('status')).toHaveText(
+      'This artifact cannot be shown on a page with live data',
+    );
+    await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
+  });
+});

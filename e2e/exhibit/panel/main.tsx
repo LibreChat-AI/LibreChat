@@ -6,6 +6,7 @@ import { Toaster, ToastProvider } from '@librechat/client';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
+import type { Slots } from '~/components/Exhibit/embed/slots';
 import type { Source } from './states.mts';
 import {
   draftAtom,
@@ -51,6 +52,9 @@ const answer = (item: Case, source: Source): ArtifactAddress => {
   return { status: source };
 };
 
+/** These pages show no others. */
+const slots: Slots = { open: async () => ({ isShown: false }) };
+
 function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () => void }) {
   const { first, then } = states[name] ?? { first: 'now', then: 'now' };
   const [address, setAddress] = useState(() => answer(item, first));
@@ -66,6 +70,7 @@ function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () 
       kind={item.kind}
       title={item.title}
       artifactId={item.id}
+      slots={slots}
       address={address}
       onRenew={renew}
       onFindings={() => {}}

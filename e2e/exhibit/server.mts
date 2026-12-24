@@ -116,11 +116,14 @@ export async function startExhibitServer({
       loadVersion: async (grant) => {
         const { artifactId, version: number } = grant;
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);
+        const outer = 'slot' in grant ? grant.outer : undefined;
+        /** On a page with live data everything is served strictly. */
+        const isStrict = outer && find(outer.artifactId, outer.version)?.live !== undefined;
         return version
           ? {
               kind: version.kind,
               entry: version.entry,
-              live: version.live,
+              live: version.live ?? (isStrict ? { links: [] } : undefined),
               ...(!('slot' in grant) && { embeds: version.embeds }),
               files: Object.entries(version.files).map(([path, text]) => ({
                 path,
@@ -154,6 +157,45 @@ export async function startExhibitServer({
   });
   app.get('/api/config', (_req, res) => {
     res.json({ exhibitsEnabled: true, exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } });
+  });
+  const failed = new Set<string>();
+  app.post('/api/artifacts/embeds', express.json(), async ({ body }, res) => {
+    const ticket = tokens.verifyTicket(String(body.ticket));
+    if (!ticket) {
+      res.status(404).json({ error: { code: 'not_found' } });
+      return;
+    }
+    const { outer, slot } = ticket;
+    const place = find(outer.artifactId, outer.version)?.embeds?.find(({ name }) => name === slot);
+    if (place?.trouble === 'waits') {
+      await setTimeout(10_000);
+    }
+    if (place?.trouble === 'fails' && !failed.has(body.ticket)) {
+      failed.add(body.ticket);
+      res.status(500).json({ error: { code: 'server_error' } });
+      return;
+    }
+    const inner = place && !closed.has(place.artifactId) && find(place.artifactId, 1);
+    if (!inner) {
+      res.json({ isShown: false });
+      return;
+    }
+    const { artifactId, isLive } = place;
+    const { token, expiresAt } = tokens.sign({ ...ticket, artifactId, version: 1 });
+    const scope = `${origin.value.of(artifactId)}/exhibit/${token}/files/`;
+    const { title, kind, entry, live } = inner;
+    res.json({
+      kind,
+      scope,
+      title,
+      artifactId,
+      version: 1,
+      isShown: true,
+      links: live?.links,
+      url: scope + entry,
+      expiresAt: expiresAt.toISOString(),
+      ...(isLive && { live: library.callsOf(inner) }),
+    });
   });
   app.use('/api/artifacts', library.router);
   app.use('/panel', express.static(root('e2e/exhibit/.panel')));

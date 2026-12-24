@@ -16,6 +16,7 @@ const {
   createPublicAccess,
   createPublicLinks,
   createLinkHandlers,
+  createHiddenPlaces,
   createSlotLinks,
   createSlotHandlers,
   createServedVersions,
@@ -116,6 +117,7 @@ const linkHandlers = createLinkHandlers({
   views,
   logger,
   openLink: openPublicLink,
+  findHidden: createHiddenPlaces({ db, check, openLink: openPublicLink }),
   audit: createPublicLinkAuditor(db.recordAuditEntry),
   links: createPublicLinks({ db, check, logger, env: process.env }),
 });
