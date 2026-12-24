@@ -988,12 +988,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject video exceeding provider limit when no config provided', async () => {
-        const videoBuffer = createMockMediaBuffer(102);
+        const videoBuffer = createMockMediaBuffer(77);
         const result = await validateVideo(videoBuffer, videoBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('102MB');
-        expect(result.error).toContain('100MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -1012,7 +1012,7 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(200); // 200MB (higher than 100MB provider default)
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
         const videoBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateVideo(
           videoBuffer,
@@ -1060,12 +1060,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject audio exceeding provider limit when no config provided', async () => {
-        const audioBuffer = createMockMediaBuffer(102);
+        const audioBuffer = createMockMediaBuffer(77);
         const result = await validateAudio(audioBuffer, audioBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('102MB');
-        expect(result.error).toContain('100MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -1084,7 +1084,7 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(200); // 200MB (higher than 100MB provider default)
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
         const audioBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateAudio(
           audioBuffer,

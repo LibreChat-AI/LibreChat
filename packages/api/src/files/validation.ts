@@ -33,7 +33,8 @@ const OPENAI_PDF_LIMIT = mbToBytes(50);
 const OPENAI_COMPATIBLE_PDF_LIMIT = mbToBytes(10);
 /** @see https://ai.google.dev/gemini-api/docs/file-input-methods */
 const GEMINI_PDF_LIMIT = mbToBytes(50);
-const GEMINI_FILE_LIMIT = mbToBytes(100);
+/** A 100 MB request holds 75 MB of audio, video or image once base64-encoded. */
+const GEMINI_FILE_LIMIT = mbToBytes(75);
 /** The most any Gemini model takes on Vertex AI; some older ones take less.
  * @see https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/document-understanding */
 const VERTEX_FILE_LIMIT = mbToBytes(256);
