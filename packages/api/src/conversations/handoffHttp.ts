@@ -13,13 +13,13 @@ import {
 import type { AppConfig, HandoffScope, HandoffStore, IRole } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
-import type { HandoffAdmission } from './handoff';
+import type { ConfirmedHandoff, HandoffAdmission } from './handoff';
 import type { createNativeFork } from './fork';
 import type { GenerationJob } from '~/types';
 import { createSessionHandoff, recoverHandoffReceipt } from './handoff';
 import { isScheduleFireRequest } from '~/schedules/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isAgentTriggerRequest } from '~/crypto/jwt';
+import { isTriggerTurn } from '~/crypto/jwt';
 
 const uuid = z.string().uuid();
 const input = z
@@ -54,6 +54,17 @@ type Identity = {
   agentTriggerDeletionStartedAt?: Date | null;
 };
 type HandoffRequest = Request & { user?: Identity & { id?: string }; config?: AppConfig };
+
+const confirmations = new WeakMap<object, ConfirmedHandoff>();
+
+export function readConfirmedHandoff(req: object): ConfirmedHandoff | undefined {
+  return confirmations.get(req);
+}
+
+/** Puts back what `confirm` established in the process that took the request. */
+export function restoreConfirmedHandoff(req: object, confirmed: ConfirmedHandoff): void {
+  confirmations.set(req, confirmed);
+}
 
 interface Ports {
   getAppConfig(options: { baseOnly: true }): Promise<AppConfig>;
@@ -97,7 +108,7 @@ interface Handlers {
 
 function owner(req: HandoffRequest): HandoffScope | null {
   const user = req.user;
-  if (!user?.id || isAgentTriggerRequest(req) || isScheduleFireRequest(req)) return null;
+  if (!user?.id || isTriggerTurn(req) || isScheduleFireRequest(req)) return null;
   const tenantId = user.tenantId ?? undefined;
   if (tenantId === SYSTEM_TENANT_ID || getTenantId() !== tenantId || getUserId() !== user.id) {
     return null;
@@ -163,7 +174,6 @@ export function createHandoffResumeObserver(
 
 export function createHandoffHandlers(deps: Ports): Handlers {
   const submissions = new WeakMap<Request, z.infer<typeof confirmation>>();
-  const admissions = new WeakMap<Request, HandoffAdmission>();
   const load = createHandoffStoreLoader(deps.loadStore);
   function safe(handler: RequestHandler): RequestHandler {
     return async (req, res, next) => {
@@ -311,7 +321,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
         return;
       }
       const { id, input } = submission;
-      const result = await (await handoff(req)).prepare(scope, id, input);
+      const result = await (await handoff(req)).prepare(scope, id, input, text);
       if (result.status === 'denied') {
         res.status(403).json(result.freshProposal ? { ...denied, freshProposal: true } : denied);
         return;
@@ -320,8 +330,8 @@ export function createHandoffHandlers(deps: Ports): Handlers {
         res.status(409).json(pending);
         return;
       }
-      const { fact, admission, targetAgent } = result;
-      if (!admission) {
+      const { fact, confirmed, targetAgent } = result;
+      if (!confirmed) {
         res.json({ copied: fact.conversationId });
         return;
       }
@@ -334,11 +344,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
         messageId: randomUUID(),
         text,
       };
-      admissions.set(req, {
-        bind(principal, submitted, turn, signal) {
-          return admission.bind(principal, submitted === text ? input : '', turn, signal);
-        },
-      });
+      confirmations.set(req, confirmed);
       next();
     }),
     receipt: safe(async (req: HandoffRequest, res) => {
@@ -369,14 +375,15 @@ export function createHandoffHandlers(deps: Ports): Handlers {
         conversationId: row.fact.conversationId,
       });
     }),
-    start: safe(async (req, res, next) => {
-      const admission = admissions.get(req);
-      admissions.delete(req);
-      if (!admission) {
+    start: safe(async (req: HandoffRequest, res, next) => {
+      const scope = owner(req);
+      const confirmed = confirmations.get(req);
+      confirmations.delete(req);
+      if (!scope || !confirmed) {
         res.status(409).json(pending);
         return;
       }
-      await deps.start(req, res, next, admission);
+      await deps.start(req, res, next, (await handoff(req)).admit(scope, confirmed));
     }),
   };
 }

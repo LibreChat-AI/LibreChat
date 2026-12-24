@@ -61,9 +61,12 @@ export const isAgentTriggerRequest = (req?: AgentTriggerRequest): boolean => {
   }
 };
 
-/** Skip the shared loopback IP bucket while retaining per-user and concurrency limits. */
-export const exemptAgentTriggerFromIpLimiter = (req?: AgentTriggerRequest): boolean =>
+/** Whether the server's own trigger sent it: by its origin once that is known, else by its token. */
+export const isTriggerTurn = (req?: AgentTriggerRequest): boolean =>
   readTurnKind(req) === undefined ? isAgentTriggerRequest(req) : isTriggered(req);
+
+/** Skip the shared loopback IP bucket while retaining per-user and concurrency limits. */
+export const exemptAgentTriggerFromIpLimiter: typeof isTriggerTurn = isTriggerTurn;
 
 export const FIXED_SCHEDULE_SCOPE = 'fixed_schedule_v1';
 export const FIXED_SCHEDULE_DISPATCH_PATH = '/api/agents/chat/fixed/dispatch';
