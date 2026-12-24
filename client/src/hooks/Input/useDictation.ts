@@ -25,7 +25,8 @@ export interface Dictation {
   listen: () => boolean;
   /** Leave the words of a take that is waiting to be sent in the composer instead. */
   hold: () => void;
-  /** Drop the take and leave the composer's text as it is, for a composer that moved on. */
+  /** Drop a hands-free take that was not sent yet, and leave the composer's text as it is, for a
+   *  composer that moved on. A take started by hand goes on for as long as it records. */
   abandon: () => void;
   /** How many takes were sent as a turn of their own. Counts only those a pause or Send ended:
    *  Stop ends a hands-free conversation. */
@@ -272,6 +273,8 @@ export default function useDictation({
   const [discarded, setDiscarded] = useState(false);
 
   const [unattended, setUnattended] = useState(false);
+  /** Outlives the recording: the words of the take can still be on their way. */
+  const startedByAppRef = useRef(false);
   const begin = useCallback(
     (startedByApp: boolean) => {
       if (disabled || unavailable != null || isLoading === true || settling) {
@@ -284,6 +287,7 @@ export default function useDictation({
       spentRef.current = false;
       heardRef.current = false;
       stoppedRef.current = false;
+      startedByAppRef.current = startedByApp;
       setUnattended(startedByApp);
       setDiscarded(false);
       setPendingSend(false);
@@ -320,7 +324,7 @@ export default function useDictation({
 
   /* A real abort, not a stop that throws the result away. The token invalidates
      callbacks from this take even if an external request settles later. */
-  const abandon = useCallback(() => {
+  const drop = useCallback(() => {
     takeIdRef.current += 1;
     modeRef.current = 'cancel';
     spentRef.current = true;
@@ -329,10 +333,15 @@ export default function useDictation({
     setPendingSend(false);
     abortRecording();
   }, [abortRecording]);
+  const abandon = useCallback(() => {
+    if (!spentRef.current && (startedByAppRef.current || (handsFree && !activeRef.current))) {
+      drop();
+    }
+  }, [drop, handsFree]);
   const cancel = useCallback(() => {
-    abandon();
+    drop();
     reset({ text: existingTextRef.current });
-  }, [abandon, reset]);
+  }, [drop, reset]);
   const hold = useCallback(() => {
     spentRef.current = true;
   }, []);

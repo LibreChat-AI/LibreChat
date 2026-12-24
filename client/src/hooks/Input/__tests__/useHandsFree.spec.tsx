@@ -181,6 +181,24 @@ describe('useHandsFree', () => {
   });
 
   it.each([
+    ['a chat', 'chat'],
+    ['a new chat', Constants.NEW_CONVO as string],
+  ])('drops a take that was not sent yet when %s is left for another', (_name, from) => {
+    const chat = setup(from);
+    chat.update({ conversationId: 'other' });
+
+    expect(chat.dropped()).toBe(1);
+  });
+
+  it('keeps a take that was not sent yet when a new chat gets its id', () => {
+    const chat = setup(Constants.NEW_CONVO);
+    chat.type('first');
+    chat.update({ conversationId: 'chat' });
+
+    expect(chat.dropped()).toBe(0);
+  });
+
+  it.each([
     ['was stopped', { unfinished: true }],
     ['failed', { error: true }],
   ])('stays off after a reply that %s', (_name, fields) => {

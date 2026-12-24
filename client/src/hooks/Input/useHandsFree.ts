@@ -109,18 +109,17 @@ export default function useHandsFree({
     }
   }, [spokenTurns]);
 
-  /** A first turn gives the new chat its id; any other change leaves for another chat. */
+  /** A turn sent in a new chat gives it its id; any other change leaves for another chat. */
   const previousIdRef = useRef(conversationId);
   useEffect(() => {
     const previous = previousIdRef.current;
     previousIdRef.current = conversationId;
-    if (previous === conversationId || previous === Constants.NEW_CONVO) {
+    const sent = submissionRef.current ?? awaitedRef.current;
+    if (previous === conversationId || (previous === Constants.NEW_CONVO && sent != null)) {
       return;
     }
     end();
-    if (latestRef.current.dictation.unattended) {
-      abandon();
-    }
+    abandon();
   }, [conversationId, end, abandon]);
 
   useEffect(() => {

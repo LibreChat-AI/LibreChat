@@ -206,8 +206,11 @@ async function openChat(page: Page, engine: Engine, handsFree = true) {
 /** Longer than the pause between the end of a reply and the microphone turning on. */
 const SETTLE_MS = 1500;
 
-for (const engine of ['external', 'browser'] as const) {
-  test(`the microphone turns on again after the reply to a spoken message, until Escape, with the ${engine} engines @scenario:hands-free-${engine}`, async ({
+for (const [engine, scenario] of [
+  ['external', '@scenario:hands-free-external'],
+  ['browser', '@scenario:hands-free-browser'],
+] as const) {
+  test(`the microphone turns on again after the reply to a spoken message, until Escape, with the ${engine} engines ${scenario}`, async ({
     page,
   }) => {
     test.setTimeout(90_000);
