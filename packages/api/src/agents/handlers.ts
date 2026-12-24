@@ -1805,8 +1805,9 @@ function normalizeSkillMdContent(
         error: skillNameMismatchError(frontmatterName, skillName),
       };
     }
-    /** A block that names and describes the skill, and that every reader can read, is kept as written: writing it again
-     *  from its parsed values would change quoting, comments and spacing the edit never touched. */
+    /** A block that names and describes the skill, and that every reader can read, is kept as
+     *  written: writing it again from its parsed values would change quoting, comments and spacing
+     *  the edit never touched. */
     const isComplete =
       split.isFenced &&
       typeof frontmatter.name === 'string' &&
