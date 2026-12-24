@@ -13,6 +13,7 @@ import { purgeUsage, purgeByTenant } from './usageScope';
 import { runAsSystem } from '~/config/tenantContext';
 import { permissionBitSupersets } from './aclEntry';
 import { createListingMethods } from './listing';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const NORMALIZED_LIMIT_DEFAULT = 20;
@@ -176,6 +177,8 @@ export function createMCPServerMethods(
   ) => Promise<{ ids: string[]; header?: Record<string, unknown> } | null>;
   deleteMCPAudiencePages: (jobId: string, options?: { after?: number }) => Promise<void>;
 } {
+  /** Name reservations rely on the unique index, which `init()` skips with auto-indexing off. */
+  const ensureNameIndex = createIndexGate(() => mongoose.models.MCPName);
   const { detachListingSources } = createListingMethods(mongoose);
   /**
    * Finds the next available server name by checking DB and reserved-name collisions.
@@ -273,6 +276,8 @@ export function createMCPServerMethods(
       }
     }
 
+    /** Outside the retries: a failed build must not read as a taken server name. */
+    await ensureNameIndex();
     for (let attempt = 0; attempt < MAX_CREATE_RETRIES; attempt++) {
       try {
         // Generate serverName from title, with fallback to nanoid if no title
@@ -285,7 +290,6 @@ export function createMCPServerMethods(
           serverName = `mcp-${nanoid(16)}`;
         }
 
-        await mongoose.models.MCPName.init();
         await mongoose.models.MCPName.create({ name: serverName });
         const newServer = await MCPServer.create({
           serverName,
@@ -509,7 +513,7 @@ export function createMCPServerMethods(
    */
   async function deleteMCPServer(serverName: string): Promise<MCPServerDocument | null> {
     const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
-    await mongoose.models.MCPName.init();
+    await ensureNameIndex();
     await mongoose.models.MCPName.updateOne(
       { name: serverName },
       { $setOnInsert: { name: serverName } },
@@ -847,7 +851,7 @@ export function createMCPServerMethods(
     const servers = await MCPServer.find({ _id: { $in: objectIds } })
       .select('serverName tenantId')
       .lean<Array<{ _id: Types.ObjectId; serverName: string; tenantId?: string }>>();
-    await mongoose.models.MCPName.init();
+    await ensureNameIndex();
     await Promise.all(
       servers.map(({ serverName }) =>
         mongoose.models.MCPName.updateOne(
