@@ -212,7 +212,7 @@ async function checkBridge(
 
 /**
  * Reads which workspace features Code API has, once with a token LibreChat signed and once with a
- * made-up one. Only a Code API that knows LibreChat's key refuses just the second.
+ * made-up one. Only a Code API that trusts LibreChat refuses just the second.
  */
 async function checkTrust(
   baseURL: string,
@@ -248,10 +248,11 @@ async function checkTrust(
     return [
       {
         ok: false,
-        message: 'Code API does not know the key LibreChat signs its requests with.',
+        message: 'Code API refuses the requests LibreChat signs.',
         fix: [
-          'On Code API, set CODEAPI_JWT_PUBLIC_KEY to the public half of that key, and',
-          'CODEAPI_JWT_KID to the same value as in LibreChat. Then restart it.',
+          "On Code API, set CODEAPI_JWT_PUBLIC_KEY to the public half of LibreChat's key, and",
+          'CODEAPI_JWT_KID, CODEAPI_JWT_ISSUER and CODEAPI_JWT_AUDIENCE as in LibreChat.',
+          'Then restart it.',
         ],
       },
     ];

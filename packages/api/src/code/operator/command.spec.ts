@@ -202,7 +202,7 @@ it.each([
   ['dynamic workers off', { dynamic: false }, 'CODEAPI_BRIDGE_DYNAMIC_WORKERS=true'],
   ['no secret', { readSecret: () => undefined }, 'CODE_BRIDGE_ADMIN_TOKEN is not set.'],
   ['a short secret', { token: 'short', readSecret: () => 'short' }, 'is too short.'],
-  ['an unknown signing key', { trust: [401, 401] }, 'does not know the key'],
+  ['an unknown signing key', { trust: [401, 401] }, 'refuses the requests LibreChat signs'],
   ['nobody checked', { trust: [200, 200] }, 'remove LOCAL_MODE=true'],
   ['an older Code API', { trust: [404, 401] }, 'answered 404 when asked'],
   ['a failing Code API', { trust: [503, 503] }, 'answered 503 when asked'],
