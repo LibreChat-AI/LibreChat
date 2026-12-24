@@ -1,5 +1,12 @@
 import mongoose from 'mongoose';
-import type { Filter, Binary, Db, MongoClient } from 'mongodb';
+import type {
+  Db,
+  Filter,
+  Binary,
+  MongoClient,
+  IndexSpecification,
+  CreateIndexesOptions,
+} from 'mongodb';
 import type {
   CheckpointRepository,
   CheckpointReadOptions,
@@ -11,9 +18,9 @@ import type {
   CheckpointGeneration,
 } from './types';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
+import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
 import { checkpointOwnerNamespacePrefix } from './identity';
-import { buildIndexWithRetry } from '../utils';
-import logger from '../config/winston';
+import { collectionIndex } from '../utils/retry';
 
 interface CheckpointRow {
   thread_id: string;
@@ -124,40 +131,39 @@ class MongoCheckpointRepository implements CheckpointRepository {
   async setup(): Promise<Error[]> {
     // Return individual errors; setupCheckpointIndexes owns the batch retry deadline.
     const options = { maxAttempts: 1, peerBuildDeadlineMs: 0 };
+    /** A build still pending after the gate's wait is returned as an error, not waited out. */
+    const build = (
+      name: string,
+      label: string,
+      keys: IndexSpecification,
+      settings?: CreateIndexesOptions,
+    ) =>
+      createIndexGate(
+        () => collectionIndex(`${name}.${label}`, () => this.db.collection(name), keys, settings),
+        options,
+      )();
     const operations = [
-      buildIndexWithRetry(
-        () =>
-          this.db
-            .collection(this.checkpoints)
-            .createIndex(
-              { thread_id: 1, checkpoint_ns: 1, checkpoint_id: -1 },
-              { name: 'thread_ns_checkpoint_idx' },
-            ),
-        `${this.checkpoints}.thread_ns_checkpoint_idx`,
-        options,
+      build(
+        this.checkpoints,
+        'thread_ns_checkpoint_idx',
+        { thread_id: 1, checkpoint_ns: 1, checkpoint_id: -1 },
+        { name: 'thread_ns_checkpoint_idx' },
       ),
-      buildIndexWithRetry(
-        () =>
-          this.db
-            .collection(this.writes)
-            .createIndex(
-              { thread_id: 1, checkpoint_ns: 1, checkpoint_id: 1, task_id: 1, idx: 1 },
-              { name: 'thread_ns_checkpoint_task_idx' },
-            ),
-        `${this.writes}.thread_ns_checkpoint_task_idx`,
-        options,
+      build(
+        this.writes,
+        'thread_ns_checkpoint_task_idx',
+        { thread_id: 1, checkpoint_ns: 1, checkpoint_id: 1, task_id: 1, idx: 1 },
+        { name: 'thread_ns_checkpoint_task_idx' },
       ),
     ];
     if (this.options.ttl != null)
       for (const name of [this.checkpoints, this.writes])
         operations.push(
-          buildIndexWithRetry(
-            () =>
-              this.db
-                .collection(name)
-                .createIndex({ upserted_at: 1 }, { expireAfterSeconds: this.options.ttl }),
-            `${name}.checkpoint_expiry`,
-            options,
+          build(
+            name,
+            'checkpoint_expiry',
+            { upserted_at: 1 },
+            { expireAfterSeconds: this.options.ttl },
           ),
         );
     return (await Promise.allSettled(operations)).flatMap((result) =>
@@ -172,16 +178,11 @@ class MongoCheckpointRepository implements CheckpointRepository {
     ];
     for (const index of indexes) {
       await Promise.all(
-        [this.checkpoints, this.writes].map(async (name) => {
-          try {
-            await buildIndexWithRetry(
-              () => this.db.collection(name).createIndex(index),
-              `${name}.checkpoint_ownership`,
-            );
-          } catch (error) {
-            logger.warn('[checkpointer] Cleanup index unavailable:', error);
-          }
-        }),
+        [this.checkpoints, this.writes].map((name) =>
+          createOptionalIndexGate(() =>
+            collectionIndex(`${name}.checkpoint_ownership`, () => this.db.collection(name), index),
+          )(),
+        ),
       );
     }
   }

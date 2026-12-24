@@ -723,6 +723,49 @@ describe('checkpointer (mongodb-memory-server integration)', () => {
   });
 });
 
+describe('a checkpoint index build that never settles', () => {
+  /** The collection does not exist until one of its indexes is built. */
+  const expiring = async () => {
+    const collection = mongoose.connection.db!.collection('agent_checkpoints');
+    const indexes = await collection.indexes().catch(() => []);
+    return indexes.some((index) => index.expireAfterSeconds === MONGO_CFG.ttl);
+  };
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('@scenario:index-wait hands out the saver, then builds the index on a later call', async () => {
+    await mongoose.connection.dropDatabase();
+    __resetCheckpointerForTests();
+    const build = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockReturnValue(new Promise<never>(() => undefined));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    let settled = false;
+    const first = getAgentCheckpointer(MONGO_CFG).finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      await jest.advanceTimersByTimeAsync(1_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    jest.useRealTimers();
+    expect(await first).toBeDefined();
+    build.mockRestore();
+    expect(await expiring()).toBe(false);
+
+    expect(await getAgentCheckpointer(MONGO_CFG)).toBe(await first);
+
+    const until = Date.now() + 5_000;
+    while (!(await expiring()) && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(await expiring()).toBe(true);
+  });
+});
+
 describe('LazyMongoSaver (lazy persistence — mongodb-memory-server)', () => {
   it('does NOT persist a clean-exit checkpoint (a bare put with no pending writes)', async () => {
     const saver = await getAgentCheckpointer(MONGO_CFG);

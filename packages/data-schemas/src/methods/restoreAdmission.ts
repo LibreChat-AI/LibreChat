@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY } from 'librechat-data-provider';
 import type { Db, Filter, UpdateFilter } from 'mongodb';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { collectionIndex } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 
 export interface AdmissionScope {
   row: string;
@@ -130,14 +131,21 @@ export async function createRestoreAdmissionStore(
     throw new RangeError('Restore receipt capacity must be an integer from 1 through 256');
   }
   const rows = db.collection<Row>('workspace_restore_admission');
-  await buildIndexWithRetry(
-    () => rows.createIndex({ physical: 1 }, { unique: true }),
-    'workspace_restore_admission.physical_1',
-  );
-  await buildIndexWithRetry(
-    () => rows.createIndex({ tenant: 1, user: 1, conversation: 1 }, { unique: true }),
-    'workspace_restore_admission.tenant_1_user_1_conversation_1',
-  );
+  /** Admission rests on both being unique, so no store is handed out without them. */
+  await createIndexGate(() => [
+    collectionIndex(
+      'workspace_restore_admission.physical_1',
+      () => rows,
+      { physical: 1 },
+      { unique: true },
+    ),
+    collectionIndex(
+      'workspace_restore_admission.tenant_1_user_1_conversation_1',
+      () => rows,
+      { tenant: 1, user: 1, conversation: 1 },
+      { unique: true },
+    ),
+  ])();
 
   async function claim(
     source: AdmissionSnapshot,

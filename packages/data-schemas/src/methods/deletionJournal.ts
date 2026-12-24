@@ -1,7 +1,8 @@
 import { Constants } from 'librechat-data-provider';
 import type { ClientSession, Types } from 'mongoose';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 
 type Scope = { user: string; conversationId: string };
 type Entry = {
@@ -28,7 +29,7 @@ type Journal = {
   ): Promise<{ deleted: true } | { deleted: false; parent?: string | null }>;
 };
 type Store = typeof import('mongoose');
-const ttlIndexes = new WeakMap<object, Promise<string>>();
+const expiryGates = new WeakMap<object, () => Promise<void>>();
 
 /** Only identifiers are persisted. The collection's unique primary key scopes every entry. */
 export function deletionJournal(
@@ -43,19 +44,20 @@ export function deletionJournal(
     async ensureExpiration() {
       const database = mongoose.connection.db;
       if (!database) throw new Error('Message deletion journal unavailable');
-      let ready = ttlIndexes.get(database);
+      let ready = expiryGates.get(database);
       if (!ready) {
-        ready = buildIndexWithRetry(
-          () => records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
-          'messageDeletionJournal.expiredAt',
-          { peerBuildDeadlineMs: 2000 },
-        ).catch((error) => {
-          ttlIndexes.delete(database);
-          throw error;
-        });
-        ttlIndexes.set(database, ready);
+        /** An entry kept past its date only keeps refusing late writes, so nothing waits on it. */
+        ready = createOptionalIndexGate(() =>
+          collectionIndex(
+            'messageDeletionJournal.expiredAt',
+            () => records,
+            { expiredAt: 1 },
+            { expireAfterSeconds: 0 },
+          ),
+        );
+        expiryGates.set(database, ready);
       }
-      await ready;
+      await ready();
     },
     async expire(deadline, session) {
       const prefix = JSON.stringify(partition).slice(0, -1) + ',';

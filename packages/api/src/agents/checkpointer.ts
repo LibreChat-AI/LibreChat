@@ -658,6 +658,8 @@ export async function hasDurableAgentInterruptCheckpoint(
  */
 let saverPromise: Promise<LazyMongoSaver | undefined> | undefined;
 let cachedKey: string | undefined;
+/** A saver whose setup gave up on a pending index build, for a later call to set up again. */
+let unindexed: LazyMongoSaver | undefined;
 
 function settingsKey(resolved: ResolvedCheckpointerConfig): string {
   return `${resolved.checkpointCollectionName}|${resolved.checkpointWritesCollectionName}|${resolved.ttlSeconds}`;
@@ -690,7 +692,15 @@ export async function getAgentCheckpointer(
   const key = settingsKey(resolved);
   if (!saverPromise || cachedKey !== key) {
     cachedKey = key;
+    unindexed = undefined;
     saverPromise = buildMongoSaver(resolved);
+  } else if (unindexed) {
+    const stalled = unindexed;
+    unindexed = undefined;
+    /** Not awaited: this call goes on with the saver it has. */
+    void indexMongoSaver(stalled).catch((error: unknown) => {
+      logger.warn('[checkpointer] Failed to retry the checkpoint indexes:', error);
+    });
   }
   const saver = await saverPromise;
   return saver && (conversationId || stopContinuation)
@@ -868,18 +878,27 @@ function createMongoSaver(
   });
 }
 
+async function indexMongoSaver(saver: LazyMongoSaver): Promise<void> {
+  const errors = await setupCheckpointIndexes(saver);
+  if (errors.length === 0) {
+    return;
+  }
+  logger.warn(
+    '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
+    errors,
+  );
+  /** Only a pending build is tried again: one the database refuses would fail every time. */
+  if (errors.some((error) => (error as { code?: string }).code === 'INDEXES_NOT_READY')) {
+    unindexed = saver;
+  }
+}
+
 async function buildMongoSaver(
   resolved: ResolvedCheckpointerConfig,
 ): Promise<LazyMongoSaver | undefined> {
   try {
     const saver = createMongoSaver(resolved);
-    const errors = await setupCheckpointIndexes(saver);
-    if (errors.length > 0) {
-      logger.warn(
-        '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
-        errors,
-      );
-    }
+    await indexMongoSaver(saver);
     await saver.repository.setupOwnershipIndexes();
     logger.info('[checkpointer] Durable Mongo checkpointer ready for agent continuation');
     return saver;
@@ -1014,4 +1033,5 @@ export async function deleteOwnedAgentCheckpoints(
 export function __resetCheckpointerForTests(): void {
   saverPromise = undefined;
   cachedKey = undefined;
+  unindexed = undefined;
 }

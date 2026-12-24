@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Types } from 'mongoose';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 import logger from '~/config/winston';
 
 type Scope = { user: string; conversationId: string; tenantId?: string };
@@ -55,7 +56,7 @@ const placeholder = (id: Types.ObjectId) => `generation-reservation:${id.toHexSt
 const identityField = (kind: Kind) => (kind === 'messages' ? 'messageId' : 'conversationId');
 const laneKey = ({ user, conversationId, tenantId }: Scope) =>
   JSON.stringify([tenantId ?? null, user, conversationId]);
-const expiryIndexes = new WeakMap<object, Promise<string>>();
+const expiryGates = new WeakMap<object, () => Promise<void>>();
 
 function duplicate(error: unknown): boolean {
   return typeof error === 'object' && error != null && 'code' in error && error.code === 11000;
@@ -92,19 +93,19 @@ export function createGenerationFenceStorage(
   async function ensureExpiration(): Promise<void> {
     const database = mongoose.connection.db;
     if (!database) throw new Error('Generation write fence unavailable');
-    let ready = expiryIndexes.get(database);
+    let ready = expiryGates.get(database);
     if (!ready) {
-      ready = buildIndexWithRetry(
-        () => lanes().createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
-        `${COLLECTION}.expiredAt`,
-        { peerBuildDeadlineMs: 2000 },
-      ).catch((error) => {
-        expiryIndexes.delete(database);
-        throw error;
-      });
-      expiryIndexes.set(database, ready);
+      ready = createOptionalIndexGate(() =>
+        collectionIndex(
+          `${COLLECTION}.expiredAt`,
+          lanes,
+          { expiredAt: 1 },
+          { expireAfterSeconds: 0 },
+        ),
+      );
+      expiryGates.set(database, ready);
     }
-    await ready;
+    await ready();
   }
 
   /** Returns the row after `$max`, or null when a later epoch already owns it. */
@@ -188,7 +189,7 @@ export function createGenerationFenceStorage(
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid generation epoch');
       const _id = laneKey(scope);
       const collection = lanes();
-      // The TTL index only bounds storage; a failed build is retried by the next advance.
+      // The TTL index only bounds storage; a failed or stalled build is retried by a later advance.
       ensureExpiration().catch((error: unknown) =>
         logger.warn('[generationFence] Lane expiry index unavailable', error),
       );
