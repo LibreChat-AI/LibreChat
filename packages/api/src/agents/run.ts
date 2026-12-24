@@ -97,6 +97,7 @@ import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
+import type { GoogleServiceKey } from '~/utils/key';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { AgentUsage } from '~/insights/runs';
 import type { RunFadingTiers } from './fading';
@@ -224,9 +225,11 @@ import { formatRunDateContext, hasConversationDateContext } from './contextUpdat
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
+import { loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
+import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
@@ -258,7 +261,6 @@ import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
-import { getWithheldCredential } from './withheld';
 import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
 import { skillPrimeBody } from './skills';
@@ -954,11 +956,12 @@ function getConfiguredAddress(provider: string, appConfig: AppConfig): string | 
 /**
  * The client options that send a summary to the address the operator set for the endpoint, with
  * the headers a normal request there carries; `undefined` when the provider's own address stands.
+ * `key` is the one the Google client sends, which `GOOGLE_AUTH_HEADER` repeats as a bearer token.
  */
 function getProxiedClientOptions(
   provider: string,
   model: string,
-  parameters: SummarizationConfig['parameters'],
+  key: unknown,
   appConfig: AppConfig,
   headerContext: SummaryHeaderContext,
 ): SummarizationClientOverrides | undefined {
@@ -980,8 +983,6 @@ function getProxiedClientOptions(
     return { anthropicApiUrl: address, clientOptions: llmConfig.clientOptions };
   }
   if (provider === Providers.GOOGLE) {
-    /** The key this client sends, which `GOOGLE_AUTH_HEADER` repeats as a bearer token. */
-    const key = parameters?.apiKey ?? process.env.GOOGLE_API_KEY;
     return {
       baseUrl: address,
       customHeaders: mergeGoogleHeaders(
@@ -1006,10 +1007,11 @@ function getProxiedClientOptions(
  * defaults its model-specific constraints off without that declaration
  * (LibreChat#15598).
  *
- * Credentials are not returned: the SDK still resolves them as before. The address
- * and headers are, when the operator set an address for the endpoint. Cross-provider
- * OpenAI-family clients do receive the Agent transport timeout policy, even when a
- * URL override prevents built-in request shaping.
+ * Credentials are not returned: `resolveSummaryCredentials` decides them, and `key` is
+ * the one it found. The address and headers are, when the operator set an address for
+ * the endpoint. Cross-provider OpenAI-family clients do receive the Agent transport
+ * timeout policy, and the address the parameters name, even when that URL override
+ * prevents built-in request shaping.
  */
 function resolveBuiltInClientOverrides(
   provider: string,
@@ -1020,6 +1022,7 @@ function resolveBuiltInClientOverrides(
   },
   appConfig: AppConfig,
   headerContext: SummaryHeaderContext,
+  key?: unknown,
 ): SummarizationClientOverrides | undefined {
   const { user } = headerContext;
   const { model, parameters } = target;
@@ -1037,8 +1040,11 @@ function resolveBuiltInClientOverrides(
   let transportOverrides: SummarizationClientOverrides | undefined;
   if (provider === Providers.OPENAI || provider === Providers.AZURE) {
     const timeouts = resolveModelTransportTimeouts(appConfig.endpoints?.agents);
+    /** The client reads its address here only, not from the `baseURL` of the parameters. */
+    const { baseURL: address } = summarizationTransportOverrides(parameters);
     transportOverrides = {
       configuration: {
+        ...(isNonEmptyString(address) && { baseURL: address }),
         fetchOptions: {
           dispatcher:
             getProxyDispatcher(process.env.PROXY, timeouts) ?? getDirectDispatcher(timeouts),
@@ -1046,13 +1052,7 @@ function resolveBuiltInClientOverrides(
       },
     };
   } else if (isNonEmptyString(model) && !setsSummarizationAddress(provider, false, parameters)) {
-    transportOverrides = getProxiedClientOptions(
-      provider,
-      model,
-      parameters,
-      appConfig,
-      headerContext,
-    );
+    transportOverrides = getProxiedClientOptions(provider, model, key, appConfig, headerContext);
   }
   const baseURL = getBuiltInBaseURL(provider);
   /** URL overrides still get timeouts, but must not inherit first-party request shaping. */
@@ -1628,9 +1628,15 @@ function resolveSummarizationProvider(
     model?: string;
     parameters?: SummarizationConfig['parameters'];
     agentProvider?: string;
+    enabled?: boolean;
+    /** Whether a stored document would send one of the operator's credentials to its own address. */
+    isWithheld?: boolean;
+    serviceKey?: GoogleServiceKey;
   } = {},
 ): {
   provider: string;
+  /** The name the endpoint gives the model, when it has one of its own. */
+  model?: string;
   clientOverrides?: SummarizationClientOverrides;
   /** The endpoint's address is refused or unusable, so nothing is summarized there. */
   unavailable?: boolean;
@@ -1646,31 +1652,75 @@ function resolveSummarizationProvider(
       appConfig,
     });
     if (!customEndpointConfig) {
-      const address =
-        overrideProvider === target.agentProvider ||
-        (overrideProvider === Providers.OPENAI && hasBaseURLOverride(target.parameters)) ||
-        setsSummarizationAddress(overrideProvider, false, target.parameters)
-          ? undefined
-          : getConfiguredAddress(overrideProvider, appConfig);
+      const { model, parameters, agentProvider } = target;
+      if (overrideProvider === agentProvider || target.enabled === false) {
+        return { provider: overrideProvider };
+      }
+      const own =
+        overrideProvider === Providers.OPENAI
+          ? summarizationTransportOverrides(parameters).baseURL
+          : undefined;
+      let address: string | undefined;
+      if (isNonEmptyString(own)) {
+        address = own;
+      } else if (!setsSummarizationAddress(overrideProvider, false, parameters)) {
+        address = getConfiguredAddress(overrideProvider, appConfig);
+      }
+      const refuse = (reason: string) => {
+        warnUnresolvedSummarization(
+          `Summarization with "${rawProvider}" is disabled: ${reason}`,
+          headerContext.tenantId,
+        );
+        return { provider: overrideProvider, unavailable: true };
+      };
       if (
         address &&
         !isUserProvided(address) &&
         (hasUnresolvedPlaceholder(address) || !isSummarizationURLAvailable(address))
       ) {
-        warnUnresolvedSummarization(
-          `Summarization with "${rawProvider}" is disabled: the address configured for that endpoint is not a valid URL.`,
-          headerContext.tenantId,
-        );
-        return { provider: overrideProvider, unavailable: true };
+        return refuse('the address configured for that endpoint is not a valid URL.');
       }
-      return {
+      if (address === own && own != null && target.isWithheld) {
+        return refuse(
+          'the address saved for it needs an API key saved with it. The keys of librechat.yaml and the environment are only sent to an address set there.',
+        );
+      }
+      if (!isNonEmptyString(model)) {
+        return { provider: overrideProvider };
+      }
+      const credentials = resolveSummaryCredentials({
+        env: process.env,
+        model,
+        address,
+        appConfig,
+        parameters,
         provider: overrideProvider,
-        clientOverrides: resolveBuiltInClientOverrides(
-          overrideProvider,
-          target,
-          appConfig,
-          headerContext,
-        ),
+        serviceKey: target.serviceKey,
+        headers:
+          overrideProvider === Providers.ANTHROPIC
+            ? getEndpointHeaders(appConfig, EModelEndpoint.anthropic, headerContext)
+            : undefined,
+      });
+      if (!credentials.ok) {
+        return refuse(
+          credentials.error.code === 'user_provided'
+            ? 'each user enters the API key or address of that endpoint, and a summary needs ones the server sets.'
+            : 'the Google service account or model deployment it uses on Vertex AI is not available.',
+        );
+      }
+      const { value } = credentials;
+      const overrides = resolveBuiltInClientOverrides(
+        overrideProvider,
+        target,
+        appConfig,
+        headerContext,
+        value.options?.apiKey,
+      );
+      return {
+        model: value.model,
+        provider: value.provider ?? overrideProvider,
+        clientOverrides:
+          overrides || value.options ? { ...overrides, ...value.options } : undefined,
       };
     }
     const rawApiKey = customEndpointConfig.apiKey ?? '';
@@ -1883,6 +1933,7 @@ function shapeSummarizationConfig(
     agent?: Partial<Agent>;
   },
   agent?: RunAgent,
+  serviceKey?: GoogleServiceKey,
 ) {
   const rawProvider = config?.provider ?? fallbackProvider;
   /**
@@ -1960,8 +2011,14 @@ function shapeSummarizationConfig(
       ? { provider: fallbackProvider }
       : resolveSummarizationProvider(rawProvider, appConfig, headerContext, {
           model,
+          serviceKey,
+          enabled: config?.enabled,
           parameters: userParameters,
           agentProvider: fallbackProvider,
+          isWithheld:
+            storedTransport &&
+            appConfig != null &&
+            sendsOperatorCredential(appConfig, config?.parameters),
         }));
   /** The endpoint whose client the summary uses, unless it has one of its own. */
   let source: string | undefined;
@@ -2342,7 +2399,7 @@ function shapeSummarizationConfig(
     config: {
       trigger,
       provider,
-      model,
+      model: selectedTarget.model ?? model,
       parameters: isWithheld ? undefined : (guardedParameters ?? undefined),
       prompt: config?.prompt,
       updatePrompt: config?.updatePrompt,
@@ -3828,6 +3885,13 @@ export async function createRun({
     conversationId: conversationId ?? requestBody?.conversationId,
     onStart: (agentId) => agentUsage?.sdk(agentId, true),
   };
+  /** Read here, since the agent inputs below are built synchronously. */
+  const summaryServiceKey = await loadSummaryServiceKey({
+    env: process.env,
+    agents,
+    appConfig,
+    summarization: sessionSpend ? undefined : summarizationConfig,
+  });
   const buildAgentInput: BuildAgentInput = (agent, opts = {}) => {
     if (opts.a2a != null) {
       return createA2AChildInputs(agent, opts.a2a.binding, opts.a2a.signal, a2aChildHost);
@@ -3893,6 +3957,7 @@ export async function createRun({
       agent.endpoint ?? undefined,
       { user, tenantId, requestBody, agent: safePrimaryAgent },
       agent,
+      summaryServiceKey,
     );
     const budget =
       shapedSummarization.config.reserveRatio != null

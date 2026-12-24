@@ -83,3 +83,20 @@ export function getWithheldCredential({
   const names = withheld[1].match(/\$\{[^}]+\}/g);
   return `"summarization.parameters.${withheld[0]}"${names ? ` (${names.join(', ')})` : ''}`;
 }
+
+/**
+ * Whether a summary would take a credential of the operator to an address a stored document set in
+ * `summarization.parameters`: the endpoint's key, when none was entered with that address, or one
+ * librechat.yaml holds.
+ */
+export function sendsOperatorCredential(
+  appConfig: AppConfig,
+  parameters: SummarizationConfig['parameters'],
+): boolean {
+  const credentials = getCredentials(parameters);
+  const configured = new Map(getCredentials(appConfig.config?.summarization?.parameters));
+  return (
+    !credentials.some(([at]) => at === 'apiKey') ||
+    credentials.some(([at, value]) => configured.get(at) === value)
+  );
+}
