@@ -1,4 +1,5 @@
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -15,6 +16,7 @@ jest.mock('./run', () => ({
 import { Readable } from 'stream';
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
+import type { CodeEnvRef } from 'librechat-data-provider';
 import type {
   PrimeInvokedSkillsDeps,
   PrimeInvokedSkillsForProfilesDeps,
@@ -70,7 +72,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     const result = await primeInvokedSkills(deps);
 
     expect(result.skills?.get('brand-guidelines')).toBe(
-      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'sandbox', {
+        storedReferences: true,
+      }).content,
     );
     expect(result.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
     expect(deps.listSkillFiles).not.toHaveBeenCalled();
@@ -185,7 +189,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     });
     const listSkillFiles = jest.fn(async () => [
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
         filepath: '/storage/style.md',
         source: 's3',
@@ -208,7 +212,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
       const name = skillNames[skillIds.findIndex((skillId) => skillId.toString() === id)];
       return {
         storage_session_id: `session-${name}`,
-        files: [{ fileId: `file-${name}`, filename: `skills/${name}/references/style.md` }],
+        files: [{ fileId: `file-${name}`, filename: `skills/${name}/assets/style.md` }],
       };
     });
     const deps = makeDeps({
@@ -232,9 +236,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
   it('calls batchUploadCodeEnvFiles without an apiKey when files are returned', async () => {
     const fileRecords = [
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
       },
@@ -245,7 +249,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     });
     const batchUploadCodeEnvFiles = jest.fn().mockResolvedValue({
       storage_session_id: 'session-42',
-      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/references/style.md' }],
+      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/assets/style.md' }],
     });
 
     const deps = makeDeps({
@@ -280,7 +284,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     expect(uploadArgs.files.map((f: { filename: string }) => f.filename)).toEqual(
       expect.arrayContaining([
         'skills/brand-guidelines/SKILL.md',
-        'skills/brand-guidelines/references/style.md',
+        'skills/brand-guidelines/assets/style.md',
       ]),
     );
   });
@@ -304,9 +308,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
       } as PrimeInvokedSkillsDeps['req'],
       listSkillFiles: jest.fn().mockResolvedValue([
         {
-          relativePath: 'references/private.md',
+          relativePath: 'assets/private.md',
           filename: 'private.md',
-          filepath: '/storage/brand-guidelines/references/private.md',
+          filepath: '/storage/brand-guidelines/assets/private.md',
           source: 's3',
           bytes: protectedValue.length,
         },
@@ -343,9 +347,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
       } as PrimeInvokedSkillsDeps['req'],
       listSkillFiles: jest.fn().mockResolvedValue([
         {
-          relativePath: 'references/private.md',
+          relativePath: 'assets/private.md',
           filename: 'private.md',
-          filepath: '/storage/brand-guidelines/references/private.md',
+          filepath: '/storage/brand-guidelines/assets/private.md',
           source: 's3',
           bytes: protectedValue.length,
           codeEnvRef: {
@@ -391,9 +395,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
       } as PrimeInvokedSkillsDeps['req'],
       listSkillFiles: jest.fn().mockResolvedValue([
         {
-          relativePath: 'references/style.md',
+          relativePath: 'assets/style.md',
           filename: 'style.md',
-          filepath: '/storage/brand-guidelines/references/style.md',
+          filepath: '/storage/brand-guidelines/assets/style.md',
           source: 's3',
           bytes: 256,
           codeEnvRef: {
@@ -418,7 +422,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     expect(result.initialSessions?.get('execute_code')?.files).toEqual([
       expect.objectContaining({
         id: 'file-active',
-        name: 'skills/brand-guidelines/references/style.md',
+        name: 'skills/brand-guidelines/assets/style.md',
       }),
     ]);
   });
@@ -503,9 +507,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
      * naturally invalidates the prior cache. */
     const listSkillFiles = jest.fn().mockResolvedValue([
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
       },
@@ -515,7 +519,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     });
     const batchUploadCodeEnvFiles = jest.fn().mockResolvedValue({
       storage_session_id: 'session-42',
-      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/references/style.md' }],
+      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/assets/style.md' }],
     });
 
     const deps = makeDeps({
@@ -537,7 +541,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
          * where codeapi computed sessionKey from the storage nanoid
          * instead of the skill _id. */
         resource_id: SKILL_ID.toString(),
-        name: 'skills/brand-guidelines/references/style.md',
+        name: 'skills/brand-guidelines/assets/style.md',
         storage_session_id: 'session-42',
         kind: 'skill',
         version: SKILL_VERSION,
@@ -555,9 +559,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
      * the cache pointer instead of racing a write. */
     const fileRecords = [
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
       },
@@ -568,7 +572,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     });
     const batchUploadCodeEnvFiles = jest.fn().mockResolvedValue({
       storage_session_id: 'session-42',
-      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/references/style.md' }],
+      files: [{ fileId: 'file-1', filename: 'skills/brand-guidelines/assets/style.md' }],
     });
 
     /* Defer resolution so we can assert the prime hasn't returned yet
@@ -608,7 +612,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     expect(updates).toEqual([
       {
         skillId: SKILL_ID,
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         codeEnvRef: {
           kind: 'skill',
           id: SKILL_ID.toString(),
@@ -629,9 +633,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
      * them on `_injected_files` for codeapi's sessionKey derivation. */
     const listSkillFiles = jest.fn().mockResolvedValue([
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
         codeEnvRef: {
@@ -675,7 +679,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
         /* From the cache-hit path: pulls `resource_id` directly off
          * the persisted `codeEnvRef.id` (the skill `_id`). */
         resource_id: SKILL_ID.toString(),
-        name: 'skills/brand-guidelines/references/style.md',
+        name: 'skills/brand-guidelines/assets/style.md',
         storage_session_id: 'session-cached',
         kind: 'skill',
         version: SKILL_VERSION,
@@ -686,9 +690,9 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
   it('falls through to per-skill upload when codeEnvRef version is stale', async () => {
     const listSkillFiles = jest.fn().mockResolvedValue([
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
         codeEnvRef: {
@@ -702,7 +706,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     ]);
     const batchUploadCodeEnvFiles = jest.fn().mockResolvedValue({
       storage_session_id: 'session-fresh',
-      files: [{ fileId: 'file-fresh', filename: 'skills/brand-guidelines/references/style.md' }],
+      files: [{ fileId: 'file-fresh', filename: 'skills/brand-guidelines/assets/style.md' }],
     });
     const getStrategyFunctions = jest.fn().mockReturnValue({
       getDownloadStream: jest.fn().mockResolvedValue(Readable.from(Buffer.from('style'))),
@@ -726,6 +730,121 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
   });
 });
 
+describe('primeInvokedSkills: files under references/', () => {
+  const file = (relativePath: string, codeEnvRef?: CodeEnvRef) => ({
+    relativePath,
+    filename: relativePath,
+    filepath: `/storage/${relativePath}`,
+    source: 's3',
+    bytes: 5,
+    ...(codeEnvRef ? { codeEnvRef } : {}),
+  });
+  const skillWith = (body: string) => ({
+    _id: SKILL_ID,
+    name: 'brand-guidelines',
+    body,
+    version: SKILL_VERSION,
+    fileCount: 2,
+  });
+
+  function setup({
+    files = [file('references/style.md'), file('scripts/run.py')],
+    body = 'skill body',
+    codeEnvFiles,
+  }: {
+    files?: ReturnType<typeof file>[];
+    body?: string;
+    codeEnvFiles?: 'all' | 'nonReference';
+  } = {}) {
+    const sent: string[][] = [];
+    const deps = makeDeps({
+      req: {
+        user: { id: 'user-1', tenantId: 'tenant-1' },
+        config: { endpoints: { agents: { skills: { codeEnvFiles } } } },
+      } as unknown as PrimeInvokedSkillsDeps['req'],
+      getSkillByName: jest.fn().mockResolvedValue(skillWith(body)),
+      listSkillFiles: jest.fn().mockResolvedValue(files),
+      getStrategyFunctions: jest.fn().mockReturnValue({
+        getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('text'))),
+      }),
+      batchUploadCodeEnvFiles: jest.fn(async (params) => {
+        const names = params.files.map(({ filename }: { filename: string }) => filename);
+        sent.push(names);
+        return {
+          storage_session_id: 'session-1',
+          files: names.map((filename: string) => ({ fileId: filename, filename })),
+        };
+      }),
+    });
+    return { deps, sent };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockExtract.mockReturnValue(new Set(['brand-guidelines']));
+  });
+
+  it('stay in skill storage by default, and the model is told where to read them', async () => {
+    const { deps, sent } = setup();
+
+    const { skills, initialSessions } = await primeInvokedSkills(deps);
+
+    expect(sent).toEqual([
+      ['skills/brand-guidelines/SKILL.md', 'skills/brand-guidelines/scripts/run.py'],
+    ]);
+    expect(initialSessions?.get('execute_code')?.files?.map(({ name }) => name)).toEqual([
+      'skills/brand-guidelines/scripts/run.py',
+    ]);
+    expect(skills?.get('brand-guidelines')).toContain(
+      'Read them with `read_file` at "skills/brand-guidelines/references/{file}"',
+    );
+  });
+
+  it.each([
+    ['the setting is all', { codeEnvFiles: 'all' as const }],
+    ['SKILL.md asks for them', { body: '---\ncode-env-references: true\n---\nskill body' }],
+  ])('are uploaded with the rest when %s', async (_name, options) => {
+    const { deps, sent } = setup(options);
+
+    const { skills } = await primeInvokedSkills(deps);
+
+    expect(sent.flat()).toContain('skills/brand-guidelines/references/style.md');
+    expect(skills?.get('brand-guidelines')).not.toContain('not in the code environment');
+  });
+
+  it('cause no upload at all when the skill has nothing else', async () => {
+    const { deps, sent } = setup({ files: [file('references/style.md')] });
+
+    const { skills, initialSessions } = await primeInvokedSkills(deps);
+
+    expect(sent).toEqual([]);
+    expect(initialSessions).toBeUndefined();
+    expect(skills?.has('brand-guidelines')).toBe(true);
+  });
+
+  it('do not stop an active session of the other files from being reused', async () => {
+    const { deps, sent } = setup({
+      files: [
+        file('references/style.md'),
+        file('scripts/run.py', {
+          kind: 'skill',
+          id: SKILL_ID.toString(),
+          storage_session_id: 'session-active',
+          file_id: 'file-active',
+          version: SKILL_VERSION,
+        }),
+      ],
+    });
+    deps.getSessionInfo = jest.fn().mockResolvedValue(new Date().toISOString());
+    deps.checkIfActive = () => true;
+
+    const { initialSessions } = await primeInvokedSkills(deps);
+
+    expect(sent).toEqual([]);
+    expect(initialSessions?.get('execute_code')?.files).toMatchObject([{ id: 'file-active' }]);
+  });
+});
+
 describe('primeInvokedSkillsForProfiles', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -735,9 +854,9 @@ describe('primeInvokedSkillsForProfiles', () => {
   it('uploads and seeds historical skill files separately for every Code API deployment', async () => {
     const listSkillFiles = jest.fn().mockResolvedValue([
       {
-        relativePath: 'references/style.md',
+        relativePath: 'assets/style.md',
         filename: 'style.md',
-        filepath: '/storage/brand-guidelines/references/style.md',
+        filepath: '/storage/brand-guidelines/assets/style.md',
         source: 's3',
         bytes: 256,
       },
@@ -752,7 +871,7 @@ describe('primeInvokedSkillsForProfiles', () => {
         files: [
           {
             fileId: `${executionProfile}-${new URL(codeApiBaseUrl).hostname}-file`,
-            filename: 'skills/brand-guidelines/references/style.md',
+            filename: 'skills/brand-guidelines/assets/style.md',
           },
         ],
       }));
@@ -840,7 +959,7 @@ describe('primeInvokedSkillsForProfiles', () => {
 
   it('shares one retry-wait budget across execution profiles', async () => {
     const file = {
-      relativePath: 'references/style.md',
+      relativePath: 'assets/style.md',
       filename: 'style.md',
       filepath: '/storage/style.md',
       source: 's3',
@@ -867,7 +986,7 @@ describe('primeInvokedSkillsForProfiles', () => {
           files: [
             {
               fileId: `${profile}-file`,
-              filename: 'skills/brand-guidelines/references/style.md',
+              filename: 'skills/brand-guidelines/assets/style.md',
             },
           ],
         };
@@ -961,7 +1080,8 @@ describe('primeInvokedSkillsForProfiles', () => {
       new Map([
         [
           'brand-guidelines',
-          buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+          buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'sandbox')
+            .content,
         ],
       ]),
     );
@@ -1002,8 +1122,9 @@ describe('primeInvokedSkillsForProfiles', () => {
     });
 
     expect(result.skills?.get('brand-guidelines')).toBe(
-      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'programmatic')
-        .content,
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'programmatic', {
+        storedReferences: true,
+      }).content,
     );
     expect(result.skills?.get('brand-guidelines')).toContain(
       'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/brand-guidelines',
@@ -1052,6 +1173,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     const expected = buildSkillPrimeMessage(
       { name: 'brand-guidelines', body: 'skill body' },
       'mixed',
+      { storedReferences: true },
     ).content;
     expect(attachedFirst.skills?.get('brand-guidelines')).toBe(expected);
     expect(sandboxFirst.skills?.get('brand-guidelines')).toBe(expected);
@@ -2183,5 +2305,62 @@ describe('primeSkillFiles — upload rate-limit resilience', () => {
     }
     const results = await Promise.all(primes);
     expect(results.every((r) => r !== null)).toBe(true);
+  });
+});
+
+describe('primeSkillFiles: skills with more files than one request takes', () => {
+  const names = Array.from({ length: 210 }, (_, index) => `scripts/${index}.py`);
+
+  function setup(failingRequest?: number) {
+    const sizes: number[] = [];
+    const persisted: Array<{ relativePath: string; codeEnvRef: CodeEnvRef }> = [];
+    const deps = makeSkillFilesDeps({
+      skillFiles: names.map((relativePath) => ({
+        relativePath,
+        filename: relativePath,
+        filepath: `/storage/${relativePath}`,
+        source: 's3',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn().mockReturnValue({
+        getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('text'))),
+      }),
+      batchUploadCodeEnvFiles: jest.fn(async ({ files }) => {
+        sizes.push(files.length);
+        if (sizes.length === failingRequest) {
+          throw new Error('upload refused');
+        }
+        return {
+          storage_session_id: `session-${sizes.length}`,
+          files: files.map(({ filename }) => ({ fileId: `id:${filename}`, filename })),
+        };
+      }),
+      updateSkillFileCodeEnvIds: jest.fn(async (updates) => {
+        persisted.push(...updates);
+      }),
+    });
+    return { deps, sizes, persisted };
+  }
+
+  it('uploads them in groups of at most 100, each file with the session that holds it', async () => {
+    const { deps, sizes, persisted } = setup();
+
+    const result = await primeSkillFiles(deps);
+
+    expect(sizes).toEqual([100, 100, 11]);
+    expect(result?.files.map(({ name }) => name)).toEqual(
+      names.map((name) => `skills/brand-guidelines/${name}`),
+    );
+    expect(result?.files[98].storage_session_id).toBe('session-1');
+    expect(result?.files[99].storage_session_id).toBe('session-2');
+    expect(persisted.map(({ relativePath }) => relativePath)).toEqual(names);
+    expect(persisted[209].codeEnvRef.storage_session_id).toBe('session-3');
+  });
+
+  it('counts the skill as not loaded when one group fails, and remembers none of it', async () => {
+    const { deps, persisted } = setup(2);
+
+    expect(await primeSkillFiles(deps)).toBeNull();
+    expect(persisted).toEqual([]);
   });
 });

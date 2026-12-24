@@ -3837,6 +3837,42 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     expect(await guidance({ skillAuthoringAvailable: false })).toBeUndefined();
   });
 
+  it('marks a prime whose reference files stay in skill storage, unless the setting uploads them', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: 'Use blue.',
+      fileCount: 3,
+      author: { toString: () => req.user?.id },
+    });
+    const marked = async (codeEnvFiles?: 'all') => {
+      req.config = {
+        endpoints: { [EModelEndpoint.agents]: { skills: { codeEnvFiles } } },
+      } as unknown as ServerRequest['config'];
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [skillId],
+          manualSkills: ['brand-guidelines'],
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return result.manualSkillPrimes?.[0]?.storedReferences;
+    };
+
+    expect(await marked()).toBe(true);
+    expect(await marked('all')).toBeUndefined();
+  });
+
   it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.skills_enabled = true;

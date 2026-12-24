@@ -314,6 +314,7 @@ const ALLOWED_FRONTMATTER_KEYS = new Set<string>([
   'disable-model-invocation',
   'always-apply',
   'alwaysApply',
+  'code-env-references',
   'model',
   'effort',
   'context',
@@ -375,6 +376,7 @@ const FRONTMATTER_KIND: Record<string, FrontmatterKind | FrontmatterKind[]> = {
   'disable-model-invocation': 'boolean',
   'always-apply': 'boolean',
   alwaysApply: 'boolean',
+  'code-env-references': 'boolean',
   model: 'string',
   effort: ['string', 'number'],
   context: 'string',
@@ -897,7 +899,7 @@ export type CreateSkillResult = {
   warnings: ValidationIssue[];
 };
 
-type BodyAlwaysApplyResult =
+type BodyFlagResult =
   | { status: 'absent' }
   | { status: 'valid'; value: boolean }
   | { status: 'invalid' };
@@ -924,7 +926,16 @@ type BodyAlwaysApplyResult =
  *    saved SKILL.md text says. When both forms are present, the canonical
  *    `always-apply` form wins because existing files may already rely on it.
  */
-function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyResult {
+function extractAlwaysApplyFromBody(body: string | undefined): BodyFlagResult {
+  return extractFlagFromBody(body, 'always-apply', 'alwaysapply');
+}
+
+/** Reads one boolean key, given in lower case, from the frontmatter block of a SKILL.md body. */
+function extractFlagFromBody(
+  body: string | undefined,
+  flag: string,
+  alias?: string,
+): BodyFlagResult {
   if (typeof body !== 'string' || body.length === 0) {
     return { status: 'absent' };
   }
@@ -938,7 +949,7 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     return { status: 'absent' };
   }
   const block = after.slice(0, closingIdx);
-  let aliasResult: BodyAlwaysApplyResult | undefined;
+  let aliasResult: BodyFlagResult | undefined;
   for (const line of block.split('\n')) {
     const colon = line.indexOf(':');
     if (colon === -1) {
@@ -946,7 +957,7 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     }
     const key = line.slice(0, colon).trim();
     const normalizedKey = key.toLowerCase();
-    if (normalizedKey !== 'always-apply' && normalizedKey !== 'alwaysapply') {
+    if (normalizedKey !== flag && normalizedKey !== alias) {
       continue;
     }
     // Strip the YAML inline comment BEFORE unquoting — a line like
@@ -955,8 +966,8 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     // the comment-strip would leave `"true"` which parses as invalid.
     let value = stripYamlTrailingComment(line.slice(colon + 1).trim()).trim();
     if (value === '') {
-      const result: BodyAlwaysApplyResult = { status: 'absent' };
-      if (normalizedKey === 'always-apply') {
+      const result: BodyFlagResult = { status: 'absent' };
+      if (normalizedKey === flag) {
         return result;
       }
       aliasResult = result;
@@ -971,15 +982,15 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     }
     value = value.trim();
     if (value === '') {
-      const result: BodyAlwaysApplyResult = { status: 'absent' };
-      if (normalizedKey === 'always-apply') {
+      const result: BodyFlagResult = { status: 'absent' };
+      if (normalizedKey === flag) {
         return result;
       }
       aliasResult = result;
       continue;
     }
     const lowered = value.toLowerCase();
-    let result: BodyAlwaysApplyResult;
+    let result: BodyFlagResult;
     if (lowered === 'true') {
       result = { status: 'valid', value: true };
     } else if (lowered === 'false') {
@@ -987,12 +998,33 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     } else {
       result = { status: 'invalid' };
     }
-    if (normalizedKey === 'always-apply') {
+    if (normalizedKey === flag) {
       return result;
     }
     aliasResult = result;
   }
   return aliasResult ?? { status: 'absent' };
+}
+
+/** A `code-env-references` line saved through the body alone is held to the same type as one sent
+ *  as structured frontmatter, which `validateSkillFrontmatter` checks. */
+function validateBodyReferencesFlag(
+  body: string | undefined,
+  frontmatter: Record<string, unknown> | undefined,
+): ValidationIssue[] {
+  if (
+    frontmatter?.['code-env-references'] !== undefined ||
+    extractFlagFromBody(body, 'code-env-references').status !== 'invalid'
+  ) {
+    return [];
+  }
+  return [
+    {
+      field: 'body.frontmatter.code-env-references',
+      code: 'INVALID_TYPE',
+      message: '"code-env-references" in SKILL.md frontmatter must be a boolean (true or false)',
+    },
+  ];
 }
 
 /**
@@ -1023,7 +1055,7 @@ function resolveAlwaysApplyFromInput(
   /* Callers that have already parsed the body (e.g. because they also
      ran body-level validation) can thread the result in to avoid a
      second parse. Leave undefined to let the helper parse on demand. */
-  precomputedBody?: BodyAlwaysApplyResult,
+  precomputedBody?: BodyFlagResult,
 ): boolean {
   if (typeof explicit === 'boolean') {
     return explicit;
@@ -1246,6 +1278,7 @@ export function createSkillMethods(
       ...bodyIssues,
       ...validateSkillDisplayTitle(data.displayTitle),
       ...validateSkillFrontmatter(frontmatter),
+      ...(bodyIssues.length === 0 ? validateBodyReferencesFlag(data.body, frontmatter) : []),
       ...validateAlwaysApply(data.alwaysApply),
     ];
     if (typeof data.author === 'string' && !isValidObjectIdString(data.author)) {
@@ -1658,6 +1691,9 @@ export function createSkillMethods(
     if (update.displayTitle !== undefined)
       issues.push(...validateSkillDisplayTitle(update.displayTitle));
     if (update.frontmatter !== undefined) issues.push(...validateSkillFrontmatter(frontmatter));
+    if (bodyIssues.length === 0) {
+      issues.push(...validateBodyReferencesFlag(update.body, frontmatter));
+    }
     if (update.alwaysApply !== undefined) issues.push(...validateAlwaysApply(update.alwaysApply));
     issues.push(...validateSkillLearning(update.learning));
     /* Body-level `always-apply:` only needs to be well-formed when a

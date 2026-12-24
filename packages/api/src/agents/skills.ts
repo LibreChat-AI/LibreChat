@@ -1006,6 +1006,8 @@ export async function injectSkillCatalog(
 
 export type SkillInstructionLocation = CodeFileLocation | 'mixed';
 
+type SkillInstructionOptions = Pick<ResolvedSkillPrime, 'guidance' | 'storedReferences'>;
+
 export type CodeExecutionLocationContext = Pick<
   CodeExecutionContext,
   'environmentType' | 'codeWorkspace'
@@ -1116,6 +1118,24 @@ function buildSkillLearningFooter(name: string): string {
   );
 }
 
+/**
+ * A skill's body for the model. When the files under `references/` stay in skill storage it opens
+ * by saying so, once: SKILL.md names them by path, and that path is not on the machine code runs on.
+ */
+export function skillPrimeBody({
+  name,
+  body,
+  storedReferences,
+}: Pick<ResolvedSkillPrime, 'name' | 'body' | 'storedReferences'>): string {
+  if (storedReferences !== true) {
+    return body;
+  }
+  const note =
+    `Files under references/ are not in the code environment, so commands and scripts cannot open ` +
+    `them. Read them with \`read_file\` at "${SKILL_FILE_PREFIX}${name}/references/{file}".\n\n`;
+  return body.startsWith(note) ? body : `${note}${body}`;
+}
+
 const SKILL_INSTRUCTIONS_CLOSE = '\n</skill_instructions>';
 
 function buildSkillInstructionsOpen(name: string): string {
@@ -1163,14 +1183,18 @@ function unwrapSkillInstructions(
 export function formatSkillInstructions(
   skill: { name: string; body: string },
   location?: SkillInstructionLocation,
-  options?: { guidance?: boolean },
+  options?: SkillInstructionOptions,
 ): string {
   const name = skill.name.trim();
   if (!skill.body || !name) {
     return skill.body;
   }
   const stored = unwrapSkillInstructions(name, skill.body);
-  let body = stored.body;
+  let body = skillPrimeBody({
+    name,
+    body: stored.body,
+    storedReferences: options?.storedReferences,
+  });
   if (options?.guidance === true) {
     const footer = buildSkillLearningFooter(name);
     body = body.endsWith(footer) ? body : `${body.trimEnd()}\n\n${footer}`;
@@ -1194,7 +1218,7 @@ export function formatSkillInstructions(
 export function buildSkillPrimeMessage(
   skill: { name: string; body: string },
   location: SkillInstructionLocation = 'sandbox',
-  options?: { guidance?: boolean },
+  options?: SkillInstructionOptions,
 ): InjectedMessage {
   return {
     role: 'user',
@@ -1320,6 +1344,9 @@ export interface ResolvedSkillPrime {
   learning?: SkillLearningMode;
   /** Set where the prime is resolved (`shouldGuideSkill`): its body ends with the learning footer. */
   guidance?: boolean;
+  /** Set where the prime is resolved (`keepsSkillReferences`): the model is told that the files
+   *  under `references/` are not in the code environment. */
+  storedReferences?: boolean;
   /** Runtime code-file root selected for the agent's active execution route. */
   codeFileLocation?: CodeFileLocation;
 }
@@ -1673,7 +1700,7 @@ export interface InjectManualSkillPrimesParams {
    * `_id`s. The resolver always returns full primes in production.
    */
   manualSkillPrimes: (Pick<ResolvedManualSkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance'>>)[];
+    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance' | 'storedReferences'>>)[];
   /** Default runtime code-file root when individual primes do not specify one. */
   codeFileLocation?: SkillInstructionLocation;
   /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
@@ -1741,6 +1768,7 @@ export function injectManualSkillPrimes(
       new HumanMessage({
         content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation, {
           guidance: p.guidance,
+          storedReferences: p.storedReferences,
         }),
         additional_kwargs: {
           isMeta: true,
@@ -1789,10 +1817,14 @@ export interface InjectSkillPrimesParams {
   indexTokenCountMap: Record<number, number> | undefined;
   /** Resolved manual-invocation primes ($-popover). */
   manualSkillPrimes?: (Pick<ResolvedManualSkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
+    Partial<
+      Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance' | 'storedReferences'>
+    >)[];
   /** Resolved `always-apply` primes (frontmatter-driven, auto-applied every turn). */
   alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
+    Partial<
+      Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance' | 'storedReferences'>
+    >)[];
   /** Default runtime code-file root when individual primes do not specify one. */
   codeFileLocation?: SkillInstructionLocation;
   /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
@@ -1949,14 +1981,17 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
 
   const sharedLocation = resolveOptionalSkillInstructionLocation(params.agents);
   const buildPrime = (
-    p: { name: string; body: string; codeFileLocation?: CodeFileLocation; guidance?: boolean },
+    p: Pick<
+      ResolvedSkillPrime,
+      'name' | 'body' | 'codeFileLocation' | 'guidance' | 'storedReferences'
+    >,
     trigger: SkillTrigger,
   ): HumanMessage =>
     new HumanMessage({
       content: formatSkillInstructions(
         p,
         sharedLocation ?? p.codeFileLocation ?? params.codeFileLocation,
-        { guidance: p.guidance },
+        { guidance: p.guidance, storedReferences: p.storedReferences },
       ),
       additional_kwargs: {
         isMeta: true,

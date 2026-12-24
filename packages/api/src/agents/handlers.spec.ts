@@ -2257,6 +2257,7 @@ describe('createToolExecuteHandler', () => {
       skillName: string,
       batchUploadCodeEnvFiles: NonNullable<ToolExecuteOptions['batchUploadCodeEnvFiles']>,
       codeExecutionContext?: Record<string, unknown>,
+      paths = ['assets/style.md'],
     ) {
       const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
         loadedTools: [],
@@ -2281,15 +2282,15 @@ describe('createToolExecuteHandler', () => {
         fileCount: 1,
         version: 1,
       }));
-      const listSkillFiles: ToolExecuteOptions['listSkillFiles'] = jest.fn(async () => [
-        {
-          relativePath: 'references/style.md',
-          filename: 'style.md',
-          filepath: `/storage/${skillName}/references/style.md`,
+      const listSkillFiles: ToolExecuteOptions['listSkillFiles'] = jest.fn(async () =>
+        paths.map((relativePath) => ({
+          relativePath,
+          filename: relativePath,
+          filepath: `/storage/${skillName}/${relativePath}`,
           source: 's3',
           bytes: 256,
-        },
-      ]);
+        })),
+      );
       const getStrategyFunctions: ToolExecuteOptions['getStrategyFunctions'] = jest.fn(() => ({
         getDownloadStream: jest.fn(async () => Readable.from(Buffer.from(''))),
       }));
@@ -2693,6 +2694,92 @@ describe('createToolExecuteHandler', () => {
       expect(result.artifact).toBeUndefined();
     });
 
+    it('loads a skill that has only reference files without an upload or an unavailability note', async () => {
+      const batchUploadCodeEnvFiles = jest.fn();
+      const handler = createPrimingSkillHandler('kb-skill', batchUploadCodeEnvFiles, undefined, [
+        'references/kb/01.md',
+        'references/kb/02.md',
+      ]);
+
+      const [result] = await invokeHandler(handler, [
+        { id: 'call_kb', name: Constants.SKILL_TOOL, args: { skillName: 'kb-skill' } },
+      ]);
+
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+      expect(result.status).toBe('success');
+      expect(result.artifact).toBeUndefined();
+      expect(result.content).not.toContain('could not be loaded');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'Read them with `read_file` at "skills/kb-skill/references/{file}"',
+      );
+    });
+
+    describe('read_file on a reference that only skill storage has', () => {
+      const line = 'reference text\n';
+      const read = async (file: object, args: object = {}) => {
+        const handler = createToolExecuteHandler({
+          loadTools: jest.fn(async () => ({
+            loadedTools: [],
+            configurable: {
+              accessibleSkillIds: skillsInScope(),
+              codeEnvAvailable: true,
+              req: { user: { id: 'user-1' } },
+            },
+          })),
+          getSkillByName: jest.fn(async () => ({
+            _id: 'kb-skill-id' as unknown as never,
+            name: 'kb-skill',
+            body: 'skill body',
+            fileCount: 1,
+            version: 1,
+          })),
+          getSkillFileByPath: jest.fn(async () => ({
+            relativePath: 'references/big.md',
+            filename: 'big.md',
+            filepath: '/storage/big.md',
+            source: 's3',
+            mimeType: 'text/markdown',
+            bytes: 300_000,
+            file_id: 'file-1',
+            ...file,
+          })) as unknown as ToolExecuteOptions['getSkillFileByPath'],
+          getStrategyFunctions: jest.fn(() => ({
+            getDownloadStream: jest.fn(async () => Readable.from(Buffer.from(line.repeat(20_000)))),
+          })),
+        });
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_read_kb',
+            name: Constants.READ_FILE,
+            args: { path: 'skills/kb-skill/references/big.md', ...args },
+          },
+        ]);
+        return result.content;
+      };
+
+      it('offers a large one in parts instead of a sandbox path, and serves the part', async () => {
+        const refused = await read({});
+        expect(refused).toContain('Call read_file again with start_line and max_lines');
+        expect(refused).not.toContain('/mnt/data');
+
+        expect(await read({}, { start_line: 2, max_lines: 1 })).toContain('reference text');
+      });
+
+      it('does not offer parts of one that is too large to stream', async () => {
+        for (const range of [{}, { start_line: 1, max_lines: 1 }]) {
+          const refused = await read({ bytes: 6 * 1024 * 1024 }, range);
+          expect(refused).toContain('not in the code environment');
+          expect(refused).not.toContain('Call read_file again');
+        }
+      });
+
+      it('does not send the model to bash for a binary one', async () => {
+        const content = await read({ isBinary: true, mimeType: 'application/pdf' });
+        expect(content).toContain('not in the code environment');
+        expect(content).not.toContain('/mnt/data');
+      });
+    });
+
     it('uses $LIBRECHAT_CODE_DATA_DIR for injected skill instructions and unavailability notes on attached workspaces', async () => {
       const batchUploadCodeEnvFiles = jest.fn(async () => {
         throw new Error('Request failed with status code 429');
@@ -2730,7 +2817,7 @@ describe('createToolExecuteHandler', () => {
       const batchUploadCodeEnvFiles = jest.fn(async () => ({
         storage_session_id: 'session-ok',
         files: [
-          { fileId: 'file-ok', filename: 'skills/note-ok-skill/references/style.md' },
+          { fileId: 'file-ok', filename: 'skills/note-ok-skill/assets/style.md' },
           { fileId: 'file-skillmd', filename: 'skills/note-ok-skill/SKILL.md' },
         ],
       }));
@@ -2762,7 +2849,7 @@ describe('createToolExecuteHandler', () => {
           files: [
             expect.objectContaining({
               id: 'file-ok',
-              name: 'skills/note-ok-skill/references/style.md',
+              name: 'skills/note-ok-skill/assets/style.md',
               kind: 'skill',
             }),
           ],
@@ -2785,7 +2872,7 @@ describe('createToolExecuteHandler', () => {
         const name = id.replace(/-id$/, '');
         return {
           storage_session_id: `session-${name}`,
-          files: [{ fileId: `file-${name}`, filename: `skills/${name}/references/style.md` }],
+          files: [{ fileId: `file-${name}`, filename: `skills/${name}/assets/style.md` }],
         };
       });
       const handler = createPrimingSkillHandler('fallback-skill', batchUploadCodeEnvFiles);
@@ -3197,9 +3284,9 @@ describe('createToolExecuteHandler', () => {
       const protectedValue = 'sk-historical-bundled-secret';
       const listSkillFiles = jest.fn().mockResolvedValue([
         {
-          relativePath: 'references/private.md',
+          relativePath: 'assets/private.md',
           filename: 'private.md',
-          filepath: '/storage/brand-guidelines/references/private.md',
+          filepath: '/storage/brand-guidelines/assets/private.md',
           source: 's3',
           bytes: protectedValue.length,
         },
@@ -3248,7 +3335,7 @@ describe('createToolExecuteHandler', () => {
       return {
         storage_session_id: `session-${skillName}`,
         files: [
-          { fileId: `file-${skillName}`, filename: `skills/${skillName}/references/style.md` },
+          { fileId: `file-${skillName}`, filename: `skills/${skillName}/assets/style.md` },
           { fileId: `skillmd-${skillName}`, filename: `skills/${skillName}/SKILL.md` },
         ],
       };
@@ -3260,7 +3347,7 @@ describe('createToolExecuteHandler', () => {
         id: `file-${skillName}`,
         resource_id: `${skillName}-id`,
         storage_session_id: `session-${skillName}`,
-        name: `skills/${skillName}/references/style.md`,
+        name: `skills/${skillName}/assets/style.md`,
         kind: 'skill',
         version: 1,
       };
@@ -3301,9 +3388,9 @@ describe('createToolExecuteHandler', () => {
         })) as unknown as ToolExecuteOptions['getSkillByName'],
         listSkillFiles: jest.fn(async (skillId: unknown) => [
           {
-            relativePath: 'references/style.md',
+            relativePath: 'assets/style.md',
             filename: 'style.md',
-            filepath: `/storage/${String(skillId)}/references/style.md`,
+            filepath: `/storage/${String(skillId)}/assets/style.md`,
             source: 's3',
             bytes: 256,
           },
@@ -9360,8 +9447,8 @@ describe('createToolExecuteHandler', () => {
     function readFixture(source: (typeof sources)[number], content = text, req?: never) {
       const paths = {
         body: 'skills/codegraph/SKILL.md',
-        cached: 'skills/codegraph/references/shapes.sql',
-        streamed: 'skills/codegraph/references/shapes.sql',
+        cached: 'skills/codegraph/assets/shapes.sql',
+        streamed: 'skills/codegraph/assets/shapes.sql',
         sandbox: '/mnt/data/catalogue.sql',
       };
       const path = paths[source];
@@ -9378,7 +9465,7 @@ describe('createToolExecuteHandler', () => {
         bytes: Buffer.byteLength(content),
         filepath: '/storage/codegraph/shapes.sql',
         source: 'local',
-        relativePath: 'references/shapes.sql',
+        relativePath: 'assets/shapes.sql',
         ...(source === 'cached' ? { content, isBinary: false } : {}),
       }));
       const getDownloadStream = jest.fn(async () => Readable.from([Buffer.from(content)]));
@@ -9439,7 +9526,7 @@ describe('createToolExecuteHandler', () => {
         if (source === 'streamed') {
           expect(updateSkillFileContent).toHaveBeenCalledWith(
             expect.anything(),
-            'references/shapes.sql',
+            'assets/shapes.sql',
             { content: text, isBinary: false },
             'revision-a',
           );
@@ -10983,9 +11070,9 @@ describe('createToolExecuteHandler', () => {
         isBinary: true,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         bytes: 4096,
-        filepath: '/storage/brand-skill/references/guide.docx',
+        filepath: '/storage/brand-skill/assets/guide.docx',
         source: 'local',
-        relativePath: 'references/guide.docx',
+        relativePath: 'assets/guide.docx',
       }));
       const handler = createToolExecuteHandler({
         loadTools: jest.fn(async () => ({
@@ -11004,13 +11091,13 @@ describe('createToolExecuteHandler', () => {
         {
           id: 'call_binary_skill_read',
           name: Constants.READ_FILE,
-          args: { path: 'skills/brand-skill/references/guide.docx' },
+          args: { path: 'skills/brand-skill/assets/guide.docx' },
         },
       ]);
 
       expect(result.status).toBe('success');
       expect(result.content).toContain(
-        'Use bash to process: /mnt/data/skills/brand-skill/references/guide.docx',
+        'Use bash to process: /mnt/data/skills/brand-skill/assets/guide.docx',
       );
     });
 
@@ -11033,9 +11120,9 @@ describe('createToolExecuteHandler', () => {
         isBinary: true,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         bytes: 4096,
-        filepath: '/storage/brand-skill/references/guide.docx',
+        filepath: '/storage/brand-skill/assets/guide.docx',
         source: 'local',
-        relativePath: 'references/guide.docx',
+        relativePath: 'assets/guide.docx',
       }));
       const handler = createToolExecuteHandler({
         loadTools: jest.fn(async () => ({
@@ -11054,13 +11141,13 @@ describe('createToolExecuteHandler', () => {
         {
           id: 'call_binary_skill_read_implicit',
           name: Constants.READ_FILE,
-          args: { path: 'brand-skill/references/guide.docx' },
+          args: { path: 'brand-skill/assets/guide.docx' },
         },
       ]);
 
       expect(result.status).toBe('success');
-      expect(result.content).toContain('/mnt/data/skills/brand-skill/references/guide.docx');
-      expect(result.content).not.toContain('/mnt/data/brand-skill/references/guide.docx');
+      expect(result.content).toContain('/mnt/data/skills/brand-skill/assets/guide.docx');
+      expect(result.content).not.toContain('/mnt/data/brand-skill/assets/guide.docx');
     });
 
     it('blocks legacy skill image bytes under a files-only fail-close policy', async () => {

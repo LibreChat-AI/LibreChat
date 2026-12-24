@@ -250,6 +250,7 @@ import { applyTestRunHook } from '~/agents/testHook';
 import { getWithheldCredential } from './withheld';
 import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
+import { skillPrimeBody } from './skills';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -3902,7 +3903,7 @@ export async function createRun({
     }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
-        .map((prime) => `# Always-apply skill: ${prime.name}\n${prime.body}`)
+        .map((prime) => `# Always-apply skill: ${prime.name}\n${skillPrimeBody(prime)}`)
         .join('\n\n');
       additionalInstructions = [additionalInstructions, skillInstructions]
         .filter(Boolean)

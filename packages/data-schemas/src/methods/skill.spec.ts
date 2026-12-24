@@ -1850,6 +1850,21 @@ describe('Skill CRUD methods', () => {
     }
   });
 
+  it('updateSkill refuses a body whose code-env-references line is not a boolean', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-references' }));
+    const save = (value: string) =>
+      methods.updateSkill({
+        id: skill._id.toString(),
+        expectedVersion: skill.version,
+        update: { body: `---\ncode-env-references: ${value}\n---\n\n# Body` },
+      });
+
+    await expect(save('sometimes')).rejects.toMatchObject({
+      issues: [{ field: 'body.frontmatter.code-env-references', code: 'INVALID_TYPE' }],
+    });
+    expect((await save('true')).status).toBe('updated');
+  });
+
   it('updateSkill flips alwaysApply to false when the body removes the `always-apply:` line', async () => {
     /* Regression for the “durable mismatch” case: a previously-
        always-apply skill whose SKILL.md body no longer declares the
