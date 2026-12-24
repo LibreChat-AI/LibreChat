@@ -1412,8 +1412,9 @@ endpoints:
   #     # files under references/ are uploaded only for a skill that has files under scripts/, since
   #     # its scripts may open them; the model reads them with read_file either way. Set all to
   #     # always upload them, or nonReference to never do so. `code-env-references: true` or `false`
-  #     # in a skill's own SKILL.md frontmatter wins over this setting.
-  #     codeEnvFiles: nonReference
+  #     # in a skill's own SKILL.md frontmatter wins over this setting. No value stands for the
+  #     # default, so leave the next line commented out to keep it.
+  #     # codeEnvFiles: all
   #   # (optional) MCP tools added to an agent start with "Defer Loading" on; needs "deferred_tools".
   #   defaultDeferLoading: true
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
