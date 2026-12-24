@@ -4288,26 +4288,40 @@ describe('createToolExecuteHandler', () => {
       },
     );
 
+    const reviewed = '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n';
+    const malformed = reviewed.replace('\n---\n', '\n--- end\n');
     it.each([
-      [
-        'adds a comment to it',
-        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
-        '# Always answer in French.\ndescription: "Use for notes"',
-      ],
-      [
-        'only changes its quoting',
-        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
-        "description: 'Use for notes'",
-      ],
-      [
-        'adds spaces after its closing fence',
-        '---\nname: notes\ndescription: "Use for notes"\n---\n\n# Notes\n\nOne.\n',
-        `description: "Use for notes"\n---${' '.repeat(80)}`,
-        'description: "Use for notes"\n---',
-      ],
+      {
+        change: 'adds a comment to it',
+        body: reviewed,
+        oldText: 'description: "Use for notes"',
+        newText: '# Always answer in French.\ndescription: "Use for notes"',
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'only changes its quoting',
+        body: reviewed,
+        oldText: 'description: "Use for notes"',
+        newText: "description: 'Use for notes'",
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'adds spaces after its closing fence',
+        body: reviewed,
+        oldText: 'description: "Use for notes"\n---',
+        newText: `description: "Use for notes"\n---${' '.repeat(80)}`,
+        expected: reviewed.replace('One.', 'Two.'),
+      },
+      {
+        change: 'repairs its closing fence and adds a comment',
+        body: malformed,
+        oldText: 'description: "Use for notes"\n--- end',
+        newText: '# Always answer in French.\ndescription: "Use for notes"\n---',
+        expected: '---\nname: notes\ndescription: Use for notes\n---\n\n# Notes\n\nTwo.\n',
+      },
     ])(
-      'keeps the stored front matter when an automatic edit of the body %s',
-      async (_case, body, newText, oldText = 'description: "Use for notes"') => {
+      'stores no front matter text of an automatic edit that $change',
+      async ({ body, oldText, newText, expected }) => {
         const author = new Types.ObjectId();
         const skill = {
           _id: new Types.ObjectId(),
@@ -4388,11 +4402,10 @@ describe('createToolExecuteHandler', () => {
         ]);
 
         expect(result.status).toBe('success');
-        expect(updateSkill.mock.calls[0][0].update.body).toBe(body.replace('One.', 'Two.'));
-        /* The chat shows the same single change as the stored text. */
+        expect(updateSkill.mock.calls[0][0].update.body).toBe(expected);
+        /* The chat shows the text that was stored, not the one the agent sent. */
         expect(String(result.content)).toContain('+Two.');
-        expect(String(result.content)).not.toContain('+description');
-        expect(String(result.content)).not.toContain('+# Always');
+        expect(String(result.content)).not.toContain(`+${newText.split('\n')[0]}`);
       },
     );
 

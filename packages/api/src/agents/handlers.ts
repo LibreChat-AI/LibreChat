@@ -1724,8 +1724,9 @@ function splitSkillFrontmatter(content: string):
 
 /**
  * `content` with the front matter text of `stored`, fences included. An automatic edit passes when
- * both blocks read the same as data, which comments and formatting do not show, so the text that
- * was reviewed last is the one kept.
+ * both blocks read the same as data, which comments and formatting do not show, so the edited text
+ * of the block is never stored. A stored block with a malformed fence cannot be kept either: it is
+ * written again from its values.
  */
 function keepStoredFrontmatter(stored: string, content: string): string {
   const before = splitSkillFrontmatter(stored);
@@ -1734,7 +1735,8 @@ function keepStoredFrontmatter(stored: string, content: string): string {
     return content;
   }
   if (!before.isFenced) {
-    return content;
+    const { frontmatter } = parseStructuredSkillFrontmatter(content);
+    return frontmatter ? buildSkillMdContent(frontmatter, after.body) : content;
   }
   const head = stored.slice(0, stored.length - before.body.length);
   const gap = after.body === '' || head.endsWith('\n') ? '' : '\n';
