@@ -11,7 +11,7 @@ import { isUserProvided } from '~/utils/common';
 import { loadServiceKey } from '~/utils/key';
 
 type SummaryParameters = SummarizationConfig['parameters'];
-type Environment = Readonly<Record<string, string | undefined>>;
+export type Environment = Readonly<Record<string, string | undefined>>;
 
 /** What the client of a summary needs beyond the settings in `summarization.parameters`. */
 export interface SummaryClient {

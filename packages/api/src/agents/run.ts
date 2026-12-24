@@ -101,6 +101,7 @@ import type { PromptClock } from './contextUpdates';
 import type { GoogleServiceKey } from '~/utils/key';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { AgentUsage } from '~/insights/runs';
+import type { Environment } from './summarizer';
 import type { RunFadingTiers } from './fading';
 import type { ServerRequest } from '~/types';
 import type * as t from '~/types';
@@ -1127,8 +1128,7 @@ const CLIENT_ADDRESSES: Partial<Record<string, string>> = {
 };
 
 /** Where a client sends its requests when no address is set for it, which its SDK looks up itself. */
-function getStandardAddress(provider: string): string | undefined {
-  const { env } = process;
+function getStandardAddress(env: Environment, provider: string): string | undefined {
   switch (provider) {
     case Providers.OPENAI:
       return env.OPENAI_API_BASE || env.OPENAI_BASE_URL || OPENAI_BASE_URL;
@@ -1285,7 +1285,7 @@ function resolveOpenAISummarization(
     appConfig?.endpoints?.openAI?.headers,
   );
   const ownAddress =
-    getBuiltInBaseURL(EModelEndpoint.openAI) ?? getStandardAddress(Providers.OPENAI);
+    getBuiltInBaseURL(EModelEndpoint.openAI) ?? getStandardAddress(process.env, Providers.OPENAI);
   let headers = merged;
   if (isStored) {
     headers = withoutConfiguredHeaders(
@@ -1827,6 +1827,7 @@ function withoutServerToken(clientOptions?: unknown): Record<string, unknown> {
  * with the key set for it or the server's own. `undefined` when there is neither.
  */
 function getAddressedOptions(
+  env: Environment,
   provider: string,
   address: string,
   model: string,
@@ -1841,25 +1842,23 @@ function getAddressedOptions(
     /** With an API key this client only sends to Google's own address. */
     const isKeyed = isNonEmptyString(parameters?.apiKey);
     const { authOptions, location } = inherited;
-    return isKeyed || isUserProvided(process.env.GOOGLE_KEY)
-      ? undefined
-      : { authOptions, location };
+    return isKeyed || isUserProvided(env.GOOGLE_KEY) ? undefined : { authOptions, location };
   }
   if (provider === Providers.GOOGLE) {
     const { apiKey } = credentials;
     if (typeof apiKey !== 'string') {
       return undefined;
     }
-    const sendsBearer = isEnabled(process.env.GOOGLE_AUTH_HEADER);
+    const sendsBearer = isEnabled(env.GOOGLE_AUTH_HEADER);
     return { apiKey, ...(sendsBearer && { customHeaders: { Authorization: `Bearer ${apiKey}` } }) };
   }
-  const apiKey = getSummaryKey(parameters, process.env.ANTHROPIC_API_KEY);
+  const apiKey = getSummaryKey(parameters, env.ANTHROPIC_API_KEY);
   if (apiKey == null) {
     return undefined;
   }
   const { llmConfig } = getAnthropicLLMConfig(apiKey, {
     modelOptions: { model },
-    proxy: process.env.PROXY ?? undefined,
+    proxy: env.PROXY ?? undefined,
     reverseProxyUrl: address,
   });
   return { apiKey, clientOptions: withoutServerToken(llmConfig.clientOptions) };
@@ -1990,6 +1989,7 @@ function resolveSummarizationProvider(
       const { value } = credentials;
       if (sharesClient && own != null && CLIENT_ADDRESSES[overrideProvider] != null) {
         const clientOverrides = getAddressedOptions(
+          process.env,
           overrideProvider,
           own,
           model,
@@ -2263,6 +2263,7 @@ const CLOUD_HOSTS: Partial<Record<string, RegExp>> = {
 
 /** Whether the parameters name another address than the one the agent's client sends to. */
 function namesOtherAddress(
+  env: Environment,
   provider: string,
   parameters: SummarizationConfig['parameters'],
   agent: RunAgent | undefined,
@@ -2275,7 +2276,7 @@ function namesOtherAddress(
     return false;
   }
   const address = extractEnvVariable(named);
-  const standard = agentEndpoint === provider ? getStandardAddress(provider) : undefined;
+  const standard = agentEndpoint === provider ? getStandardAddress(env, provider) : undefined;
   const own = getSummaryAddress(provider, inherited) ?? standard;
   if (isOpenAILikeProvider(provider)) {
     return !isSameAddress(address, own);
@@ -2332,7 +2333,8 @@ function shapeSummarizationConfig(
   const leavesAgentClient =
     config?.enabled !== false &&
     agentEndpoint !== EModelEndpoint.azureOpenAI &&
-    (leavesVertex || namesOtherAddress(fallbackProvider, named, agent, agentEndpoint, appConfig));
+    (leavesVertex ||
+      namesOtherAddress(process.env, fallbackProvider, named, agent, agentEndpoint, appConfig));
   const rawProvider =
     config?.provider ?? (leavesAgentClient ? agentEndpoint : undefined) ?? fallbackProvider;
   /**
