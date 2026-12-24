@@ -1,0 +1,147 @@
+# Optional second process that executes agent runs, with its own MongoDB login and network.
+# Add after docker-compose.yml. Setup, and what each process holds: docs/agent-host.md
+#
+#   docker compose -f docker-compose.yml -f docker-compose.agent-host.yml up -d
+#
+# It needs AGENT_HOST_TOKEN and the four passwords below in .env, the run process's own
+# variables in .env.agent-host, and `endpoints.agents.host` in librechat.yaml.
+x-ready: &ready
+  interval: 5s
+  timeout: 5s
+  start_period: 10s
+  retries: 24
+
+services:
+  api:
+    # Both processes have to run the same release.
+    image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
+    depends_on:
+      mongodb-logins:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [default, agents]
+    environment:
+      MONGO_URI: mongodb://librechat:${MONGO_APP_PASSWORD:?Set MONGO_APP_PASSWORD in .env}@mongodb:27017/LibreChat?authSource=admin
+      USE_REDIS: 'true'
+      USE_REDIS_STREAMS: 'true'
+      REDIS_URI: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      REDIS_KEY_PREFIX: librechat
+    secrets: [agent-host-token]
+    volumes:
+      - ./librechat.yaml:/app/librechat.yaml:ro
+
+  agent-host:
+    image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
+    command: [node, /app/api/server/agent-host.js]
+    user: '${UID}:${GID}'
+    restart: unless-stopped
+    # Longer than the 60 s in which it finishes or saves its runs.
+    stop_grace_period: 75s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mongodb-logins:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # Not the default network: only the services that a run uses are here. No port is published.
+    networks: [agents]
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    # Not .env: this process gets only what is written in its own file.
+    env_file: [.env.agent-host]
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: '3081'
+      MONGO_URI: mongodb://agent-host:${MONGO_AGENT_HOST_PASSWORD:?Set MONGO_AGENT_HOST_PASSWORD in .env}@mongodb:27017/LibreChat?authSource=admin
+      USE_REDIS: 'true'
+      USE_REDIS_STREAMS: 'true'
+      REDIS_URI: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      REDIS_KEY_PREFIX: librechat
+      MEILI_HOST: http://meilisearch:7700
+      RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
+      PROXY: ${PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,::1},${no_proxy:-},api,mongodb,redis,meilisearch,rag_api,host.docker.internal
+      http_proxy: ${http_proxy:-}
+      https_proxy: ${https_proxy:-}
+      no_proxy: ${no_proxy:-localhost,127.0.0.1,::1},${NO_PROXY:-},api,mongodb,redis,meilisearch,rag_api,host.docker.internal
+      LIBRECHAT_LOG_DIR: /app/data/logs
+      LIBRECHAT_TEMP_CREDENTIALS_PATH: /app/data/.env.temp
+    secrets: [agent-host-token]
+    volumes:
+      - ./librechat.yaml:/app/librechat.yaml:ro
+      # With local file storage both processes read and write the same files.
+      - ./images:/app/client/public/images
+      - ./uploads:/app/uploads
+      - ./skill:/app/skill:ro
+      - agent-host-data:/app/data
+    healthcheck:
+      <<: *ready
+      start_period: 60s
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3081/readyz',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"
+
+  mongodb:
+    command: mongod --auth
+    networks: [default, agents]
+    healthcheck:
+      <<: *ready
+      test: [CMD, mongosh, --quiet, --eval, 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)']
+
+  # Creates the logins, in a new data directory as well as in one that was used without any, and
+  # brings their passwords and roles up to date on every start.
+  mongodb-logins:
+    image: docker.io/library/mongo:8.0.20
+    restart: 'no'
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    # MongoDB lets the first login be created only from its own address.
+    network_mode: service:mongodb
+    environment:
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Set MONGO_APP_PASSWORD in .env}
+      MONGO_AGENT_HOST_PASSWORD: ${MONGO_AGENT_HOST_PASSWORD:?Set MONGO_AGENT_HOST_PASSWORD in .env}
+    volumes:
+      - ./utils/docker/mongo-logins.js:/scripts/mongo-logins.js:ro
+    entrypoint: [mongosh, --quiet, --nodb, /scripts/mongo-logins.js]
+
+  redis:
+    image: docker.io/library/redis:7.4-alpine
+    restart: always
+    command: [sh, -c, 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    networks: [agents]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      <<: *ready
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+
+  meilisearch:
+    networks: [default, agents]
+
+  rag_api:
+    networks: [default, agents]
+
+networks:
+  agents:
+
+volumes:
+  agent-host-data:
+  redis-data:
+
+secrets:
+  agent-host-token:
+    environment: AGENT_HOST_TOKEN
