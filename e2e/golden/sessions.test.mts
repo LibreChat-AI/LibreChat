@@ -1,44 +1,15 @@
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
-import { Case, Harness } from './harness.mts';
+import { test } from 'node:test';
+import { Case, setup } from './harness.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
  * The tools with which an agent starts another chat of its owner, or writes to one, once the owner
- * has approved it. The other chat's run is queued by the run that asks for it. Both tools are only
- * offered to a member of a tenant, so the account here is one.
+ * has approved it. The other chat's run is queued by the run that asks for it.
  */
-const TENANT = 'golden-tenant';
-const PASSWORD = 'golden-password';
-const EMAIL = 'member@example.com';
-const harness = new Harness();
+const harness = setup();
 const chat = new Chat(harness);
-
-async function join(): Promise<void> {
-  const { client, store, owner } = harness;
-  const body = { name: 'Member', username: 'member', email: EMAIL, password: PASSWORD };
-  await client.expect('/api/auth/register', { body: { ...body, confirm_password: PASSWORD } });
-  const { _id, ...role } = (await store.db.collection('roles').findOne({ name: 'USER' })) ?? {};
-  await store.db.collection('roles').insertOne({ ...role, tenantId: TENANT });
-  await store.db
-    .collection('users')
-    .updateOne({ email: EMAIL }, { $set: { tenantId: TENANT, role: 'USER' } });
-  const session = await client.expect('/api/auth/login', {
-    body: { email: EMAIL, password: PASSWORD },
-  });
-  Object.assign(owner, { id: text(session, 'user', 'id'), token: text(session, 'token') });
-}
-
-/* In one hook: those of a file start without waiting for each other. */
-before(
-  async () => {
-    await harness.start();
-    await join();
-  },
-  { timeout: 240_000 },
-);
-after(() => harness.stop(), { timeout: 60_000 });
 
 /** The answers stored in a conversation, or in all of them. */
 async function answers(filter: { conversationId?: string } = {}) {
