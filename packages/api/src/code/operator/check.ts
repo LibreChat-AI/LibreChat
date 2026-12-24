@@ -256,7 +256,7 @@ async function checkTrust(
       },
     ];
   }
-  if (unknown !== 401) {
+  if (unknown === 200) {
     return [
       {
         ok: false,
@@ -268,11 +268,11 @@ async function checkTrust(
       },
     ];
   }
-  if (signed !== 200) {
+  if (signed !== 200 || unknown !== 401) {
     return [
       {
         ok: false,
-        message: `Code API answered ${signed} to a request LibreChat signed.`,
+        message: `Code API answered ${signed === 200 ? unknown : signed} when asked whether it trusts LibreChat.`,
         fix: ['Check that Code API is up to date and look at its log.'],
       },
     ];

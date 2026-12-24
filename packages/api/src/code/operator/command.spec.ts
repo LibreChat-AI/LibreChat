@@ -204,7 +204,9 @@ it.each([
   ['a short secret', { token: 'short', readSecret: () => 'short' }, 'is too short.'],
   ['an unknown signing key', { trust: [401, 401] }, 'does not know the key'],
   ['nobody checked', { trust: [200, 200] }, 'remove LOCAL_MODE=true'],
-  ['an older Code API', { trust: [404, 401] }, 'answered 404 to a request LibreChat signed'],
+  ['an older Code API', { trust: [404, 401] }, 'answered 404 when asked'],
+  ['a failing Code API', { trust: [503, 503] }, 'answered 503 when asked'],
+  ['half an answer', { trust: [200, 429] }, 'answered 429 when asked'],
   ['unsigned requests', { signingEnabled: () => false }, 'CODEAPI_JWT_ENABLED=true'],
   [
     'a bad signing key',
