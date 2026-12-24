@@ -41,7 +41,11 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { KeyAuthority } from '../responses/authority';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
-import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import {
+  SETTLE_RETRY_CAP_MS,
+  createAgentTriggerDeliveryEngine,
+  AgentTriggerDeliveryDeferredError,
+} from './engine';
 import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
 import { AgentTriggerExecutionError, createAgentTriggerExecutionHost } from './host';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
@@ -61,7 +65,7 @@ import { WAITING_RETRY_CAP_MS } from './backoff';
  * How long an event that cannot be put on record holds up what is queued behind it. After that it
  * is dead without a row, and an admin may requeue it.
  */
-const RECORD_FOR_MS = 15 * 60_000;
+const RECORD_FOR_MS = SETTLE_RETRY_CAP_MS;
 
 /**
  * Whether an event was refused for good and had no run. One that only ran out of attempts, as in

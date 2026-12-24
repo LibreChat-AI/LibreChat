@@ -1827,6 +1827,13 @@ describe('an event that was queued and never gets a run', () => {
     ['its run may have started', { http: () => new Response('data: {}') }, undefined],
     ['it ran out of attempts in an outage', answers(503, { error: 'Unavailable' }), undefined],
     ['its server went away during the last attempt', { http: hang }, undefined],
+    [
+      'another turn kept coming first',
+      answers(409, { code: 'GENERATION_PREDECESSOR_MISMATCH' }),
+      undefined,
+    ],
+    ['its start took too long', answers(409, { code: 'GENERATION_ADMISSION_EXPIRED' }), undefined],
+    ["its project's files moved", answers(409, { code: 'PROJECT_RESOURCES_CHANGED' }), undefined],
   ])('is tried once and answered once when %s', async (_when, failure, error) => {
     const subscription = await made();
     const post = jest.fn(async () => ({ ok: true }) as const);
