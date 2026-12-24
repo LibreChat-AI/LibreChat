@@ -1,6 +1,7 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
+  EModelEndpoint,
   isOpenAILikeProvider,
   isBedrockDocumentType,
   bedrockDocumentFormats,
@@ -44,9 +45,11 @@ import {
   getConfiguredFileSizeLimit,
 } from './utils';
 import { isGeneratedFileContext } from '~/files/upload/routing';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isProviderEndpoint } from '~/files/route';
 import { isBinaryBuffer } from '~/skills/binary';
 import { runGuardedEncode } from './memoryGuard';
 
@@ -484,19 +487,22 @@ function filterSharedDocumentFiles(
 /** The limits one provider checks before it takes a document. */
 interface DocumentCheck {
   provider: Providers;
+  endpoint?: string;
   model?: string;
   fileSizeLimit?: number;
 }
 
-/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. */
-const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string => {
+/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. A custom
+ * endpoint's own limits differ from the provider's. */
+const getCheckKey = ({ provider, endpoint, model, fileSizeLimit }: DocumentCheck): string => {
   let modelKey = '';
   if (provider === Providers.BEDROCK) {
     modelKey = model ?? '';
   } else if (provider === Providers.ANTHROPIC) {
     modelKey = String(getAnthropicPdfPageLimit(model));
   }
-  return `${provider}:${modelKey}:${fileSizeLimit ?? ''}`;
+  const ownEndpoint = isProviderEndpoint(endpoint ?? provider);
+  return `${provider}:${ownEndpoint}:${modelKey}:${fileSizeLimit ?? ''}`;
 };
 
 /**
@@ -516,14 +522,12 @@ function getReaderChecks(
       continue;
     }
     const provider = recipient.provider as Providers;
+    const endpoint = recipient.endpoint ?? undefined;
     const check: DocumentCheck = {
       provider,
+      endpoint,
       model: recipient.model_parameters?.model ?? recipient.model ?? undefined,
-      fileSizeLimit: getConfiguredFileSizeLimit(req, {
-        provider,
-        endpoint: recipient.endpoint ?? undefined,
-        explicit: provider === Providers.BEDROCK,
-      }),
+      fileSizeLimit: getConfiguredFileSizeLimit(req, { provider, endpoint }),
     };
     checks.set(getCheckKey(check), check);
   }
@@ -541,13 +545,23 @@ async function validateForReaders(
   size: number,
   buffer?: Buffer,
   pdfPageCount?: PdfPageCountConfig,
+  vertex?: boolean,
 ): Promise<number | undefined> {
   let pages: number | undefined;
   const isPdf = mimeType === 'application/pdf';
-  for (const { provider, model, fileSizeLimit } of checks) {
+  for (const { provider, endpoint, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      const pdf = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
+      const route = { endpoint, vertex };
+      const pdf = await validatePdf(
+        buffer,
+        size,
+        provider,
+        fileSizeLimit,
+        model,
+        pdfPageCount,
+        route,
+      );
       pages ??= pdf.pageCount;
       validation = pdf;
     } else if (provider === Providers.BEDROCK) {
@@ -813,15 +827,11 @@ export async function encodeAndFormatDocuments(
     return result;
   }
 
-  /** For Bedrock only a limit the operator set counts, so the inherited 512 MB cannot stand in for it. */
-  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
-    provider,
-    endpoint,
-    explicit: isBedrock,
-  });
+  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, { provider, endpoint });
+  const vertex = usesVertexAI(req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig);
   const readerChecks = getReaderChecks(
     req,
-    { provider, model, fileSizeLimit: configuredFileSizeLimit },
+    { provider, endpoint, model, fileSizeLimit: configuredFileSizeLimit },
     readers,
   );
   /**
@@ -935,6 +945,7 @@ export async function encodeAndFormatDocuments(
         fileBuffer.length,
         fileBuffer,
         pdfPageCount,
+        vertex,
       );
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
@@ -962,6 +973,7 @@ export async function encodeAndFormatDocuments(
         configuredFileSizeLimit,
         model,
         pdfPageCount,
+        { endpoint, vertex },
       );
 
       if (!validation.isValid) {
@@ -973,6 +985,7 @@ export async function encodeAndFormatDocuments(
         pdfBuffer.length,
         pdfBuffer,
         pdfPageCount,
+        vertex,
       );
 
       const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
