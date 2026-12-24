@@ -831,10 +831,17 @@ describe('assertResumeRuntimeContentAllowed', () => {
   });
 
   it.each([
-    ['chose nothing', {}, true],
-    ['chose none', { memory_access: 'none' }, false],
-    ['chose none and kept the tool', { memory_access: 'none', tools: ['memory'] }, false],
-  ])('checks the memories of an agent whose owner %s: %s', async (_name, agent, isRead) => {
+    ['chose nothing', {}, true, 'person'],
+    ['chose nothing, for an event of an API key', {}, false, 'key'],
+    ['chose read, for an event of an API key', { memory_access: 'read' }, true, 'key'],
+    ['chose none', { memory_access: 'none' }, false, 'person'],
+    [
+      'chose none and kept the tool',
+      { memory_access: 'none', tools: ['memory'] },
+      false,
+      undefined,
+    ],
+  ])('checks the memories of an agent whose owner %s', async (_name, agent, isRead, reader) => {
     const dependencies: ResumeContentProtectionDependencies = {
       ...createDependencies(),
       checkAccess: jest.fn().mockResolvedValue(true),
@@ -864,6 +871,7 @@ describe('assertResumeRuntimeContentAllowed', () => {
       storedMessages: [],
       seedContent: [],
       liveFiles: [],
+      reader,
     } as unknown as Parameters<typeof assertResumeContentAllowed>[0];
 
     const checked = assertResumeContentAllowed(input, dependencies);

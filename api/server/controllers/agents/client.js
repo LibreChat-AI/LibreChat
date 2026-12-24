@@ -2854,7 +2854,7 @@ class AgentClient extends BaseClient {
       getFormattedMemories: db.getFormattedMemories,
     };
 
-    if (!runsMemoryStep(this.options.agent, memoryConfig)) {
+    if (!runsMemoryStep(this.options.req, this.options.agent)) {
       return loadRequestMemories(memoryParams);
     }
 

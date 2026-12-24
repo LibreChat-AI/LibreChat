@@ -1,6 +1,7 @@
 import { EImageOutputType, FileSources, MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { createMemoryReader, readMemorySnapshots, runsMemoryStep } from './memories';
+import { asTurn } from './turn.helper';
 
 type Input = Parameters<typeof createMemoryReader>[0];
 
@@ -75,6 +76,14 @@ describe('createMemoryReader', () => {
     }
   });
 
+  it('tells an event of an API key nothing until the owner of the agent chooses', async () => {
+    const { read } = setup(extracting, { req: { user, ...asTurn({ reader: 'key' }) } });
+    expect(await read(primary)).toEqual({ contents: [] });
+    const chosen = { ...primary, memory_access: MemoryAccess.read };
+    expect((await read(chosen)).context).toMatch(/about the user:\ngreen$/);
+    expect((await read(editor)).context).toMatch(/about the user:\nnote: green$/);
+  });
+
   it('reads the memories of an agent that keeps its own', async () => {
     const { read, getFormattedMemories } = setup();
     expect((await read(isolated)).context).toMatch(/about the user:\nown: blue$/);
@@ -129,15 +138,20 @@ describe('createMemoryReader', () => {
 });
 
 describe('runsMemoryStep', () => {
+  const runs = (agent: object, turn = {}, config = extracting) =>
+    runsMemoryStep({ user, config, ...turn }, { ...primary, ...agent });
+  const byKey = asTurn({ reader: 'key' });
+
   it('runs where the deployment has it on and the owner did not choose never', () => {
-    expect(runsMemoryStep(primary, extracting.memory)).toBe(true);
-    expect(
-      runsMemoryStep({ ...primary, memory_access: MemoryAccess.read }, extracting.memory),
-    ).toBe(true);
-    expect(
-      runsMemoryStep({ ...primary, memory_access: MemoryAccess.none }, extracting.memory),
-    ).toBe(false);
-    expect(runsMemoryStep(primary, undefined)).toBe(false);
+    expect(runs({})).toBe(true);
+    expect(runs({ memory_access: MemoryAccess.read })).toBe(true);
+    expect(runs({ memory_access: MemoryAccess.none })).toBe(false);
+    expect(runs({}, {}, {} as AppConfig)).toBe(false);
+  });
+
+  it('waits for the choice of the owner when an API key started the run', () => {
+    expect(runs({}, byKey)).toBe(false);
+    expect(runs({ memory_access: MemoryAccess.read }, byKey)).toBe(true);
   });
 });
 
@@ -166,6 +180,14 @@ describe('readMemorySnapshots', () => {
     const refused = { ...primary, memory_access: MemoryAccess.none };
     const other = { id: 'other', memory_scope: MemoryScope.agent, tools: [] };
     expect(await snapshot({ primary: refused, agents: [refused, other] })).toEqual([]);
+  });
+
+  it('holds nothing for an event of an API key until the owner chooses', async () => {
+    const req = { user, ...asTurn({ reader: 'key' }) };
+    expect(await snapshot({ req, agents: [primary] })).toEqual([]);
+    const chosen = { ...primary, memory_access: MemoryAccess.read };
+    const told = await snapshot({ req, primary: chosen, agents: [chosen] });
+    expect(told).toEqual([{ scope: 'shared', ...memories }]);
   });
 
   it('is empty when the person may not use memories', async () => {

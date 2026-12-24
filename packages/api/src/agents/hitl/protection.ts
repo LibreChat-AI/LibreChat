@@ -41,6 +41,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { MemoryReader } from '../chat/state';
 import {
   assertModelBoundContent,
   collectModelBoundHistoricalFileIdState,
@@ -203,6 +204,8 @@ export interface AssertResumeContentAllowedInput {
   readonly isTemporary: boolean;
   readonly checkpointNamespace?: string;
   readonly resolvedAddedAgent?: Agent | null;
+  /** Left out, the memories that a person would be told are checked, which are the most. */
+  readonly reader?: MemoryReader;
 }
 
 export interface AssertResumeRuntimeContentAllowedInput
@@ -699,12 +702,14 @@ async function getResumeActionSnapshots(
 async function getResumeMemorySnapshots({
   appConfig,
   user,
+  reader = 'person',
   agents,
   primaryAgent,
   dependencies,
 }: {
   appConfig: ResumeProtectionConfig | undefined;
   user: ResumeProtectionUser;
+  reader?: MemoryReader;
   agents: readonly ResumeSnapshotAgent[];
   primaryAgent: ResumeSnapshotAgent;
   dependencies: ResumeContentProtectionDependencies;
@@ -742,7 +747,7 @@ async function getResumeMemorySnapshots({
   for (const agent of [primaryAgent, ...agents]) {
     const access = getMemoryAccess(
       inlineMemoryAvailable ? agent : { ...agent, memoryToolsRegistered: false },
-      { first: agent.id === primaryAgent.id, extracts },
+      { first: agent.id === primaryAgent.id, extracts, reader },
     );
     if (access !== 'none') partitionIds.add(getMemoryAgentId(agent));
   }
@@ -762,11 +767,12 @@ async function assertResumeAgentContentAllowed({
   appConfig,
   endpointOption,
   user,
+  reader,
   resolvedAddedAgent,
   dependencies,
 }: Pick<
   AssertResumeContentAllowedInput,
-  'appConfig' | 'endpointOption' | 'user' | 'resolvedAddedAgent'
+  'appConfig' | 'endpointOption' | 'user' | 'reader' | 'resolvedAddedAgent'
 > & {
   dependencies: ResumeContentProtectionDependencies;
 }): Promise<void> {
@@ -800,6 +806,7 @@ async function assertResumeAgentContentAllowed({
     getResumeMemorySnapshots({
       appConfig,
       user,
+      reader,
       agents,
       primaryAgent: agents[0],
       dependencies,
@@ -946,6 +953,7 @@ export async function assertResumeContentAllowed(
     isTemporary,
     checkpointNamespace = '',
     resolvedAddedAgent,
+    reader,
   }: AssertResumeContentAllowedInput,
   dependencies: ResumeContentProtectionDependencies,
 ): Promise<void> {
@@ -971,6 +979,7 @@ export async function assertResumeContentAllowed(
     appConfig,
     endpointOption,
     user,
+    reader,
     resolvedAddedAgent,
     dependencies,
   });

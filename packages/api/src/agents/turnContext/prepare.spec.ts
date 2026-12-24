@@ -18,6 +18,7 @@ import {
 import { ContextPartKeys, contributeContext } from '../systemParts';
 import { createHistoryPrompt } from '../historyPrompt';
 import { readConversationAnchor } from './anchor';
+import { asTurn } from '../chat/turn.helper';
 import * as toolGroupTools from './tools';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
@@ -268,10 +269,12 @@ describe('prepareTurnContext memory', () => {
     memories,
     inlineTools = false,
     memory_access,
+    reader,
   }: {
     memories?: { withKeys?: string; withoutKeys?: string };
     inlineTools?: boolean;
     memory_access?: MemoryAccess;
+    reader?: 'key';
   }) => {
     const primary = {
       ...agent(),
@@ -279,7 +282,7 @@ describe('prepareTurnContext memory', () => {
       ...(inlineTools ? { memoryToolsRegistered: true } : {}),
     };
     const prepared = await prepareTurnContext({
-      req: request({ config: ON }),
+      req: { ...request({ config: ON }), ...asTurn({ reader }) },
       agent: primary,
       messages: history(),
       memories: Promise.resolve(memories),
@@ -300,6 +303,15 @@ describe('prepareTurnContext memory', () => {
     const none = { memories, memory_access: MemoryAccess.none };
     expect(await anchored(none)).toBeUndefined();
     expect(await anchored({ ...none, inlineTools: true })).toBeUndefined();
+  });
+
+  it('anchors no memory for an event of an API key until the owner chooses', async () => {
+    const byKey = {
+      memories: { withKeys: 'tea: yes', withoutKeys: 'yes' },
+      reader: 'key',
+    } as const;
+    expect(await anchored(byKey)).toBeUndefined();
+    expect(await anchored({ ...byKey, memory_access: MemoryAccess.read })).toContain('yes');
   });
 
   it('keeps the retrieved context and the shared memory out of the tail of conversation agents', async () => {

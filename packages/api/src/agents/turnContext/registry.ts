@@ -11,6 +11,7 @@ import { TOOL_GROUP_PREFIX, renderToolGroupUpdate } from './tools';
 import { formatMemoryContext, getMemoryAccess } from '../memory';
 import { generateArtifactsPrompt } from '~/prompts';
 import { ContextPartKeys } from '../systemParts';
+import { readMemoryReader } from '../chat/state';
 import { canonicalJson } from './canonical';
 
 /** One source state; `value` null means the source is switched off. */
@@ -112,7 +113,7 @@ export function createSendSnapshot({
   toolGroups?: LiveToolGroups;
 }): SendSnapshot {
   const extracts = isMemoryAgentEnabled(req.config?.memory);
-  const access = getMemoryAccess(agent, { first: true, extracts });
+  const access = getMemoryAccess(agent, { first: true, extracts, reader: readMemoryReader(req) });
   const edits = access === 'edit';
   return {
     agent,

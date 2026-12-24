@@ -11,6 +11,7 @@ import {
 } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isMemoryAgentEnabled } from '~/memory';
+import { readMemoryReader } from './state';
 
 type MemoryAgent = Parameters<typeof getMemoryAccess>[0];
 type MemoryEntries = Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
@@ -34,7 +35,7 @@ export function createMemoryReader({
   primary,
   memories,
   allowed = memories != null,
-  reader,
+  reader = readMemoryReader(req),
   getUserMemories,
   getFormattedMemories,
 }: {
@@ -45,7 +46,7 @@ export function createMemoryReader({
   memories?: LoadedMemories;
   /** Whether the person may use memories and has them on. If not, no agent sees any. */
   allowed?: boolean;
-} & Pick<MemoryRun, 'reader'> &
+} & Partial<Pick<MemoryRun, 'reader'>> &
   Pick<MemoryMethods, 'getUserMemories' | 'getFormattedMemories'>): (
   agent: MemoryAgent,
 ) => Promise<AgentMemories> {
@@ -94,12 +95,10 @@ export function createMemoryReader({
   };
 }
 
-/** Whether the automatic memory step runs after the turns of an agent. */
-export function runsMemoryStep(
-  agent: MemoryAgent,
-  config?: Parameters<typeof isMemoryAgentEnabled>[0],
-): boolean {
-  return isMemoryAgentEnabled(config) && getMemoryAccess(agent, { first: true }) !== 'none';
+/** Whether the automatic memory step runs after a turn of the run's first agent. */
+export function runsMemoryStep(req: TurnCaller, primary: MemoryAgent): boolean {
+  const run = { first: true, reader: readMemoryReader(req) };
+  return isMemoryAgentEnabled(req.config?.memory) && getMemoryAccess(primary, run) !== 'none';
 }
 
 /** The memories one pool showed to the agents of a run. */
@@ -126,8 +125,9 @@ export async function readMemorySnapshots({
   if (!memories) return [];
   const userId = `${req.user?.id}`;
   const loaded = getMemoryAgentId(primary);
+  const reader = readMemoryReader(req);
   const told = [primary, ...agents].filter(
-    (agent) => getMemoryAccess(agent, { first: agent === primary }) !== 'none',
+    (agent) => getMemoryAccess(agent, { first: agent === primary, reader }) !== 'none',
   );
   const pools = [...new Set(told.map((agent) => getMemoryAgentId(agent)))];
   const snapshots = await Promise.all(

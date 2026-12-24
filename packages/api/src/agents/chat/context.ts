@@ -26,6 +26,7 @@ import { createMemoryReader } from './memories';
 import { getMessageFilterPii } from '../policy';
 import { isMemoryAgentEnabled } from '~/memory';
 import { readResumeSearch } from './search';
+import { readMemoryReader } from './state';
 
 type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFormattedMemories'>;
 
@@ -154,8 +155,9 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
   } = input;
   const convoAgents = conversationAgents && new Set(conversationAgents);
   const extracts = isMemoryAgentEnabled(req.config?.memory);
+  const reader = readMemoryReader(req);
   const accessOf = (agent: AgentWithTools) =>
-    getMemoryAccess(agent, { first: agent === primary, extracts });
+    getMemoryAccess(agent, { first: agent === primary, extracts, reader });
   /** An agent set to use no memories during the pause may not go on with a history that holds them.
    *  They are in it only if all agents that read it shared them when the turn began. */
   const withdrawn =

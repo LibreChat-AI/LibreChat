@@ -23,7 +23,7 @@ const {
   keyRunContext,
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
-  applyDiscordAskMemoryPolicy,
+  applyTurnMemoryPolicy,
   captureTurnOrigin,
   authenticateFixedDispatch,
   exemptTriggerFromUserLimiter,
@@ -167,7 +167,7 @@ router.use(requireJwtAuth);
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
   captureTurnOrigin(req, isAgentTriggerRequest(req));
-  applyDiscordAskMemoryPolicy(req);
+  applyTurnMemoryPolicy(req);
   next();
 });
 // A delivery an API key posted spends under that key and keeps a record of its run.

@@ -30,6 +30,7 @@ import { hasProviderPromptCache, isStableContextEnabled } from '../promptCache';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
 import { extractMCPServers } from '../context';
 
@@ -399,11 +400,12 @@ async function planTurn({
     repeated == null;
   const sends = plansCurrent && !regenerates;
   const extracts = isMemoryAgentEnabled(req.config?.memory);
-  const access = getMemoryAccess(agent, { first: true, extracts });
+  const reader = readMemoryReader(req);
+  const access = getMemoryAccess(agent, { first: true, extracts, reader });
   const peerAgents = [...agents].filter((other) => other !== agent);
   const matchesPrimaryMemory = (other: RunAgent) =>
     getMemoryAgentId(other) === getMemoryAgentId(agent) &&
-    getMemoryAccess(other, { extracts }) === access;
+    getMemoryAccess(other, { extracts, reader }) === access;
   /**
    * Every top-level agent in the graph sees the shared user-message transcript.
    * Keep memory out of the shared ledger whenever a peer uses a different memory
