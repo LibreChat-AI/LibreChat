@@ -20,6 +20,7 @@ const {
   resolveActionDomains,
   setWebSearchContext,
   buildImageToolContext,
+  imageAreaToolContext,
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
   buildToolClassification,
@@ -1202,6 +1203,11 @@ async function loadToolDefinitionsWrapper({
         dynamicToolContextMap.gemini_image_gen = toolContext;
       }
     }
+  }
+
+  const areaContext = imageAreaToolContext(req, filteredTools);
+  if (areaContext) {
+    dynamicToolContextMap.image_area = areaContext;
   }
 
   approvalMetadata.attach(toolDefinitions);

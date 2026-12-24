@@ -41,6 +41,10 @@ jest.mock('@librechat/api', () => ({
   resolveImageEditFiles: jest.requireActual('@librechat/api').resolveImageEditFiles,
   resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
   appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
+  planAreaEdit: jest.requireActual('@librechat/api').planAreaEdit,
+  readImageStream: jest.requireActual('@librechat/api').readImageStream,
+  attachEditSource: jest.requireActual('@librechat/api').attachEditSource,
+  prepareAreaInputs: jest.requireActual('@librechat/api').prepareAreaInputs,
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -851,5 +855,57 @@ describe('OpenAIImageTools - images returned as a URL', () => {
     const result = await imageEditTool.func({ prompt: 'add fog', image_ids: ['image-1'] });
 
     expect(result[1].content[0].image_url.url).toBe(dataUrl);
+  });
+});
+
+describe('image_edit_oai with a selected area', () => {
+  const { restoreImageArea, getEditSource } = jest.requireActual('@librechat/api');
+  const sharp = require('sharp');
+
+  it('sends the source first with a mask and records what was edited', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#000' } })
+      .png()
+      .toBuffer();
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([png])),
+    });
+    axios.post.mockResolvedValue({ data: { data: [{ b64_json: 'result' }] } });
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const req = { user: { id: 'test-user' }, body: {} };
+    const image = (file_id) => ({
+      file_id,
+      source: 'local',
+      filepath: `${file_id}.png`,
+      filename: `${file_id}.png`,
+      type: 'image/png',
+    });
+    await restoreImageArea(
+      req,
+      { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
+      async () => [{ file_id: 'source', type: 'image/png', width: 8, height: 8 }],
+    );
+    const [, editTool] = createOpenAIImageTools({
+      isAgent: true,
+      req,
+      imageFiles: [image('logo'), image('source')],
+    });
+
+    /* The mocked toolkit above declares no response format; the real one returns an artifact. */
+    editTool.responseFormat = 'content_and_artifact';
+    const message = await editTool.invoke({
+      id: 'call_1',
+      name: 'image_edit_oai',
+      type: 'tool_call',
+      args: { prompt: 'add it', image_ids: ['logo', 'source'] },
+    });
+
+    const parts = append.mock.calls.filter(([name]) => name === 'image[]' || name === 'mask');
+    expect(parts.map(([name, , options]) => `${name}:${options.filename}`)).toEqual([
+      'image[]:image.png',
+      'mask:mask.png',
+      'image[]:logo.png',
+    ]);
+    expect(getEditSource(message.artifact)).toEqual({ file_id: 'source' });
   });
 });

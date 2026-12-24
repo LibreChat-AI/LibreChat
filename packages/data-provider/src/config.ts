@@ -7212,6 +7212,15 @@ export const configSchema = z.object({
     })
     .strict()
     .optional(),
+  /** Editing a selected area of an image with the agent's image tool. */
+  imageEdit: z
+    .object({
+      /** `auto` sends each tool what it takes, `marked` sends every tool a marked copy instead
+       *  of a mask, for image servers that reject masks, and `off` turns the feature off. */
+      area: z.enum(['auto', 'marked', 'off']).default('auto'),
+    })
+    .strict()
+    .optional(),
   langfuse: langfuseConfigSchema.optional(),
   /**
    * The addresses at which settings saved in the admin panel may use a `${NAME}` reference, by
