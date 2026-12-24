@@ -13,12 +13,19 @@ import { cn } from '~/utils';
 interface Props {
   item: AgentItem;
   onInfo: (item: AgentItem) => void;
-  onRemove: (item: AgentItem) => void;
+  /** Left out for an item that is always listed. */
+  onRemove?: (item: AgentItem) => void;
 }
 
 function getSuffix(item: AgentItem): string | null {
   if (item.kind === 'action' && item.endpointCount > 0) return `· ${item.endpointCount}`;
   return null;
+}
+
+function getDescription(item: AgentItem, localize: (key: TranslationKeys) => string): string {
+  if (item.kind === 'mcp') return item.description.trim();
+  if (item.kind === 'builtin' && item.detail) return localize(item.detail);
+  return '';
 }
 
 function RowIcon({ item }: { item: AgentItem }) {
@@ -58,7 +65,7 @@ function ToolRowImpl({ item, onInfo, onRemove }: Props) {
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
   const suffix = getSuffix(item);
   const displayName = item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name;
-  const description = item.kind === 'mcp' ? item.description.trim() : '';
+  const description = getDescription(item, localize);
   const configurable = hasConfigurableSettings(item);
   const DetailIcon = configurable ? Settings : Info;
 
@@ -160,23 +167,25 @@ function ToolRowImpl({ item, onInfo, onRemove }: Props) {
             </Button>
           }
         />
-        <TooltipAnchor
-          description={localize('com_ui_tools_remove')}
-          render={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => onRemove(item)}
-              aria-label={localize('com_ui_tools_remove')}
-              className={cn(
-                'text-text-secondary rounded-md',
-                'hover:text-text-secondary focus-visible:opacity-100',
-              )}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </Button>
-          }
-        />
+        {onRemove && (
+          <TooltipAnchor
+            description={localize('com_ui_tools_remove')}
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => onRemove(item)}
+                aria-label={localize('com_ui_tools_remove')}
+                className={cn(
+                  'text-text-secondary rounded-md',
+                  'hover:text-text-secondary focus-visible:opacity-100',
+                )}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+        )}
       </div>
     </div>
   );

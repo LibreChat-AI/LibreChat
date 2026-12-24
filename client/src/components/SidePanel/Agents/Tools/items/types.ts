@@ -1,4 +1,5 @@
 import type { TPlugin, TSkillSummary, Action, AgentCapabilities } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { MCPServerInfo } from '~/common';
 
 export type AgentItemKind = 'builtin' | 'tool' | 'mcp' | 'skill' | 'action';
@@ -55,6 +56,8 @@ export interface BuiltinItem extends ItemBase {
    * the card/row shows an info icon instead of a settings cog.
    */
   userProvidedAuth?: boolean;
+  /** The current choice, shown under the name in the agent's list. */
+  detail?: TranslationKeys;
 }
 
 export interface ToolItem extends ItemBase {

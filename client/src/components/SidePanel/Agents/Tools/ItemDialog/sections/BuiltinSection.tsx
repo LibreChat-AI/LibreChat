@@ -1,11 +1,19 @@
 import { useId } from 'react';
-import { Bot, Layers } from 'lucide-react';
 import { Radio, ChoiceCards } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Tools, MemoryScope, ArtifactModes, AgentCapabilities } from 'librechat-data-provider';
+import { Ban, Bot, Layers, BookOpen, PencilLine } from 'lucide-react';
+import {
+  Tools,
+  MemoryScope,
+  MemoryAccess,
+  ArtifactModes,
+  AgentCapabilities,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm, ExtendedFile } from '~/common';
+import type { MemoryChoice } from '../../items/memory';
 import type { BuiltinId } from '../../items/types';
+import { getMemoryChoice, getMemoryFields } from '../../items/memory';
 import OrchestrationHub from '../../../Advanced/OrchestrationHub';
 import { replaceOtherArtifacts } from '../../items/mutations';
 import { useVerifyAgentToolAuth } from '~/data-provider';
@@ -108,12 +116,68 @@ function ArtifactsConfig({ value, onChange }: ArtifactsConfigProps) {
   );
 }
 
-interface MemoryConfigProps {
+function isMemoryChoice(value: string): value is MemoryChoice {
+  return value === 'update' || value === MemoryAccess.read || value === MemoryAccess.none;
+}
+
+interface MemoryUseProps {
+  value: MemoryChoice | undefined;
+  onChange: (next: MemoryChoice) => void;
+}
+
+function MemoryUse({ value, onChange }: MemoryUseProps) {
+  const localize = useLocalize();
+  const titleId = useId();
+
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 id={titleId} className="text-text-primary text-sm font-medium">
+        {localize('com_agents_memory_access_title')}
+      </h3>
+      {value == null && (
+        <p className="text-text-secondary text-sm leading-relaxed">
+          {localize('com_agents_memory_access_unset_info')}
+        </p>
+      )}
+      <ChoiceCards
+        aria-labelledby={titleId}
+        /* Three descriptions side by side do not fit a phone. */
+        className="max-sm:grid-flow-row"
+        value={value ?? ''}
+        onChange={(next) => {
+          if (isMemoryChoice(next)) onChange(next);
+        }}
+        options={[
+          {
+            value: 'update',
+            label: localize('com_agents_memory_access_update'),
+            description: localize('com_agents_memory_access_update_info'),
+            icon: <PencilLine className="size-5" strokeWidth={1.5} />,
+          },
+          {
+            value: MemoryAccess.read,
+            label: localize('com_agents_memory_access_read'),
+            description: localize('com_agents_memory_access_read_info'),
+            icon: <BookOpen className="size-5" strokeWidth={1.5} />,
+          },
+          {
+            value: MemoryAccess.none,
+            label: localize('com_agents_memory_access_none'),
+            description: localize('com_agents_memory_access_none_info'),
+            icon: <Ban className="size-5" strokeWidth={1.5} />,
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+interface MemoryPlaceProps {
   value: string;
   onChange: (next: MemoryScope) => void;
 }
 
-function MemoryConfig({ value, onChange }: MemoryConfigProps) {
+function MemoryPlace({ value, onChange }: MemoryPlaceProps) {
   const localize = useLocalize();
   const titleId = useId();
 
@@ -170,6 +234,10 @@ export default function BuiltinSection({
   const { control, getValues, setValue } = useFormContext<AgentForm>();
 
   const artifactsValue = useWatch({ control, name: AgentCapabilities.artifacts }) ?? '';
+  const memoryChoice = getMemoryChoice({
+    memory: useWatch({ control, name: 'memory' }),
+    memory_access: useWatch({ control, name: 'memory_access' }),
+  });
   const memoryScope = (useWatch({ control, name: 'memory_scope' }) ?? MemoryScope.user) as string;
 
   let body: React.ReactNode = null;
@@ -209,19 +277,30 @@ export default function BuiltinSection({
     body = <FileContext agent_id={agentId} files={contextFiles} showHeader={false} />;
   } else if (builtinId === 'memory') {
     body = (
-      <MemoryConfig
-        value={memoryScope}
-        onChange={(next) => setValue('memory_scope', next, { shouldDirty: true })}
-      />
+      <>
+        <MemoryUse
+          value={memoryChoice}
+          onChange={(next) => {
+            const fields = getMemoryFields(next);
+            setValue(AgentCapabilities.memory, fields.memory, { shouldDirty: true });
+            setValue('memory_access', fields.memory_access, { shouldDirty: true });
+          }}
+        />
+        {memoryChoice !== MemoryAccess.none && (
+          <MemoryPlace
+            value={memoryScope}
+            onChange={(next) => setValue('memory_scope', next, { shouldDirty: true })}
+          />
+        )}
+      </>
     );
   }
 
+  /** The tool picker offers memory as a tool that saves; here an agent may also only read, or never. */
+  const info = builtinId === 'memory' ? 'com_agents_memory_access_info' : description;
   const localizedDescription =
-    description &&
-    builtinId !== 'subagents' &&
-    builtinId !== 'subagent_graphs' &&
-    builtinId !== 'handoffs'
-      ? localize(description as TranslationKeys)
+    info && builtinId !== 'subagents' && builtinId !== 'subagent_graphs' && builtinId !== 'handoffs'
+      ? localize(info as TranslationKeys)
       : '';
 
   return (
