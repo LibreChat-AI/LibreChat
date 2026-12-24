@@ -67,6 +67,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       overscan = 10,
       minRows = 50,
       rowHeight: configuredRowHeight,
+      measureRows = false,
       fastOverscanMultiplier = 4,
     } = {},
   } = config || {};
@@ -370,6 +371,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
           return (
             <MemoizedTableRow
               key={virtualRow.key}
+              ref={measureRows ? rowVirtualizer.measureElement : undefined}
               row={row as unknown as Row<Record<string, unknown>>}
               virtualIndex={virtualRow.index}
               selected={row.getIsSelected()}

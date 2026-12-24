@@ -257,8 +257,9 @@ describe('a missed schedule run', () => {
     });
   });
 
-  it('is found among what did not run, not among failures', () => {
-    expect(filterActivityRows(rows, 'skipped', 'all')).toHaveLength(1);
+  it('is found by its own name only', () => {
+    expect(filterActivityRows(rows, 'missed', 'all')).toHaveLength(1);
+    expect(filterActivityRows(rows, 'skipped', 'all')).toHaveLength(0);
     expect(filterActivityRows(rows, 'failed', 'all')).toHaveLength(0);
   });
 });

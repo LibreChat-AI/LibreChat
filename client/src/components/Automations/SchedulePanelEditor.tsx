@@ -947,7 +947,7 @@ function SchedulePanelBody({
                   <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
-                  <ul className="flex flex-col gap-1">
+                  <ul className="flex flex-col gap-1.5">
                     {recentRuns.map((run) => {
                       const ts = getMessageTimestamp(
                         run.firedAt ?? run.scheduledFor,
@@ -961,7 +961,7 @@ function SchedulePanelBody({
                         run.status === 'interrupted' ||
                         run.status === 'refused';
                       return (
-                        <li key={run.id} className="flex flex-col gap-0.5 py-1 text-xs">
+                        <li key={run.id} className="flex flex-col gap-0.5 py-0.5 text-xs">
                           <div className="flex items-center gap-2">
                             <span
                               aria-hidden="true"
@@ -972,7 +972,7 @@ function SchedulePanelBody({
                                 !isOk && !isErr && 'bg-status-warning',
                               )}
                             />
-                            <span className="text-text-primary truncate">
+                            <span className="text-text-primary truncate font-medium">
                               {localize(activityRunLabels[run.status])}
                             </span>
                             {run.conversationId != null && CHAT_RUNS.has(run.status) && (

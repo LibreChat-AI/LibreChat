@@ -122,9 +122,11 @@ interface GenericRowProps {
   cellsVersion?: number;
 }
 
-export const MemoizedTableRow: React.MemoExoticComponent<(props: GenericRowProps) => JSX.Element> =
+type MemoizedRowProps = GenericRowProps & React.RefAttributes<HTMLTableRowElement>;
+
+export const MemoizedTableRow: React.MemoExoticComponent<(props: MemoizedRowProps) => JSX.Element> =
   memo(
-    ForwardTableRowComponent as (props: GenericRowProps) => JSX.Element,
+    ForwardTableRowComponent as (props: MemoizedRowProps) => JSX.Element,
     (prev: GenericRowProps, next: GenericRowProps) =>
       prev.row.original === next.row.original &&
       prev.selected === next.selected &&

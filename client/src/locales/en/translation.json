@@ -4383,7 +4383,6 @@
   "com_ui_schedule_run_now_overlap": "A run is already going. Try again when it finishes.",
   "com_ui_schedule_run_now_rate_limited": "Too many messages. Try again shortly.",
   "com_ui_schedule_run_now_started": "Run started",
-  "com_ui_schedule_run_skipped": "Skipped",
   "com_ui_schedule_run_started": "Running",
   "com_ui_schedule_runs_cron": "Runs on cron {{expression}}",
   "com_ui_schedule_runs_daily": "Runs daily at {{time}}",

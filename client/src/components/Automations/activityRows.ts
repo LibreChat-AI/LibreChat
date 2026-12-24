@@ -21,7 +21,7 @@ import {
 } from '~/components/SidePanel/Agents/Events/labels';
 import { passedReason } from './results';
 
-export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped';
+export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped' | 'missed';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
 
 export type ActivityRow = {
@@ -61,12 +61,10 @@ function classifyRunStatus(status: ScheduleRunStatus): {
   if (status === 'error' || status === 'interrupted' || status === 'refused') {
     return { tone: 'error', bucket: 'failed' };
   }
-  if (
-    status === 'skipped_overlap' ||
-    status === 'skipped_balance' ||
-    status === 'skipped_cap' ||
-    status === 'missed'
-  ) {
+  if (status === 'missed') {
+    return { tone: 'warning', bucket: 'missed' };
+  }
+  if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
     return { tone: 'warning', bucket: 'skipped' };
   }
   return { tone: 'neutral', bucket: 'other' };

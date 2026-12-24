@@ -300,7 +300,7 @@ export default function Row({
           </span>
         </span>
       </Button>
-      <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
+      <span className="me-2 flex max-w-36 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
           {scheduled && <span className="sr-only">{state} </span>}
           {renderStatus()}

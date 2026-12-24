@@ -29,10 +29,11 @@ import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ProviderIcon } from '~/components/Events/Provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
-import { OverflowTooltip } from '~/components/ui';
 import { cn, getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './fixed/route';
 import { subscriptionTitle } from './items';
+import { resultWords } from './results';
+import Line from './Line';
 
 type ActivityScope = 'mine' | 'everyone';
 
@@ -332,21 +333,40 @@ export default function Activity() {
     }
   };
 
-  const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(
-    () => [
+  const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(() => {
+    const openChat = (item: ActivityRow) => {
+      const cid = item.conversationId;
+      if (cid == null || cid === '') {
+        return null;
+      }
+      const run = canReviewFixed ? item.fixedPauseRunId : undefined;
+      const search = run ? `?${new URLSearchParams({ [FIXED_RUN_PARAM]: run })}` : '';
+      return (
+        <Button asChild variant="ghost" size="sm">
+          <GuardedLink to={`/c/${encodeURIComponent(cid)}${search}`}>
+            {localize(run ? 'com_ui_fixed_run_review' : 'com_ui_automations_open_chat')}
+          </GuardedLink>
+        </Button>
+      );
+    };
+    const all: TableColumn<ActivityRow, unknown>[] = [
       {
         accessorKey: 'name',
         header: localize('com_ui_automations_col_automation'),
         enableSorting: false,
-        meta: { isRowHeader: true, width: 42 },
+        meta: mobile
+          ? { isRowHeader: true, className: 'w-full align-top' }
+          : { isRowHeader: true, width: 42 },
         cell: ({ row }) => {
           const item = row.original;
           const ts = getMessageTimestamp(item.at, i18n.language, hour12);
-          const detailed = (item.url != null && item.linkLabel != null) || item.detail !== '';
           return (
             <div
               data-testid="event-activity-entry"
-              className="flex w-0 min-w-full items-center gap-3 py-1"
+              className={cn(
+                'flex w-0 min-w-full gap-3 py-1',
+                mobile ? 'items-start' : 'items-center',
+              )}
             >
               <span
                 aria-hidden="true"
@@ -362,49 +382,7 @@ export default function Activity() {
                 <span dir="auto" className="text-text-primary truncate text-sm font-medium">
                   {item.name}
                 </span>
-                <OverflowTooltip
-                  description={[item.linkLabel, item.detail, item.extraNote]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  side="top"
-                  focusOutline="hidden"
-                  focusableWhenOverflowing
-                  render={
-                    <span
-                      dir="auto"
-                      className="text-text-secondary focus-visible:ring-text-primary rounded-xs text-xs focus-visible:ring-2 md:truncate"
-                    >
-                      <span className="max-md:block max-md:truncate">
-                        {item.url != null && item.linkLabel != null ? (
-                          <>
-                            <a
-                              href={item.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-text-primary underline underline-offset-2"
-                            >
-                              {item.linkLabel}
-                            </a>
-                            {item.detail ? ` · ${item.detail}` : ''}
-                          </>
-                        ) : (
-                          item.detail
-                        )}
-                        {ts != null && (
-                          <span className="md:hidden">
-                            {detailed ? ` · ${ts.relative}` : ts.relative}
-                          </span>
-                        )}
-                      </span>
-                      {item.extraNote != null && (
-                        <span className="max-md:block max-md:break-words max-md:whitespace-normal">
-                          {detailed && <span className="max-md:hidden"> · </span>}
-                          {item.extraNote}
-                        </span>
-                      )}
-                    </span>
-                  }
-                />
+                <Line item={item} time={ts?.relative} phone={mobile} />
               </div>
             </div>
           );
@@ -414,10 +392,10 @@ export default function Activity() {
         accessorKey: 'statusLabel',
         header: localize('com_ui_automations_col_result'),
         enableSorting: false,
-        meta: { width: 20 },
+        meta: mobile ? { className: 'max-w-none align-top' } : { width: 20 },
         cell: ({ row }) => {
           const { tone, statusLabel } = row.original;
-          return (
+          const pill = (
             <span
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
@@ -430,6 +408,15 @@ export default function Activity() {
               />
               {statusLabel}
             </span>
+          );
+          if (!mobile) {
+            return pill;
+          }
+          return (
+            <div className="flex flex-col items-start gap-1 py-1">
+              {pill}
+              {openChat(row.original)}
+            </div>
           );
         },
       },
@@ -460,25 +447,12 @@ export default function Activity() {
         header: () => <span className="sr-only">{localize('com_ui_automations_col_chat')}</span>,
         enableSorting: false,
         meta: { width: 20, className: 'text-end' },
-        cell: ({ row }) => {
-          const cid = row.original.conversationId;
-          if (cid == null || cid === '') {
-            return null;
-          }
-          const run = canReviewFixed ? row.original.fixedPauseRunId : undefined;
-          const search = run ? `?${new URLSearchParams({ [FIXED_RUN_PARAM]: run })}` : '';
-          return (
-            <Button asChild variant="ghost" size="sm">
-              <GuardedLink to={`/c/${encodeURIComponent(cid)}${search}`}>
-                {localize(run ? 'com_ui_fixed_run_review' : 'com_ui_automations_open_chat')}
-              </GuardedLink>
-            </Button>
-          );
-        },
+        cell: ({ row }) => openChat(row.original),
       },
-    ],
-    [localize, i18n.language, hour12, canReviewFixed],
-  );
+    ];
+    /* On a phone the chat is opened from below the result, so the names get the width. */
+    return mobile ? all.slice(0, 2) : all;
+  }, [localize, i18n.language, hour12, canReviewFixed, mobile]);
 
   const renderContent = () => {
     if (failed && allRows.length === 0) {
@@ -549,7 +523,7 @@ export default function Activity() {
             config={{
               search: { enableSearch: false },
               selection: { enableRowSelection: false, showCheckboxes: false },
-              virtualization: { rowHeight: 56 },
+              virtualization: { rowHeight: 56, measureRows: mobile },
             }}
           />
           {hasNextPage && !loading && (
@@ -611,7 +585,8 @@ export default function Activity() {
                 { value: 'all', label: localize('com_ui_automations_all_results') },
                 { value: 'success', label: localize('com_ui_automations_result_succeeded') },
                 { value: 'failed', label: localize('com_ui_automations_result_failed') },
-                { value: 'skipped', label: localize('com_ui_automations_result_skipped') },
+                { value: 'skipped', label: localize(resultWords.skipped) },
+                { value: 'missed', label: localize(resultWords.missed) },
               ]}
             />
           </div>

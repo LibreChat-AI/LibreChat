@@ -118,17 +118,18 @@ describe('Automations items', () => {
     expect(filterItems([s, e], 'nonexistent', nameOf)).toEqual([]);
   });
 
-  it('says Missed on the row of a schedule whose last run was missed', () => {
-    const missed = scheduleItem(
-      { ...baseSchedule, lastRun: { status: 'missed', firedAt: '2026-12-02T08:00:00Z' } },
+  it.each([
+    ['missed', 'com_ui_automations_result_missed'],
+    ['skipped_balance', 'com_ui_automations_result_skipped'],
+    ['requires_action', 'com_ui_automations_state_attention'],
+  ] as const)('names a last run that was %s on its row', (status, label) => {
+    const item = scheduleItem(
+      { ...baseSchedule, lastRun: { status, firedAt: '2026-12-02T08:00:00Z' } },
       localize,
       'en',
       true,
       0,
     );
-    expect(missed.attention).toMatchObject({
-      tone: 'warning',
-      label: 'com_ui_automations_result_missed',
-    });
+    expect(item.attention).toMatchObject({ tone: 'warning', label });
   });
 });

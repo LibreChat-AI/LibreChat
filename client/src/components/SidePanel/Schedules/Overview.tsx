@@ -4,7 +4,8 @@ import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ScheduleRowState } from './state';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
-import { missedReasonLabels } from '~/components/Automations/results';
+import { passedReason, resultWords } from '~/components/Automations/results';
+import { CHAT_RUNS } from '~/components/SidePanel/Agents/Events/labels';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { activityHref } from '~/components/Workspace/paths';
@@ -43,7 +44,13 @@ export default function Overview({
   };
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
   const conversationId = schedule.lastRun?.conversationId;
-  const missed = schedule.lastRun?.reason;
+  const opens = schedule.lastRun != null && CHAT_RUNS.has(schedule.lastRun.status);
+  /** Why the last run did not take place, while that run is what the row speaks of. */
+  const why =
+    schedule.lastRun != null && (rowState.result === true || rowState.label == null)
+      ? passedReason(schedule.lastRun)
+      : undefined;
+  const lastResult = rowState.label ?? (why != null ? localize(resultWords.skipped) : null);
   return (
     <Section title={localize('com_ui_schedule_state')}>
       {toggleError != null && (
@@ -73,21 +80,17 @@ export default function Overview({
         )}
         {schedule.lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            {missed != null && rowState.result === true && (
-              <span className="text-text-secondary text-end text-sm">
-                {localize(missedReasonLabels[missed])}
-              </span>
+            {lastResult != null && rowState.tone !== 'paused' && (
+              <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{lastResult}</Chip>
             )}
-            {rowState.label != null && rowState.tone !== 'paused' && (
-              <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{rowState.label}</Chip>
-            )}
-            {conversationId != null && conversationId !== '' && (
+            {opens && conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>
               </Button>
             )}
           </RowHead>
         )}
+        {why != null && <p className="text-text-secondary -mt-2 pb-2 text-sm">{localize(why)}</p>}
         <RowHead label={localize('com_ui_automations_recent_runs')}>
           <Button asChild variant="ghost" size="xs">
             <GuardedLink

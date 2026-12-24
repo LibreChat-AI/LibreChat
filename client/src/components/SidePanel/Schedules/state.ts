@@ -28,11 +28,11 @@ const RUN_TONE: Record<ScheduleRunStatus, { tone: ScheduleRowTone; label: Transl
   interrupted: { tone: 'error', label: 'com_ui_schedule_last_run_failed' },
   requires_action: { tone: 'warning', label: 'com_ui_schedule_needs_approval' },
   started: { tone: 'running', label: 'com_ui_schedule_run_started' },
-  skipped_overlap: { tone: 'running', label: 'com_ui_schedule_run_skipped' },
-  skipped_balance: { tone: 'warning', label: 'com_ui_schedule_run_skipped' },
+  skipped_overlap: { tone: 'running', label: resultWords.skipped },
+  skipped_balance: { tone: 'warning', label: resultWords.skipped },
   // A subscription's statuses; a schedule's run never ends in either.
-  skipped_cap: { tone: 'running', label: 'com_ui_schedule_run_skipped' },
-  refused: { tone: 'warning', label: 'com_ui_schedule_run_skipped' },
+  skipped_cap: { tone: 'running', label: resultWords.skipped },
+  refused: { tone: 'warning', label: resultWords.skipped },
   missed: { tone: 'warning', label: resultWords.missed },
 };
 
@@ -58,7 +58,8 @@ export function scheduleRowState(
     return {
       tone: lastRun.tone,
       label: localize(lastRun.label),
-      ...(schedule.lastRun?.status === 'missed' && { result: true }),
+      ...(lastRun.tone === 'warning' &&
+        schedule.lastRun?.status !== 'requires_action' && { result: true }),
     };
   }
   return { tone: 'running', label: null };
