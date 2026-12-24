@@ -23,6 +23,7 @@ import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
 import Moved from './Moved';
+import Home from './Home';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -257,7 +258,7 @@ export const router = createBrowserRouter(
               children: [
                 {
                   index: true,
-                  element: <Navigate to="/c/new" replace={true} />,
+                  element: <Home />,
                 },
                 {
                   path: 'c/:conversationId?',
