@@ -1235,7 +1235,7 @@ async function startProvider() {
   const state = {
     asked: [] as { signIn: string; scope: string }[],
     made: 0,
-    answers: 'token' as 'token' | 'refused' | 'busy' | 'gone' | 'nothing',
+    answers: 'token' as 'token' | 'refused' | 'busy' | 'crowded' | 'gone' | 'nothing',
   };
   const http = createServer((req, res) => {
     let body = '';
@@ -1259,6 +1259,8 @@ async function startProvider() {
           return void req.socket.destroy();
         case 'busy':
           return reply(503, { error: 'temporarily_unavailable', error_description: signIn });
+        case 'crowded':
+          return reply(429, { error: 'too_many_requests', error_description: signIn });
         case 'refused':
           return reply(400, { error: 'invalid_grant', error_description: `No consent: ${body}` });
       }
@@ -1268,8 +1270,9 @@ async function startProvider() {
   const { port } = http.address() as AddressInfo;
   const cache = new Map<string, { access_token: string; expires_in?: number }>();
   /**
-   * Like the service of the application and the library below it: a cache, errors with all that the
-   * provider has said, and no status where the answer is not one of the protocol.
+   * Like the service of the application and the library below it (`OboTokenService.spec.js` has the
+   * same errors): a cache, errors with all that the provider has said, no status where the answer
+   * is not one of the protocol, and one tag for whatever has failed.
    */
   const exchange: OboTokenResolver = async (user, signIn, scope, fromCache = true) => {
     const key = JSON.stringify([user.id, scope, signIn]);
@@ -1277,22 +1280,23 @@ async function startProvider() {
     if (known) {
       return known;
     }
-    const tags = { retryable: false, oboFailureReason: 'exchange_failed' };
+    const tag = (error: object, retryable: boolean) =>
+      Object.assign(error, { retryable, oboFailureReason: 'exchange_failed' });
     const res = await fetch(`http://127.0.0.1:${port}/token`, {
       method: 'POST',
       body: new URLSearchParams({ assertion: signIn, scope }),
     }).catch((error) => {
-      throw Object.assign(error, tags);
+      throw tag(error, false);
     });
     const body = await res.json();
     if (res.status >= 500) {
       const error = new Error('unexpected HTTP response status code', { cause: body });
-      throw Object.assign(error, tags);
+      throw tag(error, false);
     }
     if (!res.ok) {
       const { status } = res;
       const error = new Error(body.error_description, { cause: body });
-      throw Object.assign(error, tags, { status, error: body.error });
+      throw tag(Object.assign(error, { status, error: body.error }), status === 429);
     }
     if (body.access_token) {
       cache.set(key, body);
@@ -1503,12 +1507,37 @@ describe('a server that needs the company sign-in', () => {
     expect(await run(viewer, page)).toEqual(['ok']);
   });
 
-  it('is asked for again when the provider was only not there', async () => {
-    const { viewer, page } = await setUpSignedIn(byExchange);
-    provider.answers = 'gone';
+  it.each([
+    ['cannot be reached', 'gone', byExchange],
+    ['has too much to do (429)', 'crowded', byExchange],
+    ['has too much to do (429), for Microsoft Graph', 'crowded', byGraph],
+    ['is down (503)', 'busy', byExchange],
+  ] as const)('is read at the next refresh after the provider %s', async (_what, kind, change) => {
+    const { viewer, page } = await setUpSignedIn(change);
+    provider.answers = kind;
     await signIn(viewer, 'second-sign-in');
-    expect(await answersOf(viewer, page)).toEqual([{ index: 0, ok: false, code: 'failed' }]);
+    provider.asked.length = 0;
+    /** Without `isFinal` the page goes on with its refresh, and each one asks the provider. */
+    for (let round = 1; round <= 2; round += 1) {
+      expect(await answersOf(viewer, page)).toEqual([{ index: 0, ok: false, code: 'failed' }]);
+      expect(provider.asked.length).toBeGreaterThanOrEqual(round);
+    }
     provider.answers = 'token';
+    expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
+  it('waits as long after a refusal as the deployment has set', async () => {
+    const { viewer, page } = await setUpSignedIn(byExchange);
+    live = { enabled: true, mcp: { exchangeRetrySeconds: 30 } };
+    provider.answers = 'refused';
+    await signIn(viewer, 'second-sign-in');
+    expect(await run(viewer, page)).toEqual(['failed']);
+    provider.answers = 'token';
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now');
+    clock.mockImplementation(() => now + 25_000);
+    expect(await run(viewer, page)).toEqual(['failed']);
+    clock.mockImplementation(() => now + 31_000);
     expect(await run(viewer, page)).toEqual(['ok']);
   });
 
@@ -1639,7 +1668,7 @@ describe('a server that needs the company sign-in', () => {
     answers.push(JSON.stringify(await lines(viewer, page)));
     expect(answers[answers.length - 1]).toContain('"isFinal":true');
     server.accepts = undefined;
-    for (const kind of ['refused', 'busy', 'gone', 'nothing'] as const) {
+    for (const kind of ['refused', 'busy', 'crowded', 'gone', 'nothing'] as const) {
       provider.answers = kind;
       await signIn(viewer, `sign-in-${kind}`);
       answers.push(JSON.stringify(await lines(viewer, page)));

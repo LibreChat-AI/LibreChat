@@ -1,7 +1,6 @@
 import {
   Permissions,
   PermissionTypes,
-  exhibitsConfigSchema,
   resolveMCPAppOperationLimits,
 } from 'librechat-data-provider';
 import type {
@@ -16,7 +15,6 @@ import type {
   TLiveQuestion,
   TLiveWithdrawal,
   TArtifactLive,
-  TExhibitsConfig,
 } from 'librechat-data-provider';
 import type {
   AllMethods,
@@ -26,7 +24,13 @@ import type {
   LeanArtifactVersion,
 } from '@librechat/data-schemas';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { LiveServer, LiveServerState, LiveSession, OpenLiveServers } from './servers';
+import type {
+  LiveServer,
+  LiveSession,
+  LiveSettings,
+  LiveServerState,
+  OpenLiveServers,
+} from './servers';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from '../service';
 import type { OboTokenResolutionReason } from '~/mcp/oauth/obo';
 import type { MCPAgentTools } from '~/mcp/apps/scope';
@@ -48,7 +52,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { findOwnTools, namesOf } from './own';
 import { buildArguments } from './arguments';
-import { settingsOf } from '../service';
+import { liveSettingsOf } from './servers';
 import { readCalls } from './declare';
 import { Places } from './limits';
 
@@ -63,7 +67,6 @@ const REFUSED_EXCHANGE = new Set<OboTokenResolutionReason>([
   'empty_exchange_response',
 ]);
 
-type LiveSettings = TExhibitsConfig['live'];
 type Failed = Extract<TLiveAnswer, { ok: false }>;
 
 /** A version whose page may make calls, for a person who may see it. */
@@ -179,10 +182,6 @@ const fail = (code: ArtifactFailed['error']['code']): ArtifactFailed => ({
   ok: false,
   error: { code },
 });
-
-/** A server of an earlier release may have left a configuration without this in the cache. */
-const liveSettingsOf = (caller: ArtifactCaller): LiveSettings =>
-  exhibitsConfigSchema.shape.live.parse(settingsOf(caller).live);
 
 /** Values that a page could send, to find out whether a rule is against the tool as such. */
 function sampleOf(param: TLiveParam): string | number | boolean {

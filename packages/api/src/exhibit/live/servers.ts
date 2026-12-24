@@ -1,5 +1,6 @@
-import { resolveMCPAppOperationLimits } from 'librechat-data-provider';
+import { exhibitsConfigSchema, resolveMCPAppOperationLimits } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { TExhibitsConfig } from 'librechat-data-provider';
 import type { MCPAppsControllerDependencies } from '~/mcp/apps/controller';
 import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { MCPDirectContext, MCPDirectServer } from '~/mcp/apps';
@@ -15,7 +16,14 @@ import {
 import { getExchangedScopes, limitExchanges } from '~/mcp/oauth/exchange';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
 import { resolveEffectiveAppServerConfig } from '~/mcp/apps';
+import { settingsOf } from '../service';
 import { ownerOf } from './rules';
+
+export type LiveSettings = TExhibitsConfig['live'];
+
+/** A server of an earlier release may have left a configuration without this in the cache. */
+export const liveSettingsOf = (caller: ArtifactCaller): LiveSettings =>
+  exhibitsConfigSchema.shape.live.parse(settingsOf(caller).live);
 
 /** What belongs to one request of a signed-in person and cannot be made again without it. */
 export interface LiveSession extends ArtifactCaller {
@@ -78,8 +86,10 @@ const REFUSED: LiveServerState = { ok: false, code: 'not_allowed' };
 export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
   const { oboTrustChecker } = deps;
   /** A page asks again by itself, unlike a person in a chat. */
-  const oboTokenResolver = deps.oboTokenResolver && limitExchanges(deps.oboTokenResolver);
-  return async ({ person, config, connect }, names) => {
+  const limitedTo = deps.oboTokenResolver && limitExchanges(deps.oboTokenResolver);
+  return async (session, names) => {
+    const { person, config, connect } = session;
+    const oboTokenResolver = limitedTo?.(liveSettingsOf(session).mcp.exchangeRetrySeconds);
     const mcpConfig = config.mcpConfig ?? {};
     const { allowedDomains, allowedAddresses } = config.mcpSettings ?? {};
     const broken = new Map<string, ParsedServerConfig>();

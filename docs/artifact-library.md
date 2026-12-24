@@ -154,8 +154,9 @@ not saved in the artifact. Update every server before turning it on.
   `{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}` or `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}` in a header. Each person
   reads with their own sign-in, and is told before they allow it. The page never gets a token. Who
   has no company sign-in, or an old one, is asked to sign in. If your identity provider refuses to
-  issue a token for a server, LibreChat asks it again after 5 minutes at the earliest, or after a
-  new sign-in. To leave such a server out, name it in `live.mcp.exclude`.
+  issue a token for a server, LibreChat asks it again after 5 minutes at the earliest
+  (`live.mcp.exchangeRetrySeconds`), or after a new sign-in. To leave such a server out, name it in
+  `live.mcp.exclude`.
 - Servers that a user has added with `obo`, and servers that need values of a chat, do not work.
 - Live data is shown in Chrome from version 152 and in current Edge. Other browsers show the page
   without data and say why, because they cannot keep a page from passing on what it reads. Public
