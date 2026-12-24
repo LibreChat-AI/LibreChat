@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { parentPort } from 'node:worker_threads';
 import { initSync, WasmBuilder, WasmReader } from '@contentauth/c2pa-wasm';
 import type { CoseSigner, SigningAlgorithm, StampRequest } from './cose';
+import { createCoseSigner, DOES_NOT_FIT } from './cose';
 import { getEnvProxyDispatcher } from '~/utils/proxy';
 import { FileReaderSync, SyncBlob } from './blob';
-import { createCoseSigner } from './cose';
 
 /**
  * How the image came to be, as far as the server knows:
@@ -33,10 +33,12 @@ export interface SignJob {
   remainingMs: number;
 }
 
+/** The first two hold for the key and certificate whatever the image. */
+export type SignFailure = 'certificate_refused' | 'chain_too_long' | 'sign_failed';
+
 export type SignReply =
   | { id: number; ok: true; image: Uint8Array; stamp?: boolean }
-  /** `refused`: the C2PA module does not accept the certificate, whatever the image. */
-  | { id: number; ok: false; refused: boolean };
+  | { id: number; ok: false; code: SignFailure };
 
 const SOURCE_TYPES = {
   generated: 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
@@ -70,6 +72,14 @@ Object.assign(globalThis, { FileReaderSync, fetch: refuse });
 initSync({ module: readFileSync(require.resolve('@contentauth/c2pa-wasm/c2pa.wasm')) });
 
 type RecordState = 'present' | 'absent' | 'unreadable';
+
+function describeFailure(error: unknown): SignFailure {
+  const text = String(error);
+  if (text.includes(CERTIFICATE_REFUSED)) {
+    return 'certificate_refused';
+  }
+  return text.includes(DOES_NOT_FIT) ? 'chain_too_long' : 'sign_failed';
+}
 
 async function readRecordState(job: SignJob): Promise<RecordState> {
   if (!job.original || !job.originalType) {
@@ -207,7 +217,7 @@ parentPort?.on('message', async (job: SignJob) => {
   try {
     reply = { id: job.id, ok: true, ...(await signJob(job)) };
   } catch (error) {
-    reply = { id: job.id, ok: false, refused: String(error).includes(CERTIFICATE_REFUSED) };
+    reply = { id: job.id, ok: false, code: describeFailure(error) };
   }
   parentPort?.postMessage(reply);
 });

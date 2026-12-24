@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import { createPrivateKey, X509Certificate } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import type { SigningAlgorithm } from './cose';
+import type { UnsignedCode } from './codes';
 import { splitChain } from './cose';
 
 export interface SigningIdentity {
@@ -22,6 +23,7 @@ export type IdentityProblem =
   | 'unsupported_key'
   | 'mismatch'
   | 'unsuitable_certificate'
+  | 'chain_too_long'
   | 'not_yet_valid'
   | 'expired';
 
@@ -34,6 +36,8 @@ const PROBLEMS: Record<IdentityProblem, string> = {
   mismatch: 'the key does not belong to the first certificate in the certificate file',
   unsuitable_certificate:
     'the certificate is not allowed to sign images; it must not be a certificate authority, and it needs an authority key identifier, the digital signature key usage and the email protection or document signing extended key usage',
+  chain_too_long:
+    'the certificates do not fit in a signature; keep only the signing certificate and its intermediate certificates in the certificate file',
   not_yet_valid: 'the certificate is not valid yet',
   expired: 'the certificate has expired',
 };
@@ -48,6 +52,12 @@ const CURVES: Record<string, SigningAlgorithm | undefined> = {
   prime256v1: 'es256',
   secp384r1: 'es384',
   secp521r1: 'es512',
+};
+
+/** Trial results that another try with the same files cannot change. */
+const REFUSALS: Partial<Record<UnsignedCode, IdentityProblem>> = {
+  certificate_refused: 'unsuitable_certificate',
+  chain_too_long: 'chain_too_long',
 };
 
 class IdentityError extends Error {
@@ -124,17 +134,17 @@ export interface IdentityPaths {
   chain?: string;
 }
 
-/** Whether the pair can sign, or `undefined` when there was no answer this time. */
-export type TrySigning = (identity: SigningIdentity) => Promise<boolean | undefined>;
+/** `true` when the pair can sign, or why the trial did not sign. */
+export type TrySigning = (identity: SigningIdentity) => Promise<true | UnsignedCode>;
 
 /**
  * Reads the signing key and certificate from the paths the caller names. Both files are checked again on
  * every call and read only when they changed, so a renewed pair applies without a restart. While a
- * replacement is unusable, the last good pair stays in use until it expires. Each distinct problem
- * is logged once, without paths or file contents.
+ * replacement is unusable, the last good pair stays in use until it expires. Each problem is
+ * logged once for the same files, without paths or file contents.
  *
- * A new pair is tried once with `trySigning`. Without an answer it is asked again on the next call;
- * until then the previous pair stays in use, or the new one when there is no other.
+ * A new pair is tried with `trySigning` until it signs or is refused. Until then the previous pair
+ * stays in use, or the new one when there is no other, and that is logged once for the same files.
  */
 export function createIdentityStore(
   getPaths: () => IdentityPaths,
@@ -142,9 +152,32 @@ export function createIdentityStore(
 ): IdentityStore {
   let version = '';
   let problem: IdentityProblem | undefined;
+  /** The files last looked at, and what was last logged, so that changed files are reported again. */
+  let seen = '';
+  let reported = '';
+  let unchecked = '';
   let identity: SigningIdentity | null = null;
   let warnedAt = 0;
-  let tried: { key: string; chain: string; signs: boolean } | undefined;
+  let tried: { key: string; chain: string; refusal?: IdentityProblem } | undefined;
+
+  /** Keeps a pair in use while the new one has no answer from its trial. */
+  const postpone = (next: SigningIdentity, code: UnsignedCode): void => {
+    const previous = identity && identity.notAfter > Date.now() ? identity : next;
+    const replaced = previous.key !== next.key || previous.chain !== next.chain;
+    identity = previous;
+    version = '';
+    const report = `${replaced}|${seen}`;
+    if (report === unchecked) {
+      return;
+    }
+    unchecked = report;
+    const state = replaced
+      ? 'Keeping the previous certificate'
+      : 'Signing with an unchecked certificate';
+    logger.error(
+      `[imageCredentials] ${state}: the key and certificate could not be checked (${code}). The check runs again with the next image; if this continues, check the server load and memory, or raise fileConfig.imageGeneration.contentCredentials.timeoutMs and restart`,
+    );
+  };
 
   const refresh = async (): Promise<void> => {
     const { key: keyPath, chain: chainPath } = getPaths();
@@ -154,6 +187,7 @@ export function createIdentityStore(
     }
     const files = await Promise.all([inspect(keyPath), inspect(chainPath)]);
     const current = files.map((file) => file.version).join('|');
+    seen = current;
     if (current === version && !problem) {
       return;
     }
@@ -163,20 +197,21 @@ export function createIdentityStore(
     ]);
     const next = parseIdentity(key, chain);
     if (tried?.key !== key || tried.chain !== chain) {
-      const signs = await trySigning(next);
-      tried = signs === undefined ? undefined : { key, chain, signs };
+      const answer = await trySigning(next);
+      const refusal = answer === true ? undefined : REFUSALS[answer];
+      if (answer !== true && !refusal) {
+        tried = undefined;
+        postpone(next, answer);
+        return;
+      }
+      tried = { key, chain, refusal };
     }
-    if (!tried) {
-      identity = identity && identity.notAfter > Date.now() ? identity : next;
-      version = '';
-      return;
-    }
-    if (!tried.signs) {
+    if (tried.refusal) {
       /* It may be in use already, when its first trial had no answer. */
       if (identity?.key === key && identity.chain === chain) {
         identity = null;
       }
-      throw new IdentityError('unsuitable_certificate');
+      throw new IdentityError(tried.refusal);
     }
     identity = next;
     version = files.every((file) => file.settled) ? current : '';
@@ -195,12 +230,17 @@ export function createIdentityStore(
         identity = null;
         failure ??= 'expired';
       }
-      if (failure && failure !== problem) {
+      const report = `${failure}|${seen}`;
+      if (failure && report !== reported) {
+        reported = report;
         logger.error(
           `[imageCredentials] ${identity ? 'Keeping the previous certificate' : 'Images are not signed'}: ${PROBLEMS[failure]} (${failure})`,
         );
       }
       problem = failure;
+      if (!failure) {
+        reported = '';
+      }
       if (identity && identity.notAfter - now < EXPIRY_WARNING_MS && now - warnedAt > DAY_MS) {
         warnedAt = now;
         const days = Math.ceil((identity.notAfter - now) / DAY_MS);

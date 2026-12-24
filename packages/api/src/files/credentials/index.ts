@@ -40,10 +40,7 @@ const getWorkerPath = (): string =>
     'files/credentials/signing-worker.cjs',
   );
 
-/**
- * Signs a tiny image, because only the C2PA module knows which certificates it accepts. A trial
- * that ends for any other reason, such as a slow worker, says nothing about the certificate.
- */
+/** Signs a tiny image, because only the C2PA module knows which certificates it accepts. */
 const trySigning: TrySigning = async (identity) => {
   const trial = createImageSigner(getWorkerPath(), async () => identity);
   const result = await trial.sign(
@@ -57,10 +54,7 @@ const trySigning: TrySigning = async (identity) => {
     trialTimeoutMs,
   );
   await trial.close();
-  if (result.ok) {
-    return true;
-  }
-  return result.code === 'certificate_refused' ? false : undefined;
+  return result.ok ? true : result.code;
 };
 
 const identities = createIdentityStore(

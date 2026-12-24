@@ -10,6 +10,7 @@ import { createTestIdentity, createTestStamp } from './certificate.helper';
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
+import { splitChain } from './cose';
 
 const stub = path.join(__dirname, '__fixtures__', 'stub-signing-worker.cjs');
 const identity = { alg: 'es256' as const, key: '', chain: '', notAfter: Infinity };
@@ -116,6 +117,14 @@ describe('built signing worker', () => {
     const damaged = Buffer.from(image);
     damaged[damaged.length - 20] ^= 1;
     await expect(readRecord(damaged)).resolves.toMatchObject({ state: 'Invalid' });
+  });
+
+  it('says that a certificate chain does not fit in a signature', async () => {
+    const [leaf, authority] = splitChain(chain);
+    const long = [leaf, ...Array<string>(80).fill(authority)].join('\n');
+    signer = createImageSigner(built, async () => ({ ...identity, key, chain: long }));
+
+    await expect(sign()).rejects.toThrow('chain_too_long');
   });
 
   it('signs with an RSA key', async () => {
