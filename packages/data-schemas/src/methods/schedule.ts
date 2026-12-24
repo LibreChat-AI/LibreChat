@@ -1991,10 +1991,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   /** Capacity-slot occupancy for the allocator: which slots are held by generation
    *  runs, plus how many legacy rows hold no slot (they shrink the effective cap so
    *  the bound stays conservative during rollout rather than transiently overshooting).
-   *  Admission-only rows never dispatched and are excluded even if settlement crashed. */
+   *  Admission-only rows never dispatched and are excluded even if settlement crashed. A row
+   *  with a `kind` is an event subscription's run, which takes no schedule place. */
   async function getCapacityOccupancy(): Promise<{ takenSlots: number[]; unslotted: number }> {
     const rows = await ScheduleRun()
-      .find({ status: 'started', admissionOnly: { $ne: true } })
+      .find({ status: 'started', admissionOnly: { $ne: true }, kind: null })
       .select('capacitySlot')
       .lean<Array<{ capacitySlot?: number }>>();
     const takenSlots: number[] = [];
@@ -2116,7 +2117,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   /** Count of in-flight scheduled runs (across all schedules) for the fire cap. */
   async function countActiveRuns(): Promise<number> {
-    return ScheduleRun().countDocuments({ status: 'started' });
+    return ScheduleRun().countDocuments({ status: 'started', kind: null });
   }
 
   /**

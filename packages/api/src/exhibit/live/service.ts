@@ -215,6 +215,23 @@ const needsConnection = (error: unknown): boolean =>
 const kindOfTool = (tool: MCPDirectTool | null): ToolKind | null =>
   tool && kindOf(tool.hints, tool.isServerSilent);
 
+/**
+ * A signal that ends with another one until it is let go. The MCP client cancels every request it
+ * has made with a signal when that ends, also those which are long done.
+ */
+function follow(source: AbortSignal): { signal: AbortSignal; release: () => void } {
+  const controller = new AbortController();
+  const stop = () => controller.abort(source.reason);
+  if (source.aborted) {
+    stop();
+  }
+  source.addEventListener('abort', stop, { once: true });
+  return {
+    signal: controller.signal,
+    release: () => source.removeEventListener('abort', stop),
+  };
+}
+
 /** Ends with the signal even when the work does not, which then goes on unheard. */
 function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -366,7 +383,7 @@ export function createLiveService({
     { purpose, server, signal, timeout }: Ending & { purpose: 'ask' | 'run'; server: LiveServer },
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | Failed> {
-    const both = AbortSignal.any([signal, timeout]);
+    const { signal: both, release } = follow(AbortSignal.any([signal, timeout]));
     const { mcp } = settings;
     const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
     const { maxActivePerServer = Math.ceil(maxActive / 2) } = mcp;
@@ -395,6 +412,8 @@ export function createLiveService({
         return refuse(hasPlace ? 'timeout' : 'busy');
       }
       return refuse(needsConnection(error) ? 'needs_connection' : 'failed');
+    } finally {
+      release();
     }
   }
 
@@ -448,7 +467,7 @@ export function createLiveService({
         missing.push({ name, server: call.server, code });
         continue;
       }
-      const { owner, authorId, isShared } = server;
+      const { owner, authorId, isShared, getsSignIn } = server;
       const isTheirs = owner !== 'other' || authorId === session.user.id;
       const ownerName = isTheirs || !authorId ? undefined : names.get(authorId);
       offered.push({ name, seen, call: digestCall(call) });
@@ -461,6 +480,7 @@ export function createLiveService({
         owner,
         ...(ownerName && { ownerName }),
         isShared,
+        ...(getsSignIn && { getsSignIn }),
         kind,
         isAllowed: known.find((given) => given.seen === seen)?.isAllowed === true,
       });

@@ -250,7 +250,18 @@ it('preserves SDK-normalized twelve-hour usage without raw response metadata', (
   expect(computeUsageCostUSD(usage_metadata, pricing)).toBe(0.5);
 });
 
-it('bills the cache writes of a streamed Chat Completions response', async () => {
+it.each([
+  { provider: Providers.OPENAI, options: { apiKey: 'test-key' } },
+  {
+    provider: Providers.AZURE,
+    options: {
+      azureOpenAIApiKey: 'test-key',
+      azureOpenAIApiInstanceName: 'instance',
+      azureOpenAIApiDeploymentName: 'deployment',
+      azureOpenAIApiVersion: '2025-04-01-preview',
+    },
+  },
+])('bills the cache writes of a streamed $provider Chat Completions response', async (host) => {
   const chunk = { id: 'chatcmpl_cache', object: 'chat.completion.chunk', created: 1, model };
   const events = [
     { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] },
@@ -274,8 +285,8 @@ it('bills the cache writes of a streamed Chat Completions response', async () =>
       { headers: { 'Content-Type': 'text/event-stream' } },
     );
   const llm = initializeModel({
-    provider: Providers.OPENAI,
-    clientOptions: { model, apiKey: 'test-key', streaming: true, configuration: { fetch } },
+    provider: host.provider,
+    clientOptions: { model, ...host.options, streaming: true, configuration: { fetch } },
   });
   const network = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No network'));
 
@@ -297,7 +308,7 @@ it('bills the cache writes of a streamed Chat Completions response', async () =>
       conversationId: 'cache-conversation',
       model,
       balance: { enabled: true },
-      collectedUsage: [{ ...usage, model, provider: Providers.OPENAI }],
+      collectedUsage: [{ ...usage, model, provider: host.provider }],
     },
   );
   expect(insertMany).toHaveBeenCalledWith(

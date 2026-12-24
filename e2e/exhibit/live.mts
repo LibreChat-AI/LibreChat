@@ -70,6 +70,7 @@ export const live = (offers: Offer[], change: Partial<LiveCalls> = {}): Fixture 
 
 const sales = offer('sales', {
   tool: 'run_report',
+  getsSignIn: true,
   arguments: { report: 'sales_by_week', limit: 200 },
   params: {
     region: { type: 'enum', values: ['EU', 'US', 'APAC'] },

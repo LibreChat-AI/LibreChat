@@ -8152,6 +8152,40 @@ describe('createToolExecuteHandler', () => {
       },
     });
 
+    it.each([
+      ['src/app.ts', 'success'],
+      ['workspace/src/app.ts', 'success'],
+      ['/Users/operator/project/src/app.ts', 'error'],
+    ])('edits an attached file given as %s: %s', async (path, status) => {
+      const editWorkspaceFile = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'edit_file' as const,
+        workspaceId: 'primary',
+        path: 'src/app.ts',
+        replacements: 1,
+        bytesWritten: 10,
+      }));
+      const handler = makeSandboxAuthoringHandler({ editWorkspaceFile }, negotiatedEditContext());
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_edit_path',
+          name: 'edit_file',
+          args: { path, old_text: 'draft', new_text: 'ready' },
+        },
+      ]);
+
+      expect(result.status).toBe(status);
+      if (status === 'error') {
+        expect(result.errorMessage).toContain('workspace/{relativePath}');
+        expect(editWorkspaceFile).not.toHaveBeenCalled();
+        return;
+      }
+      expect(editWorkspaceFile).toHaveBeenCalledWith(
+        expect.objectContaining({ file_path: 'src/app.ts' }),
+      );
+    });
+
     it('keeps edits exact when the operator requires exact matching', async () => {
       const editWorkspaceFile = jest.fn(async () => ({
         protocolVersion: 1 as const,
@@ -10398,6 +10432,111 @@ describe('createToolExecuteHandler', () => {
       expect(result.status).toBe('success');
       expect(result.content).toContain('[results truncated]');
       expect(Buffer.byteLength(result.content as string, 'utf8')).toBeLessThanOrEqual(262_144);
+    });
+
+    it('takes a path as the tools print it or relative to the workspace, in every attached tool', async () => {
+      const searchWorkspace = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'search_text' as const,
+        workspaceId: 'primary',
+        matches: [],
+        truncated: false,
+      }));
+      const listWorkspaceFiles = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'list_files' as const,
+        workspaceId: 'primary',
+        paths: ['src/app.ts'],
+        truncated: false,
+      }));
+      const readWorkspaceFile = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'read_file' as const,
+        workspaceId: 'primary',
+        path: 'src/app.ts',
+        content: 'export {};',
+        startLine: 1,
+        endLine: 1,
+        truncated: false,
+      }));
+      const readSandboxFile = jest.fn();
+      const handler = makeReadFileHandler({
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          baseUrl: 'https://code.example.com/v1',
+          codeSessionKey: 'execute_code:stateful:attached',
+          executionProfile: 'stateful',
+          environmentType: 'attached',
+          statefulSessions: true,
+        },
+        searchWorkspace,
+        listWorkspaceFiles,
+        readWorkspaceFile,
+        readSandboxFile,
+      });
+
+      const results = await invokeHandler(
+        handler,
+        ['workspace/src', 'src'].flatMap((path, index) => [
+          { id: `search_${index}`, name: 'search_workspace', args: { query: 'export', path } },
+          {
+            id: `list_${index}`,
+            name: 'list_workspace_files',
+            args: { path, after_path: 'src/a.ts' },
+          },
+          { id: `read_${index}`, name: 'read_file', args: { path: `${path}/app.ts` } },
+        ]),
+      );
+
+      expect(results.map(({ status }) => status)).toEqual(Array(6).fill('success'));
+      for (const call of [1, 2]) {
+        expect(searchWorkspace).toHaveBeenNthCalledWith(
+          call,
+          expect.objectContaining({ path: 'src' }),
+        );
+        expect(listWorkspaceFiles).toHaveBeenNthCalledWith(
+          call,
+          expect.objectContaining({ path: 'src', after_path: 'src/a.ts' }),
+        );
+        expect(readWorkspaceFile).toHaveBeenNthCalledWith(
+          call,
+          expect.objectContaining({ file_path: 'src/app.ts' }),
+        );
+      }
+      expect(readSandboxFile).not.toHaveBeenCalled();
+    });
+
+    it('passes a listing cursor back unchanged when the project has its own workspace folder', async () => {
+      const listWorkspaceFiles = jest.fn(async () => ({
+        protocolVersion: 1 as const,
+        operation: 'list_files' as const,
+        workspaceId: 'primary',
+        paths: ['workspace/b.ts'],
+        truncated: false,
+      }));
+      const handler = makeReadFileHandler({
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          baseUrl: 'https://code.example.com/v1',
+          codeSessionKey: 'execute_code:stateful:attached',
+          executionProfile: 'stateful',
+          environmentType: 'attached',
+          statefulSessions: true,
+        },
+        listWorkspaceFiles,
+      });
+
+      await invokeHandler(handler, [
+        {
+          id: 'call_next_page',
+          name: 'list_workspace_files',
+          args: { path: 'workspace/workspace', after_path: 'workspace/a.ts' },
+        },
+      ]);
+
+      expect(listWorkspaceFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'workspace', after_path: 'workspace/a.ts' }),
+      );
     });
 
     it('rejects workspace search outside attached environments', async () => {

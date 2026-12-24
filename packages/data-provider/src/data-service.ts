@@ -1702,8 +1702,13 @@ export function deleteConversation(payload: t.TDeleteConversationRequest) {
   });
 }
 
-export function clearAllConversations(): Promise<unknown> {
-  return request.delete(endpoints.deleteAllConversation());
+export function clearAllConversations(
+  payload: t.TClearConversationsRequest = {},
+): Promise<t.TDeleteConversationResponse> {
+  if (!payload.trashFiles) {
+    return request.delete(endpoints.deleteAllConversation());
+  }
+  return request.deleteWithOptions(endpoints.deleteAllConversation(), { data: { arg: payload } });
 }
 
 export const listConversations = (

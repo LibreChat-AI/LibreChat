@@ -895,6 +895,7 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
     },
@@ -5023,6 +5024,23 @@ export function createConversationMethods(
     }
   }
 
+  /** The chats a deletion filter names, whether or not they still exist: all with messages for `{}`. */
+  async function namedConversationIds(
+    user: string,
+    filter: QueryFilter<IConversation>,
+  ): Promise<string[]> {
+    const named = filter.conversationId as string | { $in?: string[] } | undefined;
+    if (typeof named === 'string') return [named];
+    if (named?.$in) return named.$in;
+    if (Object.keys(filter).length > 0) return [];
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const chats = await Message.aggregate<{ _id: string }>([
+      { $match: { user } },
+      { $group: { _id: '$conversationId' } },
+    ]);
+    return chats.map((chat) => chat._id);
+  }
+
   /**
    * Deletes conversations and their associated messages for a given user and filter.
    */
@@ -5030,6 +5048,11 @@ export function createConversationMethods(
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      /**
+       * Runs for each wave while everything it owns still exists, its queued turns included, and
+       * for the chats an earlier attempt left messages of after it removed their rows.
+       */
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       /** Idempotent destructive-recovery mode. An empty selection is success, while
        * query, cascade, reconciliation, and deletion failures still propagate. */
@@ -5061,6 +5084,11 @@ export function createConversationMethods(
       let conversations = await Conversation.find(userFilter)
         .select('conversationId tenantId chatProjectId tags')
         .lean<DeletionConversation[]>();
+      if (options?.beforeWave) {
+        const rows = new Set(conversations.map((conversation) => conversation.conversationId));
+        const left = (await namedConversationIds(user, filter)).filter((id) => !rows.has(id));
+        if (left.length > 0) await options.beforeWave(left);
+      }
       const recoveryConversationIds: string[] = [];
       const recoveryResponseScopes: DeletionConversation[] = [];
       const responseGroups = (wave: DeletionConversation[]) => {
@@ -5188,6 +5216,7 @@ export function createConversationMethods(
           break;
         }
         const waveIds = wave.map((conversation) => conversation.conversationId);
+        await options?.beforeWave?.(waveIds);
         await closeResponses(wave);
         await deps?.deleteAgentQueuedTurns?.(
           user,

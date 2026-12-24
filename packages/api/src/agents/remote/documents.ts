@@ -218,7 +218,15 @@ async function encodeStoredInputImage(
       endpoint: recipientEndpoint,
       explicit: true,
     });
-    const validation = await validateImage(buffer, buffer.length, recipientProvider, explicitLimit);
+    const validation = await validateImage(
+      buffer,
+      buffer.length,
+      recipientProvider,
+      explicitLimit,
+      {
+        endpoint: recipientEndpoint,
+      },
+    );
     if (!validation.isValid) {
       throw new FileInputError('The image content or size is invalid for the configured provider.');
     }

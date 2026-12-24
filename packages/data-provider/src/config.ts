@@ -1137,6 +1137,11 @@ export const baseEndpointSchema = z.object({
   /** Maximum characters allowed in a single tool result before truncation. */
   maxToolResultChars: z.number().positive().optional(),
   /**
+   * Longest tool name the provider accepts. A longer name, such as an MCP tool's with its server
+   * suffix, is shortened in the request only; LibreChat keeps using the full name. Default 64.
+   */
+  toolNameMaxLength: z.number().int().min(16).optional(),
+  /**
    * Send a deterministic `prompt_cache_key` derived from the agent's stable prefix (instructions,
    * tools, delegation and handoff tools, output format, API mode) on first-party OpenAI and Azure
    * OpenAI, and on xAI's own host (`api.x.ai`, Chat Completions) for a custom endpoint. Ignored
@@ -2955,7 +2960,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Whether a self-spawned copy of an agent keeps that agent's explicit subagents, so
        * the copy can delegate to them. Off, the copy has the agent's tools only. */
       subagentSelfNesting: z.boolean().optional().default(true),
-      /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
+      /** Let signed-in owners inspect persisted agent sessions from chat. */
       sessionReads: z.boolean().optional().default(false),
       /** Opt in to owner-approved delivery between saved agent chats. */
       sessionSend: z.boolean().optional().default(false),
@@ -3986,6 +3991,7 @@ export const azureEndpointSchema = z
         promptCacheKey: true,
         promptCacheScope: true,
         promptCacheRetention: true,
+        toolNameMaxLength: true,
         vision: true,
       })
       .partial(),

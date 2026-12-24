@@ -300,12 +300,11 @@ export async function authorizeAgentRestore({
     priorNames,
   });
   const prior = agent.mcpServerGrants;
-  if (prior == null) {
-    /** Retaining a legacy tool is not proof that its author can grant the resolved DB identity. */
-    for (const name of activeServerNames) {
-      if (resolvedServerGrants.get(name)?.source === 'user') {
-        resolvedServerGrants.delete(name);
-      }
+  const priorGrants = new Set(prior?.map((grant) => grant.name));
+  /** Retaining a tool whose server has no grant is not proof that its author can grant it. */
+  for (const name of activeServerNames) {
+    if (!priorGrants.has(name) && resolvedServerGrants.get(name)?.source === 'user') {
+      resolvedServerGrants.delete(name);
     }
   }
   const grants = retainAgentMCPGrants(mcpServerNames, resolvedServerGrants, prior ?? []);

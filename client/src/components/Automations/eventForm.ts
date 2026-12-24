@@ -32,7 +32,11 @@ import {
   eventLabels,
   groupWords,
 } from '~/components/SidePanel/Agents/Events/labels';
-import { useEventRuleLimit, useEventSubscriptionMutations } from '~/data-provider/Events';
+import {
+  useEventGrant,
+  useEventRuleLimit,
+  useEventSubscriptionMutations,
+} from '~/data-provider/Events';
 import { draftFrom, whenFrom } from '~/components/SidePanel/Agents/Events/Conditions';
 import { useConnectionText } from '~/components/Events/Provider';
 import { useProjectsAccess } from '~/hooks/Roles';
@@ -576,7 +580,19 @@ export function useEventForm({
     when !== undefined &&
     !choosing;
 
-  const canSubmit = valid && (isNew || isDirty) && !mutation.isLoading && !toggling;
+  /** What this save renews of the tool access the trigger holds. New workspaces are allowed in
+   * the Tool access dialog, where they are named, so a save that changes them renews nothing. */
+  const grant = useEventGrant(subscription?.id ?? '', !isNew);
+  const renewing = patch?.codeWorkspaces === undefined ? grant.data?.renewal : undefined;
+  /** Access that ended can be saved back with nothing else to change. */
+  const lapsed = renewing != null && grant.data?.state !== 'active' && !grant.isFetching;
+  // Until the access is read, a save would end it without the owner having been told.
+  const canSubmit =
+    valid &&
+    (isNew || isDirty || lapsed) &&
+    !grant.isInitialLoading &&
+    !mutation.isLoading &&
+    !toggling;
 
   const activeFilterCount = useMemo(
     () => shape.filters.filter((key) => list(filters[key] ?? '').length > 0).length,
@@ -632,12 +648,12 @@ export function useEventForm({
   ]);
 
   const submit = useCallback(() => {
-    if (!valid || nextFields == null || mutation.isLoading || toggling) {
+    if (!valid || nextFields == null || grant.isInitialLoading || mutation.isLoading || toggling) {
       onFailed?.();
       return;
     }
     if (subscription != null) {
-      if (patch == null) {
+      if (patch == null && !lapsed) {
         onDone(current ?? subscription);
         return;
       }
@@ -645,7 +661,18 @@ export function useEventForm({
         {
           id: subscription.id,
           agentId: subscription.agentId,
-          payload: { ...patch, expectedRevision: latestRevisionRef.current },
+          payload: {
+            ...patch,
+            expectedRevision: latestRevisionRef.current,
+            ...(renewing != null &&
+              grant.data?.offer != null &&
+              grant.data.revision != null && {
+                authorization: {
+                  offerDigest: grant.data.offer.digest,
+                  expectedRevision: grant.data.revision,
+                },
+              }),
+          },
         },
         {
           onSuccess: (saved) => {
@@ -687,6 +714,10 @@ export function useEventForm({
     toggling,
     subscription,
     patch,
+    lapsed,
+    renewing,
+    grant.data,
+    grant.isInitialLoading,
     current,
     update,
     create,
@@ -832,6 +863,8 @@ export function useEventForm({
     valid,
     isDirty,
     canSubmit,
+    grant,
+    renewing,
     isSaving: mutation.isLoading,
     saveError: mutation.isError ? eventErrorMessage(mutation.error, localize) : null,
     dismissSaveError,

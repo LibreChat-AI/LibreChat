@@ -5,6 +5,7 @@ import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-que
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
 import useBrowserSTTBlock, { noteSpeechError, noteSpeechHeard } from './useBrowserSTTBlock';
 import { claimMicrophone, isMicrophoneFree, releaseMicrophone } from './microphone';
+import { START_SILENCE_MS } from './silence';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -59,6 +60,8 @@ const useSpeechToTextBrowser = (
    * another, or sent from it.
    */
   const [owns, setOwnsState] = useState(false);
+  /** The app started this take by itself, with nobody known to be there. */
+  const [unattended, setUnattended] = useState(false);
   /** Read where no render has caught up yet: a take started and the composer gone at once. */
   const ownsRef = useRef(false);
   const self = useRef({}).current;
@@ -176,7 +179,7 @@ const useSpeechToTextBrowser = (
   }, [owns, isMicrophoneAvailable, showToast, localize]);
 
   const startRecording = useCallback(
-    (takeId?: number) => {
+    (takeId?: number, startedByApp = false) => {
       activeTakeIdRef.current = takeId;
       if (!browserSupportsSpeechRecognition) {
         showToast({
@@ -222,6 +225,7 @@ const useSpeechToTextBrowser = (
       lastInterim.current = null;
       resetTranscript();
       setOwns(true);
+      setUnattended(startedByApp);
       const recognition = SpeechRecognition.getRecognition?.();
       recognition?.addEventListener('error', onRecognitionError);
       recognition?.addEventListener('result', noteSpeechHeard);
@@ -277,6 +281,24 @@ const useSpeechToTextBrowser = (
     resetTranscript();
     setOwns(false);
   }, [resetTranscript, setOwns]);
+
+  /**
+   * The recognizer reports words, never silence, and with Auto-transcribe on the library starts it
+   * again each time it gives up waiting for them. So a take nobody started by hand ends here.
+   */
+  const waiting = owns && unattended && !interimTranscript && !finalTranscript;
+  const giveUp = useRef(() => {});
+  giveUp.current = () => {
+    abortListening();
+    showToast({ message: localize('com_ui_speech_no_speech'), status: 'warning' });
+  };
+  useEffect(() => {
+    if (!waiting) {
+      return;
+    }
+    const timer = setTimeout(() => giveUp.current(), START_SILENCE_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
 
   /**
    * A composer that goes away while its take is running ends it: the recognizer is the page's,

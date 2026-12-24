@@ -21,6 +21,7 @@ import {
 import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { IncomingHttpHeaders } from 'http';
 import type { AddressInfo } from 'net';
 import type { MCPOptions, ParsedServerConfig } from '~/mcp/types';
 import type { Declared, LiveService } from './service';
@@ -79,6 +80,8 @@ async function startServer(tools: Tools) {
   const state = {
     tools,
     received,
+    /** The headers of every request, whatever it was for. */
+    requests: [] as IncomingHttpHeaders[],
     running: 0,
     most: 0,
     cancelled: 0,
@@ -124,6 +127,7 @@ async function startServer(tools: Tools) {
   };
 
   const http = createServer(async (req, res) => {
+    state.requests.push(req.headers);
     if (state.isLocked) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
@@ -818,6 +822,24 @@ describe('consent', () => {
     });
   });
 
+  it('says which server gets the sign-in, by what its configuration does', async () => {
+    const { viewer, page } = await setUp();
+    const told = async (config: Partial<ParsedServerConfig>) => {
+      adjust = (_name, found) => Object.assign({}, found, config);
+      const { body }: { body: TLiveQuestion } = await ask(viewer, page).expect(200);
+      return body.offers.map(({ getsSignIn }) => getsSignIn);
+    };
+    const signIn = (token: string) => ({ headers: { 'x-key': '{{KEY}}', 'x-sign-in': token } });
+    expect(await told({})).toEqual([undefined]);
+    expect(await told(signIn('{{LIBRECHAT_USER_EMAIL}}'))).toEqual([undefined]);
+    for (const name of ['TOKEN', 'ACCESS_TOKEN', 'ID_TOKEN']) {
+      expect(await told(signIn(`Bearer {{LIBRECHAT_OPENID_${name}}}`))).toEqual([true]);
+    }
+    /** In a server that a user has added the same text is sent as it is. */
+    const own = { ...signIn('{{LIBRECHAT_OPENID_TOKEN}}'), source: 'user' as const };
+    expect(await told(own)).toEqual([undefined]);
+  });
+
   it('holds for the calls that were chosen, and is written to the audit log', async () => {
     const calls = { sales: report, stock: { ...report, tool: 'stock', params: {} } };
     const { server, author, viewer, page } = await setUp({ run_report: {}, stock: {} }, calls);
@@ -1509,6 +1531,15 @@ describe('limits', () => {
     expect(Date.now() - before).toBeLessThan(2500);
     await wait(100);
     expect(server.cancelled).toBe(1);
+  });
+
+  it('sends nothing about a call that is done when its time ends', async () => {
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    const { server, viewer, page } = await setUp();
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const { length } = server.requests;
+    await wait(1200);
+    expect(server.requests).toHaveLength(length);
   });
 
   it('stops the call when the page is gone', async () => {

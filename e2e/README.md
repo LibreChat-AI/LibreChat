@@ -306,6 +306,8 @@ server's home with its log.
 `first.mts` compares how long a chat run takes to start on two builds: until the model receives its
 request, and until the browser receives the first text. It runs both servers side by side on one
 database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+The scripted model ends its answer only once the browser has the first text, as a real model spreads
+its answer: when all of it arrives at once, the first text can wait for the end of the run.
 One server process can be a few percent faster than another of the same build, so the runs are
 spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
 

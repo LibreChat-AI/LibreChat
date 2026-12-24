@@ -224,7 +224,7 @@ function hasResumableWrite(writes: PendingWrite[]): boolean {
  * This saver skips it.
  *
  * **How it tells them apart** (verified empirically with throwaway runnable probes against
- * `@langchain/langgraph@1.4`, not source-reading): under `durability: 'exit'` LangGraph
+ * `@langchain/langgraph` 1.4 and 1.7, not source-reading): under `durability: 'exit'` LangGraph
  * calls `putWrites` for a checkpoint BEFORE the `put` that creates it, with `config.checkpoint_id`
  * equal to that `put`'s `checkpoint.id`. An interrupt records an `INTERRUPT` ("__interrupt__")
  * write; a delta-channel graph records its delta writes on a real (non-`__`-prefixed) channel.

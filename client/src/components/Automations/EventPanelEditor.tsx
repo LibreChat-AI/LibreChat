@@ -40,13 +40,13 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
-import { useAllEventSubscriptions, useEventGrant } from '~/data-provider/Events';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantLabels } from '~/components/SidePanel/Agents/Events/labels';
+import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
+import { useAllEventSubscriptions } from '~/data-provider/Events';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
@@ -58,6 +58,7 @@ import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
+import EventAccess from './EventAccess';
 import RunNow from './RunNow';
 import { cn } from '~/utils';
 
@@ -267,12 +268,9 @@ function EventPanelBody({
   });
 
   const current = f.current;
-  const grant = useEventGrant(current?.id ?? '', !isNew && current != null);
+  const { grant } = f;
   const grantState = grant.data?.state;
-  const grantWarningKey =
-    grantState != null && grantState in grantLabels
-      ? grantLabels[grantState as keyof typeof grantLabels]
-      : undefined;
+  const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
 
   useEffect(() => {
     const heading = headingRef.current;
@@ -716,9 +714,7 @@ function EventPanelBody({
                 />
               )}
 
-              {!readOnly && (
-                <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
-              )}
+              <EventAccess f={f} readOnly={readOnly} />
 
               <EventRecentRuns subscription={current} headingId={runsHeadingId} />
             </>

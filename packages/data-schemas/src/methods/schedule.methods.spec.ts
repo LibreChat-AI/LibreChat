@@ -10,6 +10,7 @@ import type {
 } from '~/types/schedule';
 import type { ScheduleMethods } from './schedule';
 import { createScheduleMethods } from './schedule';
+import { createTriggerRuns } from './triggerRun';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -898,6 +899,27 @@ describe('getCapacityOccupancy', () => {
       takenSlots: [2],
       unslotted: 1,
     });
+  });
+
+  it("leaves out an event subscription's run, which holds no schedule place", async () => {
+    const schedule = await methods.createSchedule(scheduleData());
+    await methods.reserveStartedRun(
+      runData(schedule, { scheduledFor: new Date('2026-07-20T12:00:00Z'), capacitySlot: 0 }),
+    );
+    const event = await createTriggerRuns(mongoose).reserve(
+      {
+        subject: { kind: 'subscription', id: 'subscription' },
+        delivery: { key: 'delivery', event: { occurredAt: Date.now() } },
+      },
+      { user: schedule.user, firedAt: new Date() },
+    );
+    expect(event).toHaveProperty('run');
+
+    await expect(methods.getCapacityOccupancy()).resolves.toEqual({
+      takenSlots: [0],
+      unslotted: 0,
+    });
+    await expect(methods.countActiveRuns()).resolves.toBe(1);
   });
 });
 

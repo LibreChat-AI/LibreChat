@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { Label, Button, Checkbox } from '@librechat/client';
 import { Tools, Constants, AgentCapabilities, normalizeServerName } from 'librechat-data-provider';
 import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
@@ -41,6 +42,25 @@ export function splitToolKey(
   const at = key.lastIndexOf(delimiter);
   if (at <= 0) return undefined;
   return { name: key.slice(0, at), server: key.slice(at + delimiter.length) };
+}
+
+/**
+ * One of the agents' other tools as the owner reads it. An MCP tool listed among them is on a
+ * server the operator declared nothing for, and comes as the key the agent has it by: its
+ * name and server, or every tool there.
+ */
+export function grantToolLabel(
+  tool: string,
+  servers: readonly string[],
+  localize: LocalizeFunction,
+): string {
+  const key = toolKeys.get(tool);
+  if (key) return localize(key);
+  const part = splitToolKey(tool, servers);
+  if (!part) return tool;
+  return part.name === Constants.mcp_all
+    ? localize('com_ui_schedule_consent_tools_on_server', { server: part.server })
+    : localize('com_ui_schedule_consent_tool_on_server', { tool: part.name, server: part.server });
 }
 
 /** Every tool on offer for a server, whichever agents selected it. */
@@ -387,22 +407,7 @@ export default function GrantTools({
   );
   /** What the stored grant asks about, which a whole-agent confirmation keeps. */
   const kept = [...new Set(Object.values(data.asking).flat())].sort();
-  /**
-   * An MCP tool listed among the other tools is on a server the operator declared nothing
-   * for, and comes as the key the agent has it by: its name and server, or every tool there.
-   */
-  const toolLabel = (tool: string) => {
-    const key = toolKeys.get(tool);
-    if (key) return localize(key);
-    const part = splitToolKey(tool, data.tools.servers ?? []);
-    if (!part) return tool;
-    return part.name === Constants.mcp_all
-      ? localize('com_ui_schedule_consent_tools_on_server', { server: part.server })
-      : localize('com_ui_schedule_consent_tool_on_server', {
-          tool: part.name,
-          server: part.server,
-        });
-  };
+  const toolLabel = (tool: string) => grantToolLabel(tool, data.tools.servers ?? [], localize);
   return (
     <>
       {choosing && !canAsk && Object.keys(ask).length > 0 && (

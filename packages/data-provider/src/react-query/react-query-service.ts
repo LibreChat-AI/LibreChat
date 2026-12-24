@@ -123,9 +123,13 @@ export const useUpdateUserKeysMutation = (): UseMutationResult<
   });
 };
 
-export const useClearConversationsMutation = (): UseMutationResult<unknown> => {
+export const useClearConversationsMutation = (): UseMutationResult<
+  t.TDeleteConversationResponse,
+  unknown,
+  t.TClearConversationsRequest
+> => {
   const queryClient = useQueryClient();
-  return useMutation(() => dataService.clearAllConversations(), {
+  return useMutation((payload) => dataService.clearAllConversations(payload), {
     onSuccess: () => {
       queryClient.invalidateQueries([QueryKeys.allConversations]);
       queryClient.invalidateQueries([QueryKeys.pinnedConversations]);

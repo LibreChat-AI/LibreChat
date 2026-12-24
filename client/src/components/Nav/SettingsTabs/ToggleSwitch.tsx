@@ -11,6 +11,8 @@ interface ToggleSwitchProps {
   stateAtom: RecoilState<boolean> | WritableAtom<boolean, [boolean], void>;
   localizationKey: LocalizeKey;
   hoverCardText?: LocalizeKey;
+  /** A short line under the label, which also describes the switch to a screen reader. */
+  description?: string;
   /** Rendered after the label, outside its accessible name (for example a Beta pill). */
   badge?: React.ReactNode;
   switchId: string;
@@ -33,6 +35,7 @@ function ToggleRow({
   setChecked,
   localizationKey,
   hoverCardText,
+  description,
   badge,
   switchId,
   onCheckedChange,
@@ -40,6 +43,7 @@ function ToggleRow({
 }: ViewProps) {
   const localize = useLocalize();
   const labelId = `${switchId}-label`;
+  const descriptionId = `${switchId}-description`;
 
   const handleCheckedChange = (value: boolean) => {
     setChecked(value);
@@ -53,6 +57,7 @@ function ToggleRow({
       label={localize(localizationKey)}
       badge={badge}
       info={hoverCardText ? localize(hoverCardText) : undefined}
+      description={description != null ? <span id={descriptionId}>{description}</span> : undefined}
     >
       <Switch
         id={switchId}
@@ -61,6 +66,7 @@ function ToggleRow({
         disabled={disabled}
         data-testid={switchId}
         aria-labelledby={labelId}
+        aria-describedby={description != null ? descriptionId : undefined}
       />
     </Row>
   );

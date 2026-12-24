@@ -1,4 +1,8 @@
-import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  ScheduleRunStatus,
+} from 'librechat-data-provider';
 import type { FixedSchedulePause, IScheduleRun } from './schedule';
 
 /**
@@ -34,6 +38,8 @@ export type TriggerRun = {
   chatProjectId?: string | null;
   mcp?: ScheduleMCPOutcome[];
   error?: string;
+  /** Why the run went without tools its agent has. */
+  withheld?: RunGrantFailureReason;
   firedAt?: Date;
   settledAt?: Date;
   /** The subject's revision the run started under, on a row that holds one. */
