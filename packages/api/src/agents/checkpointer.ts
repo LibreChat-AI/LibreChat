@@ -658,8 +658,8 @@ export async function hasDurableAgentInterruptCheckpoint(
  */
 let saverPromise: Promise<LazyMongoSaver | undefined> | undefined;
 let cachedKey: string | undefined;
-/** A saver whose setup gave up on a pending index build, for a later call to set up again. */
-let unindexed: LazyMongoSaver | undefined;
+/** Savers whose setup gave up on a pending index build, for a later call to set up again. */
+const unindexed = new WeakSet<LazyMongoSaver>();
 
 function settingsKey(resolved: ResolvedCheckpointerConfig): string {
   return `${resolved.checkpointCollectionName}|${resolved.checkpointWritesCollectionName}|${resolved.ttlSeconds}`;
@@ -690,19 +690,18 @@ export async function getAgentCheckpointer(
   }
 
   const key = settingsKey(resolved);
-  if (!saverPromise || cachedKey !== key) {
+  const cached = saverPromise != null && cachedKey === key;
+  if (!cached) {
     cachedKey = key;
-    unindexed = undefined;
     saverPromise = buildMongoSaver(resolved);
-  } else if (unindexed) {
-    const stalled = unindexed;
-    unindexed = undefined;
+  }
+  const saver = await saverPromise;
+  if (cached && saver && unindexed.delete(saver)) {
     /** Not awaited: this call goes on with the saver it has. */
-    void indexMongoSaver(stalled).catch((error: unknown) => {
+    void indexMongoSaver(saver).catch((error: unknown) => {
       logger.warn('[checkpointer] Failed to retry the checkpoint indexes:', error);
     });
   }
-  const saver = await saverPromise;
   return saver && (conversationId || stopContinuation)
     ? createMongoSaver(resolved, conversationId, stopContinuation)
     : saver;
@@ -889,7 +888,7 @@ async function indexMongoSaver(saver: LazyMongoSaver): Promise<void> {
   );
   /** Only a pending build is tried again: one the database refuses would fail every time. */
   if (errors.some((error) => (error as { code?: string }).code === 'INDEXES_NOT_READY')) {
-    unindexed = saver;
+    unindexed.add(saver);
   }
 }
 
@@ -1033,5 +1032,4 @@ export async function deleteOwnedAgentCheckpoints(
 export function __resetCheckpointerForTests(): void {
   saverPromise = undefined;
   cachedKey = undefined;
-  unindexed = undefined;
 }
