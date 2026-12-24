@@ -36,12 +36,12 @@ import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/su
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
 import type { CreateGenerationJobOptions } from '~/stream/GenerationJobManager';
 import type { AgentTriggerExecutionHostDeps } from '~/agents/triggers/host';
+import type { AgentTriggerDeliveryFailure } from '~/agents/triggers/engine';
 import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
-import type { FollowRefusal } from '~/agents/triggers/unstarted';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { createManualCapSettlement } from './manual';
 import type { AgentAccess } from '~/schedules/access';
@@ -163,12 +163,20 @@ export type SubscriptionPreflight = (
   options: Omit<PreflightOptions<SubscriptionIdentity>, 'identity'> & { subscriptionId: string },
 ) => Promise<ScheduleMCPOutcome[]>;
 
-/** What the row says of an event whose followed conversation could not take it. */
-const GIVEN_UP = {
-  WATCH_GONE: { status: 'refused', error: 'binding_mismatch' },
-  WATCH_STALE: { status: 'refused', error: 'binding_mismatch' },
-  WATCH_NOT_ALLOWED: { status: 'refused', error: 'binding_mismatch' },
-} as const satisfies Record<FollowRefusal, { status: 'refused'; error: RunGrantFailureReason }>;
+/** The refusals of a turn whose followed conversation could not take it. */
+const FOLLOW_REFUSALS: readonly string[] = ['WATCH_GONE', 'WATCH_STALE', 'WATCH_NOT_ALLOWED'];
+/** The codes of a chat route's refusal that named none itself, as its access checks do. */
+const UNNAMED_REFUSALS: readonly string[] = ['FIRE_REJECTED', 'CONTINUE_REJECTED'];
+
+type StartFailure = Pick<AgentTriggerDeliveryFailure, 'code' | 'status'>;
+type UnrunReason = RunRefusalCode | 'not_started';
+
+/** What the row says of an event whose delivery failed for good, in words its owner knows. */
+function reasonFor({ code, status }: StartFailure): UnrunReason {
+  if (FOLLOW_REFUSALS.includes(code)) return 'binding_mismatch';
+  if (UNNAMED_REFUSALS.includes(code) && (status === 403 || status === 404)) return 'rbac_denied';
+  return 'not_started';
+}
 
 /** The grant failure each refusal by the run record reads as to the run host. */
 const RECORD = {
@@ -348,7 +356,7 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
    * Puts an event on record that will never get a run. Nothing is written for a delivery that
    * has a run on record. A write that fails is thrown, and may be tried again.
    */
-  giveUp: (envelope: unknown, code: FollowRefusal) => Promise<void>;
+  giveUp: (envelope: unknown, failure: StartFailure) => Promise<void>;
   restoreEventProject: (
     job: Parameters<typeof restoreEventProject>[0],
   ) => ReturnType<typeof restoreEventProject>;
@@ -1080,7 +1088,7 @@ export function createSubscriptionHost(deps: {
     ref: RunRef,
     subscription: Subscription,
     detail: unknown,
-    outcome: { status: 'refused'; error: RunRefusalCode },
+    outcome: { status: 'refused'; error: UnrunReason },
   ): Promise<void> {
     const waiting = await awaited(subscription, detail);
     const written = await deps.runs.skip(ref, {
@@ -1096,13 +1104,16 @@ export function createSubscriptionHost(deps: {
     await deps.runs.settled(ref);
   }
 
-  const giveUp: SubscriptionHost['giveUp'] = (value, code) => {
+  const giveUp: SubscriptionHost['giveUp'] = (value, failure) => {
     const envelope = parseAgentTriggerEnvelope(value);
     const { userId, tenantId } = envelope.principal;
-    return tenantStorage.run({ userId, tenantId }, () => recordGivenUp(envelope, code));
+    return tenantStorage.run({ userId, tenantId }, () => recordGivenUp(envelope, failure));
   };
 
-  async function recordGivenUp(envelope: AgentTriggerEnvelope, code: FollowRefusal): Promise<void> {
+  async function recordGivenUp(
+    envelope: AgentTriggerEnvelope,
+    failure: StartFailure,
+  ): Promise<void> {
     const { source, occurredAt, payload } = envelope.event;
     if (source.type !== SUBSCRIPTION_SOURCE || envelope.mode === 'steer') return;
     const subscription = await deps.getSubscription(source.id, envelope.principal.userId);
@@ -1111,7 +1122,11 @@ export function createSubscriptionHost(deps: {
       subject: { kind: 'subscription', id: source.id },
       delivery: { key: getAgentTriggerIdempotencyKey(envelope), event: { occurredAt } },
     };
-    await recordUnrun(ref, subscription, payload, GIVEN_UP[code]);
+    const manual = envelope.event.type === MANUAL_SUBSCRIPTION_EVENT;
+    await recordUnrun(ref, subscription, manual ? undefined : payload, {
+      status: 'refused',
+      error: reasonFor(failure),
+    });
   }
 
   /**

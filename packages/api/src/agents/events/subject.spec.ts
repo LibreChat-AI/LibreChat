@@ -39,6 +39,7 @@ import type {
   Subscription,
   SubscriptionIdentity,
 } from 'librechat-data-provider';
+import type { AgentTriggerDeliveryPersistence } from '~/agents/triggers/service';
 import type { ExecutionContext, SavedRun } from '~/agents/authority/context';
 import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
@@ -70,6 +71,10 @@ import {
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
 } from '~/agents/triggers/envelope';
+import {
+  AgentTriggerExecutionError,
+  createAgentTriggerExecutionHost,
+} from '~/agents/triggers/host';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
 import { createAnswerReader, createReplySources, FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
@@ -81,12 +86,13 @@ import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
 import { eventSettings, MAX_BODY_BYTES, WATCH_DEFAULTS } from './settings';
-import { createAgentTriggerExecutionHost } from '~/agents/triggers/host';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { exemptTriggerFromUserLimiter } from '~/agents/authority/limits';
+import { createAgentTriggerService } from '~/agents/triggers/service';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createSubscriptionHandlers } from './handlers';
 import { readChatTurnState } from '~/agents/chat/state';
@@ -1794,20 +1800,97 @@ describe('an event that was queued and never gets a run', () => {
       ['status', 'error'],
     );
 
-  it.each(['WATCH_GONE', 'WATCH_STALE', 'WATCH_NOT_ALLOWED'] as const)(
-    'is on record once, as refused (%s)',
-    async (code) => {
-      const subscription = await made();
-      const envelope = queued(subscription, code);
-      await host.giveUp(envelope, code);
-      await host.giveUp(envelope, code);
+  /** The queue reads its rows by its own clock, so what waits is made due in the store. */
+  const due = (deliveryKey: string) =>
+    mongoose.models.AgentTriggerDelivery.updateOne(
+      { deliveryKey, status: 'pending' },
+      { $set: { availableAt: new Date(), claimAvailableAt: new Date() } },
+    );
+  const answers = (status: number, body: object) => ({
+    http: () => Response.json(body, { status }),
+  });
+  const follow = (code: string) => ({ code });
 
-      expect(await runOf(subscription, envelope)).toMatchObject({
-        status: 'refused',
-        error: 'binding_mismatch',
-      });
-    },
-  );
+  it.each([
+    ['its conversation was never started', follow('WATCH_GONE'), 'binding_mismatch'],
+    ['its trigger was edited', follow('WATCH_STALE'), 'binding_mismatch'],
+    ['its trigger follows nothing any more', follow('WATCH_NOT_ALLOWED'), 'binding_mismatch'],
+    ['its agent was deleted', answers(404, { error: 'Not Found' }), 'rbac_denied'],
+    ['its owner lost the agent', answers(403, { error: 'Forbidden' }), 'rbac_denied'],
+    ['its text was refused', answers(403, { code: 'moderation' }), 'not_started'],
+    ['its chat was deleted', answers(409, { code: 'PARENT_MISSING' }), 'not_started'],
+    ['its conversation cannot be read', follow('WATCH_UNAVAILABLE'), undefined],
+    ['its run may have started', { http: () => new Response('data: {}') }, undefined],
+  ])('is tried once and answered once when %s', async (_when, failure, error) => {
+    const subscription = await made();
+    const post = jest.fn(async () => ({ ok: true }) as const);
+    const record = createTriggerRuns(mongoose);
+    jest.spyOn(record, 'skip').mockRejectedValueOnce(new Error('The row was not written'));
+    host = build({
+      runs: record,
+      reply: {
+        answer: async () => '',
+        source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+      },
+    });
+    let tried = 0;
+    const methods = createMethods(mongoose);
+    const service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      // An outcome that is not known is tried again, so it has one attempt here.
+      deliveryOptions: { tickMs: 5, maxIdleTickMs: 20, maxAttempts: error == null ? 1 : 3 },
+      settleGivenUp: (...args) => host.giveUp(...args),
+      mintToken: () => 'trigger-token',
+      authorizeSource: async () => {
+        tried += 1;
+        if (!('code' in failure)) return;
+        throw new AgentTriggerExecutionError('Refused', {
+          mode: 'continue',
+          certainty: 'definite',
+          retryable: false,
+          code: failure.code,
+        });
+      },
+      fetch: async () => ('http' in failure ? failure.http() : Response.json({})),
+    });
+    const envelope = queued(subscription, `ends-${++deliveries}`);
+    envelope.event.payload = { item: { key: 'linear:session:1' } };
+    const key = getAgentTriggerIdempotencyKey(envelope);
+    const until = async (met: () => Promise<boolean> | boolean) => {
+      for (let i = 0; i < 300 && !(await met()); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const ended = async () => (await service.getDelivery(key))?.status === 'dead';
+    try {
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+      await service.enqueue(envelope);
+      if (error != null) {
+        await until(async () => (await service.getDelivery(key))?.lastError != null);
+        expect(await service.getDelivery(key)).toMatchObject({ status: 'pending' });
+        await due(key);
+      }
+      await until(ended);
+      await until(() => error == null || post.mock.calls.length > 0);
+      expect(await ended()).toBe(true);
+      expect(tried).toBe(1);
+      expect(post).toHaveBeenCalledTimes(error == null ? 0 : 1);
+      const row = await runOf(subscription, envelope);
+      expect((await record.onRecord([key])).has(key)).toBe(error != null);
+      if (error != null) {
+        expect(row).toMatchObject({ status: 'refused', error });
+        return;
+      }
+      expect(row).toBeNull();
+      const { _id } = await mongoose.models.AgentTriggerDelivery.findOne({ deliveryKey: key });
+      await service.requeue(String(_id));
+      await until(() => tried === 2);
+      expect(tried).toBe(2);
+    } finally {
+      await service.stop();
+      __resetShutdownStateForTests();
+    }
+  });
 
   it('still owes a waiting item its answer when the post could not be claimed', async () => {
     const subscription = await made();
@@ -1823,7 +1906,9 @@ describe('an event that was queued and never gets a run', () => {
     });
     const envelope = queued(subscription, 'awaiting');
     envelope.event.payload = { item: { key: 'linear:session:1' } };
-    await expect(host.giveUp(envelope, 'WATCH_GONE')).rejects.toThrow('Lost before the claim');
+    await expect(host.giveUp(envelope, { code: 'WATCH_GONE' })).rejects.toThrow(
+      'Lost before the claim',
+    );
     expect(post).not.toHaveBeenCalled();
 
     await mongoose.models.ScheduleRun.updateOne(

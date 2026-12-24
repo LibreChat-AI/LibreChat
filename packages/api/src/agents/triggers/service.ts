@@ -38,9 +38,9 @@ import type {
   AgentTriggerExecutionResult,
 } from './host';
 import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from './delivery';
+import type { KeyAuthority } from '../responses/authority';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
-import type { FollowRefusal } from './unstarted';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
 import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
 import { AgentTriggerExecutionError, createAgentTriggerExecutionHost } from './host';
@@ -54,8 +54,22 @@ import { AGENT_QUEUED_TURN_SOURCE } from '../chat/origin';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
 import { parseAgentTriggerEnvelope } from './envelope';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { WAITING_RETRY_CAP_MS } from './backoff';
-import { unrecorded } from './unstarted';
+
+/**
+ * How long an event that cannot be put on record holds up what is queued behind it. After that it
+ * is dead without a row, and an admin may requeue it.
+ */
+const RECORD_FOR_MS = 15 * 60_000;
+
+/**
+ * Whether an event that failed for good had no run. Not known where the outcome is ambiguous. A
+ * conversation that could not be read may be readable later, so its event is left for a requeue.
+ */
+function neverStarted({ certainty, code }: AgentTriggerDeliveryFailure): boolean {
+  return certainty === 'definite' && code !== 'WATCH_UNAVAILABLE';
+}
 
 /** Internal sources whose deliveries wait on a result or on their parent generation. */
 const COMPLETION_WAKEUP_SOURCES = [BACKGROUND_TOOL_COMPLETION_SOURCE, SUBAGENT_COMPLETION_SOURCE];
@@ -128,9 +142,13 @@ export interface AgentTriggerServiceDeps {
   supportsDetachedActionCompletion?: () => boolean;
   settleSourceBeforeDeadLetter?: AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter'];
   /** Puts an event on record that will never get a run. Repeatable; a failure is tried again. */
-  settleGivenUp?: (envelope: unknown, code: FollowRefusal) => Promise<void>;
-  /** Reads an API key. An event is checked against its key when its run starts. */
-  getApiKey?: (keyId: string, userId: string) => Promise<{ expiresAt?: Date } | null>;
+  settleGivenUp?: (envelope: unknown, failure: AgentTriggerDeliveryFailure) => Promise<void>;
+  /** Whether an API key still holds. An event is checked against its key when its run starts. */
+  authorizeKey?: (
+    owner: { userId: string; tenantId?: string },
+    agentId: string,
+    keyId: string,
+  ) => Promise<KeyAuthority>;
   /** Subscribes to generations reaching a terminal state; returns an unsubscribe. */
   subscribeGenerationSettled?: (
     listener: (event: AgentTriggerGenerationSettledEvent) => void,
@@ -530,18 +548,24 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   };
 
   /** An event is checked against its API key when its run starts. */
-  const requireApiKey = async ({ mode, event, principal }: AgentTriggerEnvelope) => {
-    const { getApiKey } = deps;
-    if (getApiKey == null || event.source.type !== 'remote_api_key') return;
-    const key = await runAsSystem(async () => getApiKey(event.source.id, principal.userId));
-    if (key != null && (key.expiresAt == null || key.expiresAt.getTime() > Date.now())) return;
-    throw new AgentTriggerExecutionError('The API key of this event no longer exists.', {
-      mode,
-      certainty: 'definite',
-      retryable: false,
-      code: 'API_KEY_GONE',
-      status: 401,
-    });
+  const requireApiKey = async ({ mode, event, principal, target }: AgentTriggerEnvelope) => {
+    if (deps.authorizeKey == null || event.source.type !== 'remote_api_key') return;
+    const { userId, tenantId } = principal;
+    const held = await deps.authorizeKey({ userId, tenantId }, target.agentId, event.source.id);
+    if (held.ok) return;
+    const gone = held.reason === 'key';
+    throw new AgentTriggerExecutionError(
+      gone
+        ? 'The API key of this event no longer exists.'
+        : 'The API key of this event may no longer run this agent.',
+      {
+        mode,
+        certainty: 'definite',
+        retryable: false,
+        code: gone ? 'API_KEY_GONE' : 'API_KEY_NOT_ALLOWED',
+        status: gone ? 401 : 403,
+      },
+    );
   };
 
   const dispatchForActivePrincipal = async (
@@ -587,8 +611,17 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const source = parsed && deps.sourceDispatchers?.get(parsed.event.source.type);
     if (parsed && source?.settleBeforeDeadLetter)
       return source.settleBeforeDeadLetter(parsed, failure);
-    if (parsed?.event.source.type === SUBSCRIPTION_SOURCE && unrecorded(failure.code)) {
-      await deps.settleGivenUp?.(parsed, failure.code);
+    if (parsed?.event.source.type === SUBSCRIPTION_SOURCE && neverStarted(failure)) {
+      try {
+        await deps.settleGivenUp?.(parsed, failure);
+      } catch (error) {
+        if (Date.now() - failure.attemptedAt.getTime() < RECORD_FOR_MS) throw error;
+        logger.error('[agent-triggers] gave up putting an event on record', {
+          deliveryId: parsed.deliveryId,
+          code: failure.code,
+          ...getSafeErrorMetadata(error),
+        });
+      }
     }
     await deps.settleSourceBeforeDeadLetter?.(envelope, failure);
   };

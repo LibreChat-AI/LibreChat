@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const {
+  denyEvent,
   sendEvent,
   rejectUnprotectedDeniedMessage,
   stampPrivateTextMessage,
@@ -31,7 +32,7 @@ const isResumeRequest = (req) => {
  * Denies a request by sending an error message and optionally saves the user's message.
  * Resume requests are rejected with an error status (429 for `message_limit`, 403 otherwise)
  * and nothing is saved or streamed, so the client does not mistake the denial for an accepted
- * acknowledgement.
+ * acknowledgement. An event's turn is answered with a status too.
  *
  * @async
  * @function
@@ -58,7 +59,7 @@ const denyRequest = async (req, res, errorMessage, persist = true) => {
     return res.status(status).json({ message: responseText });
   }
 
-  if (rejectUnprotectedDeniedMessage(req, res)) {
+  if (denyEvent(req, res, errorMessage) || rejectUnprotectedDeniedMessage(req, res)) {
     return;
   }
 

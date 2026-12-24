@@ -481,6 +481,8 @@ export type TriggerRuns = {
     scope: TriggerRunScope,
     keys: readonly string[],
   ) => Promise<Array<{ key: string; run: Pick<TriggerRun, RecentField> }>>;
+  /** Which of these deliveries have a subscription's run on record, whoever owns it. */
+  onRecord: (keys: readonly string[]) => Promise<ReadonlySet<string>>;
   /**
    * Whether a subscription's row can be written here: `false` while the collection holds an
    * index that would hold the row to a schedule's rule and that its first write cannot drop,
@@ -1497,6 +1499,14 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return rows.map((row) => view(row, RECENT));
   }
 
+  async function onRecord(keys: readonly string[]): Promise<ReadonlySet<string>> {
+    const rows = await Run()
+      .find({ kind: 'subscription', deliveryKey: { $in: [...keys] } })
+      .select('deliveryKey -_id')
+      .lean<Array<Pick<Row, 'deliveryKey'>>>();
+    return new Set(rows.flatMap(({ deliveryKey }) => (deliveryKey == null ? [] : [deliveryKey])));
+  }
+
   async function delivered(
     scope: TriggerRunScope,
     keys: readonly string[],
@@ -1750,6 +1760,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     settled,
     recent,
     delivered,
+    onRecord,
     recorded,
   };
 }
