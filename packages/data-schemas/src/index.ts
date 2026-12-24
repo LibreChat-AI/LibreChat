@@ -13,7 +13,7 @@ export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
-export { isSafeArtifactPath } from './methods/exhibit/manifest';
+export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
 export {
   createSearchSourceStorage,
@@ -93,6 +93,14 @@ export type {
 export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
+export { createResponseTasks } from './methods/responseTasks';
+export type {
+  ResponseTasks,
+  ResponseTaskOwner,
+  ResponseTaskFilter,
+  ResponseTaskCursor,
+} from './methods/responseTasks';
+export { A2A_TASK_PREFIX } from './models/response';
 export {
   createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,

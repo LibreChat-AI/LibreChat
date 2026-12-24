@@ -1055,8 +1055,9 @@ actions:
 #   # Hostname entries trust whatever IP they resolve to on the listed port.
 #   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
 #   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
-#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, every MCP
-#   # server hostname must be listed.
+#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, the hostname of
+#   # every MCP server must be listed, and that of the OAuth sign-in host when a server's own
+#   # `proxy` is SOCKS. If `allowedDomains` is set, it must allow that sign-in host too.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
@@ -1077,7 +1078,10 @@ actions:
 #   everything:
 #     # type: sse # type can optionally be omitted
 #     url: http://localhost:3001/sse
-#     # proxy: "${MCP_PROXY_URL}"  # optional outbound proxy (http/https/socks/socks5)
+#     # Optional outbound proxy (http/https/socks/socks5) for all requests to this server, its OAuth
+#     # requests to the sign-in host included. It replaces PROXY and HTTP(S)_PROXY, and NO_PROXY
+#     # does not apply to it.
+#     # proxy: "${MCP_PROXY_URL}"
 #     timeout: 60000  # 1 minute timeout for this server, this is the default timeout for MCP servers.
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
@@ -1249,6 +1253,20 @@ endpoints:
   #         auth: { type: bearer, secret: '${TRAVEL_AGENT_TOKEN}' }
   #         # Tool calls it reports that are shown for one answer, also over the questions in it.
   #         maxSteps: 200
+  #   # Offer agents to clients that speak the A2A protocol (version 1, JSON-RPC), at
+  #   # /api/agents/a2a/v1/<agent id>. A client signs in with an agent API key and reaches the agents
+  #   # that are shared with the key's owner for remote use. Needs `background` too. Off by default.
+  #   remoteApi:
+  #     background:
+  #       enabled: true
+  #     a2a:
+  #       enabled: true
+  #       # Who offers the agents, as their cards say it.
+  #       provider: { organization: Example, url: https://example.com }
+  #       maxStreams: 200       # open streams and waiting calls, per server process
+  #       maxStreamsPerKey: 20  # the same for one API key
+  #       maxWaitMs: 60000      # how long a call may wait for the answer
+  #       maxStreamMs: 900000   # how long one stream stays open; the task goes on after it
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000
@@ -1390,6 +1408,12 @@ endpoints:
   #     # Per-description limit (1-1024, default 250), including any ellipsis.
   #     # The overall catalog budget can shorten or omit descriptions further.
   #     maxCatalogDescriptionChars: 250
+  #     # Which files of a skill are uploaded to the code environment when it is used. The default,
+  #     # nonReference, uploads all but those under references/, which the model reads with read_file.
+  #     # Set all to upload those too. A skill whose scripts open its references/ files can instead
+  #     # ask for them in its own SKILL.md frontmatter with `code-env-references: true`; that line,
+  #     # true or false, wins over this setting.
+  #     codeEnvFiles: nonReference
   #   # (optional) MCP tools added to an agent start with "Defer Loading" on; needs "deferred_tools".
   #   defaultDeferLoading: true
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
@@ -2511,6 +2535,25 @@ endpoints:
 #                            # program. See docs/artifact-library.md
 #     enabled: false         # (default: false) turn it on only after every server was updated
 #     timeoutMs: 30000       # Time a build may take, with sending the files and fetching the result
+#   live:                    # Pages that read current data through MCP tools, with the access of the person
+#                            # who looks at them, after asking them. See docs/artifact-library.md
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     mcp:
+#       allow:               # (optional) only these tools, of servers in `mcpServers`. Default: the
+#         warehouse:         # servers the person has, with the tools that say they only read
+#           tools: [run_report]
+#       exclude:             # Never these. `true` leaves out a whole server
+#         crm: true
+#       callsPerMinute: 30   # Calls of one person from one artifact
+#       callsPerMinuteTotal: 60 # Calls of one person from all artifacts
+#       callsPerMinutePerServer: 600 # (optional) calls of all people to one server. Default: no limit
+#       parallelPerServer: 4 # Calls of one person from one artifact to one server at the same time
+#       maxActivePerServer: 20 # (optional) the same for all people, for each LibreChat process
+#       callTimeoutMs: 30000 # Time one call may take, with connecting
+#       maxResultKB: 256     # A larger result is refused
+#     consentDays: 90        # Days until a person is asked again
+#     cacheSeconds: 60       # Time for which a browser uses a result again. 0 turns it off
+#     minRefreshSeconds: 60  # Shortest time after which an open page may repeat a call by itself
 #   reports:                 # What the panel found out when it displayed an artifact (errors, missing
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed

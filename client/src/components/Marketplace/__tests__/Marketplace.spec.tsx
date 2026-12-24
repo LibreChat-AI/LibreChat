@@ -41,8 +41,8 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks', () => ({
   useMCPServerManager: () => ({
     availableMCPServers: [{ serverName: 'live', config: { customUserVars: { key: {} } } }],
-    getConfigDialogProps: () => null,
-    getServerStatusIconProps: () => ({ hasCustomUserVars: true }),
+    isInitializing: () => false,
+    getOAuthUrl: () => null,
   }),
   useDebounce: (value: unknown) => value,
   usePageTitle: jest.fn(),
@@ -77,7 +77,6 @@ jest.mock('~/components/Agents/AgentGrid', () => ({
   __esModule: true,
   default: ({ category }: { category: string }) => <p>{`v1 agents in ${category}`}</p>,
 }));
-jest.mock('~/components/MCP/ServerInitializationSection', () => () => null);
 jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
@@ -357,7 +356,7 @@ describe('Listing detail', () => {
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByRole('button', { name: 'Configure live' })).toBeVisible();
+      expect(await screen.findByRole('button', { name: 'Connect live' })).toBeVisible();
       if (kind === 'agent') {
         expect(screen.getByRole('link', { name: 'Open agent settings' })).toHaveAttribute(
           'href',
@@ -428,10 +427,14 @@ describe('Listing detail', () => {
     expect(screen.getByText('search_docs')).toBeInTheDocument();
   });
 
-  const renderDetail = (mine: boolean, state: TListingSummary['state'] = 'published') => {
+  const renderDetail = (
+    mine: boolean,
+    state: TListingSummary['state'] = 'published',
+    visibility: TListingSummary['visibility'] = 'tenant',
+  ) => {
     mockCanShare = mine;
     mockService.getListing.mockResolvedValue({
-      listing: { ...listing('own', 'skill'), mine, state },
+      listing: { ...listing('own', 'skill'), mine, state, visibility },
       version: { version: 2, payload: {}, capabilities: [], requires: [] },
       versions: [{ version: 2 }],
     });
@@ -466,6 +469,15 @@ describe('Listing detail', () => {
 
     expect(await screen.findByText('Remove the API key')).toBeInTheDocument();
     expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
+  });
+
+  it('tells the author when an approval could not share the listing with all users', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([
+      { versionId: 'v1', version: 1, state: 'approved', unshared: true },
+    ]);
+    renderDetail(true, 'published', 'private');
+    expect(await screen.findByText(en.com_marketplace_unshared)).toBeInTheDocument();
   });
 
   it('lets only the owner share a listing, whether or not it is listed', async () => {

@@ -3,12 +3,14 @@ import { Constants, PrincipalType, type MCPOptions } from 'librechat-data-provid
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { FlowStateManager } from '~/flow/manager';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { MCPServerProxy } from '~/mcp/proxy';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
 import { assertCredentialHosts } from '~/mcp/hosts';
-import { MCPOAuthHandler } from './handler';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { isOAuthServer } from '~/mcp/utils';
+import { MCPOAuthHandler } from './handler';
 
 export function getMCPServerGeneration(config: ParsedServerConfig): string {
   const definitionGeneration = getMCPAppToolsPublicationGeneration(config);
@@ -24,6 +26,8 @@ interface CleanupConfig {
     allowedAddresses?: string[] | null;
   };
   mcpServers?: Record<string, MCPOptions>;
+  /** The caller's merged servers, where an admin override of a librechat.yaml server shows. */
+  mcpConfig?: Record<string, MCPOptions> | null;
 }
 
 export interface OAuthAclSubject {
@@ -258,7 +262,14 @@ export interface MCPOAuthCleanupDependencies {
     Partial<Pick<typeof MCPTokenStorage, 'beginRefreshTeardown'>>;
   findToken: TokenMethods['findToken'];
   deleteTokens: TokenMethods['deleteTokens'];
-  getServerConfig: (serverName: string, userId: string) => Promise<MCPOptions | undefined>;
+  getServerConfig: (
+    serverName: string,
+    userId: string,
+    configServers?: Record<string, ParsedServerConfig>,
+  ) => Promise<ParsedServerConfig | undefined>;
+  ensureConfigServers: (
+    mcpConfig: Record<string, MCPOptions>,
+  ) => Promise<Record<string, ParsedServerConfig>>;
   isRegisteredOAuthServer: (serverName: string, userId: string) => Promise<boolean>;
 }
 
@@ -430,6 +441,30 @@ export async function cleanupMCPServerOAuth(params: UninstallParams): Promise<vo
   }
 }
 
+/**
+ * The proxy sign-in uses. Where an admin override changes it, the registry decides which applies:
+ * an override that failed inspection leaves the working librechat.yaml server in place.
+ */
+async function resolveRegisteredProxy({
+  serverName,
+  userId,
+  registered,
+  appConfig,
+  dependencies,
+}: Pick<UninstallParams, 'userId' | 'appConfig' | 'dependencies'> & {
+  serverName: string;
+  registered: ParsedServerConfig;
+}): Promise<MCPServerProxy | undefined> {
+  const proxy = resolveServerProxy(registered);
+  const merged = appConfig?.mcpConfig?.[serverName];
+  if (!merged || resolveServerProxy(merged)?.proxyUrl === proxy?.proxyUrl) {
+    return proxy;
+  }
+  const configServers = await dependencies.ensureConfigServers({ [serverName]: merged });
+  const effective = await dependencies.getServerConfig(serverName, userId, configServers);
+  return effective ? resolveServerProxy(effective) : proxy;
+}
+
 async function cleanupMCPServerOAuthWithFenceHeld({
   userId,
   pluginKey,
@@ -514,10 +549,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     }
     return tokenRecords.get(`${query.type}:${query.identifier}`) ?? null;
   };
-  const serverConfig =
-    serverConfigOverride ??
-    (await dependencies.getServerConfig(serverName, userId)) ??
-    appConfig?.mcpServers?.[serverName];
+  const registered = serverConfigOverride
+    ? undefined
+    : await dependencies.getServerConfig(serverName, userId);
+  const serverConfig = serverConfigOverride ?? registered ?? appConfig?.mcpServers?.[serverName];
   const oauthServer = serverConfigOverride
     ? isOAuthServer(serverConfigOverride)
     : await dependencies.isRegisteredOAuthServer(serverName, userId);
@@ -676,6 +711,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
         },
         destinations: { oauth: { revocation_endpoint: clientMetadata.revocation_endpoint } },
       });
+      /** A removed server's config is a stored one, and can come as a raw row without its tags. */
+      const proxy = registered
+        ? await resolveRegisteredProxy({ serverName, userId, registered, appConfig, dependencies })
+        : resolveServerProxy({ ...serverConfig, storedProxy: true });
       await dependencies.oauthHandler.revokeOAuthToken(
         serverName,
         token,
@@ -684,6 +723,7 @@ async function cleanupMCPServerOAuthWithFenceHeld({
         oauthHeaders,
         allowedDomains,
         allowedAddresses,
+        proxy,
       );
     } catch (error) {
       revocationFailures.push(tokenType);

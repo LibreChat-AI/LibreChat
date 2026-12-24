@@ -1,4 +1,4 @@
-import type { ChatGrant, ViewTokens, PersonGrant, LinkGrant } from './token';
+import type { ChatGrant, ViewTokens, PersonGrant, LinkGrant, SlotGrant } from './token';
 import { createViewTokens } from './token';
 
 const HOUR = 3_600_000;
@@ -119,6 +119,40 @@ describe('createViewTokens', () => {
   it('tells the page nothing about the link it was opened with', () => {
     for (const part of create(key).sign(linkGrant).token.split('.')) {
       expect(Buffer.from(part, 'base64url').toString('latin1')).not.toMatch(/link|artifact|acme/);
+    }
+  });
+
+  it('gives back what was signed for a place in a page, and takes no ticket for an address', () => {
+    const tokens = create(key);
+    const live: PersonGrant = { ...grant, live: true };
+    const untenanted: LinkGrant = { ...linkGrant };
+    delete untenanted.tenantId;
+    for (const outer of [grant, linkGrant, chatGrant, live, untenanted]) {
+      const page = tokens.sign(outer, START);
+      const ticket = { outer, slot: 'sales', expires: page.expiresAt.getTime() };
+      const { tenantId } = outer;
+      const shown: SlotGrant = {
+        ...ticket,
+        artifactId: 'artifact_2',
+        version: 7,
+        ...(tenantId !== undefined && { tenantId }),
+      };
+      /** Late, when a new address for the page would last an hour longer. */
+      const late = ticket.expires - 1;
+      const { token, expiresAt } = tokens.sign(shown, late);
+      const proof = tokens.signTicket(page.token, 'sales', late) ?? '';
+      expect(expiresAt).toEqual(page.expiresAt);
+      expect(tokens.verify(token, START)).toEqual(shown);
+      expect(tokens.verifyTicket(proof, START)).toEqual(ticket);
+      expect(tokens.verifyTicket(token, START)).toBeUndefined();
+      expect(tokens.verify(proof, START)).toBeUndefined();
+      expect(tokens.verifyTicket(page.token, START)).toBeUndefined();
+      for (const none of [token, proof, 'x']) {
+        expect(tokens.signTicket(none, 'sales', START)).toBeUndefined();
+      }
+      expect(tokens.verify(token, ticket.expires)).toBeUndefined();
+      expect(tokens.verifyTicket(proof, ticket.expires)).toBeUndefined();
+      expect(tokens.signTicket(page.token, 'sales', ticket.expires)).toBeUndefined();
     }
   });
 

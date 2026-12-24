@@ -6,6 +6,7 @@ import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
+  MemoryAccess,
   SkillsScope,
   getMaxSubagents,
   agentGitIdentitySchema,
@@ -317,6 +318,7 @@ type AgentBaseShape = {
   allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
+  memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
   edges: z.ZodOptional<z.ZodArray<typeof graphEdgeSchema>>;
@@ -359,6 +361,8 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   allow_parameter_overrides: z.boolean().nullable().optional(),
   allow_caller_instructions: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
+  /** `null` goes back to what the entry point does. */
+  memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
   edges: z.array(graphEdgeSchema).optional(),

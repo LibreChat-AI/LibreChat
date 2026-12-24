@@ -488,8 +488,6 @@ export default function usePaletteEntries({
       isInitializing,
       getServerStatusIconProps,
     } = mcpServerManager ?? {};
-    /* The same vocabulary as the MCP menu this palette replaced. Its
-       "connecting" string takes the server name, which the row already shows. */
     const getServerStatus = (serverName: string): NonNullable<PaletteEntryView['status']> => {
       const view = connectionViews?.[serverName];
       const key = getMCPStatusLabelKey(
@@ -498,7 +496,7 @@ export default function usePaletteEntries({
         view,
       );
       return {
-        label: key && localize(key === 'com_nav_mcp_status_connecting' ? 'com_ui_connecting' : key),
+        label: key && localize(key),
         tone: getStatusColor(serverName, connectionStatus, isInitializing, view),
       };
     };

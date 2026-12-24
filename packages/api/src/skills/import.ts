@@ -107,17 +107,21 @@ export function parseFrontmatter(raw: string): {
   return result;
 }
 
-const INVOCATION_FLAGS = ['user-invocable', 'disable-model-invocation'] as const;
+const FRONTMATTER_FLAGS = [
+  'user-invocable',
+  'disable-model-invocation',
+  'code-env-references',
+] as const;
 
 /**
  * `createSkill` reads these flags from the frontmatter bag only. An empty `key:` line
  * declares nothing, and a value that is not a boolean is passed on for it to reject.
  */
-function getInvocationFrontmatter(
+function getFlagFrontmatter(
   frontmatter: ParsedSkillMarkdown['frontmatter'],
 ): Record<string, unknown> {
   const flags: Record<string, unknown> = {};
-  for (const key of INVOCATION_FLAGS) {
+  for (const key of FRONTMATTER_FLAGS) {
     const value = frontmatter?.[key];
     if (value == null) {
       continue;
@@ -522,7 +526,7 @@ async function handleMarkdown(
     name: inferredName,
     description: description || inferredName,
     body: content,
-    frontmatter: getInvocationFrontmatter(frontmatter),
+    frontmatter: getFlagFrontmatter(frontmatter),
     author: authorId,
     authorName,
     alwaysApply,
@@ -1230,7 +1234,7 @@ async function importArchive(
     name: inferredName,
     description: description || inferredName,
     body: skillMdContent,
-    frontmatter: getInvocationFrontmatter(frontmatter),
+    frontmatter: getFlagFrontmatter(frontmatter),
     author: authorId,
     authorName,
     alwaysApply,

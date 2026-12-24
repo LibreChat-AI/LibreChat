@@ -6,6 +6,7 @@ import type { MCPServerInfo } from '~/common';
 import { makeSkill, makePlugin, makeMcpServer } from 'test/itemFactories';
 import ToolsSection from '../ToolsSection';
 
+let mockCatalog: AgentItem[] = [];
 let mockSelected: AgentItem[] = [];
 let mockAgentTools: string[] = [];
 let mockMcpServers = new Map<string, MCPServerInfo>();
@@ -51,7 +52,7 @@ jest.mock('~/hooks/MCP', () => ({
 }));
 
 jest.mock('../hooks', () => ({
-  useAgentItems: () => ({ catalog: [], selected: mockSelected, tools: mockAgentTools }),
+  useAgentItems: () => ({ catalog: mockCatalog, selected: mockSelected, tools: mockAgentTools }),
   useResolvedSkills: (skills?: unknown[]) => skills,
   useAgentFileEntries: () => mockFileEntries,
   useUninstallToolCredentials: () => jest.fn(),
@@ -59,14 +60,16 @@ jest.mock('../hooks', () => ({
 
 jest.mock('../ToolRow', () => ({
   __esModule: true,
-  default: ({ item, onRemove }: { item: AgentItem; onRemove: (item: AgentItem) => void }) => (
+  default: ({ item, onRemove }: { item: AgentItem; onRemove?: (item: AgentItem) => void }) => (
     <button
       type="button"
       aria-label={`remove-${item.id}`}
       data-status={item.status}
-      onClick={() => onRemove(item)}
+      disabled={!onRemove}
+      onClick={() => onRemove?.(item)}
     >
       {item.id}
+      {item.kind === 'builtin' && item.detail}
       {item.kind === 'mcp' ? <span>{item.toolCount}</span> : null}
     </button>
   ),
@@ -178,6 +181,7 @@ const skillItem: AgentItem = {
 };
 
 beforeEach(() => {
+  mockCatalog = [];
   mockSelected = [];
   mockAgentTools = [];
   mockMcpServers = new Map();
@@ -202,6 +206,39 @@ describe('ToolsSection', () => {
     const addButton = screen.getByRole('button', { name: 'com_ui_add_tools' });
     fireEvent.click(addButton);
     expect(screen.getByTestId('marketplace-open')).toBeInTheDocument();
+  });
+
+  test.each([
+    ['unset', undefined, undefined],
+    ['read', false, 'read'],
+    ['none', true, 'none'],
+    ['update', true, undefined],
+  ])('always lists memory, without a remove button, as %s', (label, memory, memory_access) => {
+    const memoryItem: AgentItem = {
+      kind: 'builtin',
+      id: 'memory',
+      name: 'com_ui_memory',
+      description: '',
+      iconKey: 'memory',
+    };
+    mockCatalog = [fileSearchItem, memoryItem];
+    mockSelected = label === 'update' ? [fileSearchItem, memoryItem] : [fileSearchItem];
+    mockFormValues = { memory, memory_access };
+    render(<ToolsSection agentId="a" />);
+
+    const rows = screen.getAllByRole('button', { name: /^remove-/ });
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual([
+      'remove-file_search',
+      'remove-memory',
+    ]);
+    expect(rows[1]).toHaveTextContent(`com_agents_memory_access_${label}`);
+    expect(rows[1]).toBeDisabled();
+    expect(rows[0]).toBeEnabled();
+  });
+
+  test('does not list memory where the deployment or the person has it off', () => {
+    render(<ToolsSection agentId="a" />);
+    expect(screen.queryByRole('button', { name: 'remove-memory' })).toBeNull();
   });
 
   test('wires SkillsSection add and remove callbacks', () => {

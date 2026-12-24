@@ -188,7 +188,14 @@ test('shows validation error messages', async () => {
   expect(alerts[4]).toHaveTextContent(/Passwords do not match/i);
 });
 
-test('shows error message when registration fails', async () => {
+test.each([
+  ['the message of the server', { message: 'Registration failed' }, 'Registration failed'],
+  [
+    'its own copy for a server that is not ready',
+    { message: 'Server text', code: 'REGISTRATION_NOT_READY' },
+    'The server is still starting up and needs a moment.',
+  ],
+])('shows %s when registration fails', async (_case, data, reason) => {
   const mutate = jest.fn();
   const spy = jest.spyOn(mockDataProvider, 'useRegisterUserMutation').mockImplementation(
     (options) =>
@@ -197,11 +204,7 @@ test('shows error message when registration fails', async () => {
         isError: true,
         mutate: jest.fn((...args: unknown[]) => {
           mutate(...args);
-          options?.onError?.(
-            { response: { data: { message: 'Registration failed' } } } as never,
-            {} as never,
-            undefined,
-          );
+          options?.onError?.({ response: { data } } as never, {} as never, undefined);
         }),
         error: new Error('Registration failed'),
         data: {},
@@ -258,7 +261,7 @@ test('shows error message when registration fails', async () => {
     const errorAlert = screen.getByTestId('registration-error');
     expect(errorAlert).toBeInTheDocument();
     expect(errorAlert).toHaveTextContent(
-      /There was an error attempting to register your account\. Please try again\. Registration failed/i,
+      `There was an error attempting to register your account. Please try again. ${reason}`,
     );
     expect(
       form.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_PRECEDING,

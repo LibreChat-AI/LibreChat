@@ -6,8 +6,8 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
 import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
+import { Constants, FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
@@ -72,6 +72,10 @@ let command = false;
 let now: number | undefined;
 /** Whether the model never stops asking for another command. */
 let loops = false;
+/** The tools each request to the model offered, by name. */
+let offered: string[][] = [];
+/** Lets every tool a run asks for exist. */
+let anyTool = false;
 /** The files each command was given, by name. */
 let commandFiles: string[][] = [];
 
@@ -132,6 +136,7 @@ beforeAll(async () => {
       const { messages, model: name, stream, system, tools = [], ...settings } = JSON.parse(body);
       sent.push(settings);
       const turn = asked.push({ messages, name, stream, ...(system && { system }) });
+      offered.push(tools.map((entry: { function?: { name: string } }) => entry.function?.name));
       if (req.url?.endsWith('/messages')) {
         res.writeHead(400, { 'content-type': 'application/json' });
         const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
@@ -172,24 +177,23 @@ beforeAll(async () => {
         );
       chunk({ role: 'assistant', content: 'Hello from ' });
       if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
-      const answered = messages.some(({ role }: { role: string }) => role === 'tool');
+      const transfer = tools
+        .map((entry: { function: { name: string } }) => entry.function.name)
+        .find((entry: string) => entry.startsWith(Constants.LC_TRANSFER_TO_));
+      /** Agents that can hand over to each other do so once, not until the run is out of steps. */
+      const answered =
+        messages.some(({ role }: { role: string }) => role === 'tool') ||
+        (transfer != null && asked.length > 1);
       if (command && (loops || !answered)) {
         const delegates = tools.some(
           (entry: { function: { name: string } }) => entry.function.name === 'subagent',
         );
         const task = { description: 'Run it', subagent_type: 'agent_coder' };
-        const call = delegates
-          ? { name: 'subagent', arguments: JSON.stringify(task) }
-          : { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        let call = { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        if (delegates) call = { name: 'subagent', arguments: JSON.stringify(task) };
+        else if (transfer) call = { name: transfer, arguments: '{}' };
         chunk({
-          tool_calls: [
-            {
-              index: 0,
-              id: `call_bash_${turn}`,
-              type: 'function',
-              function: call,
-            },
-          ],
+          tool_calls: [{ index: 0, id: `call_bash_${turn}`, type: 'function', function: call }],
         });
         chunk({}, 'tool_calls');
         return res.end('data: [DONE]\n\n');
@@ -253,7 +257,18 @@ beforeAll(async () => {
     }),
     getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
-    loadToolDefinitions: async () => undefined,
+    loadToolDefinitions: async ({ agent }: { agent: { tools: string[] } }) =>
+      anyTool
+        ? {
+            tools: [],
+            toolContextMap: {},
+            toolDefinitions: agent.tools.map((name) => ({
+              name,
+              description: name,
+              parameters: { type: 'object', properties: {} },
+            })),
+          }
+        : undefined,
     loadTools: async () => ({ loadedTools: command ? [bashTool] : [] }),
     enrichTools: async ({ result }: { result: object }) => result,
     provisionFiles: () => async () => undefined,
@@ -286,7 +301,7 @@ beforeAll(async () => {
       agent: object;
       config: { toolDefinitions?: object[] };
     }) => ({ agent, toolDefinitions: config.toolDefinitions }),
-    resolveMemoryAvailability: () => false,
+    resolveMemoryAvailability: () => true,
     getLinkedInstructionsResolver: () => async () => undefined,
     findAccessibleResources: async () => visible,
     withDeploymentSkillIds: (ids: object[]) => ids,
@@ -315,6 +330,8 @@ beforeEach(() => {
   visible = [];
   saveFiles = () => [];
   command = false;
+  offered = [];
+  anyTool = false;
   commandFiles = [];
   now = undefined;
   GenerationJobManager.configure({
@@ -364,6 +381,7 @@ function createServices(): RemoteAgentServices {
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    prewarmCode: () => undefined,
     resolveParameters: async () => undefined,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
@@ -383,7 +401,7 @@ function createServices(): RemoteAgentServices {
       getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
     }),
     buildScopedContext: async () => new Map(),
-    buildMemory: async () => '',
+    openMemories: () => async () => ({ contents: [] }),
     applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
     files: (host) => ({ ...host, req: bare }),
   };
@@ -453,6 +471,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
       pausedSkills: () => [],
+      pausedContextMeta: () => undefined,
       keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
@@ -555,6 +574,29 @@ describe('a remote agent run without Express', () => {
         .map((frame) => stable(JSON.parse(frame.slice('data: '.length))));
     expect(events(http.text).length).toBeGreaterThan(2);
     expect(events(frames.join(''))).toEqual(events(http.text));
+  });
+
+  it.each([
+    ['kept', true],
+    ['not kept', false],
+  ])('starts the sandbox early for a conversation that is %s: %s', async (_case, store) => {
+    const prewarmCode = jest.fn();
+    const envelope: ResponsesRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: { ...responses, store },
+    });
+
+    await createRemoteAgentExecutor(ports.deps).responses(envelope, {
+      services: { ...createServices(), prewarmCode },
+      output: responsesOutput().output,
+    });
+
+    const run = {
+      conversationId: 'conversation-plain',
+      agents: [expect.objectContaining({ id: responses.model })],
+    };
+    expect(prewarmCode.mock.calls).toEqual(store ? [[run]] : []);
   });
 
   it('answers Responses as the route does', async () => {
@@ -835,8 +877,32 @@ describe('instructions that hold the time, with a stable context', () => {
         provider: 'anthropic',
         model: 'claude-sonnet-4-5',
       });
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_local',
+        name: 'Dated for the person',
+        instructions: 'You keep a diary. Today is {{current_date}}.',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+      });
     }),
   );
+
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Which day is it?' }] }],
+    ['/responses', { input: 'Which day is it?' }],
+  ])('tells the date in the time zone of the caller (%s)', async (path, payload) => {
+    now = at(days[0], '23:30:00');
+    for (const zone of [{}, { timezone: 'Asia/Tokyo' }]) {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_local', ...payload, ...zone })
+        .expect(200);
+    }
+    const [server, person] = asked.map(({ messages }) => JSON.stringify(messages));
+    expect(server).toContain(`Today is ${days[0]}`);
+    expect(person).toContain(`Today is ${days[1]}`);
+  });
 
   it.each([
     ['/chat', (messages: object[]) => ({ messages })],
@@ -1029,6 +1095,243 @@ describe('the skills of a run whose caller has a role with or without them', () 
   });
 });
 
+describe('a skill of someone else that the creator of an agent picked for it', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const texts = {
+    catalog: 'How to close a deal',
+    manual: 'Close with a handshake.',
+    always: 'Never promise a date.',
+  };
+  const every = { catalog: true, manual: true, always: true };
+  const none = { catalog: false, manual: false, always: false };
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const shared = {
+        author: new mongoose.Types.ObjectId(),
+        authorName: 'Creator',
+        tenantId: TENANT,
+      };
+      const skills = await mongoose.models.Skill.create([
+        {
+          ...shared,
+          name: 'closing',
+          description: texts.catalog,
+          body: texts.manual,
+          allowedTools: ['closing_tool'],
+        },
+        {
+          ...shared,
+          name: 'promises',
+          description: 'What to promise',
+          body: texts.always,
+          alwaysApply: true,
+          allowedTools: ['agent_tool', 'promises_tool'],
+        },
+      ]);
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'MAY_USE' : 'MAY_NOT_USE',
+          tenantId: TENANT,
+          permissions: { SKILLS: { USE } },
+        })),
+      );
+      const agent = {
+        author: shared.author,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        tools: ['agent_tool'],
+        skills: skillIds.map(String),
+        skills_enabled: true,
+      };
+      const handoff = (from: string, to: string) => [{ from, to, edgeType: 'handoff' }];
+      await mongoose.models.Agent.create([
+        { ...agent, id: 'agent_legacy', name: 'Legacy' },
+        { ...agent, id: 'agent_off', name: 'Off', skills_enabled: false },
+        {
+          ...agent,
+          id: 'agent_picked',
+          name: 'Picked',
+          skills_scope: 'selected',
+          edges: handoff('agent_picked', 'agent_all'),
+        },
+        {
+          ...agent,
+          id: 'agent_all',
+          name: 'All',
+          skills_scope: 'all',
+          edges: handoff('agent_all', 'agent_picked'),
+        },
+      ]);
+    }),
+  );
+
+  afterEach(() =>
+    runAsSystem(() =>
+      mongoose.models.User.updateOne({ _id: user.id }, { $unset: { skillStates: 1 } }),
+    ),
+  );
+
+  async function run(
+    agent: string,
+    {
+      role = 'MAY_USE',
+      state,
+      pick = true,
+    }: { role?: string; state?: boolean; pick?: boolean } = {},
+  ) {
+    if (state !== undefined) {
+      const skillStates = Object.fromEntries(skillIds.map((id) => [String(id), state]));
+      await runAsSystem(() =>
+        mongoose.models.User.updateOne({ _id: user.id }, { $set: { skillStates } }),
+      );
+    }
+    const caller = user;
+    user = { ...user, role } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post('/responses')
+        .send({
+          model: agent,
+          input: 'Hi',
+          store: false,
+          ...(pick && { manualSkills: ['closing'] }),
+        })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+    return asked.map((turn) => {
+      const sent = JSON.stringify(turn);
+      return {
+        catalog: sent.includes(texts.catalog),
+        manual: sent.includes(texts.manual),
+        always: sent.includes(texts.always),
+      };
+    });
+  }
+
+  it.each([
+    ['runs in an agent that selected it', 'agent_picked', {}, every],
+    ['runs in an older agent that lists it', 'agent_legacy', {}, every],
+    ['stays out once the caller turned it off', 'agent_picked', { state: false }, none],
+    ['stays out for a role without skills', 'agent_picked', { role: 'MAY_NOT_USE' }, none],
+    ['stays out of an agent set to Off that kept its list', 'agent_off', {}, none],
+    ['stays out of an agent set to All that kept its list', 'agent_all', {}, none],
+    ['runs in an agent set to All once turned on', 'agent_all', { state: true }, every],
+  ])('%s', async (_name, agent, caller, expected) => {
+    visible = skillIds;
+    expect(await run(agent, caller)).toEqual([expected]);
+  });
+
+  it.each([
+    ['none while they are on only through the agent', { pick: false }, []],
+    ['those of a skill the caller picked', {}, ['closing_tool']],
+    ['those of a skill the caller turned on', { pick: false, state: true }, ['promises_tool']],
+  ])('brings its own tools: %s', async (_name, caller, own) => {
+    visible = skillIds;
+    anyTool = true;
+    const [turn] = await run('agent_picked', caller);
+    expect(turn).toMatchObject({ catalog: true, always: true });
+    expect(offered[0].filter((name) => name.endsWith('_tool')).sort()).toEqual(
+      ['agent_tool', ...own].sort(),
+    );
+  });
+
+  it('stays out for a caller who has no access to it', async () => {
+    expect(await run('agent_picked')).toEqual([none]);
+  });
+
+  it.each([
+    ['agent_picked', [true, false]],
+    ['agent_all', [false, true]],
+  ])('is on only for the agent that selected it when %s hands over', async (first, expected) => {
+    visible = skillIds;
+    command = true;
+    const turns = await run(first);
+    /** A handoff passes the conversation on, so only the catalog tells what each agent may use. */
+    expect(turns.map(({ catalog }) => catalog)).toEqual(expected);
+  });
+});
+
+describe('what the model of an API run is told about the person', () => {
+  const config = { ...appConfig, memory: { personalize: true } } as unknown as AppConfig;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'WITH_MEMORIES' : 'WITHOUT_MEMORIES',
+          tenantId: TENANT,
+          permissions: { MEMORIES: { USE } },
+        })),
+      );
+      await mongoose.models.MemoryEntry.create({
+        userId: user.id,
+        tenantId: TENANT,
+        key: 'colour',
+        value: 'They like green paint',
+      });
+    }),
+  );
+
+  const choose = (memory_access: string | null = null, tools: string[] = []) =>
+    runAsSystem(async () => {
+      await mongoose.models.Agent.updateOne({ id: 'agent_plain' }, { memory_access, tools });
+    });
+  afterAll(() => choose());
+
+  const told = async (path: string, body: object = {}, caller: object = {}) => {
+    const before = user;
+    user = { ...user, role: 'WITH_MEMORIES', ...caller } as RemoteRequest['user'];
+    const input =
+      path === '/chat' ? { messages: [{ role: 'user', content: 'Hi' }] } : { input: 'Hi' };
+    try {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_plain', store: false, ...input, ...body })
+        .expect(200);
+    } finally {
+      user = before;
+    }
+    expect(asked).toHaveLength(1);
+    return JSON.stringify([asked, sent]);
+  };
+
+  describe.each(['/chat', '/responses'])('on %s', (path) => {
+    it('is what the owner of the agent chose, and nothing before that', async () => {
+      await choose();
+      expect(await told(path)).not.toContain('green paint');
+      asked = [];
+      await choose('read');
+      expect(await told(path)).toContain('green paint');
+      asked = [];
+      await choose('none', ['memory']);
+      const text = await told(path);
+      expect(text).not.toContain('green paint');
+      expect(text).not.toContain('set_memory');
+    });
+
+    it('is also what an agent that can change memories needs for that', async () => {
+      await choose(undefined, ['memory']);
+      expect(await told(path)).toContain('colour');
+    });
+
+    it.each([
+      ['the person turned memories off', {}, { personalization: { memories: false } }],
+      ['their role may not use them', {}, { role: 'WITHOUT_MEMORIES' }],
+      ['the caller keeps them out', { memory: 'none' }, {}],
+    ])('is nothing when %s', async (_why, body, caller) => {
+      await choose('read');
+      expect(await told(path, body, caller)).not.toContain('green paint');
+    });
+  });
+});
+
 describe('the bundled files of the skills a run loads itself', () => {
   const agents = { capabilities: ['skills', 'execute_code', 'subagents'] };
   const config = { endpoints: { agents } } as unknown as AppConfig;
@@ -1133,6 +1436,36 @@ describe('the bundled files of the skills a run loads itself', () => {
 
     expect(commandFiles).toEqual([['skills/house-style/scripts/run.py']]);
   });
+
+  it.each([false, true])(
+    'and a stored response keeps what its subagent did (stream: %s)',
+    async (stream) => {
+      visible = skillIds;
+      command = true;
+      const caller = user;
+      user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+      try {
+        await request(createApp(config))
+          .post('/responses')
+          .send({ model: 'agent_lead', input: 'Run it', store: true, stream })
+          .expect(200);
+        await settled;
+      } finally {
+        user = caller;
+      }
+      const [reply] = await runAsSystem(() =>
+        mongoose.models.Message.find({ isCreatedByUser: false }).sort({ _id: -1 }).limit(1).lean(),
+      );
+      expect(reply.content[1].tool_call).toMatchObject({
+        name: 'subagent',
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_coder' },
+        subagent_content: expect.arrayContaining([
+          expect.objectContaining({ type: 'tool_call' }),
+          expect.objectContaining({ type: 'text' }),
+        ]),
+      });
+    },
+  );
 });
 
 describe('a run that ends early', () => {
@@ -1462,4 +1795,90 @@ describe('the title of a conversation that a Responses run starts', () => {
     expect(await mongoose.models.Conversation.countDocuments({})).toBe(before);
     expect(asked).toHaveLength(1);
   });
+});
+
+describe('a stored conversation that has outgrown the window', () => {
+  const text = (content: unknown) =>
+    Array.isArray(content) ? content.map((part) => part.text).join('') : content;
+  const long = (word: string) => `${word}? ${'More words. '.repeat(250)}`;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      await mongoose.models.Agent.create({
+        id: 'agent_small',
+        name: 'Small window',
+        author: user.id,
+        tenantId: TENANT,
+        instructions: 'Answer briefly.',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        model_parameters: { maxContextTokens: 1500 },
+      });
+    }),
+  );
+
+  /** A conversation over the route. Each question gives back what every model call of it was sent. */
+  function converse(stream: boolean) {
+    let previous: string | undefined;
+    const ask = async (input: string) => {
+      const before = asked.length;
+      const answer = await request(createApp())
+        .post('/responses')
+        .send({
+          model: 'agent_small',
+          store: true,
+          stream,
+          input,
+          previous_response_id: previous,
+        })
+        .expect(200);
+      previous = stream ? /"id":"(resp_[^"]+)"/.exec(answer.text)?.[1] : answer.body.id;
+      await settled;
+      return asked
+        .slice(before)
+        .map(({ messages }) => messages.map(({ content }) => text(content)));
+    };
+    return { ask, reply: () => mongoose.models.Message.findOne({ messageId: previous }) };
+  }
+
+  it.each([false, true])(
+    'is summarized once, and the next turn goes on from there (stream: %s)',
+    async (stream) => {
+      const { ask } = converse(stream);
+      await ask(long('One'));
+      expect(await ask(long('Two'))).toHaveLength(2);
+      const third = await ask('And now?');
+      expect(third).toEqual([
+        [
+          'Answer briefly.\n\n## Conversation Summary\n\nHello from the model.',
+          long('Two'),
+          'Hello from the model.',
+          'And now?',
+        ],
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    'counts a turn as the one before it had learned to, and hands that on (stream: %s)',
+    async (stream) => {
+      const { ask, reply } = converse(stream);
+      const learn = async (encoding: string) => {
+        const contextMeta = { calibrationRatio: 4, encoding };
+        await mongoose.models.Message.updateOne(
+          { messageId: (await reply())?.messageId },
+          { contextMeta },
+        );
+        return contextMeta;
+      };
+      await ask(long('One'));
+      expect(await ask('Short.')).toHaveLength(1);
+      await learn('claude');
+      expect(await ask('Measured for another model.')).toHaveLength(1);
+      const learned = await learn('o200k_base');
+      /** What fitted before now needs a summary first. */
+      expect(await ask('Four times as many tokens.')).toHaveLength(2);
+      expect((await reply())?.contextMeta).toMatchObject(learned);
+    },
+  );
 });

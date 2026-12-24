@@ -1,4 +1,5 @@
 import { ReasoningEffort } from 'librechat-data-provider';
+import { isValidTimezone } from '~/schedules/cadence';
 
 const RANGES = {
   temperature: [0, 2],
@@ -32,6 +33,13 @@ export function describeInvalidParameter(
     if (value != null && (typeof value !== 'number' || !Number.isInteger(value) || value < 1)) {
       return `${key} must be a positive integer or null`;
     }
+  }
+  const { timezone } = request;
+  if (timezone && (typeof timezone !== 'string' || !isValidTimezone(timezone))) {
+    return 'timezone must be an IANA time zone, such as Europe/Berlin';
+  }
+  if (request.memory !== undefined && request.memory !== 'none') {
+    return 'memory must be none, or left out';
   }
   const { name, value } = effort;
   if (value != null && (typeof value !== 'string' || !EFFORTS.includes(value))) {

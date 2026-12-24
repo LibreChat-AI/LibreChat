@@ -99,6 +99,7 @@ beforeAll(async () => {
     fs.writeFile(path.join(root, 'exhibit/manifest.json'), JSON.stringify(bundle)),
     fs.writeFile(path.join(root, 'exhibit/view.js'), ''),
     fs.writeFile(path.join(root, 'exhibit/shim.js'), ''),
+    fs.writeFile(path.join(root, 'exhibit/check.js'), ''),
   ]);
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());

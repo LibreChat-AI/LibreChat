@@ -627,6 +627,17 @@ export const prompts = () => `${BASE_URL}/api/prompts`;
 export const addPromptToGroup = (groupId: string) =>
   `${BASE_URL}/api/prompts/groups/${groupId}/prompts`;
 
+/** Where agents are served to A2A clients, on any origin that serves this app's API. */
+const A2A_PATH = '/api/agents/a2a/v1';
+
+/** The address an A2A client calls an agent at, below the public address of the server. */
+export const a2aAgent = (origin: string, agentId: string): string =>
+  `${origin.replace(/\/+$/, '')}${A2A_PATH}/${encodeURIComponent(agentId)}`;
+
+/** The address an A2A client is set up with: that of the agent's card. */
+export const a2aAgentCard = (origin: string, agentId: string): string =>
+  `${a2aAgent(origin, agentId)}/agent-card.json`;
+
 export const agents = ({ path = '', options }: { path?: string; options?: object }) => {
   let url = `${BASE_URL}/api/agents`;
 
@@ -911,6 +922,10 @@ export const artifactView = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersion(id, version)}/view`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
+export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
+export const artifactQuestion = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/consent`;
+export const artifactConsent = (id: string) => `${artifact(id)}/consent`;
 export const artifactFile = (id: string, number: number, path: string) =>
   `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 

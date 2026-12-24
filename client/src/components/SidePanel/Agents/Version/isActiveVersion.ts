@@ -1,6 +1,7 @@
 import isEqual from 'lodash/isEqual';
 import type {
   GraphEdge,
+  AgentToolResources,
   AgentInstructionsPrompt,
   RestrictedAgentInstructionsPrompt,
 } from 'librechat-data-provider';
@@ -115,5 +116,34 @@ export const isActiveVersion = (
     matchesEdges &&
     toolsMatch() &&
     capabilitiesMatch()
+  );
+};
+
+/** Older versions can hold `files` objects instead of ids; a restore reads both. */
+const fileKeys = (resources?: AgentToolResources): string[] =>
+  Object.entries(resources ?? {})
+    .flatMap(([resource, value]) => {
+      const hydrated = (value?.files ?? []).map((file) => file.file_id);
+      const ids = new Set([...(value?.file_ids ?? []), ...hydrated]);
+      return Array.from(ids, (id) => `${resource}:${id}`);
+    })
+    .sort();
+
+/** Versions can differ only by their files, which `isActiveVersion` does not compare. A matching
+ * version is current only if restoring it would leave the files as they are: it holds exactly the
+ * agent's files, or records no file lists at all. */
+export const findActiveVersion = (
+  versions: VersionRecord[],
+  currentAgent: AgentState,
+): VersionRecord | null => {
+  const files = fileKeys(currentAgent?.tool_resources);
+  return (
+    versions.find(
+      (version) =>
+        isActiveVersion(version, currentAgent, versions) &&
+        (!currentAgent ||
+          !version.tool_resources ||
+          isEqual(fileKeys(version.tool_resources), files)),
+    ) ?? null
   );
 };

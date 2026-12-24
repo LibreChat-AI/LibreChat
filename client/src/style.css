@@ -552,12 +552,14 @@ html {
  * starts from or settles into its current place, even when the stack moves underneath it. */
 .toast-root {
   --toast-move: 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Which way the stack grows: down from the top edge, or up from the bottom one. */
+  --toast-way: 1;
   inset-inline: 0;
   opacity: 1;
   pointer-events: auto;
   position: absolute;
   top: 0;
-  transform: translateY(var(--toast-y)) scale(var(--toast-scale));
+  transform: translateY(calc(var(--toast-y) * var(--toast-way))) scale(var(--toast-scale));
   transform-origin: bottom;
   transition:
     transform var(--toast-move),
@@ -566,6 +568,12 @@ html {
     visibility var(--toast-move);
   z-index: calc(100 - var(--toast-index));
 }
+.toast-root[data-side='bottom'] {
+  --toast-way: -1;
+  bottom: 0;
+  top: auto;
+  transform-origin: top;
+}
 /* Bridges the gap to the next card, so moving between them does not fold the stack. */
 .toast-root[data-fanned='true']::after {
   content: '';
@@ -573,6 +581,10 @@ html {
   inset-inline: 0;
   position: absolute;
   top: 100%;
+}
+.toast-root[data-side='bottom'][data-fanned='true']::after {
+  bottom: 100%;
+  top: auto;
 }
 .toast-root[data-hidden='true'] {
   opacity: 0;
@@ -626,19 +638,19 @@ html {
 @keyframes toast-open {
   0% {
     opacity: 0;
-    transform: translateY(-100%) scale(0.96);
+    transform: translateY(calc(-100% * var(--toast-way))) scale(0.96);
   }
 }
 @keyframes toast-close {
   to {
     opacity: 0;
-    transform: translateY(-100%) scale(0.96);
+    transform: translateY(calc(-100% * var(--toast-way))) scale(0.96);
   }
 }
 @keyframes toast-fade {
   to {
     opacity: 0;
-    transform: translateY(var(--toast-y)) scale(0.9);
+    transform: translateY(calc(var(--toast-y) * var(--toast-way))) scale(0.9);
   }
 }
 @keyframes toast-swipe {
@@ -669,7 +681,7 @@ html {
 }
 
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
- * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
+ * `Collapse`, `SignIn`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
 @utility resize-rows {
   transition-property: grid-template-rows;

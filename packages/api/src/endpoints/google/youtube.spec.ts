@@ -2,6 +2,7 @@ import { Providers } from '@librechat/agents';
 import { ContentTypes } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 import {
+  addYouTubeVideos,
   hasUrlContextTool,
   extractYouTubeUrls,
   hasYouTubeVideoParts,
@@ -444,6 +445,32 @@ describe('hasYouTubeVideoParts', () => {
       { type: 'media' },
     ] as unknown as MessageContentComplex[];
     expect(hasYouTubeVideoParts(content)).toBe(false);
+  });
+});
+
+describe('addYouTubeVideos', () => {
+  const text = 'Compare https://youtu.be/dQw4w9WgXcQ and https://youtu.be/jNQXAC9IVRw';
+  const agent = {
+    provider: Providers.GOOGLE,
+    model: 'gemini-1.5-pro',
+    tools: [{ urlContext: {} }],
+  };
+  const count = (parts?: unknown[]) =>
+    parts?.filter((part) => Reflect.get(Object(part), 'type') === 'media').length;
+
+  it('goes by the model the run uses, not the one saved on the agent', () => {
+    expect(count(addYouTubeVideos({ agent, text, content: text }))).toBe(1);
+    const newer = { ...agent, model_parameters: { model: 'gemini-2.5-flash' } };
+    expect(count(addYouTubeVideos({ agent: newer, text, content: text }))).toBe(2);
+  });
+
+  it.each([
+    ['another provider', { ...agent, provider: Providers.OPENAI }, text],
+    ['no url_context', { ...agent, tools: [] }, text],
+    ['no agent', undefined, text],
+    ['no link', agent, 'Hello'],
+  ])('adds nothing for %s', (_case, run, content) => {
+    expect(addYouTubeVideos({ agent: run, text: content, content })).toBeUndefined();
   });
 });
 

@@ -39,6 +39,25 @@ describe('lockArtifactResult', () => {
     expect(lockArtifactResult(locked)).toBe(locked);
   });
 
+  it('names what the page may read, and keeps it out of a shared chat', () => {
+    const output =
+      '{"artifact_id":"artifact_a","version":2,"kind":"html","title":"T","live":[["ware\\"house","run"],["crm","find]"]],"entry":"index.html"}';
+    expect(parseArtifactResult(output)).toMatchObject({
+      live: [
+        ['ware"house', 'run'],
+        ['crm', 'find]'],
+      ],
+    });
+    const counted = output.replace('"live"', '"problems":3,"live"');
+    expect(parseArtifactResult(counted)).toMatchObject({ problems: 3, live: expect.any(Array) });
+    /** What was cut off is not guessed, and the rest can still be read. */
+    const cut = parseArtifactResult(output.slice(0, output.indexOf('"find')));
+    expect(cut).toEqual({ artifactId: 'artifact_a', version: 2, kind: 'html', title: 'T' });
+    expect(lockArtifactResult(output)).not.toContain('run');
+    const shown = artifactShownBy('create_artifact', output);
+    expect(shown && includeArtifactResult(shown)).not.toContain('run');
+  });
+
   it('says nothing about a result that it does not know', () => {
     const list = JSON.stringify({ artifacts: [JSON.parse(saved())] });
     const inspected = '{"artifact_id":"artifact_SECRET","version":2,"shared_with":"SECRET"}';

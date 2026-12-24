@@ -89,7 +89,7 @@ import { createKeyMethods, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
-export type { ServedArtifact, ServedArtifactFile } from './exhibit/serve';
+export type { ServedArtifact, ServedArtifactKey, ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
 /* Tool Favorites */
@@ -791,6 +791,7 @@ export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
 export { deriveListingVisibility } from './listing';
 export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
 export type {
+  AudienceRequest,
   PendingVersion,
   ReviewQueueItem,
   ReviewQueuePage,

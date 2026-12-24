@@ -1,11 +1,9 @@
-import { useEffect } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { KeyRound } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, InfoHoverCard } from '@librechat/client';
+import { Alert, Button, Spinner, InfoHoverCard } from '@librechat/client';
 import type { TListingInstall } from 'librechat-data-provider';
-import ServerInitializationSection from '~/components/MCP/ServerInitializationSection';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
@@ -15,25 +13,34 @@ import Retry from './Retry';
 
 /**
  * The Connect step for an installed MCP server that needs the user's own credentials: the same
- * sign-in and key controls the MCP settings use. The server is found only by the name the install
+ * dialog the MCP settings use. The server is found only by the name the install
  * reports, never by title, so a same-titled server of the user's own is not shown instead.
  * The live server can still be on an older version after an activation failure.
  */
-function Server({ serverName }: { serverName?: string }) {
+function Server({ serverName, onConnected }: { serverName?: string; onConnected?: () => void }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
   const { isError, isFetching, refetch } = useMCPServersQuery();
   const { availableMCPServers } = manager;
-  const configProps = manager.getConfigDialogProps();
+  const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
   const titles = useMCPTitleMap();
   const server = availableMCPServers.find((item) => item.serverName === serverName);
-  const connected =
-    server != null &&
+  const state =
+    server &&
     getMCPControlState(
       manager.connectionStatus?.[server.serverName],
       manager.connectionViews?.[server.serverName],
-    ) === 'connected';
+    );
+  const connected = state === 'connected';
+  const before = useRef(state);
+  /** Not for a server that was connected already: its controls are what the user came for. */
+  useEffect(() => {
+    if (connected && before.current && before.current !== 'connected') {
+      onConnected?.();
+    }
+    before.current = state;
+  }, [state, connected, onConnected]);
   /** The install status follows the connection, so `needs_auth` settles without a reload. */
   useEffect(() => {
     if (connected) {
@@ -54,32 +61,31 @@ function Server({ serverName }: { serverName?: string }) {
       <p className="text-text-secondary text-sm">{localize('com_marketplace_connect_wait')}</p>
     );
   }
-  const controls = manager.getServerStatusIconProps(server.serverName);
+  const name = server.serverName;
+  const hasFields = Object.keys(server.config.customUserVars ?? {}).length > 0;
+  const requestScoped =
+    manager.connectionViews?.[name]?.requestScoped ?? server.requestScoped === true;
+  const working = manager.isInitializing(name) && manager.getOAuthUrl(name) == null;
+  const configures = connected || (hasFields && requestScoped);
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-1.5">
-        <div className="min-w-0 flex-1">
-          <ServerInitializationSection
-            serverName={server.serverName}
-            requiresOAuth={
-              server.config.oauth != null ||
-              server.config.requiresOAuth === true ||
-              controls?.serverStatus?.requiresOAuth === true
-            }
-            hasCustomUserVars={controls?.hasCustomUserVars}
-          />
-        </div>
-        <InfoHoverCard icon="info" text={localize('com_marketplace_connect_hint')} />
-      </div>
-      {controls?.hasCustomUserVars && (
-        <Button variant="outline" onClick={controls.onConfigClick}>
-          <KeyRound className="size-4" aria-hidden="true" />
-          {localize('com_nav_mcp_configure_server', {
-            0: titles.get(server.serverName) ?? server.serverName,
-          })}
-        </Button>
-      )}
-      {configProps && <MCPConfigDialog {...configProps} />}
+    <div className="flex items-center gap-1.5">
+      <Button
+        type="button"
+        variant={configures ? 'outline' : 'submit'}
+        disabled={working}
+        onClick={() => {
+          setOpen(true);
+          /** Nothing to fill in first, so the press already connects. */
+          if (!configures && !hasFields) void manager.connectServer(name);
+        }}
+      >
+        {working && <Spinner className="size-4" />}
+        {localize(configures ? 'com_nav_mcp_configure_server' : 'com_nav_mcp_connect_server', {
+          0: titles.get(name) ?? name,
+        })}
+      </Button>
+      <InfoHoverCard icon="info" text={localize('com_marketplace_connect_hint')} />
+      <MCPConfigDialog serverName={name} isOpen={open} onOpenChange={setOpen} />
     </div>
   );
 }
@@ -87,11 +93,15 @@ function Server({ serverName }: { serverName?: string }) {
 export default function Connect({
   serverName,
   agentSetup,
-}: Pick<TListingInstall, 'serverName' | 'agentSetup'>) {
+  onConnected,
+}: Pick<TListingInstall, 'serverName' | 'agentSetup'> & {
+  /** The user has just connected the server of `serverName` here. */
+  onConnected?: () => void;
+}) {
   const localize = useLocalize();
   if (!agentSetup) {
     return serverName ? (
-      <Server serverName={serverName} />
+      <Server serverName={serverName} onConnected={onConnected} />
     ) : (
       <Alert variant="warning">{localize('com_marketplace_needs_auth')}</Alert>
     );

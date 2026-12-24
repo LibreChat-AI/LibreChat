@@ -60,6 +60,7 @@ import { createAgentRunConcurrency } from '../limits/runs';
 import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
+import { bufferSubagentUpdate } from '../aggregation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
@@ -2021,6 +2022,36 @@ describe('a stopped run keeps its output', () => {
     const calls = reply.content.filter((part: { type: string }) => part.type === 'tool_call');
     expect(calls).toEqual([
       { type: 'tool_call', tool_call: expect.objectContaining({ id: 'done', output: 'Found' }) },
+    ]);
+  });
+
+  it('keeps what a finished subagent did', async () => {
+    const f = await fixture();
+    const id = await start(f, (aggregator) => {
+      aggregator.toolCalls.set('asked', { id: 'asked', name: 'subagent', arguments: '{}' });
+      aggregator.toolOutputs.set('asked', 'Found');
+      bufferSubagentUpdate(
+        aggregator.subagents,
+        {
+          runId: 'run',
+          subagentRunId: 'child',
+          subagentType: 'agent_child',
+          subagentKind: 'agent',
+          subagentAgentId: 'agent_child',
+          parentToolCallId: 'asked',
+          phase: 'start',
+          timestamp: '',
+        },
+        () => undefined,
+      );
+    });
+
+    const { body } = await stop(f, id);
+
+    expect(JSON.stringify(body)).not.toContain('agent_child');
+    const [, reply] = await rows();
+    expect(reply.content).toMatchObject([
+      { tool_call: { id: 'asked', subagentIdentity: { subagentAgentId: 'agent_child' } } },
     ]);
   });
 

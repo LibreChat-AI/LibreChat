@@ -536,7 +536,7 @@ describe('validateImageRequest middleware', () => {
       expect(next).toHaveBeenCalled();
     });
 
-    test('should reject image paths without base path when DOMAIN_CLIENT is set', async () => {
+    test('should serve the owner when a proxy strips the base path', async () => {
       process.env.DOMAIN_CLIENT = 'http://localhost:3080/librechat';
       const validToken = jwt.sign(
         { id: validObjectId, exp: Math.floor(Date.now() / 1000) + 3600 },
@@ -546,6 +546,21 @@ describe('validateImageRequest middleware', () => {
       req.originalUrl = `/images/${validObjectId}/test.jpg`;
 
       await validateImageRequest(req, res, next);
+      expect(next).toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    test("should refuse another user's image when a proxy strips the base path", async () => {
+      process.env.DOMAIN_CLIENT = 'http://localhost:3080/librechat';
+      const validToken = jwt.sign(
+        { id: validObjectId, exp: Math.floor(Date.now() / 1000) + 3600 },
+        process.env.JWT_REFRESH_SECRET,
+      );
+      req.headers.cookie = `refreshToken=${validToken}`;
+      req.originalUrl = '/images/65cfb246f7ecadb8b1e8036c/test.jpg';
+
+      await validateImageRequest(req, res, next);
+      expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(403);
       expect(res.send).toHaveBeenCalledWith('Access Denied');
     });

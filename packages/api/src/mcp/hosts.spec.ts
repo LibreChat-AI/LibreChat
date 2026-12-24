@@ -285,6 +285,21 @@ describe('assertCredentialHosts', () => {
     const rules = ['https://team.vendor.example:8443'];
     expect(() => check(url, 'team.vendor.example:8443', rules)).not.toThrow();
     expect(() => check(url, 'team.vendor.example:9443', rules)).toThrow();
+    expect(() => check(url, 'team.vendor.example', ['team.vendor.example:80'])).toThrow();
+  });
+
+  it.each([
+    ['https', '443'],
+    ['http', '80'],
+  ])('reads the default %s port in a rule and in a URL', (scheme, port) => {
+    const url = `${scheme}://{{HOST}}/mcp`;
+    const rules = [`${scheme}://team.vendor.example:${port}`];
+    expect(() => check(url, `team.vendor.example:${port}`, rules)).not.toThrow();
+    expect(() => check(url, 'team.vendor.example', rules)).not.toThrow();
+    expect(() => check(url, 'team.vendor.example:8443', rules)).toThrow();
+    const other = scheme === 'https' ? 'http' : 'https';
+    expect(() => check(`${other}://{{HOST}}/mcp`, 'team.vendor.example', rules)).toThrow();
+    expect(() => check(url, 'team.vendor.example', [`team.vendor.example:${port}`])).not.toThrow();
   });
 
   it.each([

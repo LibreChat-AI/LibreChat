@@ -2420,6 +2420,39 @@ export function deleteArtifact(id: string): Promise<void> {
   return request.delete(endpoints.artifact(id));
 }
 
+/** The answers come line by line as they are ready, each a `TLiveLine`. */
+export function runArtifactCalls(
+  id: string,
+  number: number,
+  payload: ex.TLiveRequest,
+  signal: AbortSignal,
+): Promise<Response> {
+  return request.authenticatedFetch(endpoints.artifactCalls(id, number), {
+    signal,
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** What the person has to be asked before the page of this version may call anything. */
+export function getArtifactQuestion(id: string, number: number): Promise<ex.TLiveQuestion> {
+  return request.get(endpoints.artifactQuestion(id, number));
+}
+
+export function answerArtifactQuestion(
+  id: string,
+  number: number,
+  payload: ex.TLiveConsent,
+): Promise<ex.TLiveQuestion> {
+  return request.post(endpoints.artifactQuestion(id, number), payload);
+}
+
+/** Takes back everything the person has allowed the pages of this artifact, if they are `user`. */
+export function withdrawArtifactConsent(id: string, user: string): Promise<ex.TLiveWithdrawal> {
+  return request.deleteWithOptions(endpoints.artifactConsent(id), { data: { user } });
+}
+
 /** Null when the artifact has no public link. */
 export function getArtifactLink(id: string): Promise<ex.TArtifactLinkState> {
   return request.get(endpoints.artifactLink(id));

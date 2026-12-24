@@ -7,8 +7,8 @@ import { CircleCheck, Info, OctagonAlert, TriangleAlert, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react';
 import type { ToastState } from '~/store';
 import { toastHoldsAtom, toastsAtom } from '~/store';
+import { useClearance, useLocalize } from '~/hooks';
 import { NotificationSeverity } from '~/common';
-import { useLocalize } from '~/hooks';
 import { Spinner } from '~/svgs';
 import { cn } from '~/utils';
 
@@ -27,6 +27,31 @@ const EXIT_MS = 400;
 const ANNOUNCE_DELAY_MS = 250;
 /** How long a message stays in the live region, long enough to be picked up. */
 const ANNOUNCED_MS = 1000;
+
+export const toastPositions = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+] as const;
+
+/** Where toasts appear. Left and right are the sides of the screen in every language. */
+export type ToastPosition = (typeof toastPositions)[number];
+
+/** On a phone a toast is as wide as the screen, so only top and bottom make a difference. */
+const placements: Record<ToastPosition, string> = {
+  'top-left': 'sm:ml-0',
+  'top-center': '',
+  'top-right': 'sm:mr-0',
+  'bottom-left': 'sm:ml-0',
+  'bottom-center': '',
+  'bottom-right': 'sm:mr-0',
+};
+
+const BOTTOM =
+  'top-auto bottom-[max(calc(var(--toast-clearance,0px)_+_0.75rem),env(safe-area-inset-bottom))]';
 
 /**
  * Shared by `Toaster` and by dialogs that keep a toast of their own inside them.
@@ -192,6 +217,7 @@ type Place = { index: number; y: number; height?: number; fanned: boolean };
 function ToastCard({
   toast,
   place,
+  side,
   paused,
   onClose,
   onEscape,
@@ -201,6 +227,8 @@ function ToastCard({
   toast: ToastState;
   /** Absent once the toast is closing, when it leaves from where it was. */
   place?: Place;
+  /** The edge of the screen it comes from and leaves to. */
+  side: 'top' | 'bottom';
   paused: boolean;
   onClose: (key: number) => void;
   /** Answers an Escape for the toast in front, and says whether it did. */
@@ -265,6 +293,7 @@ function ToastCard({
       /** Timed here instead, so every window counts down, pauses and updates together. */
       duration={Infinity}
       className="toast-root rounded-theme-popover focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden"
+      data-side={side}
       data-front={index === 0}
       data-fanned={fanned}
       data-hidden={hidden}
@@ -381,13 +410,24 @@ function arrange(
   return places;
 }
 
+/** How tall the stack is as it stands, and fanned out, with the space around it. */
+function extent(places: Map<number, Place>, heights: Readonly<Record<number, number>>) {
+  const shown = [...places.keys()].slice(0, VISIBLE).map((key) => (heights[key] ?? 0) + BORDER);
+  const full = shown.reduce((sum, height) => sum + height + GAP, GAP);
+  const [first = 0] = shown;
+  const fanned = [...places.values()].some((place) => place.fanned);
+  return { full, current: fanned ? full : first + (shown.length + 1) * GAP };
+}
+
 /**
  * Shows every toast raised through `showToast`. One is mounted per window: the app has one, and an
  * undocked window has its own because the reader is not looking at the app while it is in use.
  */
 export function Toaster({
   container,
+  position = 'top-center',
 }: {
+  position?: ToastPosition;
   /** Where to render, for a host whose surroundings a dialog can make inert. */
   container?: HTMLElement;
 }): React.ReactElement {
@@ -438,6 +478,11 @@ export function Toaster({
 
   const places = arrange(toasts, heights, fanned);
   const [front] = places.keys();
+  const side = position.startsWith('bottom') ? 'bottom' : 'top';
+  useClearance(viewport, side === 'bottom' && toasts.length > 0, extent(places, heights));
+
+  const centerSwipe = direction === 'rtl' ? 'left' : 'right';
+  const swipe = position.endsWith('left') ? 'left' : 'right';
 
   /**
    * Radix hands Escape to the toast that was mounted last, which may be on its way out already or
@@ -456,7 +501,7 @@ export function Toaster({
   const content = (
     <RadixToast.Provider
       announcerContainer={silent}
-      swipeDirection={direction === 'rtl' ? 'left' : 'right'}
+      swipeDirection={position.endsWith('center') ? centerSwipe : swipe}
     >
       <Announcer toasts={toasts} />
       {toasts.map((toast) => (
@@ -464,6 +509,7 @@ export function Toaster({
           key={toast.key}
           toast={toast}
           place={places.get(toast.key)}
+          side={side}
           paused={away || holds.length > 0}
           onClose={close}
           onEscape={escape}
@@ -471,7 +517,11 @@ export function Toaster({
           onMeasure={measure}
         />
       ))}
-      <ToastViewport ref={setViewport} label={`${localize('com_ui_notifications')} ({hotkey})`} />
+      <ToastViewport
+        ref={setViewport}
+        className={cn(placements[position], side === 'bottom' && BOTTOM)}
+        label={`${localize('com_ui_notifications')} ({hotkey})`}
+      />
     </RadixToast.Provider>
   );
 

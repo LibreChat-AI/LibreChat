@@ -322,8 +322,12 @@ export interface RevertAgentVersionOptions {
   /** Index resolved for `tools`. Derived from the restored tools when omitted. */
   mcpServerNames?: string[];
   mcpServerGrants?: IAgent['mcpServerGrants'];
+  /** File lists cleaned for this user; replace the ones the restore would carry over. */
+  tool_resources?: IAgent['tool_resources'];
   /** The revision the caller authorized against; the restore is refused once it moves. */
   expectedUpdatedAt?: Date;
+  /** Recorded on the version that saves the state the restore replaces. */
+  updatingUserId?: string;
 }
 
 export class AgentRevisionConflictError extends Error {
@@ -331,6 +335,17 @@ export class AgentRevisionConflictError extends Error {
   constructor(message = 'Agent was modified while reverting; reload and try again') {
     super(message);
     this.name = 'AgentRevisionConflictError';
+  }
+}
+
+/** MongoDB codes for a write whose command or resulting document passes the 16 MB limit. */
+const DOCUMENT_TOO_LARGE_CODES: ReadonlySet<number> = new Set([10334, 17280, 17419, 17420]);
+
+export class AgentDocumentTooLargeError extends Error {
+  readonly statusCode = 413;
+  constructor(message = 'Nothing was restored: the agent would pass the database size limit') {
+    super(message);
+    this.name = 'AgentDocumentTooLargeError';
   }
 }
 
@@ -1047,59 +1062,30 @@ function operatorsMutateDocument(
   return false;
 }
 
-/**
- * Check if a version already exists in the versions array, excluding timestamp and author fields.
- */
-function isDuplicateVersion(
-  updateData: Record<string, unknown>,
-  currentData: Record<string, unknown>,
-  versions: Record<string, unknown>[],
-  actionsHash: string | null = null,
-): Record<string, unknown> | null {
-  if (!versions || versions.length === 0) {
-    return null;
-  }
+/** Version metadata, which says nothing about the state a version holds. */
+const VERSION_METADATA_FIELDS: readonly string[] = [
+  '_id',
+  'id',
+  'createdAt',
+  'updatedAt',
+  'author',
+  'updatedBy',
+  'created_at',
+  'updated_at',
+  '__v',
+  'versions',
+  'actionsHash',
+];
 
-  const excludeFields = [
-    '_id',
-    'id',
-    'createdAt',
-    'updatedAt',
-    'author',
-    'updatedBy',
-    'created_at',
-    'updated_at',
-    '__v',
-    'versions',
-    'actionsHash',
-  ];
-
-  const {
-    $push: _$push,
-    $pull: _$pull,
-    $addToSet: _$addToSet,
-    $unset,
-    ...directUpdates
-  } = updateData;
-
-  if (Object.keys(directUpdates).length === 0 && !hasOperatorKeys($unset) && !actionsHash) {
-    return null;
-  }
-
-  const wouldBeVersion = { ...currentData, ...directUpdates } as Record<string, unknown>;
-  if (hasOperatorKeys($unset)) {
-    for (const path of Object.keys($unset as Record<string, unknown>)) {
-      deleteDocumentPath(wouldBeVersion, path);
-    }
-  }
-  const lastVersion = versions[versions.length - 1] as Record<string, unknown>;
-
-  if (actionsHash && lastVersion.actionsHash !== actionsHash) {
-    return null;
-  }
-
+/** Whether `version` holds the same state as `wouldBeVersion`, ignoring version metadata. */
+function holdsState(
+  wouldBeVersion: Record<string, unknown>,
+  lastVersion: Record<string, unknown>,
+): boolean {
   const allFields = new Set([...Object.keys(wouldBeVersion), ...Object.keys(lastVersion)]);
-  const importantFields = Array.from(allFields).filter((field) => !excludeFields.includes(field));
+  const importantFields = Array.from(allFields).filter(
+    (field) => !VERSION_METADATA_FIELDS.includes(field),
+  );
 
   let isMatch = true;
   for (const field of importantFields) {
@@ -1193,7 +1179,71 @@ function isDuplicateVersion(
     }
   }
 
-  return isMatch ? lastVersion : null;
+  return isMatch;
+}
+
+/**
+ * Check if a version already exists in the versions array, excluding timestamp and author fields.
+ */
+function isDuplicateVersion(
+  updateData: Record<string, unknown>,
+  currentData: Record<string, unknown>,
+  versions: Record<string, unknown>[],
+  actionsHash: string | null = null,
+): Record<string, unknown> | null {
+  if (!versions || versions.length === 0) {
+    return null;
+  }
+
+  const {
+    $push: _$push,
+    $pull: _$pull,
+    $addToSet: _$addToSet,
+    $unset,
+    ...directUpdates
+  } = updateData;
+
+  if (Object.keys(directUpdates).length === 0 && !hasOperatorKeys($unset) && !actionsHash) {
+    return null;
+  }
+
+  const wouldBeVersion = { ...currentData, ...directUpdates } as Record<string, unknown>;
+  if (hasOperatorKeys($unset)) {
+    for (const path of Object.keys($unset as Record<string, unknown>)) {
+      deleteDocumentPath(wouldBeVersion, path);
+    }
+  }
+  const lastVersion = versions[versions.length - 1] as Record<string, unknown>;
+
+  if (actionsHash && lastVersion.actionsHash !== actionsHash) {
+    return null;
+  }
+
+  return holdsState(wouldBeVersion, lastVersion) ? lastVersion : null;
+}
+
+/** The part of an agent document a version entry holds. */
+function toVersionState(agent: Record<string, unknown>): Record<string, unknown> {
+  const {
+    __v,
+    _id,
+    id: _agentId,
+    versions: _versions,
+    author: _author,
+    marketplace: _marketplace,
+    ...state
+  } = agent;
+  return state;
+}
+
+/** Matches the file lists as read, so a restore cannot drop a file attached after the read. */
+function fileListFilter(toolResources: AgentToolResources | undefined): Record<string, unknown> {
+  return Object.fromEntries(
+    TOOL_RESOURCE_KEYS.map((key) => {
+      const ids = toolResources?.[key]?.file_ids;
+      return [`tool_resources.${key}.file_ids`, ids?.length ? ids : { $in: [null, []] }];
+    }),
+  );
 }
 
 /**
@@ -1769,6 +1819,21 @@ export function createAgentMethods(
     ).lean<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>>();
   }
 
+  /** The hash a version entry records for the metadata of the agent's actions, if it has any. */
+  async function hashAgentActions(agentActions: string[] | undefined): Promise<string | null> {
+    const actionIds = (agentActions ?? [])
+      .map((action) => action.split(actionDelimiter)[1])
+      .filter(Boolean);
+    if (agentActions == null || actionIds.length === 0) {
+      return null;
+    }
+    const actions = await getActions({ actionId: actionIds }, true);
+    return generateActionMetadataHash(
+      agentActions,
+      actions as Array<{ action_id: string; metadata: Record<string, unknown> | null }>,
+    );
+  }
+
   /**
    * Update an agent with new data without overwriting existing properties,
    * or create a new agent if it doesn't exist.
@@ -1806,15 +1871,8 @@ export function createAgentMethods(
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
       const currentObject = currentAgent.toObject() as unknown as Record<string, unknown>;
-      const {
-        __v,
-        _id,
-        id: __id,
-        versions,
-        author: _author,
-        marketplace: _marketplace,
-        ...versionData
-      } = currentObject;
+      const versions = currentObject.versions;
+      const versionData = toVersionState(currentObject);
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
@@ -1874,30 +1932,10 @@ export function createAgentMethods(
         }
       }
 
-      let actionsHash: string | null = null;
-
-      // Generate actions hash if agent has actions
-      if (currentAgent.actions && currentAgent.actions.length > 0) {
-        const actionIds = currentAgent.actions
-          .map((action: string) => {
-            const parts = action.split(actionDelimiter);
-            return parts[1];
-          })
-          .filter(Boolean);
-
-        if (actionIds.length > 0) {
-          try {
-            const actions = await getActions({ actionId: actionIds }, true);
-
-            actionsHash = await generateActionMetadataHash(
-              currentAgent.actions,
-              actions as Array<{ action_id: string; metadata: Record<string, unknown> | null }>,
-            );
-          } catch (error) {
-            logger.error('Error fetching actions for hash generation:', error);
-          }
-        }
-      }
+      const actionsHash = await hashAgentActions(currentAgent.actions).catch((error) => {
+        logger.error('Error fetching actions for hash generation:', error);
+        return null;
+      });
 
       const shouldCreateVersion =
         !skipVersioning &&
@@ -2127,7 +2165,9 @@ export function createAgentMethods(
     const agent = await updateAgent(
       { id: agent_id, _id: current._id },
       { $addToSet: { tools: tool_resource, [fileIdsPath]: file_id } },
-      { updatingUserId },
+      /** A full snapshot per file grows the document with the square of the file count,
+       *  toward MongoDB's 16 MB limit. */
+      { updatingUserId, skipVersioning: true },
     );
     if (!agent) {
       throw new Error('Agent not found for adding resource file');
@@ -3372,6 +3412,10 @@ export function createAgentMethods(
   /**
    * Reverts an agent to a specific version in its version history.
    *
+   * The state the restore replaces is saved as a version by the same write, so files attached
+   * since the last save stay recoverable. No entry is added when the newest version already holds
+   * that state, or when the restore changes nothing.
+   *
    * The MCP server index is always rewritten for the restored tools rather than taken from
    * the snapshot: a snapshot may predate the index or name servers its tools no longer use,
    * and agent-scoped MCP access is granted from this index.
@@ -3429,6 +3473,9 @@ export function createAgentMethods(
     if (options.tools) {
       revertToVersion.tools = options.tools;
     }
+    if (options.tool_resources) {
+      revertToVersion.tool_resources = options.tool_resources;
+    }
     const restoredTools = Array.isArray(revertToVersion.tools)
       ? (revertToVersion.tools as string[])
       : (agent.tools ?? []);
@@ -3466,15 +3513,47 @@ export function createAgentMethods(
       'text_only',
       'allow_parameter_overrides',
       'allow_caller_instructions',
+      'memory_access',
     ]) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;
       }
     }
-    const revertUpdate =
-      Object.keys(unsetOnRestore).length > 0
-        ? { $set: revertToVersion, $unset: unsetOnRestore }
-        : { $set: revertToVersion };
+    const currentObject = agent.toObject() as unknown as Record<string, unknown>;
+    /** Compared with empty objects kept: a version may hold `{}` where the document would drop it. */
+    const comparedObject = agent.toObject({ minimize: false }) as unknown as Record<
+      string,
+      unknown
+    >;
+    const compared = toVersionState(comparedObject);
+    const actionsHash = await hashAgentActions(agent.actions);
+    const history = comparedObject.versions as Record<string, unknown>[];
+    const newest = history[history.length - 1];
+    const isSaved =
+      newest != null &&
+      (!actionsHash || newest.actionsHash === actionsHash) &&
+      holdsState(compared, newest);
+    const written = Object.keys(revertToVersion);
+    const changesNothing =
+      Object.keys(unsetOnRestore).every((field) => compared[field] === undefined) &&
+      holdsState(Object.fromEntries(written.map((key) => [key, compared[key]])), revertToVersion);
+
+    const revertUpdate: Record<string, unknown> = { $set: revertToVersion };
+    if (Object.keys(unsetOnRestore).length > 0) {
+      revertUpdate.$unset = unsetOnRestore;
+    }
+    if (!isSaved && !changesNothing) {
+      revertUpdate.$push = {
+        versions: {
+          ...toVersionState(currentObject),
+          updatedAt: new Date(),
+          ...(actionsHash && { actionsHash }),
+          ...(options.updatingUserId && {
+            updatedBy: new mongoose.Types.ObjectId(options.updatingUserId),
+          }),
+        },
+      };
+    }
     await holdFiles(
       mongoose,
       toolResourceFileIds(revertToVersion),
@@ -3484,12 +3563,25 @@ export function createAgentMethods(
     const revertedAgent = await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(revertToVersion),
-      async () =>
-        await Agent.findOneAndUpdate(
-          { ...searchParameter, _id: agent._id, updatedAt: originalRevision },
-          revertUpdate,
-          { returnDocument: 'after' },
-        ).lean<IAgent>(),
+      async () => {
+        try {
+          return await Agent.findOneAndUpdate(
+            {
+              ...searchParameter,
+              _id: agent._id,
+              updatedAt: originalRevision,
+              ...fileListFilter(agent.tool_resources),
+            },
+            revertUpdate,
+            { returnDocument: 'after' },
+          ).lean<IAgent>();
+        } catch (error) {
+          if (DOCUMENT_TOO_LARGE_CODES.has((error as { code?: number }).code ?? 0)) {
+            throw new AgentDocumentTooLargeError();
+          }
+          throw error;
+        }
+      },
       async (agentAfterRevert, lostEnvironmentId) => {
         if (agentAfterRevert == null) {
           return;

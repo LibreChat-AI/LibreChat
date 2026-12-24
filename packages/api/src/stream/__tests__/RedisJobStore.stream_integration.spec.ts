@@ -1,7 +1,7 @@
 import { StandardGraph } from '@librechat/agents';
 import { StepTypes, readScheduleMCPReceipts } from 'librechat-data-provider';
+import type { Agents, TMessageContentParts } from 'librechat-data-provider';
 import type { RedisClientType, RedisClusterType } from '@redis/client';
-import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type { SteerQueueItem, SteerReceipt } from '../interfaces/IJobStore';
 import {
@@ -2781,6 +2781,51 @@ describe('RedisJobStore Integration Tests', () => {
 
       await instance1.destroy();
       await instance2.destroy();
+    });
+
+    test("gives a subagent's text back to an instance that rebuilds the paused answer", async () => {
+      expect(ioredisClient).not.toBeNull();
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const { restoreSubagentContent } = await import('../../agents/aggregation');
+      const [host, other] = [new RedisJobStore(ioredisClient!), new RedisJobStore(ioredisClient!)];
+      await Promise.all([host.initialize(), other.initialize()]);
+      try {
+        const streamId = `subagent-content-${Date.now()}`;
+        await host.createJob(streamId, 'user-1', streamId);
+        const call = { id: 'call-1', name: 'subagent', args: '{}' };
+        await host.appendChunk(streamId, {
+          event: 'on_run_step',
+          data: {
+            id: 'step-1',
+            runId: 'run-1',
+            index: 0,
+            stepDetails: { type: 'tool_calls', tool_calls: [call] },
+          },
+        });
+
+        const content = (await other.getContentParts(streamId))?.content ?? [];
+        expect(content).toEqual([
+          { type: 'tool_call', tool_call: expect.objectContaining({ id: 'call-1' }) },
+        ]);
+        expect(content[0]).not.toHaveProperty('tool_call.subagent_content');
+
+        const activity = [{ type: 'text', text: 'Before the question.' }];
+        const restored = await restoreSubagentContent(
+          { aggregatedContent: content as TMessageContentParts[] },
+          { messageId: 'answer', conversationId: streamId, user: 'user-1' },
+          async () => [
+            {
+              content: [{ type: 'tool_call', tool_call: { ...call, subagent_content: activity } }],
+            },
+          ],
+        );
+        expect(restored?.aggregatedContent?.[0]).toHaveProperty(
+          'tool_call.subagent_content',
+          activity,
+        );
+      } finally {
+        await Promise.all([host.destroy(), other.destroy()]);
+      }
     });
 
     test('reports the generation-wide durable count after chunk trimming', async () => {

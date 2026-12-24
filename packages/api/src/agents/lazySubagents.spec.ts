@@ -1,5 +1,5 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { SkillsScope } from 'librechat-data-provider';
+import { MemoryAccess, SkillsScope } from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import type { GraphMemberPin } from './lazySubagents';
@@ -157,6 +157,12 @@ describe('getLazySubagentConfigId', () => {
     expect(getLazySubagentConfigId({ ...agent, allow_caller_instructions: false })).not.toBe(
       getLazySubagentConfigId(agent),
     );
+  });
+
+  it('changes when the owner chooses what it does with memories, and only then', () => {
+    const id = getLazySubagentConfigId(agent);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: MemoryAccess.none })).not.toBe(id);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: null })).toBe(id);
   });
 
   it('changes when the persisted skill catalog scope changes', () => {

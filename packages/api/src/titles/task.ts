@@ -174,6 +174,13 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
           onError: () => undefined,
         })
       : undefined;
+    /** Not awaited: admission must not wait on the transport. */
+    watch?.ready?.catch((error) =>
+      deps.logger.error(
+        '[titles] Failed to watch for title cancellation',
+        getSafeErrorMetadata(error),
+      ),
+    );
     const renew = async () => {
       if (discarded || state === 'settled' || !(await owns(key, id))) return;
       await deps.markers.set(key, { attempt: id, expiresAt: Date.now() + leaseMs }, leaseMs);

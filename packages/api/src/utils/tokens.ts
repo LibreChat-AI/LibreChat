@@ -814,11 +814,20 @@ export function matchModelName(
   return matchedPattern || modelName;
 }
 
+/** A malformed cache price is dropped on its own, so it never rejects the rest of the list. */
+const cachePriceSchema: z.ZodCatch<z.ZodOptional<z.ZodString>> = z
+  .string()
+  .optional()
+  .catch(undefined);
+
 export const modelSchema: z.ZodObject<{
   id: z.ZodString;
   pricing: z.ZodObject<{
     prompt: z.ZodString;
     completion: z.ZodString;
+    input_cache_read: typeof cachePriceSchema;
+    input_cache_write: typeof cachePriceSchema;
+    input_cache_write_1h: typeof cachePriceSchema;
   }>;
   context_length: z.ZodNumber;
 }> = z.object({
@@ -826,6 +835,9 @@ export const modelSchema: z.ZodObject<{
   pricing: z.object({
     prompt: z.string(),
     completion: z.string(),
+    input_cache_read: cachePriceSchema,
+    input_cache_write: cachePriceSchema,
+    input_cache_write_1h: cachePriceSchema,
   }),
   context_length: z.number(),
 });
@@ -835,6 +847,13 @@ export const inputSchema: z.ZodObject<{
 }> = z.object({
   data: z.array(modelSchema),
 });
+
+/** A fetched price field, with the key admins use for it and the key billing reads. */
+const CACHE_PRICES = [
+  ['input_cache_read', 'cacheRead', 'read'],
+  ['input_cache_write', 'cacheWrite', 'write'],
+  ['input_cache_write_1h', 'cacheWrite1h', 'write1h'],
+] as const;
 
 /**
  * Processes a list of model data from an API and organizes it into structured data based on URL and specifics of rates and context.
@@ -862,11 +881,20 @@ export function processModelData(input: z.infer<typeof inputSchema>): EndpointTo
     const prompt = parseFloat(model.pricing.prompt) * 1000000;
     const completion = parseFloat(model.pricing.completion) * 1000000;
 
-    tokenConfig[modelKey] = {
+    const rates: TokenConfig = {
       prompt,
       completion,
       context: model.context_length,
     };
+    /** Only a positive price is kept: otherwise billing falls back as it does for an unlisted one. */
+    for (const [field, key, billingKey] of CACHE_PRICES) {
+      const rate = parseFloat(model.pricing[field] ?? '') * 1000000;
+      if (Number.isFinite(rate) && rate > 0) {
+        rates[key] = rate;
+        rates[billingKey] = rate;
+      }
+    }
+    tokenConfig[modelKey] = rates;
   }
 
   return tokenConfig;

@@ -32,7 +32,7 @@ const paletteOption = (page: Page) =>
  *  own Cancel button is not in the accessibility tree at all. Dismiss it before
  *  asserting on anything underneath. */
 async function dismissOAuthDialog(page: Page) {
-  const dialog = page.getByRole('dialog', { name: `Connect ${SERVER_TITLE}`, exact: true });
+  const dialog = page.getByRole('dialog', { name: SERVER_TITLE, exact: true });
   await expect(dialog).toBeVisible({ timeout: 10000 });
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -154,7 +154,7 @@ test.describe('MCP OAuth readiness', () => {
     await dismissOAuthDialog(page);
 
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible();
-    await expect(page.getByText('Failed to initialize MCP server')).toHaveCount(0);
+    await expect(page.getByText("Couldn't connect. Try again.")).toHaveCount(0);
 
     await readinessStarted;
 
@@ -223,11 +223,14 @@ test.describe('MCP OAuth readiness', () => {
     const card = serverCard(page);
     await (await connectItem(card)).click();
 
-    await expect(page.getByText(`OAuth login timed out for ${SERVER_TITLE}`).first()).toBeVisible({
+    /** The open dialog says it, so there is no toast. */
+    const dialog = page.getByRole('dialog', { name: SERVER_TITLE, exact: true });
+    await expect(dialog.getByRole('alert')).toHaveText('Sign-in timed out. Try again.', {
       timeout: 15000,
     });
     expect(flowStatusCalls).toBe(2);
 
+    await page.keyboard.press('Escape');
     await expect(await connectItem(card)).toBeVisible();
   });
 
@@ -356,7 +359,9 @@ test.describe('MCP OAuth readiness', () => {
     const card = serverCard(page);
     await (await connectItem(card)).click();
 
-    await expect(page.getByText(`OAuth login timed out for ${SERVER_TITLE}`).first()).toBeVisible({
+    /** The open dialog says it, so there is no toast. */
+    const dialog = page.getByRole('dialog', { name: SERVER_TITLE, exact: true });
+    await expect(dialog.getByRole('alert')).toHaveText('Sign-in timed out. Try again.', {
       timeout: 15000,
     });
     expect(flowStatusCalls).toBe(1);
@@ -430,7 +435,7 @@ test.describe('MCP OAuth readiness', () => {
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible({
       timeout: 8000,
     });
-    await expect(page.getByText('Failed to initialize MCP server')).toHaveCount(0);
+    await expect(page.getByText("Couldn't connect. Try again.")).toHaveCount(0);
     await expect(
       page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`).first(),
     ).toBeVisible({ timeout: 20000 });

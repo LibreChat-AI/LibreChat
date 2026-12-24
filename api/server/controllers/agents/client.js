@@ -165,7 +165,8 @@ const {
   getMemoryAgentInstructions,
   createMemoryProcessor,
   selectMemoryWindow,
-  agentHasInlineMemoryTools,
+  runsMemoryStep,
+  readMemorySnapshots,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
   createHistoryRowMapping,
@@ -177,6 +178,7 @@ const {
   formatTranscript,
   resolveTurnContext,
   applyTurnContextToAgents,
+  skillPrimeBody,
   buildAgentEventActorSkillMessages,
   isSkillPrimeMessage,
   collectFileIds,
@@ -202,13 +204,10 @@ const {
   resolveScopedTurnAttachments,
   buildSkillPrimeContentParts,
   buildInitialToolSessions,
-  hasUrlContextTool,
-  hasYouTubeVideoParts,
-  appendYouTubeVideoParts,
+  addYouTubeVideos,
   resolveGoogleVideoError,
   getUserFacingRequestError,
   hasGenerationContentProtection,
-  resolveYouTubeInjectionConfig,
   decrementPendingRequest,
   maybePrewarmCodeSandbox,
   assertModelBoundContent,
@@ -249,9 +248,8 @@ const {
   settleA2AAnswer,
   getA2ARunContext,
   createA2ARunOptions,
-  isCurrentAgentFadingTier,
-  resolveRunContextMeta,
-  resolveRunFadingTiers,
+  resolveRunSeeds: resolveContextSeeds,
+  captureRunContextMeta: captureContextMeta,
   createContextMetaPublisher,
   selectRunContextMetaToPublish,
   resolveToolRoleGrants,
@@ -278,7 +276,6 @@ const {
 const {
   Run,
   Callback,
-  Providers,
   formatAgentMessages,
   createMetadataAggregator,
 } = require('@librechat/agents');
@@ -322,13 +319,6 @@ const loadAgent = (params) =>
 const MEMORY_INPUT_CHARS_PER_TOKEN = 8;
 
 /**
- * Seeds for a new run from the previous run's contextMeta: the calibration
- * ratio when the tokenizer encoding still matches, and the fading tiers, which
- * are character-based and so seed regardless of encoding. The default agent's
- * tier and the per-agent map are both passed; the SDK restores each agent from
- * its own entry and falls back to the default tier for the first agent.
- */
-/**
  * Request values `langfuse.trace.conversationMetadataFields` may export.
  * The model label rides the trace-only `options.traceContext`: the
  * initialized agent's `model_parameters` drop it (`extractLibreChatParams`),
@@ -346,45 +336,18 @@ function buildTraceContext(options) {
   };
 }
 
-function resolveRunSeeds(client) {
-  const prevMeta = client.contextMeta;
-  if (prevMeta == null) {
-    return {};
-  }
-  const currentEncoding = client.getEncoding();
-  const encodingMatch = prevMeta.encoding === currentEncoding;
-  const calibrationRatio =
-    encodingMatch && prevMeta.calibrationRatio > 0 ? prevMeta.calibrationRatio : undefined;
-  const fadingTier = isCurrentAgentFadingTier(prevMeta.fading) ? prevMeta.fading : undefined;
-  const fadingTiers = resolveRunFadingTiers(prevMeta.fadingTiers);
-  logger.debug(
-    `[AgentClient] contextMeta from parent: ratio=${prevMeta.calibrationRatio}, encoding=${prevMeta.encoding}, current=${currentEncoding}, seeded=${calibrationRatio ?? 'none'}, fading=${fadingTier ? `${fadingTier.budgetTokens}/${fadingTier.masked}` : 'none'}, agents=${fadingTiers ? Object.keys(fadingTiers).length : 0}`,
-  );
-  return { calibrationRatio, fadingTier, fadingTiers };
-}
+const resolveRunSeeds = (client) =>
+  resolveContextSeeds(client.contextMeta, () => client.getEncoding());
 
 /**
- * Captures the compact context state of a run for persistence on the response
- * message: calibration plus the latched fading tiers, never message content.
- * Called from `finally`, so values survive an abort. The tier getters are
- * optional so SDK versions without them persist calibration alone, and they
- * already return only tiers that carry information; the encoding is only
- * resolved when there is something to persist.
+ * The compact context state of a run, for its response message: never message content. Called from
+ * `finally`, so values survive an abort.
  */
-function captureRunContextMeta(client) {
-  const run = client.run;
-  /** `Run` refreshes its own getters only after `processStream` settles, so a
-   * capture taken mid-run (a HITL pause, a Stop) reads the live graph state. */
-  const graph = run?.Graph;
-  const source = graph ?? run;
-  return resolveRunContextMeta({
-    calibrationRatio: source?.getCalibrationRatio?.() ?? 0,
-    fadingTier: source?.getFadingTier?.(),
-    fadingTiers: source?.getFadingTiers?.(),
-    a2a: getA2ARunContext(run),
+const captureRunContextMeta = (client) =>
+  captureContextMeta(client.run, {
+    a2a: getA2ARunContext(client.run),
     getEncoding: () => client.getEncoding(),
   });
-}
 
 class AgentClient extends BaseClient {
   isUnbilled() {
@@ -709,6 +672,7 @@ class AgentClient extends BaseClient {
             recursion_limit: agent.recursion_limit,
             subagents: agent.subagents,
             memory_scope: agent.memory_scope,
+            memory_access: agent.memory_access ?? undefined,
             skills_enabled: agent.skills_enabled,
             skill_authoring_enabled: agent.skill_authoring_enabled,
             skills_scope: agent.skills_scope,
@@ -2038,7 +2002,7 @@ class AgentClient extends BaseClient {
       ...(rootAgentContext?.alwaysApplySkillPrimes ?? []),
     ]) {
       if (typeof skill.name === 'string' && typeof skill.body === 'string') {
-        skillBodies.set(skill.name, skill.body);
+        skillBodies.set(skill.name, skillPrimeBody(skill));
       }
     }
     return {
@@ -2551,27 +2515,20 @@ class AgentClient extends BaseClient {
      * the memory copy and persisted message are untouched.
      */
     const latestOrdered = orderedMessages[orderedMessages.length - 1];
-    const provider = this.options.agent?.provider;
-    if (
-      latestOrdered?.isCreatedByUser === true &&
-      (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) &&
-      hasUrlContextTool(this.options.agent?.tools)
-    ) {
-      const latestFormatted = formattedMessages[formattedMessages.length - 1];
-      /** Use the resolved run model (model_parameters override) rather than the saved base model. */
-      const resolvedModel =
-        this.options.agent?.model_parameters?.model ?? this.options.agent?.model;
-      const { max, mimeType } = resolveYouTubeInjectionConfig({
-        provider,
-        model: resolvedModel,
-      });
-      latestFormatted.content = appendYouTubeVideoParts({
-        enabled: true,
-        text: latestOrdered.text,
-        content: latestFormatted.content,
-        max,
-        mimeType,
-      });
+    const latestFormatted = formattedMessages[formattedMessages.length - 1];
+    const videoContent =
+      latestOrdered?.isCreatedByUser === true
+        ? addYouTubeVideos({
+            agent: this.options.agent,
+            text: latestOrdered.text,
+            content: latestFormatted.content,
+          })
+        : undefined;
+    /** Google rejects an unusable video with a generic `INVALID_ARGUMENT` that names no cause,
+     *  so `#sendCompletion` can only attribute one by knowing this turn carried a video. */
+    this.injectedYouTubeVideo = videoContent != null;
+    if (videoContent) {
+      latestFormatted.content = videoContent;
       /** The provider-native `fileData.fileUri` parts are injected after the
        * earlier canonical-message preflight. Reinspect the exact transformed
        * user payload so strict file policy cannot be skipped by a late media
@@ -2583,9 +2540,6 @@ class AgentClient extends BaseClient {
         submittedMessages: [{ role: 'user', content: latestFormatted.content }],
         privateTextTokens: getPrivateTextInspectionTokens([latestOrdered]),
       });
-      /** Google rejects an unusable video with a generic `INVALID_ARGUMENT` that names no cause,
-       *  so `#sendCompletion` can only attribute one by knowing this turn carried a video. */
-      this.injectedYouTubeVideo = hasYouTubeVideoParts(latestFormatted.content);
     }
 
     payload = formattedMessages;
@@ -2900,7 +2854,7 @@ class AgentClient extends BaseClient {
       getFormattedMemories: db.getFormattedMemories,
     };
 
-    if (!isMemoryAgentEnabled(memoryConfig)) {
+    if (!runsMemoryStep(this.options.req, this.options.agent)) {
       return loadRequestMemories(memoryParams);
     }
 
@@ -3078,39 +3032,13 @@ class AgentClient extends BaseClient {
    * @returns {Promise<Array<{scope: string, withKeys?: string, withoutKeys?: string}>>}
    */
   async getEventActorMemorySnapshots(agents) {
-    const primary = await this.getSharedMemoryContext();
-    if (!primary) {
-      return [];
-    }
-    const userId = this.options.req.user.id + '';
-    const primaryScope = getMemoryAgentId(this.options.agent);
-    const scopes = new Map([[primaryScope ?? '', primary]]);
-    await Promise.all(
-      agents.map(async (agent) => {
-        if (agent !== this.options.agent && !agentHasInlineMemoryTools(agent)) {
-          return;
-        }
-        const agentId = getMemoryAgentId(agent);
-        const scope = agentId ?? '';
-        if (scopes.has(scope)) {
-          return;
-        }
-        const snapshot = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-        scopes.set(scope, snapshot);
-      }),
-    );
-    return [...scopes]
-      .map(([scope, snapshot]) => ({
-        scope: scope || 'shared',
-        ...(snapshot.withKeys ? { withKeys: snapshot.withKeys } : {}),
-        ...(snapshot.withoutKeys ? { withoutKeys: snapshot.withoutKeys } : {}),
-      }))
-      .sort((left, right) => left.scope.localeCompare(right.scope));
+    return readMemorySnapshots({
+      agents,
+      req: this.options.req,
+      primary: this.options.agent,
+      memories: await this.getSharedMemoryContext(),
+      getFormattedMemories: db.getFormattedMemories,
+    });
   }
 
   /**

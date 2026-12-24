@@ -16,6 +16,9 @@ const {
   createPublicAccess,
   createPublicLinks,
   createLinkHandlers,
+  createSlotLinks,
+  createSlotHandlers,
+  createServedVersions,
   createChatArtifacts,
   createSharedLinkRules,
   createChatArtifactHandlers,
@@ -78,9 +81,19 @@ const artifactHandlers = createArtifactHandlers({
   links: views,
 });
 
+const liveService = createLiveService({
+  db,
+  check,
+  logger,
+  approveTool,
+  openServers: createLiveServers({ ...mcpSession, db }),
+  countCall: createCallCounter({ limiterCache }),
+});
+
 /** What the artifact tools of agents are built from. Starts no process before the first check. */
 const artifactTools = {
   logger,
+  live: { ...mcpSession, review: liveService.review },
   appUrl: process.env.DOMAIN_CLIENT,
   service: artifactService,
   checker: createDraftChecker(draftWorkerPath(), {
@@ -110,14 +123,7 @@ const linkHandlers = createLinkHandlers({
 const liveHandlers = createLiveHandlers({
   ...mcpSession,
   logger,
-  service: createLiveService({
-    db,
-    check,
-    logger,
-    approveTool,
-    openServers: createLiveServers({ ...mcpSession, db }),
-    countCall: createCallCounter({ limiterCache }),
-  }),
+  service: liveService,
   usageKey: process.env.CREDS_KEY,
   recordItemUsage: db.recordItemUsage,
   recordAuditEntry: db.recordAuditEntry,
@@ -135,15 +141,27 @@ const chatArtifacts = createChatArtifacts({
 
 const chatArtifactHandlers = createChatArtifactHandlers({ views, logger, chats: chatArtifacts });
 
-const mountArtifactOrigin = createArtifactMount({
+const versionDeps = {
   db,
   check,
-  store,
-  logger,
   isBanned,
   getAppConfig,
   openPublicLink,
   openChatArtifact: chatArtifacts.open,
+};
+
+const slotHandlers = createSlotHandlers({
+  logger,
+  live: liveService,
+  openSession: liveHandlers.openSession,
+  slots: createSlotLinks(process.env),
+  versions: createServedVersions(versionDeps),
+});
+
+const mountArtifactOrigin = createArtifactMount({
+  ...versionDeps,
+  store,
+  logger,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
@@ -154,6 +172,7 @@ module.exports = {
   artifactHandlers,
   linkHandlers,
   liveHandlers,
+  slotHandlers,
   chatArtifacts,
   chatArtifactHandlers,
   artifactTools,

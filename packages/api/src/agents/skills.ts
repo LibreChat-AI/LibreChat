@@ -409,6 +409,24 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+/**
+ * Whether this agent's skills are the ones its author picked under "Selected", which turns them
+ * on for everyone who may use them and never switched them on or off.
+ *
+ * The answer covers only ids that `resolveAgentScopedSkillIds` returned for the same agent: pass
+ * it to that agent's resolvers and never on to another agent. Model specs and unsaved agents list
+ * their skills by config and keep the deployment's default.
+ */
+export function hasSelectedSkills(
+  agent: Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'skills_scope'>,
+): boolean {
+  return (
+    !isEphemeralAgentId(agent.id) &&
+    resolveAgentSkillsScope(agent.skills, agent.skills_enabled, agent.skills_scope) ===
+      SkillsScope.selected
+  );
+}
+
 export interface AgentSkillAuthoringParams {
   /** Agent being initialized. Reads its id and skill enablement flags. */
   agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
@@ -488,6 +506,8 @@ export interface ResolveSkillActiveParams {
   userId?: string;
   /** Admin-configured default for shared skills. `true` = shared skills auto-activate. */
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
 }
 
 /**
@@ -498,10 +518,17 @@ export interface ResolveSkillActiveParams {
  * 2. Absent `userId` → fail closed. The caller lost user context, so we do
  *    not fall back to ownership-based defaults that could leak shared skills.
  * 3. Owned skills (author === userId) default to **active**.
- * 4. Shared skills default to `defaultActiveOnShare` (admin-configured, default `false`).
+ * 4. Shared skills are active in an agent whose author selected them, and otherwise default to
+ *    `defaultActiveOnShare` (admin-configured, default `false`).
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
-  const { skill, skillStates, userId, defaultActiveOnShare = false } = params;
+  const {
+    skill,
+    skillStates,
+    userId,
+    defaultActiveOnShare = false,
+    selectedByAgent = false,
+  } = params;
   if (skill.marketplace?.disabled === true) {
     return false;
   }
@@ -515,7 +542,23 @@ export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   if (!userId) {
     return false;
   }
-  return skill.author.toString() === userId ? true : defaultActiveOnShare;
+  return skill.author.toString() === userId || selectedByAgent || defaultActiveOnShare;
+}
+
+/**
+ * The tools an active skill brings along for this user. A skill that is on only because the
+ * agent's author selected it works with the agent's tools. Its own come with it once the user
+ * turned it on or, with `invoked`, picked it for this message. Every path that adds a skill's
+ * tools to a run reads them from the prime this fills.
+ */
+function resolveSkillTools(
+  params: Omit<ResolveSkillActiveParams, 'selectedByAgent'> & {
+    allowedTools?: string[];
+    invoked?: boolean;
+  },
+): string[] | undefined {
+  const { allowedTools, invoked = false, ...activation } = params;
+  return invoked || resolveSkillActive(activation) ? allowedTools : undefined;
 }
 
 export interface InjectSkillCatalogParams {
@@ -550,6 +593,8 @@ export interface InjectSkillCatalogParams {
   skillStates?: Record<string, boolean>;
   /** Admin-configured default for shared skills. `true` = shared skills auto-activate. */
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
   /** Admin-configured cap on the model-visible catalog. Defaults to 100. */
   maxCatalogSkills?: number;
   maxCatalogDescriptionChars?: number;
@@ -580,6 +625,8 @@ export interface ResolveSkillCatalogParams {
   userId?: string;
   skillStates?: Record<string, boolean>;
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
   maxCatalogSkills?: number;
 }
 
@@ -631,6 +678,7 @@ export async function resolveSkillCatalog(
     userId,
     skillStates,
     defaultActiveOnShare = false,
+    selectedByAgent,
     maxCatalogSkills,
   } = params;
   const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills, SKILL_CATALOG_LIMIT);
@@ -645,7 +693,7 @@ export async function resolveSkillCatalog(
   }
 
   const isActive = (skill: SkillCatalogSummary): boolean =>
-    resolveSkillActive({ skill, skillStates, userId, defaultActiveOnShare });
+    resolveSkillActive({ skill, skillStates, userId, defaultActiveOnShare, selectedByAgent });
 
   const activeSkills: SkillCatalogSummary[] = [];
   /**
@@ -789,6 +837,7 @@ export async function injectSkillCatalog(
     userId,
     skillStates,
     defaultActiveOnShare = false,
+    selectedByAgent,
     maxCatalogSkills,
     resolvedCatalog,
     skillAuthoringAvailable = false,
@@ -801,6 +850,7 @@ export async function injectSkillCatalog(
       userId,
       skillStates,
       defaultActiveOnShare,
+      selectedByAgent,
       maxCatalogSkills,
     }));
 
@@ -1006,6 +1056,8 @@ export async function injectSkillCatalog(
 
 export type SkillInstructionLocation = CodeFileLocation | 'mixed';
 
+type SkillInstructionOptions = Pick<ResolvedSkillPrime, 'guidance' | 'storedReferences'>;
+
 export type CodeExecutionLocationContext = Pick<
   CodeExecutionContext,
   'environmentType' | 'codeWorkspace'
@@ -1116,6 +1168,24 @@ function buildSkillLearningFooter(name: string): string {
   );
 }
 
+/**
+ * A skill's body for the model. When the files under `references/` stay in skill storage it opens
+ * by saying so, once: SKILL.md names them by path, and that path is not on the machine code runs on.
+ */
+export function skillPrimeBody({
+  name,
+  body,
+  storedReferences,
+}: Pick<ResolvedSkillPrime, 'name' | 'body' | 'storedReferences'>): string {
+  if (storedReferences !== true) {
+    return body;
+  }
+  const note =
+    `Files under references/ are not in the code environment, so commands and scripts cannot open ` +
+    `them. Read them with \`read_file\` at "${SKILL_FILE_PREFIX}${name}/references/{file}".\n\n`;
+  return body.startsWith(note) ? body : `${note}${body}`;
+}
+
 const SKILL_INSTRUCTIONS_CLOSE = '\n</skill_instructions>';
 
 function buildSkillInstructionsOpen(name: string): string {
@@ -1163,14 +1233,18 @@ function unwrapSkillInstructions(
 export function formatSkillInstructions(
   skill: { name: string; body: string },
   location?: SkillInstructionLocation,
-  options?: { guidance?: boolean },
+  options?: SkillInstructionOptions,
 ): string {
   const name = skill.name.trim();
   if (!skill.body || !name) {
     return skill.body;
   }
   const stored = unwrapSkillInstructions(name, skill.body);
-  let body = stored.body;
+  let body = skillPrimeBody({
+    name,
+    body: stored.body,
+    storedReferences: options?.storedReferences,
+  });
   if (options?.guidance === true) {
     const footer = buildSkillLearningFooter(name);
     body = body.endsWith(footer) ? body : `${body.trimEnd()}\n\n${footer}`;
@@ -1194,7 +1268,7 @@ export function formatSkillInstructions(
 export function buildSkillPrimeMessage(
   skill: { name: string; body: string },
   location: SkillInstructionLocation = 'sandbox',
-  options?: { guidance?: boolean },
+  options?: SkillInstructionOptions,
 ): InjectedMessage {
   return {
     role: 'user',
@@ -1277,6 +1351,8 @@ export interface ResolveManualSkillsParams {
   skillStates?: Record<string, boolean>;
   /** Admin-configured default for shared skills. */
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
 }
 
 /**
@@ -1306,10 +1382,9 @@ export interface ResolvedSkillPrime {
   /** Structured SKILL.md metadata retained for model-bound policy checks. */
   frontmatter?: Record<string, unknown>;
   /**
-   * Skill-declared tool allowlist passed through from the skill doc. Present
-   * only when the skill author declared `allowed-tools` in frontmatter.
-   * Currently populated but not consumed — future runtime enforcement will
-   * union these into the agent's effective tool set for the turn.
+   * Skill-declared tools, unioned into the agent's effective tool set for the
+   * turn. Present only when the skill author declared `allowed-tools` in
+   * frontmatter and `resolveSkillTools` lets them come with the skill.
    */
   allowedTools?: string[];
   /** Where the skill's definition came from; only `inline` skills are editable in place. */
@@ -1320,6 +1395,9 @@ export interface ResolvedSkillPrime {
   learning?: SkillLearningMode;
   /** Set where the prime is resolved (`shouldGuideSkill`): its body ends with the learning footer. */
   guidance?: boolean;
+  /** Set where the prime is resolved (`keepsSkillReferences`): the model is told that the files
+   *  under `references/` are not in the code environment. */
+  storedReferences?: boolean;
   /** Runtime code-file root selected for the agent's active execution route. */
   codeFileLocation?: CodeFileLocation;
 }
@@ -1362,8 +1440,15 @@ export type ResolvedAlwaysApplySkill = ResolvedSkillPrime;
 export async function resolveManualSkills(
   params: ResolveManualSkillsParams,
 ): Promise<ResolvedManualSkill[]> {
-  const { names, getSkillByName, accessibleSkillIds, userId, skillStates, defaultActiveOnShare } =
-    params;
+  const {
+    names,
+    getSkillByName,
+    accessibleSkillIds,
+    userId,
+    skillStates,
+    defaultActiveOnShare,
+    selectedByAgent,
+  } = params;
 
   if (!names.length || accessibleSkillIds.length === 0) {
     return [];
@@ -1433,12 +1518,13 @@ export async function resolveManualSkills(
           logger.warn('[resolveManualSkills] Requested skill has empty body — skipping');
           return null;
         }
-        const active = resolveSkillActive({
+        const activation = {
           skill: { _id: skill._id, author: skill.author, deployment: skill.deployment },
           skillStates,
           userId,
           defaultActiveOnShare,
-        });
+        };
+        const active = resolveSkillActive({ ...activation, selectedByAgent });
         if (!active) {
           logger.warn('[resolveManualSkills] Requested skill is inactive for this user — skipping');
           return null;
@@ -1453,8 +1539,13 @@ export async function resolveManualSkills(
           source: skill.source,
           author: skill.author.toString(),
         };
-        if (skill.allowedTools !== undefined) {
-          resolved.allowedTools = skill.allowedTools;
+        const allowedTools = resolveSkillTools({
+          ...activation,
+          allowedTools: skill.allowedTools,
+          invoked: true,
+        });
+        if (allowedTools !== undefined) {
+          resolved.allowedTools = allowedTools;
         }
         if (skill.learning !== undefined) {
           resolved.learning = skill.learning;
@@ -1508,6 +1599,8 @@ export interface ResolveAlwaysApplySkillsParams {
   skillStates?: Record<string, boolean>;
   /** Admin-configured default for shared skills. */
   defaultActiveOnShare?: boolean;
+  /** The agent's author selected these skills, see `hasSelectedSkills`. */
+  selectedByAgent?: boolean;
   /** Override cap on the number of always-apply primes to resolve. Defaults to `MAX_ALWAYS_APPLY_SKILLS`. */
   maxAlwaysApplySkills?: number;
 }
@@ -1554,6 +1647,7 @@ export async function resolveAlwaysApplySkills(
     userId,
     skillStates,
     defaultActiveOnShare,
+    selectedByAgent,
     maxAlwaysApplySkills = MAX_ALWAYS_APPLY_SKILLS,
   } = params;
 
@@ -1593,12 +1687,13 @@ export async function resolveAlwaysApplySkills(
         logger.warn('[resolveAlwaysApplySkills] Skill has empty body — skipping');
         continue;
       }
-      const active = resolveSkillActive({
+      const activation = {
         skill: { _id: skill._id, author: skill.author, deployment: skill.deployment },
         skillStates,
         userId,
         defaultActiveOnShare,
-      });
+      };
+      const active = resolveSkillActive({ ...activation, selectedByAgent });
       if (!active) {
         /**
          * Intentionally no per-skill log: `defaultActiveOnShare: false`
@@ -1625,8 +1720,9 @@ export async function resolveAlwaysApplySkills(
         source: skill.source,
         author: skill.author.toString(),
       };
-      if (skill.allowedTools !== undefined) {
-        prime.allowedTools = skill.allowedTools;
+      const allowedTools = resolveSkillTools({ ...activation, allowedTools: skill.allowedTools });
+      if (allowedTools !== undefined) {
+        prime.allowedTools = allowedTools;
       }
       if (skill.learning !== undefined) {
         prime.learning = skill.learning;
@@ -1673,7 +1769,7 @@ export interface InjectManualSkillPrimesParams {
    * `_id`s. The resolver always returns full primes in production.
    */
   manualSkillPrimes: (Pick<ResolvedManualSkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance'>>)[];
+    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance' | 'storedReferences'>>)[];
   /** Default runtime code-file root when individual primes do not specify one. */
   codeFileLocation?: SkillInstructionLocation;
   /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
@@ -1741,6 +1837,7 @@ export function injectManualSkillPrimes(
       new HumanMessage({
         content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation, {
           guidance: p.guidance,
+          storedReferences: p.storedReferences,
         }),
         additional_kwargs: {
           isMeta: true,
@@ -1789,10 +1886,14 @@ export interface InjectSkillPrimesParams {
   indexTokenCountMap: Record<number, number> | undefined;
   /** Resolved manual-invocation primes ($-popover). */
   manualSkillPrimes?: (Pick<ResolvedManualSkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
+    Partial<
+      Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance' | 'storedReferences'>
+    >)[];
   /** Resolved `always-apply` primes (frontmatter-driven, auto-applied every turn). */
   alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
+    Partial<
+      Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance' | 'storedReferences'>
+    >)[];
   /** Default runtime code-file root when individual primes do not specify one. */
   codeFileLocation?: SkillInstructionLocation;
   /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
@@ -1949,14 +2050,17 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
 
   const sharedLocation = resolveOptionalSkillInstructionLocation(params.agents);
   const buildPrime = (
-    p: { name: string; body: string; codeFileLocation?: CodeFileLocation; guidance?: boolean },
+    p: Pick<
+      ResolvedSkillPrime,
+      'name' | 'body' | 'codeFileLocation' | 'guidance' | 'storedReferences'
+    >,
     trigger: SkillTrigger,
   ): HumanMessage =>
     new HumanMessage({
       content: formatSkillInstructions(
         p,
         sharedLocation ?? p.codeFileLocation ?? params.codeFileLocation,
-        { guidance: p.guidance },
+        { guidance: p.guidance, storedReferences: p.storedReferences },
       ),
       additional_kwargs: {
         isMeta: true,

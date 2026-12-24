@@ -1,10 +1,10 @@
 import React, { useContext, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Lock, Mail } from 'lucide-react';
-import { loginPage } from 'librechat-data-provider';
 import { Turnstile } from '@marsidev/react-turnstile';
 import { useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import { useRegisterUserMutation } from 'librechat-data-provider/react-query';
+import { loginPage, REGISTRATION_NOT_READY_CODE } from 'librechat-data-provider';
 import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/client';
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
@@ -55,8 +55,11 @@ const Registration: React.FC = () => {
     },
     onError: (error: unknown) => {
       setIsSubmitting(false);
-      if ((error as TError).response?.data?.message) {
-        setErrorMessage((error as TError).response?.data?.message ?? '');
+      const data = (error as TError).response?.data;
+      if (data?.code === REGISTRATION_NOT_READY_CODE) {
+        setErrorMessage(localize('com_auth_error_register_not_ready'));
+      } else if (data?.message) {
+        setErrorMessage(data.message);
       }
     },
   });

@@ -2,6 +2,9 @@
  * Runs in the page around an artifact, on the artifact origin. It stands between LibreChat and
  * the artifact: the artifact never gets a channel to LibreChat itself, only to this script,
  * which passes on messages it knows and rebuilds them from checked values.
+ *
+ * It also runs in a place in which one artifact shows another. That page holds only a ticket, and
+ * learns from LibreChat what to show.
  */
 (() => {
   const MAX_CHARS = 64 * 1024;
@@ -9,12 +12,17 @@
   const MAX_REPORTS = 2;
   const MAX_ENTRIES = 20;
   const MAX_TEXT = 500;
+  const MAX_CALLS = 50;
+  const MAX_PARAMS = 10;
+  const MAX_NAME = 128;
+  /** No value that a version can declare is longer. */
+  const MAX_VALUE = 2 * 1024;
   const LINK = /^(?:https?|mailto):/i;
-  const { src, hosts, plain, links } = document.currentScript.dataset;
+  const { src, hosts, plain, links, ticket, sandbox } = document.currentScript.dataset;
   /** Only a live page has this list. What it has read must not leave in an address of its making. */
-  const known = links === undefined ? undefined : new Set(JSON.parse(links));
+  let known = links === undefined ? undefined : new Set(JSON.parse(links));
   const allowed = hosts.split(' ');
-  const frame = document.querySelector('iframe');
+  let frame = document.querySelector('iframe');
   let host;
   let page;
   let context;
@@ -23,6 +31,9 @@
   /** The document that told first how it went. One that a link leads to later is left out. */
   let reporter;
   let reports = 0;
+  /** Calls that LibreChat has not answered, by our number, with the page's own. */
+  const calls = new Map();
+  let lastCall = 0;
 
   const withinRate = () => {
     const now = performance.now();
@@ -73,9 +84,53 @@
     });
   };
 
+  /** A call that is not passed on is answered here, so that the page does not wait for it. */
+  const passCall = (sender, { id, params }, isTooMany) => {
+    const refuse = (code) => sender.postMessage({ id, answer: { ok: false, code } });
+    if (isTooMany || calls.size === MAX_CALLS) {
+      refuse('busy');
+      return;
+    }
+    const { name, isFresh } = params ?? {};
+    const values = Object.entries(params?.arguments ?? {});
+    const isValid = ([key, value]) =>
+      key.length <= MAX_NAME &&
+      (['number', 'boolean'].includes(typeof value) ||
+        (typeof value === 'string' && value.length <= MAX_VALUE));
+    if (
+      typeof name !== 'string' ||
+      name.length > MAX_NAME ||
+      values.length > MAX_PARAMS ||
+      !values.every(isValid)
+    ) {
+      refuse('invalid_params');
+      return;
+    }
+    const own = ++lastCall;
+    calls.set(own, { sender, id });
+    host.postMessage({
+      id: own,
+      method: 'tools/call',
+      params: { name, arguments: Object.fromEntries(values), isFresh: isFresh === true },
+    });
+  };
+
+  /** The page that waited for them is gone. */
+  const cancelCalls = () => {
+    for (const requestId of calls.keys()) {
+      host.postMessage({ method: 'notifications/cancelled', params: { requestId } });
+    }
+    calls.clear();
+  };
+
   /** What an artifact may ask for or tell. Everything else is dropped. */
   const fromPage = ({ data, currentTarget }) => {
-    if (!withinRate()) {
+    const isWithin = withinRate();
+    if (known && data?.method === 'tools/call') {
+      passCall(currentTarget, data, !isWithin);
+      return;
+    }
+    if (!isWithin) {
       return;
     }
     if (data?.method === 'exhibit/report') {
@@ -89,23 +144,84 @@
     if (typeof url !== 'string' || url.length > MAX_CHARS || !LINK.test(url)) {
       return;
     }
-    if (!known || (URL.canParse(url) && known.has(new URL(url).href))) {
-      host.postMessage({ method: 'ui/open-link', params: { url } });
-    }
+    const isKnown = !known || (URL.canParse(url) && known.has(new URL(url).href));
+    host.postMessage({
+      method: isKnown ? 'ui/open-link' : 'exhibit/link-refused',
+      params: { url },
+    });
   };
 
   const fromHost = ({ data }) => {
+    const call = calls.get(data?.id);
+    if (call) {
+      calls.delete(data.id);
+      call.sender.postMessage({ id: call.id, answer: data.answer, refresh: data.refresh });
+      return;
+    }
     if (data?.method !== 'ui/notifications/host-context-changed') {
       return;
     }
     context = data;
+    document.documentElement.dataset.theme = data.params?.theme;
     page?.postMessage(data);
   };
 
   const reportShown = () => host.postMessage({ method: 'ui/notifications/initialized' });
 
+  /**
+   * Shows what LibreChat has found for this place, or its words when there is nothing to show. The
+   * artifact around this page may lead frames in here elsewhere, so the frame can go nowhere else
+   * before there is one. There is one in any case: that artifact can count them.
+   */
+  const fill = ({ url, scope, title = '', links: own, isPlain, text = '' }) => {
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = `frame-src ${url ? scope : "'none'"}`;
+    document.head.append(policy);
+    known = own && new Set(own);
+    frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', sandbox);
+    frame.referrerPolicy = 'no-referrer';
+    frame.title = title;
+    if (url) {
+      frame.src = url;
+      if (isPlain) {
+        frame.addEventListener('load', reportShown);
+      }
+    } else {
+      const words = document.createElement('p');
+      words.textContent = text;
+      frame.hidden = true;
+      document.body.append(words);
+    }
+    document.body.append(frame);
+  };
+
+  /**
+   * The channel is made here and sent to LibreChat by its address. The other way round LibreChat
+   * would send it to whatever is in this place by then, which the artifact around it can change.
+   */
+  const askWith = (proof) => {
+    for (const address of allowed) {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ({ data }) => {
+        if (host || data?.method !== 'exhibit/embedded') {
+          return;
+        }
+        host = channel.port1;
+        host.onmessage = fromHost;
+        fill(data.params);
+      };
+      window.parent.parent.parent.postMessage(
+        { method: 'exhibit/embed', params: { ticket: proof } },
+        address,
+        [channel.port2],
+      );
+    }
+  };
+
   addEventListener('message', ({ source, origin, data, ports }) => {
-    if (source === window.parent && allowed.includes(origin)) {
+    if (ticket === undefined && source === window.parent && allowed.includes(origin)) {
       if (data?.method === 'exhibit/connect' && ports[0] && !host) {
         [host] = ports;
         host.onmessage = fromHost;
@@ -116,7 +232,7 @@
       }
       return;
     }
-    if (source !== frame.contentWindow || !host) {
+    if (!host || source !== frame.contentWindow) {
       return;
     }
     if (data?.method === 'exhibit/failed') {
@@ -136,6 +252,7 @@
       return;
     }
     page?.close();
+    cancelCalls();
     const channel = new MessageChannel();
     page = channel.port1;
     page.onmessage = fromPage;
@@ -146,6 +263,10 @@
     }
   });
 
+  if (ticket !== undefined) {
+    askWith(ticket);
+    return;
+  }
   /** Says only that the page is there, so it does not matter who hears it. */
   window.parent.postMessage({ method: 'exhibit/hello' }, '*');
 })();

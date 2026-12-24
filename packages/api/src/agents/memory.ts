@@ -7,6 +7,7 @@ import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   Tools,
   MemoryScope,
+  MemoryAccess,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -43,6 +44,7 @@ import type { TurnConversationRequest } from '~/conversations/save';
 import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ContextAgent } from './systemParts';
+import type { MemoryReader } from './chat/state';
 import type { TurnCaller } from '~/agents/scope';
 import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
@@ -686,7 +688,13 @@ type GetRoleByName = (
 ) => Promise<IRole | null>;
 
 type InlineMemoryAgent =
-  | { id?: string; tools?: unknown[]; memoryToolsRegistered?: boolean; memory_scope?: MemoryScope }
+  | {
+      id?: string;
+      tools?: unknown[];
+      memoryToolsRegistered?: boolean;
+      memory_scope?: MemoryScope;
+      memory_access?: MemoryAccess | null;
+    }
   | null
   | undefined;
 
@@ -714,7 +722,7 @@ export function getMemoryAgentId(agent: InlineMemoryAgent): string | undefined {
  * name (that name only collides at the tool level, not the capability marker).
  */
 export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
-  if (!agent) {
+  if (!agent || agent.memory_access === MemoryAccess.none) {
     return false;
   }
   /** An initialized config carries an explicit boolean: honor it so an agent
@@ -730,48 +738,29 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
   );
 }
 
+/** What the first agent of a run may do when its owner has chosen nothing. */
+const UNSET_ACCESS: Record<MemoryReader, 'read' | 'none'> = { person: 'read', key: 'none' };
+
+export interface MemoryRun {
+  /** Whether the agent is the first one of the run. */
+  first?: boolean;
+  /** Whether the automatic memory step is on (`isMemoryAgentEnabled`): every agent then reads. */
+  extracts?: boolean;
+  reader: MemoryReader;
+}
+
 /**
- * Builds the memory system context for an inline-memory agent. Refuses the run with a
- * `ContentFilterError` when a stored memory fails the current `filters.memories` policy, which may
- * be newer than the memory.
+ * What an agent may do with the person's memories in this run. Asked after the person's opt-out,
+ * their role, the deployment and the request, which it cannot overrule. `edit` also shows the keys of memories.
  */
-export async function buildInlineMemoryContext({
-  agent,
-  req,
-  userId,
-  memoryAvailable,
-  getUserMemories,
-  getFormattedMemories,
-}: {
-  agent: InlineMemoryAgent;
-  req: TurnCaller;
-  userId: string | ObjectId;
-  memoryAvailable: boolean;
-  /** Read only when a memory filter is set, which may apply to keys and values apart. */
-  getUserMemories: MemoryMethods['getUserMemories'];
-  getFormattedMemories: MemoryMethods['getFormattedMemories'];
-}): Promise<string> {
-  if (!memoryAvailable || !agentHasInlineMemoryTools(agent)) {
-    return '';
-  }
-  const agentId = getMemoryAgentId(agent);
-  const filters = req.config?.filters;
-  const filtered = hasActivePiiPatterns(filters?.memories?.pii);
-  let formatted: FormattedMemoriesResult;
-  let entries: Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
-  try {
-    [formatted, entries] = await Promise.all([
-      getRequestMemories({ req, userId, agentId, getFormattedMemories }),
-      filtered ? getUserMemories({ userId, agentId }) : [],
-    ]);
-  } catch (error) {
-    logger.error('[memory] Error loading inline agent memory context', error);
-    return '';
-  }
-  if (filtered) {
-    assertModelBoundContent({ filters, memories: [...entries, formatted.withoutKeys] });
-  }
-  return formatMemoryContext(formatted.withKeys) ?? '';
+export function getMemoryAccess(
+  agent: InlineMemoryAgent,
+  { first = false, extracts = false, reader }: MemoryRun,
+): 'edit' | 'read' | 'none' {
+  if (agent?.memory_access === MemoryAccess.none) return 'none';
+  if (agentHasInlineMemoryTools(agent)) return 'edit';
+  if (agent?.memory_access === MemoryAccess.read) return 'read';
+  return first || extracts ? UNSET_ACCESS[reader] : 'none';
 }
 
 /**

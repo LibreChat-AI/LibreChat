@@ -176,6 +176,9 @@ export function createAnthropicVertexClient(
       : undefined;
 
     return new AnthropicVertex({
+      /** Else the SDK adds the Anthropic credentials of the environment to requests to Google. */
+      apiKey: null,
+      authToken: null,
       region: region,
       googleAuth: googleAuth,
       ...(projectId && { projectId }),

@@ -14,11 +14,13 @@ import type {
   TLiveConsent,
   TLiveRequest,
   TLiveQuestion,
+  TLiveWithdrawal,
   TArtifactLive,
   TExhibitsConfig,
 } from 'librechat-data-provider';
 import type {
   AllMethods,
+  ArtifactLive,
   LeanArtifact,
   ArtifactConsent,
   LeanArtifactVersion,
@@ -26,19 +28,23 @@ import type {
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { LiveServer, LiveServerState, LiveSession, OpenLiveServers } from './servers';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from '../service';
+import type { MCPAgentTools } from '~/mcp/apps/scope';
 import type { AdminAuditEvent } from '~/admin/audit';
 import type { CheckArtifactAccess } from '../access';
 import type { ServerOwner, ToolKind } from './rules';
 import type { MCPDirectTool } from '~/mcp/apps';
 import type { CountCall, Need } from './limits';
 import type { ApproveTool } from './approve';
+import type { Refusal } from './explain';
 import { isAuthorizationRequired, toOpenIDReauthError } from '~/mcp/errors';
+import { explainConflict, findConflict, isAllowed, kindOf } from './rules';
 import { digestCall, digestPage, digestSeen, stampOf } from './consent';
+import { explainCall, explainUnknown, refuseCalls } from './explain';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
-import { findConflict, isAllowed, kindOf } from './rules';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
+import { findOwnTools, namesOf } from './own';
 import { buildArguments } from './arguments';
 import { settingsOf } from '../service';
 import { readCalls } from './declare';
@@ -78,6 +84,17 @@ interface Ending {
   timeout: AbortSignal;
 }
 
+/** Calls before they are stored. */
+export interface Declared {
+  live: TArtifactLive;
+  /** The calls that the version already has. One that stays as it is needs nothing. */
+  kept?: TArtifactLive;
+  /** Left out for a person who declares by hand. */
+  agent?: MCPAgentTools;
+  /** Left out for a new artifact. */
+  artifactId?: string;
+}
+
 type FindServer = (call: TLiveCall) => { ok: true; server: LiveServer } | Failed;
 
 /** Writes to the audit log what a person has allowed or taken back. */
@@ -99,12 +116,22 @@ export interface LiveService {
     consent: TLiveConsent,
     output: { audit: LiveAudit; signal: AbortSignal },
   ) => Promise<ArtifactOutcome<TLiveQuestion>>;
+  /**
+   * Checks calls that somebody wants to declare, with their own access, and gives them back with
+   * the names that the servers use. For an agent it must also be a tool that the agent has.
+   */
+  review: (
+    session: LiveSession,
+    declared: Declared,
+    signal: AbortSignal,
+  ) => Promise<ArtifactOutcome<TArtifactLive>>;
+  /**
+   * Whether a page may be live inside another, for this person. Frames of one tab can always send
+   * each other messages, so the two are looked at as one page.
+   */
+  mayJoin: (session: LiveSession, outer: ArtifactLive, inner: ArtifactLive) => Promise<boolean>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
-  withdraw: (
-    caller: ArtifactCaller,
-    id: string,
-    audit: LiveAudit,
-  ) => Promise<{ withdrawn: boolean }>;
+  withdraw: (caller: ArtifactCaller, id: string, audit: LiveAudit) => Promise<TLiveWithdrawal>;
   /**
    * Makes the calls of a page. `begin` comes before the first answer and not at all after a
    * failure; `emit` gets each answer when it is ready.
@@ -163,6 +190,11 @@ function sampleOf(param: TLiveParam): string | number | boolean {
   }
 }
 
+const sampleArguments = ({ arguments: fixed, params }: TLiveCall): Record<string, unknown> => ({
+  ...fixed,
+  ...Object.fromEntries(Object.entries(params).map(([key, param]) => [key, sampleOf(param)])),
+});
+
 /** Text and structured data, and nothing that leads elsewhere, such as links, pages or images. */
 function shape({ content, structuredContent }: CallToolResult): TLiveResult {
   return {
@@ -210,6 +242,14 @@ export function createLiveService({
 }: LiveServiceDeps): LiveService {
   const places = new Places();
 
+  const canUseServers = ({ user }: ArtifactCaller): Promise<boolean> =>
+    checkAccess({
+      user,
+      permissionType: PermissionTypes.MCP_SERVERS,
+      permissions: [Permissions.USE],
+      getRoleByName: db.getRoleByName,
+    });
+
   /** What is read before the access check has answered is only used once it has allowed the call. */
   async function open(
     caller: ArtifactCaller,
@@ -225,16 +265,11 @@ export function createLiveService({
       return fail('not_found');
     }
     const { user } = caller;
-    const [access, version, consent, canUseServers] = await Promise.all([
+    const [access, version, consent, canUse] = await Promise.all([
       check(user, artifact._id.toString(), 'content'),
       db.getArtifactVersion(artifact, number),
       db.getArtifactConsent({ artifactId: artifact.artifactId, user: user.id }),
-      checkAccess({
-        user,
-        permissionType: PermissionTypes.MCP_SERVERS,
-        permissions: [Permissions.USE],
-        getRoleByName: db.getRoleByName,
-      }),
+      canUseServers(caller),
     ]);
     if (!access.ok) {
       return access;
@@ -242,7 +277,7 @@ export function createLiveService({
     if (!version) {
       return fail('version_not_found');
     }
-    if (!canUseServers) {
+    if (!canUse) {
       return fail('live_disabled');
     }
     const live: TArtifactLive = version.live ? readCalls(version.live.calls) : { calls: {} };
@@ -264,12 +299,15 @@ export function createLiveService({
     return { signal, timeout: AbortSignal.timeout(ms) };
   };
 
-  /** The servers of all calls of the version, because they decide together what is allowed. */
-  async function openAll(
+  /** Null when time is up. */
+  async function readServers(
     session: LiveSession,
-    { calls, settings }: Pick<OpenLive, 'calls' | 'settings'>,
+    calls: OpenLive['calls'],
     { signal, timeout }: Ending,
-  ): Promise<FindServer> {
+  ): Promise<{
+    states: Map<string, LiveServerState>;
+    owners: Map<string, ServerOwner>;
+  } | null> {
     const names = [...new Set([...calls.values()].map(({ server }) => server))];
     let states: Map<string, LiveServerState>;
     try {
@@ -279,7 +317,7 @@ export function createLiveService({
       if (signal.aborted || !timeout.aborted) {
         throw error;
       }
-      return () => refuse('timeout');
+      return null;
     }
     const owners = new Map<string, ServerOwner>();
     states.forEach((state, name) => {
@@ -288,6 +326,20 @@ export function createLiveService({
         owners.set(name, owner);
       }
     });
+    return { states, owners };
+  }
+
+  /** The servers of all calls of the version, because they decide together what is allowed. */
+  async function openAll(
+    session: LiveSession,
+    { calls, settings }: Pick<OpenLive, 'calls' | 'settings'>,
+    ending: Ending,
+  ): Promise<FindServer> {
+    const servers = await readServers(session, calls, ending);
+    if (!servers) {
+      return () => refuse('timeout');
+    }
+    const { states, owners } = servers;
     const isMixed = findConflict(owners).length > 0;
     return ({ server: name, tool }) => {
       const state: LiveServerState | undefined = states.get(name);
@@ -310,20 +362,24 @@ export function createLiveService({
    */
   async function within<T>(
     caller: ArtifactCaller,
-    { artifact, settings }: Pick<OpenLive, 'artifact' | 'settings'>,
+    { artifactId, settings }: { artifactId: string; settings: LiveSettings },
     { purpose, server, signal, timeout }: Ending & { purpose: 'ask' | 'run'; server: LiveServer },
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | Failed> {
     const both = AbortSignal.any([signal, timeout]);
+    const { mcp } = settings;
     const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
+    const { maxActivePerServer = Math.ceil(maxActive / 2) } = mcp;
     const person = ['user', caller.user.tenantId ?? '', caller.user.id];
+    const place = ['server', caller.user.tenantId ?? '', server.id];
     const needs: Need[] = [
       ['all', maxActive],
       [JSON.stringify(person), maxActivePerUser],
-      [
-        JSON.stringify([...person, artifact.artifactId, purpose, server.name]),
-        settings.mcp.parallelPerServer,
-      ],
+      /** One server that is slow for everybody must not take the places of all others. */
+      [JSON.stringify(place), maxActivePerServer],
+      /** Nor may one person take all places of a server, with several artifacts. */
+      [JSON.stringify([...person, ...place]), Math.ceil(maxActivePerServer / 2)],
+      [JSON.stringify([...person, artifactId, purpose, server.name]), mcp.parallelPerServer],
     ];
     let hasPlace = false;
     try {
@@ -343,7 +399,8 @@ export function createLiveService({
   }
 
   async function ask(session: LiveSession, live: OpenLive, signal: AbortSignal): Promise<Asked> {
-    const { artifact, version, calls, publisher, consent } = live;
+    const { artifact, version, calls, publisher, consent, settings } = live;
+    const { artifactId } = artifact;
     const makerId = artifact.author.toString();
     const ending = endingOf(session, live.settings, signal);
     const find = await openAll(session, live, ending);
@@ -354,15 +411,10 @@ export function createLiveService({
         return { name, call, code: found.code };
       }
       const { server } = found;
-      const { tool, arguments: fixed, params } = call;
-      const samples = Object.entries(params).map(([key, param]) => [key, sampleOf(param)]);
+      const { tool } = call;
       const place = { ...ending, server, purpose: 'ask' as const };
-      const looked = await within(session, live, place, async (limit) => {
-        const request = {
-          server: server.name,
-          tool,
-          args: { ...fixed, ...Object.fromEntries(samples) },
-        };
+      const looked = await within(session, { artifactId, settings }, place, async (limit) => {
+        const request = { server: server.name, tool, args: sampleArguments(call) };
         return (await approveTool(session, request, limit))
           ? kindOfTool(await server.use(async ({ findTool }) => findTool(tool), limit))
           : null;
@@ -414,7 +466,13 @@ export function createLiveService({
       });
     }
     const nameOf = (id: string) => ({ id, ...(names.has(id) && { name: names.get(id) }) });
-    const about = { maker: nameOf(makerId), publisher: nameOf(publisher), missing };
+    const about = {
+      user: session.user.id,
+      maker: nameOf(makerId),
+      ...(artifact.copiedFrom && makerId === session.user.id && { isCopy: true as const }),
+      publisher: nameOf(publisher),
+      missing,
+    };
     const stampFor = (revision: string | null) => stampOf(version.number, about, offered, revision);
     const isAnswered = (seen: string) => answer?.calls.some((given) => given.seen === seen);
     return {
@@ -438,7 +496,8 @@ export function createLiveService({
     { name, params = {} }: TLiveRequest['calls'][number],
     ending: Ending,
   ): Promise<TLiveAnswer> {
-    const { artifact, publisher, settings } = live;
+    const { publisher, settings } = live;
+    const { artifactId } = live.artifact;
     const answer = live.consent?.answers.find((given) => given.page === live.page);
     /** Without one nothing is looked at, so that a page cannot learn who has which server. */
     if (!answer) {
@@ -473,7 +532,7 @@ export function createLiveService({
     }
     const done = await within(
       session,
-      live,
+      { artifactId, settings },
       { ...ending, server, purpose: 'run' },
       async (limit): Promise<TLiveAnswer> => {
         if (!(await approveTool(session, { server: server.name, tool, args }, limit))) {
@@ -487,7 +546,6 @@ export function createLiveService({
           if (!hasAllowed(kind)) {
             return refuse('declined');
           }
-          const { artifactId } = artifact;
           const counted = { user: session.user, artifactId, serverId: server.id };
           if (!(await countCall(counted, settings.mcp))) {
             return refuse('busy');
@@ -507,7 +565,112 @@ export function createLiveService({
     return done.ok ? done.value : done;
   }
 
+  /** Why a changed call cannot be declared, or the name that its server has for the tool. */
+  async function reviewCall(
+    session: LiveSession,
+    call: TLiveCall,
+    state: LiveServerState | undefined,
+    { agent, artifactId = '' }: Pick<Declared, 'agent' | 'artifactId'>,
+    ending: Ending,
+  ): Promise<{ ok: true; tool: string } | { ok: false; reason: Refusal }> {
+    if (!state?.ok) {
+      return { ok: false, reason: state?.code ?? 'not_allowed' };
+    }
+    const settings = liveSettingsOf(session);
+    const { server } = state;
+    const place = { ...ending, server, purpose: 'ask' as const };
+    const looked = await within(session, { artifactId, settings }, place, async (limit) => {
+      const found = await server.use(async ({ findTool, listTools }) => {
+        const names = findOwnTools(listTools(), server.name, agent);
+        const tool = names.get(call.tool);
+        const usable = [...new Set(names.values())].filter(
+          (name) =>
+            kindOfTool(findTool(name)) !== null &&
+            isAllowed(settings.mcp, server.owner, server.name, name),
+        );
+        return { tool, usable };
+      }, limit);
+      const { tool, usable } = found;
+      if (tool === undefined || !usable.includes(tool)) {
+        return { tool: null, usable, isOwn: tool !== undefined };
+      }
+      const request = { server: server.name, tool, args: sampleArguments(call) };
+      return (await approveTool(session, request, limit)) ? { tool } : null;
+    });
+    if (!looked.ok) {
+      return { ok: false, reason: looked.code };
+    }
+    if (!looked.value) {
+      return { ok: false, reason: 'asks_first' };
+    }
+    const { tool } = looked.value;
+    return tool === null ? { ok: false, reason: looked.value } : { ok: true, tool };
+  }
+
   return {
+    async review(session, { live, kept, agent, artifactId }, signal) {
+      const settings = liveSettingsOf(session);
+      if (!settings.enabled) {
+        return fail('live_disabled');
+      }
+      const before = new Map(
+        Object.entries(kept?.calls ?? {}).map(([name, call]) => [name, digestCall(call)]),
+      );
+      const calls = new Map(Object.entries(live.calls));
+      const changed = [...calls].filter(([name, call]) => before.get(name) !== digestCall(call));
+      if (changed.length === 0) {
+        return { ok: true, value: live };
+      }
+      if (!(await canUseServers(session))) {
+        return fail('live_disabled');
+      }
+      /** Before anything connects to a server that the agent has nothing to do with. */
+      const foreign = changed.filter(
+        ([, { server }]) => agent && namesOf(agent, server).length === 0,
+      );
+      if (foreign.length > 0) {
+        return refuseCalls(
+          foreign.map(([name, call]) => explainCall(name, call, 'not_own', agent !== undefined)),
+        );
+      }
+      const ending = endingOf(session, settings, signal);
+      const servers = await readServers(session, calls, ending);
+      const conflict = servers && explainConflict(servers.owners);
+      if (conflict) {
+        return refuseCalls([conflict]);
+      }
+      const unknown = [...calls].filter(
+        ([name, call]) =>
+          before.get(name) === digestCall(call) && servers && !servers.owners.has(call.server),
+      );
+      const isMixed = changed.some(([, { server }]) =>
+        unknown.some(([, other]) => other.server !== server),
+      );
+      if (isMixed) {
+        return refuseCalls(unknown.map(([name, { server }]) => explainUnknown(name, server)));
+      }
+      const reviewed = await Promise.all(
+        changed.map(async ([name, call]) => {
+          const state = servers
+            ? servers.states.get(call.server)
+            : { ok: false as const, code: 'failed' as const };
+          const result = await reviewCall(session, call, state, { agent, artifactId }, ending);
+          return { name, call, result };
+        }),
+      );
+      const faults: string[] = [];
+      for (const { name, call, result } of reviewed) {
+        if (result.ok) {
+          calls.set(name, { ...call, tool: result.tool });
+        } else {
+          faults.push(explainCall(name, call, result.reason, agent !== undefined));
+        }
+      }
+      return faults.length > 0
+        ? refuseCalls(faults)
+        : { ok: true, value: { calls: Object.fromEntries(calls) } };
+    },
+
     async ask(session, id, number, signal) {
       const opened = await open(session, id, number);
       return opened.ok
@@ -572,6 +735,31 @@ export function createLiveService({
         ok: true,
         value: { ...question, offers, isAnswered: true, stamp: stampFor(revision) },
       };
+    },
+
+    /** A server that they do not have counts as somebody else's, and so does every failure. */
+    async mayJoin(session, outer, inner) {
+      const settings = liveSettingsOf(session);
+      const calls = Object.values(readCalls(inner.calls).calls);
+      if (calls.length === 0 || !settings.enabled) {
+        return false;
+      }
+      const all = [...calls, ...Object.values(readCalls(outer.calls).calls)];
+      const names = [...new Set(all.map(({ server }) => server))];
+      const { timeout } = endingOf(session, settings, new AbortController().signal);
+      try {
+        if (!(await orAborted(canUseServers(session), timeout))) {
+          return false;
+        }
+        const states = await orAborted(openServers(session, names), timeout);
+        return [...states.values()].every((state) => {
+          const owner = state.ok ? state.server.owner : state.owner;
+          return owner === 'deployment' || owner === 'viewer';
+        });
+      } catch (error) {
+        logger.error('[exhibit] The servers of a page are not known', getSafeErrorMetadata(error));
+        return false;
+      }
     },
 
     async withdraw({ user }, id, audit) {

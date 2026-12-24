@@ -10,6 +10,7 @@ import { createTestIdentity, createTestStamp } from './certificate.helper';
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
+import { splitChain } from './cose';
 
 const stub = path.join(__dirname, '__fixtures__', 'stub-signing-worker.cjs');
 const identity = { alg: 'es256' as const, key: '', chain: '', notAfter: Infinity };
@@ -118,6 +119,14 @@ describe('built signing worker', () => {
     await expect(readRecord(damaged)).resolves.toMatchObject({ state: 'Invalid' });
   });
 
+  it('says that a certificate chain does not fit in a signature', async () => {
+    const [leaf, authority] = splitChain(chain);
+    const long = [leaf, ...Array<string>(80).fill(authority)].join('\n');
+    signer = createImageSigner(built, async () => ({ ...identity, key, chain: long }));
+
+    await expect(sign()).rejects.toThrow('chain_too_long');
+  });
+
   it('signs with an RSA key', async () => {
     const leaf = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const rsa = createTestIdentity(-1, 90, { leaf });
@@ -129,7 +138,13 @@ describe('built signing worker', () => {
       };
       await fs.writeFile(paths.key, rsa.key);
       await fs.writeFile(paths.chain, rsa.chain);
-      signer = createImageSigner(built, createIdentityStore(() => paths).load);
+      signer = createImageSigner(
+        built,
+        createIdentityStore(
+          () => paths,
+          async () => true,
+        ).load,
+      );
       const { image } = await sign();
 
       await expect(readRecord(image)).resolves.toMatchObject({

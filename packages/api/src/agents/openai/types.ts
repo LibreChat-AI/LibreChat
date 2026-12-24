@@ -79,6 +79,10 @@ export interface ChatCompletionRequest {
   store?: boolean;
   /** LibreChat extension: observe completed server tools without requesting client execution. */
   include?: 'server_tool_results'[];
+  /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
+  timezone?: string;
+  /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
+  memory?: 'none';
   /** Agent ID to invoke (maps to model in OpenAI spec) */
   model: string;
   /** Conversation messages */

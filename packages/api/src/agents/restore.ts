@@ -7,8 +7,11 @@ import {
   splitMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
+import type { AgentToolResources } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { normalizeToolResourceFiles } from './orphans';
+import { getSdkAgentWriteErrorStatus } from './sdk';
 import { retainAgentMCPGrants } from './grants';
 import { isUserSourced } from '~/mcp/utils';
 
@@ -25,7 +28,16 @@ export interface AgentRestoreTarget {
   mcpServerNames?: string[] | null;
   mcpServerGrants?: AgentMCPGrant[] | null;
   updatedAt?: Date;
+  tool_resources?: AgentToolResources;
 }
+
+/** Strips, in place, file references this user may not restore; resolves to how many. */
+export type PruneRestoredFiles = (params: {
+  tool_resources: AgentToolResources;
+  ownerIds: string;
+  existingToolResources?: AgentToolResources;
+  logPrefix: string;
+}) => Promise<number>;
 
 /** What the caller's tool authorizer receives for a restore. */
 export interface RestoredToolsAuthorization {
@@ -52,6 +64,10 @@ export interface AuthorizeAgentRestoreParams {
   versionTools: unknown;
   /** The snapshot's action references, used to recognize historical Action tool keys. */
   versionActions?: unknown;
+  /** The snapshot's `tool_resources`, unvalidated. */
+  versionToolResources?: AgentToolResources;
+  userId: string;
+  pruneFiles: PruneRestoredFiles;
   authorizeTools: (request: RestoredToolsAuthorization) => Promise<string[]>;
   /** The requesting user's live effective permission bits per resource id. */
   getPermissions: (
@@ -65,6 +81,8 @@ export interface AgentRestorePlan {
   tools?: string[];
   mcpServerNames?: string[];
   mcpServerGrants?: AgentMCPGrant[];
+  /** Set only when the file lists the restore would write have to change first. */
+  tool_resources?: AgentToolResources;
   expectedUpdatedAt?: Date;
 }
 
@@ -167,6 +185,37 @@ const canView = (permissions: Map<string, number>, id: ResourceId): boolean =>
   ((permissions.get(id.toString()) ?? 0) & PermissionBits.VIEW) !== 0;
 
 /**
+ * The file lists the restore must write instead of the ones it would carry over, so a
+ * reference cleanup is part of the restore write and never a later one that could drop
+ * an upload landing in between.
+ */
+async function resolveRestoredFiles({
+  agent,
+  versionToolResources,
+  userId,
+  pruneFiles,
+}: Pick<
+  AuthorizeAgentRestoreParams,
+  'agent' | 'versionToolResources' | 'userId' | 'pruneFiles'
+>): Promise<AgentToolResources | undefined> {
+  const source = versionToolResources ?? agent.tool_resources;
+  if (!source) return undefined;
+
+  const hydrated = Object.values(source).some((resource) => Array.isArray(resource?.files));
+  const files: AgentToolResources = Object.fromEntries(
+    Object.entries(source).map(([key, resource]) => [key, { ...resource }]),
+  );
+  normalizeToolResourceFiles(files);
+  const removed = await pruneFiles({
+    tool_resources: files,
+    ownerIds: userId,
+    existingToolResources: agent.tool_resources,
+    logPrefix: '[/Agents/:id/revert]',
+  });
+  return hydrated || removed > 0 ? files : undefined;
+}
+
+/**
  * Authorizes a version restore against the agent as it stands, before anything is written.
  *
  * Agent-scoped MCP access is granted from `mcpServerNames`, so the restore must not be
@@ -179,10 +228,15 @@ export async function authorizeAgentRestore({
   agent,
   versionTools,
   versionActions,
+  versionToolResources,
+  userId,
+  pruneFiles,
   authorizeTools,
   getPermissions,
 }: AuthorizeAgentRestoreParams): Promise<AgentRestorePlan> {
   const plan: AgentRestorePlan = { expectedUpdatedAt: agent.updatedAt };
+  const files = await resolveRestoredFiles({ agent, versionToolResources, userId, pruneFiles });
+  if (files) plan.tool_resources = files;
   const existingTools = agent.tools ?? [];
   const snapshotHasTools = Array.isArray(versionTools);
   const restoredTools = excludeAmbiguousActionTools(
@@ -263,4 +317,15 @@ export async function authorizeAgentRestore({
       ? { mcpServerGrants: grants }
       : {}),
   };
+}
+
+/** Refusals a restore answers with their own status: the agent moved, or the write does not fit. */
+const RESTORE_REFUSALS: ReadonlySet<unknown> = new Set([409, 413]);
+
+export function getAgentRestoreErrorStatus(error: unknown): number {
+  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
+    const { statusCode } = error;
+    if (typeof statusCode === 'number' && RESTORE_REFUSALS.has(statusCode)) return statusCode;
+  }
+  return getSdkAgentWriteErrorStatus(error);
 }

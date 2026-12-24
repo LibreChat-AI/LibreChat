@@ -18,14 +18,16 @@ import {
   agentsEndpointSchema,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
-import type { TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
+import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { MCPOptions, ParsedServerConfig } from '~/mcp/types';
+import type { Declared, LiveService } from './service';
 import type { AdminAuditEvent } from '~/admin/audit';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { LiveHandlers } from './handlers';
+import type { LiveSession } from './servers';
 import { registryStatusCache } from '~/mcp/registry/cache/RegistryStatusCache';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLiveHandlers, createLiveLimiter } from './handlers';
@@ -155,6 +157,7 @@ let servers: TestServer[] = [];
 let registry: MCPServersRegistry;
 let manager: MCPManager;
 let app: express.Express;
+let service: LiveService;
 let live: Record<string, unknown>;
 let toolApproval: Record<string, unknown> | undefined;
 let mcpConfig: Record<string, MCPOptions>;
@@ -193,7 +196,7 @@ async function start(): Promise<void> {
     { appBindingCodec: createMCPAppBindingCodec('secret') },
   );
   const flows = new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), { ttl: 60_000, ci: true });
-  const service = createLiveService({
+  service = createLiveService({
     db,
     approveTool,
     logger: { info: log, error: log },
@@ -231,7 +234,7 @@ async function start(): Promise<void> {
   app.use(express.json());
   /** What the middleware before the routes does: finds the person and the configuration. */
   const as =
-    (handler: LiveHandlers[keyof LiveHandlers]): express.RequestHandler =>
+    (handler: LiveHandlers['run']): express.RequestHandler =>
     async (req, res) => {
       const user = await mongoose.models.User.findById(req.headers['x-user']);
       const found = { user, config: configNow(), auditFailClosed: requireAudit };
@@ -795,6 +798,7 @@ describe('consent', () => {
     await request(app).delete(`/${page.id}/consent`).set('x-user', viewer).expect(200);
     const { body } = await ask(viewer, page).expect(200);
     expect(body).toEqual({
+      user: viewer,
       maker: { id: author, name: 'author' },
       publisher: { id: author, name: 'author' },
       publishedAt: expect.any(String),
@@ -856,6 +860,16 @@ describe('consent', () => {
     const withdraw = () => request(app).delete(`/${page.id}/consent`).set('x-user', viewer);
     expect((await withdraw()).body).toEqual({ withdrawn: true });
     expect((await withdraw()).body).toEqual({ withdrawn: false });
+  });
+
+  it('is not taken back for another person, who has signed in meanwhile', async () => {
+    const { author, viewer, page } = await setUp();
+    const withdraw = (user: unknown) =>
+      request(app).delete(`/${page.id}/consent`).set('x-user', viewer).send({ user });
+    await withdraw(author).expect(200, { withdrawn: false, isForeign: true });
+    await withdraw(7).expect(400);
+    expect(await run(viewer, page)).toEqual(['ok']);
+    await withdraw(viewer).expect(200, { withdrawn: true });
   });
 
   it('is only that of the person who gave it', async () => {
@@ -935,6 +949,16 @@ describe('consent', () => {
     await agree(viewer, page, { version: 2 });
     expect(await run(viewer, page, both, 2)).toEqual(['ok', 'declined']);
     expect(server.received).toHaveLength(1);
+  });
+
+  it('says that a page is a copy, only to the person who has made it', async () => {
+    const { author, viewer, page } = await setUp();
+    await mongoose.models.Artifact.updateOne(
+      { artifactId: page.id },
+      { $set: { copiedFrom: { artifactId: 'another', number: 1 } } },
+    );
+    expect((await ask(author, page)).body.isCopy).toBe(true);
+    expect((await ask(viewer, page)).body).not.toHaveProperty('isCopy');
   });
 
   it('is shown as it holds for the version that is asked about', async () => {
@@ -1034,33 +1058,29 @@ describe('consent', () => {
   });
 });
 
+async function setUpOwn(tools: Tools = { run_report: reads() }) {
+  const server = await serve(tools);
+  const warehouse = await serve({ run_report: reads() });
+  await start();
+  await addWarehouse(warehouse);
+  const [author, viewer, friend] = [
+    await join('author'),
+    await join('viewer'),
+    await join('friend'),
+  ];
+  /** Connections are counted by the name of the server, across all tests. */
+  const add = async (keeper: string, title = 'own') => {
+    const added = await registry.addServer(title, { ...optionsOf(server), title }, 'DB', keeper);
+    const row = await mongoose.models.MCPServer.findOne({ serverName: added.serverName });
+    const share = (userId: string, as: AccessRoleIds) =>
+      grant(userId, String(row?._id), as, ResourceType.MCPSERVER);
+    return { name: added.serverName, share };
+  };
+  return { server, warehouse, author, viewer, friend, add };
+}
+
 describe('whose server it is', () => {
   /** Two people, a server that `keeper` has added, and a page of the author with one call to it. */
-  async function setUpOwn(tools: Tools = { run_report: reads() }) {
-    const server = await serve(tools);
-    const warehouse = await serve({ run_report: reads() });
-    await start();
-    await addWarehouse(warehouse);
-    const [author, viewer, friend] = [
-      await join('author'),
-      await join('viewer'),
-      await join('friend'),
-    ];
-    const add = async (keeper: string) => {
-      const added = await registry.addServer(
-        'own',
-        { ...optionsOf(server), title: 'own' },
-        'DB',
-        keeper,
-      );
-      const row = await mongoose.models.MCPServer.findOne({ serverName: added.serverName });
-      const share = (userId: string, as: AccessRoleIds) =>
-        grant(userId, String(row?._id), as, ResourceType.MCPSERVER);
-      return { name: added.serverName, share };
-    };
-    return { server, warehouse, author, viewer, friend, add };
-  }
-
   const ownerFor = async (user: string, page: Page) => {
     const { body }: { body: TLiveQuestion } = await ask(user, page).expect(200);
     return body.offers.map(({ owner, ownerName }) => [owner, ownerName]);
@@ -1156,6 +1176,267 @@ describe('whose server it is', () => {
   });
 });
 
+async function openSession(userId: string): Promise<LiveSession> {
+  const person: IUser | null = await mongoose.models.User.findById(userId);
+  if (!person) {
+    throw new Error('no such person');
+  }
+  return {
+    person: Object.assign(person, { id: userId }),
+    config: configNow(),
+    user: { id: userId, role: ROLE, idOnTheSource: null },
+    connect: { onOAuthCredentialsChanging: async () => async () => undefined },
+  };
+}
+
+describe('two pages that are live together', () => {
+  const none = { calls: {} };
+  const at = (server: string) => ({ calls: { sales: { ...report, server } } });
+  const mayJoin = async (userId: string, outer: TArtifactLive, inner: TArtifactLive) => {
+    const asLive = (live: TArtifactLive) => ({ calls: writeCalls(live), links: [] });
+    return service.mayJoin(await openSession(userId), asLive(outer), asLive(inner));
+  };
+
+  it('use servers of the deployment or of the person only, and connect to none', async () => {
+    const { server, warehouse, author, viewer, friend, add } = await setUpOwn();
+    const { name, share } = await add(viewer, 'joined');
+    const [house, own] = [at('warehouse'), at(name)];
+    for (const [outer, inner] of [
+      [none, house],
+      [house, own],
+      [own, house],
+    ]) {
+      expect(await mayJoin(viewer, outer, inner)).toBe(true);
+    }
+    /** To anybody else it is a server of somebody else, on either of the two pages. */
+    await share(friend, AccessRoleIds.MCPSERVER_VIEWER);
+    for (const [outer, inner] of [
+      [none, own],
+      [house, own],
+      [own, house],
+    ]) {
+      expect(await mayJoin(friend, outer, inner)).toBe(false);
+      expect(await mayJoin(author, outer, inner)).toBe(false);
+    }
+    expect([server.received, warehouse.received]).toEqual([[], []]);
+  });
+
+  it('are not live together while the servers cannot be looked up in time', async () => {
+    const { viewer } = await setUp();
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    beforeServer = () => wait(3000);
+    const began = Date.now();
+    expect(await mayJoin(viewer, none, at('warehouse'))).toBe(false);
+    expect(Date.now() - began).toBeLessThan(2500);
+    beforeServer = async () => Promise.reject(new Error('down'));
+    expect(await mayJoin(viewer, none, at('warehouse'))).toBe(false);
+  });
+
+  it('are not there without calls, for a role without servers, or while this is off', async () => {
+    const { viewer } = await setUp();
+    const house = at('warehouse');
+    expect(await mayJoin(viewer, none, house)).toBe(true);
+    expect(await mayJoin(viewer, house, none)).toBe(false);
+    expect(await mayJoin(viewer, none, at('gone'))).toBe(false);
+    live = { enabled: false };
+    expect(await mayJoin(viewer, none, house)).toBe(false);
+    live = { enabled: true };
+    await setRole(false);
+    expect(await mayJoin(viewer, none, house)).toBe(false);
+  });
+});
+
+describe('what an author declares', () => {
+  const review = async (
+    userId: string,
+    calls: Record<string, TLiveCall>,
+    rest: Omit<Declared, 'live'> = {},
+  ) => {
+    const session = await openSession(userId);
+    return service.review(session, { live: { calls }, ...rest }, new AbortController().signal);
+  };
+  type Reviewed = Awaited<ReturnType<typeof review>>;
+  const faultsOf = (reviewed: Reviewed) =>
+    reviewed.ok ? [] : (reviewed.error.errors ?? []).map(({ message }) => message);
+  const withKeys = (...keys: string[]): Omit<Declared, 'live'> => ({
+    agent: { keys, serverNames: ['warehouse', 'crm'] },
+  });
+
+  async function setUp(tools: Tools = { run_report: reads(), drop: {}, warehouse_list: reads() }) {
+    const server = await serve(tools);
+    await start();
+    await addWarehouse(server);
+    return { server, author: await join('author') };
+  }
+
+  it('is taken when the person can read with it, and calls nothing', async () => {
+    const { server, author } = await setUp();
+    expect(await review(author, { sales: report })).toEqual({
+      ok: true,
+      value: { calls: { sales: report } },
+    });
+    expect(server.received).toEqual([]);
+  });
+
+  it('must be a tool that the agent has itself, one by one or with the whole server', async () => {
+    const { author } = await setUp();
+    const calls = { sales: report };
+    for (const key of ['run_report_mcp_warehouse', 'sys__all__sys_mcp_warehouse']) {
+      expect(await review(author, calls, withKeys(key))).toMatchObject({ ok: true });
+    }
+    const other = await review(author, calls, withKeys('list_mcp_warehouse'));
+    expect(faultsOf(other)).toEqual([
+      expect.stringMatching(
+        /^live\.calls\.sales: you have no tool "run_report" on "warehouse"\. .*: "warehouse_list"\.$/,
+      ),
+    ]);
+    /** What a person declares by hand is not limited to the tools of any agent. */
+    expect(await review(author, calls)).toMatchObject({ ok: true });
+  });
+
+  it('connects to no server that the agent has nothing of', async () => {
+    const { server, author } = await setUp();
+    for (const keys of [[], ['find_mcp_crm'], ['execute_code']]) {
+      const reviewed = await review(author, { sales: report }, withKeys(...keys));
+      expect(faultsOf(reviewed)).toEqual([expect.stringContaining('no tool of a server')]);
+    }
+    expect(server.sessions).toBe(0);
+  });
+
+  it('gets the name that the server uses, when an agent knows a shorter one', async () => {
+    const { author } = await setUp();
+    const list = { ...report, tool: 'list' };
+    expect(await review(author, { list }, withKeys('list_mcp_warehouse'))).toMatchObject({
+      ok: true,
+      value: { calls: { list: { tool: 'warehouse_list' } } },
+    });
+  });
+
+  it('is not one that a page may not use, whose short name another tool seems to have', async () => {
+    const hidden = { _meta: { ui: { visibility: ['model'] } } };
+    const { author } = await setUp({ list: reads(hidden), warehouse_list: reads() });
+    const calls = { list: { ...report, tool: 'list' } };
+    const reviewed = await review(author, calls, withKeys('list_mcp_warehouse'));
+    expect(faultsOf(reviewed)).toEqual([expect.stringContaining('"list" may change something')]);
+  });
+
+  it('is not one of a server whose name only looks like that of the agent’s', async () => {
+    const { server, author } = await setUp();
+    const agent = {
+      keys: ['run_report_mcp_warehouse'],
+      serverNames: ['warehouse', 'warehouse!'],
+    };
+    const calls = { sales: { ...report, server: 'warehouse!' } };
+    expect(faultsOf(await review(author, calls, { agent }))).toEqual([
+      expect.stringContaining('no tool of a server "warehouse!"'),
+    ]);
+    expect(server.sessions).toBe(0);
+  });
+
+  it('is not added to a page with a server that nobody knows', async () => {
+    const { author } = await setUp();
+    const kept = { calls: { old: { ...report, server: 'gone' } } };
+    expect(faultsOf(await review(author, { ...kept.calls, sales: report }, { kept }))).toEqual([
+      expect.stringMatching(/^live\.calls\.old: "gone" is not available/),
+    ]);
+  });
+
+  it('is refused for a tool that does not only read, with those that do', async () => {
+    const { author } = await setUp();
+    const reviewed = await review(
+      author,
+      { drop: { ...report, tool: 'drop' }, none: { ...report, tool: 'none' } },
+      withKeys('sys__all__sys_mcp_warehouse'),
+    );
+    expect(faultsOf(reviewed)).toEqual([
+      expect.stringMatching(/"drop" may change something.*"run_report", "warehouse_list"\.$/),
+      expect.stringMatching(/you have no tool "none".*"run_report", "warehouse_list"\.$/),
+    ]);
+  });
+
+  it('follows the settings and the approval rules', async () => {
+    const { author } = await setUp();
+    live = { enabled: true, mcp: { exclude: { warehouse: { tools: ['run_report'] } } } };
+    expect(faultsOf(await review(author, { sales: report }))).toEqual([
+      expect.stringMatching(/not allowed for pages\. A page can use: "warehouse_list"\.$/),
+    ]);
+    live = { enabled: true };
+    toolApproval = { enabled: true, mode: 'default' };
+    expect(faultsOf(await review(author, { sales: report }))).toEqual([
+      expect.stringContaining('needs an approval at each call'),
+    ]);
+    toolApproval = undefined;
+    live = { enabled: false };
+    expect(await review(author, { sales: report })).toMatchObject({
+      error: { code: 'live_disabled' },
+    });
+    live = { enabled: true };
+    await setRole(false);
+    expect(await review(author, { sales: report })).toMatchObject({
+      error: { code: 'live_disabled' },
+    });
+  });
+
+  it('says when the person has to connect first, or the server does not answer', async () => {
+    const { author } = await setUp();
+    const stranger = await join('stranger', null);
+    expect(faultsOf(await review(stranger, { sales: report }))).toEqual([
+      expect.stringContaining('has to connect to "warehouse" first'),
+    ]);
+    adjust = (_name, config) => ({ ...config, inspectionFailed: true });
+    expect(faultsOf(await review(author, { sales: report }))).toEqual([
+      expect.stringContaining('Nothing is known to be wrong'),
+    ]);
+    adjust = (_name, config) => config;
+    expect(faultsOf(await review(author, { crm: { ...report, server: 'crm' } }))).toEqual([
+      expect.stringContaining('"crm" is not available'),
+    ]);
+  });
+
+  it('keeps calls that the version has already, whoever made them', async () => {
+    const { server, author } = await setUp();
+    const kept = { calls: { sales: report } };
+    const slower = { ...report, refresh: 600 };
+    expect(await review(author, { sales: slower }, { kept, ...withKeys() })).toEqual({
+      ok: true,
+      value: { calls: { sales: slower } },
+    });
+    expect(server.sessions).toBe(0);
+    const wider = { ...report, arguments: { report: 'all' } };
+    expect(await review(author, { sales: wider }, { kept, ...withKeys() })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('is refused where a server of others would get data of a second one', async () => {
+    const [warehouse, theirs] = [
+      await serve({ run_report: reads() }),
+      await serve({ run_report: reads() }),
+    ];
+    await start();
+    await addWarehouse(warehouse);
+    const [author, friend] = [await join('author'), await join('friend')];
+    const { serverName } = await registry.addServer(
+      'friends',
+      { ...optionsOf(theirs), title: 'friends' },
+      'DB',
+      friend,
+    );
+    const row = await mongoose.models.MCPServer.findOne({ serverName });
+    await grant(author, String(row?._id), AccessRoleIds.MCPSERVER_VIEWER, ResourceType.MCPSERVER);
+    const calls = { theirs: { ...report, server: serverName } };
+    expect(await review(author, calls)).toMatchObject({ ok: true });
+    expect(faultsOf(await review(author, { ...calls, sales: report }))).toEqual([
+      expect.stringMatching(/^"friends" is shared by a user\..*one page for each server\.$/),
+    ]);
+    /** Also when the call to the second server is an old one. */
+    const kept = { calls: { sales: report } };
+    expect(await review(author, { ...calls, sales: report }, { kept })).toMatchObject({
+      ok: false,
+    });
+  });
+});
+
 describe('limits', () => {
   const many = (count: number) => Array.from({ length: count }, () => EU);
 
@@ -1167,6 +1448,18 @@ describe('limits', () => {
     const answers = await Promise.all([run(viewer, page, many(6)), run(viewer, page, many(6))]);
     expect(answers.flat()).toEqual(Array(12).fill('ok'));
     expect(server.most).toBe(2);
+  });
+
+  it('gives one person at most half of the places of a server, with several artifacts', async () => {
+    live = { enabled: true, mcp: { maxActivePerServer: 2 } };
+    const { server, author, viewer, page } = await setUp({
+      run_report: reads({ run: async () => (await wait(30), text('done')) }),
+    });
+    const other = await make(author, { sales: report }, viewer);
+    await agree(viewer, other);
+    const answers = await Promise.all([run(viewer, page, many(3)), run(viewer, other, many(3))]);
+    expect(answers.flat()).toEqual(Array(6).fill('ok'));
+    expect(server.most).toBe(1);
   });
 
   it('does not wait for a server that could not be reached before', async () => {

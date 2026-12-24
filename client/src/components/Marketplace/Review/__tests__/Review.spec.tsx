@@ -89,6 +89,18 @@ describe('Review queue', () => {
     expect(getReviewQueue).not.toHaveBeenCalled();
   });
 
+  it('says before the decision that approving opens the listing to all users', async () => {
+    getReviewQueue.mockResolvedValue({
+      items: [{ ...item, audience: 'tenant' }],
+      nextCursor: null,
+    });
+    renderAt();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_marketplace_review_item' }),
+    );
+    expect(await screen.findByText('com_marketplace_audience_tenant')).toBeInTheDocument();
+  });
+
   it('refuses a rejection until the author is told why', async () => {
     rejectListingVersion.mockResolvedValue({ ok: true });
     renderAt();

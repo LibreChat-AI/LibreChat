@@ -145,7 +145,7 @@ export class Chat {
   }
 
   /** Waits until the run asks for a decision, and for another one than `last`. */
-  async paused({ conversation }: Started, last?: unknown): Promise<Reply> {
+  async paused({ conversation }: Pick<Started, 'conversation'>, last?: unknown): Promise<Reply> {
     const deadline = Date.now() + 20_000;
     for (;;) {
       const reply = await this.status(conversation);

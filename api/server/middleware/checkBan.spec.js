@@ -78,22 +78,25 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
     expect(req.banned).toBeUndefined();
   });
 
-  it('isolates concurrent trigger violations to their user on the shared loopback transport', async () => {
-    const userId = new mongoose.Types.ObjectId();
-    const req = {
-      ip: '::1',
-      user: { id: userId.toString() },
-      headers: {},
-      ...asTurn({ triggered: true }),
-    };
+  it("stops a banned user's triggers, and nobody else's, on the shared loopback address", async () => {
+    const ip = '::1';
+    const user = { id: new mongoose.Types.ObjectId().toString() };
     const errorMessage = { type: ViolationTypes.CONCURRENT };
 
-    await logViolation(req, createRes(), ViolationTypes.CONCURRENT, errorMessage, 20);
+    await logViolation(
+      { ip, user, headers: {} },
+      createRes(),
+      ViolationTypes.CONCURRENT,
+      errorMessage,
+      20,
+    );
     expect(errorMessage.ban).toBe(true);
 
     const otherUserReq = {
-      ...req,
+      ip,
       user: { id: new mongoose.Types.ObjectId().toString() },
+      headers: {},
+      ...asTurn({ triggered: true }),
     };
     const next = jest.fn();
     await checkBan(otherUserReq, createRes(), next);
@@ -101,13 +104,14 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
     expect(next).toHaveBeenCalledWith();
     expect(otherUserReq.banned).toBeUndefined();
 
+    const bannedUserReq = { ...otherUserReq, user };
     const bannedUserRes = createRes();
     const bannedUserNext = jest.fn();
-    await checkBan(req, bannedUserRes, bannedUserNext);
+    await checkBan(bannedUserReq, bannedUserRes, bannedUserNext);
 
     expect(bannedUserNext).not.toHaveBeenCalled();
     expect(bannedUserRes.status).toHaveBeenCalledWith(403);
-    expect(req.banned).toBe(true);
+    expect(bannedUserReq.banned).toBe(true);
   });
 
   it('does not turn an anonymous IP ban into a user ban', async () => {

@@ -261,6 +261,9 @@ function app(registry = installers()) {
   api.use(
     '/api/marketplace',
     createMarketplaceRouter({
+      updatePermissions: async () => ({ errors: [] }),
+      getAppConfig: async () => undefined,
+      isBanned: async () => false,
       ...methods,
       getUserPrincipals: async () => [],
       hasCapability: async () => false,
@@ -323,7 +326,7 @@ async function seedListing(
 async function nextVersion(
   listingId: string,
   payload: Record<string, unknown>,
-  kind: 'skill' | 'prompt' | 'mcpServer' = 'prompt',
+  kind: 'skill' | 'prompt' | 'mcpServer' | 'agent' = 'prompt',
 ) {
   const version = await mongoose.models.ListingVersion.create({
     listingId,
@@ -390,8 +393,11 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
-  /** The first ownership grant needs the lock index before its two-second deadline. */
-  await mongoose.models.ResourceLock.createIndexes();
+  /**
+   * Every index is built before the first test: a unique index still building lets duplicate
+   * fixtures through, and the builds slow the first requests enough to fail them on a busy disk.
+   */
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   methods = createMethods(mongoose);
   await methods.seedDefaultRoles();
   const use = { [Permissions.USE]: true, [Permissions.CREATE]: true };
@@ -754,6 +760,9 @@ describe('marketplace install', () => {
     api.use(
       '/api/marketplace',
       createMarketplaceRouter({
+        updatePermissions: async () => ({ errors: [] }),
+        getAppConfig: async () => undefined,
+        isBanned: async () => false,
         ...methods,
         getUserPrincipals: async () => [],
         hasCapability: async () => false,
@@ -2508,6 +2517,17 @@ describe('marketplace agent install', () => {
       dependencies: { [mcp]: previous.versionId },
     });
     expect(stale.body).toMatchObject({ error: { code: ListingErrorCodes.VERSION_CHANGED } });
+  });
+
+  it('keeps what the author chose for memories, and clears it with a version without it', async () => {
+    const base = { ...agentPayload(''), tools: ['calculator'], mcpServers: [] };
+    const id = await seedListing('agent', 'helper', { ...base, memory_access: 'none' });
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-memory' }).expect(200);
+    expect(await mongoose.models.Agent.findOne({}).lean()).toMatchObject({ memory_access: 'none' });
+    await nextVersion(id, base, 'agent');
+    await post(`/listings/${id}/install/update`).expect(200);
+    const updated = await mongoose.models.Agent.findOne({}).lean();
+    expect(updated).not.toHaveProperty('memory_access');
   });
 
   it('installs the dependency first and points the copy at the materialized server', async () => {

@@ -148,6 +148,7 @@ export function createConfig(
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },
+          a2a: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
         /* With approvals on, the results of a batch are passed on together. */

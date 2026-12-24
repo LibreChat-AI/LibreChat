@@ -3,6 +3,7 @@ import type {
   IArtifactLink,
   ArtifactSource,
   ArtifactOrigin,
+  ArtifactEmbed,
   IArtifactVersion,
   IArtifactReport,
   IArtifactConsent,
@@ -37,6 +38,7 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     description: { type: String, maxlength: ARTIFACT_DESCRIPTION_MAX_LENGTH },
     kind: { type: String, enum: ['html', 'react', 'document', 'diagram'], required: true },
     currentVersion: { type: Number, required: true, default: 0 },
+    isLive: { type: Boolean },
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },
@@ -92,6 +94,20 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
         { calls: { type: String, required: true }, links: { type: [String], required: true } },
         { _id: false },
       ),
+    },
+    embeds: {
+      type: [
+        new Schema<ArtifactEmbed>(
+          {
+            name: { type: String, required: true },
+            artifactId: { type: String, required: true },
+            version: { type: Number },
+            live: { type: Boolean },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
     },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
     linkedAt: { type: Date },

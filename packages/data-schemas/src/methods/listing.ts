@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import { PrincipalType, ResourceType, MCP_TOOLS_CEILING } from 'librechat-data-provider';
-import type { ListingVisibility, TListingCard } from 'librechat-data-provider';
+import type { ListingAudience, ListingVisibility, TListingCard } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
   IListing,
@@ -85,12 +85,21 @@ export type CreateListingVersionInput = Omit<
   | 'review'
   | 'requires'
   | 'submittedBy'
+  | 'audienceSeq'
+  | 'audienceRev'
 > & {
   listingId: Id;
   submittedBy?: Id;
   /** Ids may be strings; the schema casts them. */
   requires: Array<{ listingId: Id; minVersion: number }>;
 };
+
+/** The revision of who a listing is shared with, without the ones an unapplied choice left. */
+export const sharingRev = (
+  listing?: Pick<IListing, 'visibilityRev' | 'audienceMoves'> | null,
+): number => (listing?.visibilityRev ?? 0) - (listing?.audienceMoves ?? 0);
+
+type AudienceChoice = Required<Pick<IListingVersion, 'audience' | 'audienceSeq' | 'audienceRev'>>;
 
 export type ApproveListingVersionResult =
   | { ok: true; listing: ListingRow }
@@ -172,6 +181,7 @@ export interface ListingMethods {
     id: Id,
     attempts?: number,
     fence?: string,
+    choice?: boolean,
   ) => Promise<ListingVisibility | null>;
   repairListingVisibility: (limit: number, attempts?: number) => Promise<void>;
   lowerListingVisibility: (id: Id, options?: VisibilityFence) => Promise<string | undefined>;
@@ -269,11 +279,16 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
    * revision. A recompute that read rows from before a concurrent grant change therefore loses
    * to the recompute that change runs, and retries on fresh rows, whatever ordering the caller's
    * lease or transaction gives.
+   *
+   * `choice` marks the recompute of a grant that applies an audience choice. When that grant did
+   * not open the listing, the same write counts the revision as no decision about its sharing, so
+   * the choice stands, whatever else moves the revision meanwhile.
    */
   async function syncListingVisibility(
     id: string | Types.ObjectId,
     attempts: number = VISIBILITY_SYNC_ATTEMPTS,
     fence?: string,
+    choice?: boolean,
   ): Promise<ListingVisibility | null> {
     if (!Types.ObjectId.isValid(id)) {
       return null;
@@ -336,6 +351,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         { _id: listingId, visibilityRev: revFilter },
         {
           $set: { visibility, visibilityRev: rev + 1 },
+          ...(choice && derived !== 'tenant' && { $inc: { audienceMoves: 1 } }),
           ...((!fenced || derived !== 'tenant') && {
             $unset: { visibilityFencedAt: 1, visibilityFenceId: 1, visibilityFenceUntil: 1 },
           }),
@@ -539,21 +555,52 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     );
   }
 
-  /** Cuts the next pending version of a listing; the number is monotonic per listing. */
+  /** The submitter's pending version with this content; `choice` replaces the audience they chose. */
   async function findPendingVersion(
     listingId: Types.ObjectId,
     submittedBy: Id,
     contentDigest: string,
+    choice?: AudienceChoice,
   ): Promise<VersionRow | null> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
-    return ListingVersion.findOne({
+    const pending = {
       listingId,
       submittedBy,
       contentDigest,
-      'review.state': 'pending',
-    })
-      .read('primary')
-      .lean<VersionRow>();
+      'review.state': 'pending' as const,
+    };
+    if (choice) {
+      const { audience, ...order } = choice;
+      /** Both only grow, so a slower request cannot put its older choice over a newer one. */
+      return ListingVersion.findOneAndUpdate(
+        pending,
+        { $set: { audience }, $max: order },
+        { returnDocument: 'after' },
+      ).lean<VersionRow>();
+    }
+    return ListingVersion.findOne(pending).read('primary').lean<VersionRow>();
+  }
+
+  /** An audience chosen now, tied to the listing's sharing as it stands. */
+  async function chooseAudience(
+    listingId: Types.ObjectId,
+    audience: ListingAudience,
+  ): Promise<AudienceChoice> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const listing = await Listing.findByIdAndUpdate(
+      listingId,
+      { $inc: { audienceCount: 1 } },
+      {
+        returnDocument: 'after',
+        timestamps: false,
+        projection: { audienceCount: 1, audienceMoves: 1, visibilityRev: 1 },
+      },
+    ).lean<Pick<IListing, 'audienceCount' | 'audienceMoves' | 'visibilityRev'>>();
+    return {
+      audience,
+      audienceSeq: listing?.audienceCount ?? 0,
+      audienceRev: sharingRev(listing),
+    };
   }
 
   async function hasPendingVersion(params: {
@@ -568,6 +615,10 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     return (await findPendingVersion(listingId, params.submittedBy, params.contentDigest)) != null;
   }
 
+  /**
+   * Cuts the next pending version of a listing; the number is monotonic per listing. The audience
+   * is part of that one write, so no version is ever queued without the choice it came with.
+   */
   async function createListingVersion(
     input: CreateListingVersionInput,
     attempts: number = VERSION_ATTEMPTS,
@@ -575,9 +626,10 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const listingId = new Types.ObjectId(input.listingId.toString());
     const { submittedBy, contentDigest } = input;
+    const choice = input.audience ? await chooseAudience(listingId, input.audience) : undefined;
     const reuse = async () =>
       contentDigest && submittedBy
-        ? findPendingVersion(listingId, submittedBy, contentDigest)
+        ? findPendingVersion(listingId, submittedBy, contentDigest, choice)
         : null;
     const existing = await reuse();
     if (existing) {
@@ -592,6 +644,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       try {
         const doc = await ListingVersion.create({
           ...input,
+          ...choice,
           listingId,
           version: (last?.version ?? 0) + 1,
           review: { state: 'pending', selfApproved: false },

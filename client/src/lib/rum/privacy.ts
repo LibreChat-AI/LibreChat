@@ -62,6 +62,8 @@ const CREDENTIAL_ROUTES = [
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,
+  // What the user saved for a server, such as an account or workspace name.
+  /\/api\/mcp\/[^/]+\/auth-values\/?$/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/agents\/actions(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
@@ -75,6 +77,10 @@ const CREDENTIAL_ROUTES = [
   /\/api\/agents\/[^/]+\/channels\/[^/]+\/?$/i,
   // Answers with the signed address of an artifact, which is enough to read it.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
+  // The same for one that is shown inside another. The request holds what it is exchanged for.
+  /\/api\/artifacts\/embeds\/?$/i,
+  /\/api\/share\/artifact\/[^/]+\/embeds\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/embeds\/?$/i,
   // A report holds what the page says, which can include that address. The server removes it later.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
   // What a live artifact reads for a person, and what it asks them.

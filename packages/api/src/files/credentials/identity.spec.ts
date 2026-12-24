@@ -46,7 +46,10 @@ describe('signing identity', () => {
     if (files) {
       await write(files.key, files.chain);
     }
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
 
     await expect(store.load()).resolves.toBeNull();
     await expect(store.load()).resolves.toBeNull();
@@ -58,7 +61,10 @@ describe('signing identity', () => {
   it('warns once from 30 days before expiry', async () => {
     const soon = createTestIdentity(-60, 20);
     await write(soon.key, soon.chain);
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
 
     await store.load();
     await expect(store.load()).resolves.toMatchObject({ alg: 'es256' });
@@ -67,7 +73,10 @@ describe('signing identity', () => {
 
   it('keeps the last good pair through a half-finished renewal and then takes the new one', async () => {
     await write(good.key, good.chain);
-    const store = createIdentityStore(() => paths);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
     await store.load();
 
     await write(other.key, good.chain);
@@ -75,5 +84,88 @@ describe('signing identity', () => {
     await write(other.key, other.chain);
     await expect(store.load()).resolves.toMatchObject({ key: other.key });
     expect(logs).toEqual([expect.stringContaining('(mismatch)')]);
+  });
+
+  it('tries a replacement once and keeps the last good pair when it cannot sign', async () => {
+    const trials: string[] = [];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async ({ key }) => {
+        trials.push(key);
+        return key === good.key || 'certificate_refused';
+      },
+    );
+    await store.load();
+    await write(other.key, other.chain);
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    expect(trials).toEqual([good.key, other.key]);
+    expect(logs).toEqual([
+      expect.stringMatching(/Keeping the previous certificate.*\(unsuitable_certificate\)/),
+    ]);
+  });
+
+  it('stops using a pair without an answer once it turns out that it cannot sign', async () => {
+    const answers = ['timeout', 'certificate_refused'] as const;
+    let trials = 0;
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async () => answers[trials++],
+    );
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([
+      expect.stringMatching(/Signing with an unchecked certificate.*\(timeout\)/),
+      expect.stringMatching(/Images are not signed.*\(unsuitable_certificate\)/),
+    ]);
+  });
+
+  it('reports a replacement it could not check once, and asks again until there is an answer', async () => {
+    const answers: (true | 'timeout' | 'worker_stopped' | 'certificate_refused')[] = [
+      true,
+      'timeout',
+      'worker_stopped',
+      true,
+    ];
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async () => answers.shift() ?? 'certificate_refused',
+    );
+    await store.load();
+    await write(other.key, other.chain);
+
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    await expect(store.load()).resolves.toMatchObject({ key: other.key });
+    expect(answers).toEqual([]);
+    expect(logs).toEqual([
+      expect.stringMatching(/Keeping the previous certificate.*could not be checked \(timeout\)/),
+    ]);
+    expect(logs[0]).not.toContain(folder);
+    expect(logs[0]).not.toContain('BEGIN');
+  });
+
+  it('reports each replacement that cannot be used', async () => {
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async ({ key }) => key === good.key || 'certificate_refused',
+    );
+    await store.load();
+
+    for (const [age, bad] of [other, createTestIdentity()].entries()) {
+      await write(bad.key, bad.chain);
+      /* Writes in quick succession can share a time, which real renewals do not. */
+      await fs.utimes(paths.chain, age + 1, age + 1);
+      await expect(store.load()).resolves.toMatchObject({ key: good.key });
+      await expect(store.load()).resolves.toMatchObject({ key: good.key });
+    }
+    expect(logs).toHaveLength(2);
   });
 });

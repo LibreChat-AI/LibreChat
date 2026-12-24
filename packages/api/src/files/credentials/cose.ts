@@ -33,6 +33,7 @@ const CBOR_NULL = Buffer.from([0xf6]);
 const COSE_SIGN1_TAG = Buffer.from([0xd2]);
 /** Space kept for the signature, the certificates and the time stamp. */
 const RESERVED_BYTES = 20_000;
+export const DOES_NOT_FIT = 'Signature does not fit the reserved size';
 /** Padding this long always has a three-byte CBOR length, which keeps the total exact. */
 const MIN_PADDING = 300;
 
@@ -205,7 +206,7 @@ export function createCoseSigner(options: {
         ]);
       const padding = RESERVED_BYTES - build(0).length - 2;
       if (padding < MIN_PADDING) {
-        throw new Error('Signature does not fit the reserved size');
+        throw new Error(DOES_NOT_FIT);
       }
       return new Uint8Array(build(padding));
     },

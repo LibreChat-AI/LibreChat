@@ -20,6 +20,7 @@ import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { isEnabled } from '~/utils';
 
 /**
@@ -185,6 +186,7 @@ export class MCPServerInspector {
       this.config.url,
       this.allowedDomains,
       this.allowedAddresses,
+      resolveServerProxy(this.config),
     );
     this.config.requiresOAuth = result.requiresOAuth;
     this.config.oauthMetadata = result.metadata;

@@ -30,6 +30,16 @@ export const mcpPinnedAtom = atomWithStorage<boolean>(LocalStorageKeys.PIN_MCP_,
   getOnInit: true,
 });
 
+/** Fixed codes, so no server or provider text reaches the user. */
+export type MCPFailure =
+  | 'save'
+  | 'disconnect'
+  | 'remove'
+  | 'rejected'
+  | 'sign_in'
+  | 'timeout'
+  | 'connect';
+
 /**
  * Server initialization state - shared globally so chat dropdown and settings panel
  * both see the same OAuth/initialization state.
@@ -46,6 +56,12 @@ export interface MCPServerInitState {
    * cannot be enumerated up front. Consumers attach such servers wholesale via
    * the `mcp_all` wildcard instead of waiting for a tool list. */
   connectionDeferred: boolean;
+  /** Why the last operation on this server failed; the server's dialog says it. */
+  failure: MCPFailure | null;
+  /** The save in progress. Whoever clears or replaces it ends that save's claim on this entry. */
+  attempt: string | null;
+  /** The removal in progress, with the same claim on this entry as a save. */
+  removing: string | null;
 }
 
 const defaultServerInitState: MCPServerInitState = {
@@ -54,6 +70,9 @@ const defaultServerInitState: MCPServerInitState = {
   oauthUrl: null,
   oauthStartTime: null,
   connectionDeferred: false,
+  failure: null,
+  attempt: null,
+  removing: null,
 };
 
 /**
@@ -71,6 +90,9 @@ export const getServerInitState = (
 ): MCPServerInitState => {
   return states[serverName] || defaultServerInitState;
 };
+
+/** The server whose dialog is open: it reports outcomes itself, so they need no toast. */
+export const mcpDialogServerAtom = atom<string | null>(null);
 
 /** Session connection evidence, fenced by the latest explicit Connect operation. */
 export interface MCPConnectResult {

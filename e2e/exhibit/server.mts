@@ -11,6 +11,7 @@ import type * as OriginModule from '../../packages/api/src/exhibit/origin/index.
 import type { Fixture } from './versions.mts';
 import { fixtures } from './versions.mts';
 import { createLibrary } from './library.mts';
+import { boardHost } from './board.mts';
 
 /** A key for this page only. It signs addresses of made-up artifacts on this machine. */
 const KEY = '5e'.repeat(32);
@@ -49,11 +50,14 @@ export async function startExhibitServer({
   port = 4280,
   versions = fixtures,
   panel = false,
+  hasOwnHosts = false,
 }: {
   port?: number;
   versions?: Record<string, Fixture>;
   /** Also builds LibreChat's panel and serves it on `/panel/`. */
   panel?: boolean;
+  /** Gives each artifact a host. */
+  hasOwnHosts?: boolean;
 } = {}): Promise<ExhibitServer> {
   const vite = await createServer({
     root: root('packages/api'),
@@ -67,7 +71,7 @@ export async function startExhibitServer({
   const url = `http://localhost:${port}`;
   const siblingUrl = `http://chat.artifacts.localhost:${port}`;
   const origin = module.resolveArtifactOrigin({
-    url: `http://artifacts.localhost:${port}`,
+    url: `http://${hasOwnHosts ? '{artifact}.' : ''}artifacts.localhost:${port}`,
     appUrls: [url, siblingUrl],
     frameAncestors: [url, siblingUrl],
   });
@@ -80,15 +84,16 @@ export async function startExhibitServer({
   if (panel) {
     await build('e2e/exhibit/panel/vite.config.mts');
   }
-  const [reader, view, shim, gallery] = await Promise.all([
+  const [reader, view, shim, check, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
     readFile(root('client/public/exhibit/shim.js'), 'utf8'),
+    readFile(root('client/public/exhibit/check.js'), 'utf8'),
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
-    const isLive = versions[artifactId]?.live !== undefined;
+    const isLive = versions[artifactId.replace(/^shelved-/, '')]?.live !== undefined;
     const { token, expiresAt } = tokens.sign(
       { userId: 'ana', credentials: 0, artifactId, version, ...(isLive && { live: true }) },
       at,
@@ -107,14 +112,16 @@ export async function startExhibitServer({
       tokens,
       origin: origin.value,
       reader,
-      scripts: { view, shim },
-      loadVersion: async ({ artifactId, version: number }) => {
+      scripts: { view, shim, check },
+      loadVersion: async (grant) => {
+        const { artifactId, version: number } = grant;
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);
         return version
           ? {
               kind: version.kind,
               entry: version.entry,
               live: version.live,
+              ...(!('slot' in grant) && { embeds: version.embeds }),
               files: Object.entries(version.files).map(([path, text]) => ({
                 path,
                 sha256: sha256(text),
@@ -141,8 +148,31 @@ export async function startExhibitServer({
       }),
     );
   });
+  /** What the panel reads of a signed-in person and their deployment. */
+  app.get('/api/user', (_req, res) => {
+    res.json({ id: 'ana', name: 'Ana' });
+  });
+  app.get('/api/config', (_req, res) => {
+    res.json({ exhibitsEnabled: true, exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } });
+  });
   app.use('/api/artifacts', library.router);
   app.use('/panel', express.static(root('e2e/exhibit/.panel')));
+  app.get('/board', ({ query }, res) => {
+    res.type('html').send(boardHost(sign(String(query.case), 1).url));
+  });
+  app.post('/embeds', express.json(), ({ body }, res) => {
+    const ticket = tokens.verifyTicket(String(body.ticket));
+    const outer = ticket && versions[ticket.outer.artifactId];
+    const id = outer?.embeds?.find(({ name }) => name === ticket?.slot)?.artifactId;
+    if (!ticket || !id || closed.has(id)) {
+      res.json({ isShown: false });
+      return;
+    }
+    const { title, entry, live } = versions[id];
+    const { token } = tokens.sign({ ...ticket, artifactId: id, version: 1 });
+    const scope = `${origin.value.of(id)}/exhibit/${token}/files/`;
+    res.json({ isShown: true, title, url: scope + entry, scope, links: live?.links });
+  });
   app.get('/', (_req, res) => {
     res.type('html').send(gallery);
   });

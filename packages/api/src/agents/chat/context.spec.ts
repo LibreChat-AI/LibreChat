@@ -1,9 +1,11 @@
 import { logger } from '@librechat/data-schemas';
-import { EImageOutputType, FileSources, MemoryScope } from 'librechat-data-provider';
+import { EImageOutputType, FileSources, MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TurnContextHolder } from '../turnContext/prepare';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { MCPManager } from '~/mcp/MCPManager';
 import { createResumeContext } from './context';
+import { asTurn } from './turn.helper';
 
 type Input = Parameters<typeof createResumeContext>[0];
 
@@ -291,6 +293,80 @@ describe('createResumeContext', () => {
     });
 
     await expect(apply(primary)).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  describe('of a turn whose agent was set to use no memories during the pause', () => {
+    const none = { memory_access: MemoryAccess.none };
+    const resume = (
+      { first, second }: { first?: object; second?: object },
+      pin: Partial<TurnContextPin>,
+      turn: object = {},
+    ) => {
+      const primary = { id: 'first', instructions: 'Be brief.', ...first };
+      const other = {
+        id: 'second',
+        instructions: 'Help.',
+        memory_access: MemoryAccess.read,
+        ...second,
+      };
+      const apply = createResumeContext({
+        req: {
+          user,
+          ...turn,
+          config: {
+            ...remembering,
+            endpoints: { agents: { promptCache: { stableContext: true } } },
+          },
+        },
+        primary,
+        conversationId: 'c1',
+        turnContextPin: {
+          messageId: null,
+          withheld: [],
+          anchor: [{ key: 'memory', value: 'Likes green.' }],
+          ...pin,
+        },
+        conversationAgents: [primary, other],
+        mcpManager: {} as MCPManager,
+        getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
+        getFormattedMemories: jest.fn(async () => ({ withKeys: '', withoutKeys: '' })),
+        getUserMemories: jest.fn(async () => []),
+      });
+      return Promise.all([apply(primary), apply(other)]).then(() =>
+        JSON.stringify([primary, other]),
+      );
+    };
+    const updated = { hasMemoryUpdates: true, memoryUpdates: ['Likes blue.'] };
+
+    it.each([
+      ['the first one', { first: none }],
+      ['another one', { second: none }],
+    ])('refuses to go on when messages told them any (%s)', async (_which, agents) => {
+      await expect(resume(agents, updated)).rejects.toMatchObject({
+        code: 'RESUME_MEMORY_ACCESS_REVOKED',
+      });
+      await expect(resume({}, updated)).resolves.toContain('Likes green.');
+    });
+
+    it.each([
+      ['the first one', { first: none }],
+      ['another one', { second: none }],
+    ])('leaves them out of the instructions otherwise (%s)', async (_which, agents) => {
+      expect(await resume(agents, {})).not.toContain('Likes green.');
+    });
+
+    it('gives an event of an API key none until the owner of the agent chooses', async () => {
+      const byKey = asTurn({ reader: 'key' });
+      expect(await resume({}, {}, byKey)).not.toContain('Likes green.');
+      const first = { memory_access: MemoryAccess.read };
+      expect(await resume({ first }, {}, byKey)).toContain('Likes green.');
+    });
+
+    it('goes on when that agent never shared the history with them', async () => {
+      await expect(resume({ second: none }, { ...updated, keepLiveMemory: true })).resolves.toEqual(
+        expect.any(String),
+      );
+    });
   });
 
   it('resolves turnContextPin and tracks pendingContextAnchor on target', async () => {

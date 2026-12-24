@@ -1438,7 +1438,7 @@ export class MCPServersRegistry {
    * Tags a config whose `proxy` librechat.yaml does not set for this server, so the connection
    * checks the proxy's address. A tag the stored config brings along is never trusted.
    */
-  private markStoredProxy(serverName: string, rawConfig: t.MCPOptions): t.ParsedServerConfig {
+  public markStoredProxy(serverName: string, rawConfig: t.MCPOptions): t.ParsedServerConfig {
     const { storedProxy: _, ...config }: t.ParsedServerConfig = rawConfig;
     const operator = this.yamlServerOptions.get(serverName);
     const own = operator && 'proxy' in operator ? operator.proxy : undefined;

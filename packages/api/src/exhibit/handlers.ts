@@ -33,6 +33,7 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   version_conflict: 409,
   revision_conflict: 409,
   live_disabled: 403,
+  embeds_disabled: 403,
   build_failed: 422,
   build_unavailable: 503,
   view_unavailable: 503,

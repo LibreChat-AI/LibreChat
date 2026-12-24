@@ -1,6 +1,5 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  Tools,
   resolveSubagents,
   AgentCapabilities,
   MAX_SUBAGENT_DEPTH,
@@ -48,6 +47,7 @@ import { createLazyAgentHistoryResolver } from '~/agents/lazyHistory';
 import { isFatalAgentInitializationError } from '~/agents/errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { guardRoutableSubagent } from '~/code/targets';
+import { agentHasInlineMemoryTools } from '../memory';
 import { canAuthorSkillFiles } from '~/agents/skills';
 import { SdkAgentRuntimeError } from '~/agents/sdk';
 import { detachOnAbort } from '~/utils/promises';
@@ -368,7 +368,8 @@ export async function setUpSubagents<TContext>(
         model_parameters: { model: agent.model_parameters?.model },
         recursion_limit: agent.recursion_limit,
         memory_scope: agent.memory_scope,
-        memoryToolsRegistered: memoryAvailable && agent.tools?.includes(Tools.memory) === true,
+        memory_access: agent.memory_access,
+        memoryToolsRegistered: memoryAvailable && agentHasInlineMemoryTools(agent),
         subagents: resolveSubagents(agent.subagents, [...capabilities]),
         configId: getLazySubagentConfigId(agent),
         ...availability,

@@ -1,12 +1,13 @@
+import { A2A_TASK_PREFIX } from '@librechat/data-schemas';
 import {
   checkpointerSchema,
   channelPreviewConfigSchema,
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
+import type { Agents, TMessage, TAgentsEndpoint } from 'librechat-data-provider';
 import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
-import type { Agents, TMessage } from 'librechat-data-provider';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
@@ -63,6 +64,7 @@ import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
+import { responseContextMeta, responseSubagents } from './types';
 import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
@@ -74,6 +76,7 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { copySubagentBuffers } from '../aggregation';
 import { readChatTurnState } from '../chat/state';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
@@ -174,6 +177,8 @@ export interface ResponseExecutionRuntime {
   ) => Promise<T | undefined>;
   /** The skills that the model called in this turn before it paused; none for a new turn. */
   pausedSkills: () => string[];
+  /** How the turn counted and shortened its context before it paused; nothing for a new turn. */
+  pausedContextMeta: () => Response[typeof responseContextMeta];
   /** Call with the run's own tool handler, not a wrapped one: the skills that the agent writes stay
    *  known to it after a pause. */
   keepAuthoredSkills: (handler: EventHandler) => void;
@@ -237,6 +242,17 @@ export async function retireWorkerResponse(
   });
   if ((await retire(record, record.responseId)) !== 'stopped')
     throw new Error('Background response retirement is pending');
+}
+
+/** How often a run writes its answer so far, or nothing when nobody follows it. */
+function previewInterval(
+  requestKey: string,
+  agents: Partial<TAgentsEndpoint> | undefined,
+): number | undefined {
+  if (requestKey.startsWith(A2A_TASK_PREFIX)) return agents?.remoteApi?.a2a?.streamIntervalMs;
+  if (!requestKey.startsWith('channel:')) return undefined;
+  const settings = channelPreviewConfigSchema.safeParse(agents?.channels?.preview ?? {});
+  return settings.success && settings.data.mode !== 'off' ? settings.data.intervalMs : undefined;
 }
 
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
@@ -605,12 +621,20 @@ export function createResponseExecutionRuntime(
     const pending = buildPendingBackgroundResponse(admission.record);
     const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
     // What was saved at a pause still has the call that the run paused for.
-    const output = withoutOpenCalls(composeResponse({ ...pending, output: written }).output);
+    const { output: composed, [responseSubagents]: subagents } = composeResponse({
+      ...pending,
+      output: written,
+      [responseSubagents]: copySubagentBuffers(live.subagents),
+    });
+    const output = withoutOpenCalls(composed);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
-    const response = stoppedResponse(previous() ?? pending, output);
+    const response = {
+      ...stoppedResponse(previous() ?? pending, output),
+      [responseSubagents]: subagents,
+    };
     await prepare(response, await prepareTurn?.(response));
   }
   return {
@@ -911,6 +935,7 @@ export function createResponseExecutionRuntime(
       );
       return content ? [...extractInvokedSkillsFromPayload([{ role: 'assistant', content }])] : [];
     },
+    pausedContextMeta: () => previous()?.[responseContextMeta],
     keepAuthoredSkills(handler) {
       toolHandler = handler;
       if (!admission?.resume) return;
@@ -1002,25 +1027,25 @@ export function createResponseExecutionRuntime(
     },
     answerPreview(execution) {
       const jobs = continuation.jobs;
-      if (
-        !admission ||
-        !jobs?.updateMetadata ||
-        !admission.record.requestKey.startsWith('channel:')
-      )
-        return;
-      const settings = channelPreviewConfigSchema.safeParse(
-        (req as ServerRequest).config?.endpoints?.agents?.channels?.preview ?? {},
+      if (!admission || !jobs?.updateMetadata) return;
+      const intervalMs = previewInterval(
+        admission.record.requestKey,
+        (req as ServerRequest).config?.endpoints?.agents,
       );
-      if (!settings.success || settings.data.mode === 'off') return;
+      if (intervalMs == null) return;
       const prior = previous();
-      const { responseId } = admission.record;
+      const { responseId, requestKey } = admission.record;
+      // A client of another system reads the answer only, never what the run does for it.
+      const textOnly = requestKey.startsWith(A2A_TASK_PREFIX);
       return createAnswerPreview({
-        intervalMs: settings.data.intervalMs,
+        intervalMs,
         prefix: prior ? responseOutputText(prior) : '',
         write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(
             responseId,
-            { preview, previewLength, previewActivity, previewTasks },
+            textOnly
+              ? { preview, previewLength }
+              : { preview, previewLength, previewActivity, previewTasks },
             execution.createdAt,
           );
         },

@@ -8,8 +8,10 @@
  * @see https://openresponses.org/specification
  */
 
+import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librechat/data-schemas';
 import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
-import type { StoredResponseRecord } from '@librechat/data-schemas';
+import type { SummaryContentBlock } from '@librechat/agents';
+import type { SubagentBuffer } from '../aggregation';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -378,6 +380,10 @@ export interface ResponseRequest {
   code_environment_mode?: import('librechat-data-provider').CodeEnvironmentMode;
   /** Explicit registered workspaces for attached agents (LibreChat extension). */
   code_workspaces?: import('librechat-data-provider').CodeWorkspaceSelection[];
+  /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
+  timezone?: string;
+  /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
+  memory?: 'none';
   /** Model/agent ID to use */
   model: string;
 
@@ -515,8 +521,29 @@ export interface ResponseReasoningReceipt {
   encrypted_content: string;
 }
 
+/** The summary that a run made of a conversation too long for its model. */
+export interface RunSummary {
+  part: SummaryContentBlock;
+  /** The last tool call before it, whose result it covers; absent when it came first. */
+  afterCallId?: string;
+}
+
+/** Kept with the reply for the next turn, and omitted by JSON serialization: no caller sees it. */
+export const responseSummary: unique symbol = Symbol('responseSummary');
+
+/** What the run's subagents did, by the call that started each, for the message that stores the
+ *  reply. Omitted by JSON serialization: no caller sees it. */
+export const responseSubagents: unique symbol = Symbol('responseSubagents');
+
+/** How the run counted and shortened its context, for the next turn. Omitted by JSON serialization:
+ *  no caller sees it. */
+export const responseContextMeta: unique symbol = Symbol('responseContextMeta');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  [responseContextMeta]?: IAgentEventActorContextMeta;
+  [responseSummary]?: RunSummary;
+  [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */
   [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */

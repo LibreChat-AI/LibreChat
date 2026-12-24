@@ -157,6 +157,7 @@ export enum QueryKeys {
   artifactFile = 'artifactFile',
   artifactView = 'artifactView',
   artifactLink = 'artifactLink',
+  artifactLive = 'artifactLive',
   publicArtifact = 'publicArtifact',
   sharedArtifact = 'sharedArtifact',
   chatArtifacts = 'chatArtifacts',

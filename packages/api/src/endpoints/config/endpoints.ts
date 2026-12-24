@@ -22,6 +22,7 @@ import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
+import { getServingConfig } from '~/agents/a2a/server/config';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { listA2AAgents } from '~/agents/a2a/context';
 import { getResponsesApiRouting } from './responses';
@@ -226,6 +227,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         ...(promptCache?.stableContext === true && { stableContext: true }),
         ...(defaultDeferLoading === true && { defaultDeferLoading: true }),
         ...(a2aAgents.length > 0 && { a2aAgents }),
+        ...(getServingConfig(appConfig) && { a2aServing: true }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
           agentModes: toolApproval?.enabled === true && toolApproval.agentModes === true,

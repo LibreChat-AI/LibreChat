@@ -40,6 +40,7 @@ import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ChannelLinkIssueOptions } from './identity';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
+import { canonicalResponseJSON } from '~/agents/responses/background';
 import { createChannelResponseCredentials } from './credentials';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createChannelArtifactService } from './artifacts';
@@ -481,7 +482,13 @@ it(
     expect(prepared.body).toEqual({
       apiKey: 'sk-test',
       requestKey: `channel:${admitted.body.runId}`,
-      request: { model: 'agent', input: event().input, background: true, store: true },
+      request: {
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+        memory: 'none',
+      },
     });
     expect(invoked).toHaveLength(0);
     await post(`${route}/bind`)
@@ -716,6 +723,49 @@ it(
       .expect(200);
     expect(kept.body).toMatchObject({ responseId, requestKey: `channel:${runId}` });
     expect(retireCredential).not.toHaveBeenCalled();
+  }),
+);
+
+/** A server from before the `memory` field started the answer, and a newer one is asked again. */
+it(
+  'goes on with the answer to a start that did not say yet that others read along',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${runId}/response/prepare`;
+    const prepared = await post(prepare).send({ fence: body.fence }).expect(200);
+    const { memory, ...earlier } = prepared.body.request;
+    expect(memory).toBe('none');
+    const { execution } = (await storage.read(tenantId, 'channel', runId))!;
+    const reserve = (request: object, responseId: string) => {
+      const requestJSON = canonicalResponseJSON(request);
+      return createResponseStorage(mongoose).reserve({
+        tenantId,
+        userId: users[0].id,
+        responseId,
+        requestKey: prepared.body.requestKey,
+        sourceKeyId: execution!.apiKeyId,
+        fingerprint: createHash('sha256').update(requestJSON).digest('hex'),
+        agentId: 'agent',
+        requestJSON,
+        conversationId: execution!.conversationId,
+        parentMessageId: execution!.parentMessageId,
+      });
+    };
+    expect(await reserve(earlier, 'resp_earlier')).toMatchObject({ ok: true });
+    expect(await reserve(prepared.body.request, 'resp_later')).toEqual({
+      ok: false,
+      code: 'idempotency_conflict',
+    });
+    const kept = await post(prepare)
+      .send({ fence: body.fence, refused: 'start_refused' })
+      .expect(200);
+    expect(kept.body).toMatchObject({ responseId: 'resp_earlier' });
+    expect(kept.body.settled).toBeUndefined();
   }),
 );
 
@@ -1727,7 +1777,13 @@ it.each(['revoked', 'expired', 'foreign-binding'] as const)(
           await request(probe)
             .post('/probe')
             .set('Idempotency-Key', `channel:${run.runId}`)
-            .send({ model: 'agent', input: run.admission.input, background: true, store: true })
+            .send({
+              model: 'agent',
+              input: run.admission.input,
+              background: true,
+              store: true,
+              memory: 'none',
+            })
             .expect(200)
         ).body.allowed;
       expect(await credentials.authorizeSource(binding, keyId, owner, 'agent')).toBe(true);
@@ -1989,6 +2045,7 @@ it(
       background: true,
       store: true,
       stream: false,
+      memory: 'none',
     };
     const call = (path = '/api/agents/v1/responses', bearer = key) =>
       request(api)
@@ -2002,6 +2059,15 @@ it(
     await call()
       .send({ ...body, input: 'Not the admitted Slack message' })
       .expect(403);
+    /** Others read this channel, and the gateway may not leave that out. */
+    await call()
+      .send({ ...body, memory: undefined })
+      .expect(403);
+    /** A field of a newer version: the gateway tries again on this code, and ends the run on others. */
+    const newer = await call()
+      .send({ ...body, timezone: 'Asia/Tokyo' })
+      .expect(403);
+    expect(newer.body.error.code).toBe('api_key_authority_changed');
     await call('/api/agents/v1/chat/completions').send(body).expect(403);
     const orphan = await db.createAgentApiKey({
       userId: users[0].id,
@@ -2186,6 +2252,7 @@ describe('after the chat of a thread was deleted', () => {
         input: event().input,
         background: true,
         store: true,
+        memory: 'none',
       });
     }),
   );

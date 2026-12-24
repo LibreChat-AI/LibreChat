@@ -941,6 +941,10 @@ interface RuntimeJobState {
    * consumed it. Non-resume attachments are redirected to the resume path,
    * which reconstructs the discarded output from durable/snapshot state. */
   earlyEventBufferOverflowed?: true;
+  /** The run has sent something the buffer cannot give a later subscriber: an event published
+   * past it, or one an earlier attachment already took out of it. An initial attachment from
+   * then on is served a snapshot, since live events alone would miss how the reply began. */
+  earlyReplayIncomplete?: true;
   earlyBufferOverflow?: EarlyBufferOverflowState;
   earlyEventSequencePromises: Array<Promise<void | number>>;
   /** Initial subscribers eligible to receive the local pre-attachment replay. */
@@ -3583,6 +3587,7 @@ class GenerationJobManagerClass {
         previewLength: jobData.previewLength,
         previewActivity: jobData.previewActivity,
         previewTasks: jobData.previewTasks,
+        a2aAnswers: jobData.a2aAnswers,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -5950,6 +5955,22 @@ class GenerationJobManagerClass {
       return null;
     }
 
+    if (
+      options?.onInitialReplay &&
+      !options.skipBufferReplay &&
+      runtime.earlyReplayIncomplete === true &&
+      runtime.earlyEventBufferOverflowed !== true &&
+      (jobData?.status === 'running' || jobData?.status === 'requires_action')
+    ) {
+      /** Read in the same tick as this attachment would join `earlyReplayHandlers`, so a buffer
+       * that is still to be drained is replayed below and one that is gone is not waited for. */
+      return this.attachWithSnapshot(streamId, onChunk, onDone, onError, {
+        ...options,
+        expectedCreatedAt: options.expectedCreatedAt ?? runtime.createdAt,
+        onInitialReplay: options.onInitialReplay,
+      });
+    }
+
     let subscriptionActive = true;
     let createdEventDelivered =
       options?.skipBufferReplay === true && (prepared?.createdEventCovered ?? true);
@@ -6308,31 +6329,11 @@ class GenerationJobManagerClass {
         // This replica has no local replay; recover inline from durable state on this connection
         // instead of dropping the initial SSE request and forcing a client reconnect.
         subscription.unsubscribe();
-        if (options.signal?.aborted || this.shuttingDown) {
-          recordGenerationStreamSubscription(this.storeLabel, subscriptionType, 'error');
-          return null;
-        }
-        const replay = await this.subscribeWithResumeInternal(
-          streamId,
-          onChunk,
-          onDone,
-          onError,
-          {
-            signal: options.signal,
-            expectedCreatedAt: options.expectedCreatedAt ?? runtime.createdAt,
-          },
-          { includeCreated: true },
-        );
-        if (options.signal?.aborted || this.shuttingDown) {
-          replay.subscription?.unsubscribe();
-          return null;
-        }
-        try {
-          return options.onInitialReplay(replay);
-        } catch (err) {
-          replay.subscription?.unsubscribe();
-          throw err;
-        }
+        return this.attachWithSnapshot(streamId, onChunk, onDone, onError, {
+          ...options,
+          expectedCreatedAt: options.expectedCreatedAt ?? runtime.createdAt,
+          onInitialReplay: options.onInitialReplay,
+        });
       }
       // Check after SUBSCRIBE so a prompt published during attachment cannot be missed.
       // This replica has no local replay; resume reconstructs the durable prefix before live data.
@@ -6681,6 +6682,40 @@ class GenerationJobManagerClass {
     });
   }
 
+  /** Serves an initial attachment that has no local replay from a snapshot, on its own connection. */
+  private async attachWithSnapshot(
+    streamId: string,
+    onChunk: t.ChunkHandler,
+    onDone: t.DoneHandler | undefined,
+    onError: t.ErrorHandler | undefined,
+    options: Pick<t.SubscribeOptions, 'signal' | 'expectedCreatedAt'> &
+      Required<Pick<t.SubscribeOptions, 'onInitialReplay'>>,
+  ): Promise<t.StreamSubscription | null> {
+    const { signal, expectedCreatedAt, onInitialReplay } = options;
+    if (signal?.aborted || this.shuttingDown) {
+      recordGenerationStreamSubscription(this.storeLabel, 'initial', 'error');
+      return null;
+    }
+    const replay = await this.subscribeWithResumeInternal(
+      streamId,
+      onChunk,
+      onDone,
+      onError,
+      { signal, expectedCreatedAt },
+      { includeCreated: true },
+    );
+    if (signal?.aborted || this.shuttingDown) {
+      replay.subscription?.unsubscribe();
+      return null;
+    }
+    try {
+      return onInitialReplay(replay);
+    } catch (err) {
+      replay.subscription?.unsubscribe();
+      throw err;
+    }
+  }
+
   /**
    * Wait until every buffered publication has an authoritative Redis sequence before replay.
    * Replaying while a publication is unresolved can deliver the local copy and then deliver the
@@ -6696,6 +6731,9 @@ class GenerationJobManagerClass {
   }
 
   private resetEarlyEventBuffer(runtime: RuntimeJobState): void {
+    if (runtime.earlyEventBuffer.length > 0) {
+      runtime.earlyReplayIncomplete = true;
+    }
     runtime.earlyEventBuffer = [];
     runtime.earlyEventSequencePromises = [];
     runtime.earlyEventBufferBytes = 0;
@@ -8256,6 +8294,9 @@ class GenerationJobManagerClass {
 
     const detached = !runtime.hasSubscriber;
     const buffered = detached && (await this.bufferEarlyEvent(streamId, runtime, event));
+    if (!buffered) {
+      runtime.earlyReplayIncomplete = true;
+    }
     if (detached && !this._isRedis) {
       if (runtime.startupTelemetry) {
         this.recordStartupEvent(runtime, event);

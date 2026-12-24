@@ -42,8 +42,9 @@ const publishVersion = dataService.publishListingVersion as jest.Mock;
 const previewListing = dataService.previewListing as jest.Mock;
 const previewVersion = dataService.previewListingVersion as jest.Mock;
 
-const preview = (warnings: Array<{ path: string; rule: string }> = []) => ({
+const preview = (warnings: Array<{ path: string; rule: string }> = [], published = false) => ({
   dryRun: true,
+  published,
   digest: 'digest-1',
   payload: { name: 'Helper' },
   capabilities: ['modelInvocation'],
@@ -130,7 +131,7 @@ describe('PublishDialog', () => {
       previewListing.mockRejectedValue({
         response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
       });
-      previewVersion.mockResolvedValue(preview());
+      previewVersion.mockResolvedValue(preview([], true));
     };
     const toVersionReview = async () => {
       renderDialog();
@@ -188,7 +189,7 @@ describe('PublishDialog', () => {
       response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
     });
     previewVersion.mockResolvedValue({
-      ...preview(),
+      ...preview([], true),
       card: { name: 'Helper', summary: '', category: 'research', tags: [] },
     });
     publishVersion.mockResolvedValue({
@@ -211,6 +212,7 @@ describe('PublishDialog', () => {
     await waitFor(() => expect(publishVersion).toHaveBeenCalledTimes(1));
     expect(previewVersion.mock.calls[0][1].card.category).toBe('research');
     expect(publishVersion.mock.calls[0][1].card.category).toBe('research');
+    expect(publishVersion.mock.calls[0][1].audience).toBeUndefined();
   });
 
   it('clears a category emptied after the source turned out to be listed', async () => {
@@ -218,7 +220,7 @@ describe('PublishDialog', () => {
       response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
     });
     previewVersion.mockResolvedValue({
-      ...preview(),
+      ...preview([], true),
       card: { name: 'Helper', summary: '', category: 'research', tags: [] },
     });
     renderDialog();
@@ -239,7 +241,7 @@ describe('PublishDialog', () => {
       response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
     });
     previewVersion.mockResolvedValue({
-      ...preview(),
+      ...preview([], true),
       card: { name: 'Stored name', summary: '', category: 'code', tags: ['kept-tag'] },
     });
     renderDialog();
@@ -271,6 +273,7 @@ describe('PublishDialog', () => {
       slug: 'helper',
       reviewState: 'approved',
       listingState: 'published',
+      shared: false,
       capabilities: [],
     });
     renderDialog();
@@ -283,6 +286,27 @@ describe('PublishDialog', () => {
     mockGrant.mockResolvedValue(undefined);
     await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_share_retry' }));
     expect(await screen.findByRole('button', { name: 'com_ui_done' })).toBeEnabled();
+  });
+
+  it('asks for the audience again when a listing never approved is resubmitted', async () => {
+    previewListing.mockRejectedValue({
+      response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
+    });
+    previewVersion.mockResolvedValue(preview());
+    publishVersion.mockResolvedValue({
+      listingId: 'l9',
+      slug: 'helper',
+      reviewState: 'pending',
+      listingState: 'pending',
+      capabilities: [],
+    });
+    renderDialog();
+    await toVisibility();
+    await userEvent.click(screen.getByRole('radio', { name: /visibility_tenant$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_submit_version' }));
+
+    expect(await screen.findByText('com_marketplace_result_version_pending')).toBeInTheDocument();
+    expect(publishVersion.mock.calls[0][1].audience).toBe('tenant');
   });
 
   it('offers a shared audience only to a role with people-picker access', async () => {

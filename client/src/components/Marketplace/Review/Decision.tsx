@@ -25,6 +25,10 @@ export function useDecision(versionId: string, onDone: () => void) {
         showToast({ status: 'warning', message: localize('com_marketplace_approved_pending') });
         return;
       }
+      if (data.shared === false) {
+        showToast({ status: 'warning', message: localize('com_marketplace_approved_unshared') });
+        return;
+      }
       showToast({
         status: 'success',
         message: localize(

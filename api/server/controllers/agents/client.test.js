@@ -620,7 +620,13 @@ describe('AgentClient - event actor history adapter', () => {
       {
         id: 'root-agent',
         alwaysApplySkillPrimes: [
-          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+          {
+            _id: 'root-skill',
+            name: 'root-skill',
+            version: 1,
+            body: 'Root instructions.',
+            storedReferences: true,
+          },
         ],
       },
       {
@@ -636,7 +642,11 @@ describe('AgentClient - event actor history adapter', () => {
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
-        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }).content,
+        content: buildSkillPrimeMessage(
+          { name: 'root-skill', body: 'Root instructions.' },
+          'sandbox',
+          { storedReferences: true },
+        ).content,
         additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
       }),
     ]);

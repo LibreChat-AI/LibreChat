@@ -2,8 +2,12 @@ import { Constants } from 'librechat-data-provider';
 import type { IncompleteDetails, OutputItem, Response, Usage, UsageTotals } from './types';
 import type { EarlyEnding } from '../remote/ending';
 import type { ResponseAggregator } from './service';
-import { responsePrivateReasoning, responseToolRound } from './types';
-import { composeResponseReasoning } from './projectionState';
+import {
+  composeResponseSummary,
+  composeResponseReasoning,
+  composeResponseSubagents,
+} from './projectionState';
+import { responseContextMeta, responsePrivateReasoning, responseToolRound } from './types';
 import { combineResponseAccounting } from './accounting';
 import { joinAnswer } from '~/agents/remote/preview';
 
@@ -230,5 +234,10 @@ export function combineResponseSegments(
     accounting: combineResponseAccounting(previous.accounting, current.accounting),
   };
   composeResponseReasoning(previous, current, result);
+  composeResponseSummary(previous, current, result);
+  composeResponseSubagents(previous, current, result);
+  /** The later part started from the state of the one before it. */
+  const contextMeta = current[responseContextMeta] ?? previous[responseContextMeta];
+  if (contextMeta) result[responseContextMeta] = contextMeta;
   return result;
 }

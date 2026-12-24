@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { extractEnvVariable } from 'librechat-data-provider';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { MCPOptions } from 'librechat-data-provider';
-import { isOAuthUrlAllowed } from '~/auth/domain';
+import { getEffectivePort, isOAuthUrlAllowed } from '~/auth/domain';
 import { getAdminApiKeyHeader } from './headers';
 
 /** The server fields that hold credentials or decide where they are sent, on any transport. */
@@ -103,10 +103,15 @@ function sendsShared(definition: CredentialDefinition): boolean {
   );
 }
 
-/** Reads the host as the connection does, then asks the `mcpSettings.allowedDomains` matcher. */
+/**
+ * Reads the host as the connection does, then asks the `mcpSettings.allowedDomains` matcher. The
+ * port is always written out, since parsing drops a default one that a rule may name.
+ */
 function isCovered(url: string | undefined, allowedDomains?: string[] | null): boolean {
   try {
-    return isOAuthUrlAllowed(new URL(url ?? '').href, allowedDomains);
+    const { protocol, hostname, port } = new URL(url ?? '');
+    const origin = `${protocol}//${hostname}:${getEffectivePort(protocol, port)}`;
+    return isOAuthUrlAllowed(origin, allowedDomains);
   } catch {
     return false;
   }

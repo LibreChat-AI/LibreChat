@@ -1491,7 +1491,7 @@ describe('registerFileAuthoringTools', () => {
     expect(result.toolDefinitions.map((d) => d.description).join('\n')).toContain('skills/');
     expect(toolRegistry.get('create_file')?.description).toContain('frontmatter name must match');
     expect(toolRegistry.get('create_file')?.description).toContain('trigger-friendly');
-    expect(toolRegistry.get('create_file')?.description).toContain('references/template.html');
+    expect(toolRegistry.get('create_file')?.description).toContain('templates/template.html');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/{file}');
     expect(toolRegistry.get('edit_file')?.description).toContain('edit_file cannot rename skills');
     for (const tool of result.toolDefinitions) {

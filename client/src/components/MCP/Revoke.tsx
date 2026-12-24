@@ -1,4 +1,3 @@
-import React from 'react';
 import {
   Button,
   AlertDialog,
@@ -9,33 +8,81 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@librechat/client';
-import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
+import type { MCPAuthValuesResponse, MCPServersListResponse } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
+import { useMCPAuthValuesQuery } from '~/data-provider/Tools/queries';
+import { useMCPServersQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
+interface Copy {
+  title: TranslationKeys;
+  description: TranslationKeys;
+  action: TranslationKeys;
+}
+
+/** Names what is removed. Until the saved values are read, everything the server can hold is. */
+function describe(
+  connected: boolean,
+  server: MCPServersListResponse[string] | undefined,
+  saved: MCPAuthValuesResponse | undefined,
+): Copy {
+  const fields = Object.values(server?.customUserVars ?? {});
+  const values = saved ? Object.values(saved.authValueFlags).some(Boolean) : fields.length > 0;
+  const usesSignIn = server?.requiresOAuth === true || server?.oauth != null;
+  const signedIn = saved?.signedIn ?? (usesSignIn || !values);
+  if (connected) {
+    const action = 'com_ui_disconnect';
+    const title = 'com_ui_mcp_disconnect_title';
+    if (!values) return { title, action, description: 'com_ui_mcp_disconnect_sign_in' };
+    return {
+      title,
+      action,
+      description: signedIn ? 'com_ui_mcp_disconnect_both' : 'com_ui_mcp_disconnect_values',
+    };
+  }
+  const action = 'com_ui_remove';
+  if (!values) {
+    return {
+      action,
+      title: 'com_ui_mcp_remove_sign_in_title',
+      description: 'com_ui_mcp_remove_sign_in_description',
+    };
+  }
+  const title = 'com_ui_mcp_remove_values_title';
+  if (signedIn) return { title, action, description: 'com_ui_mcp_remove_both' };
+  const required = fields.some((field) => field?.optional !== true);
+  return {
+    title,
+    action,
+    description: required ? 'com_ui_mcp_remove_required' : 'com_ui_mcp_remove_values_description',
+  };
+}
+
+/** Confirms removing what the user has stored for a server. */
 export default function Revoke({
   serverName,
-  kind,
+  connected,
   onConfirm,
-  children,
   open,
   onOpenChange,
   triggerRef,
 }: {
   serverName: string;
-  kind: 'oauth' | 'credentials';
+  connected: boolean;
   onConfirm: () => void;
-  children?: React.ReactElement;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   triggerRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const localize = useLocalize();
-  const title = useMCPTitleMap().get(serverName) ?? serverName;
+  const { data: servers } = useMCPServersQuery();
+  const { data: saved } = useMCPAuthValuesQuery(serverName, { enabled: open });
+  const server = servers?.[serverName];
+  const name = { 0: server?.title?.trim() || serverName };
+  const copy = describe(connected, server, saved);
   return (
     <AlertDialog key={serverName} open={open} onOpenChange={onOpenChange}>
-      {children && <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>}
       <AlertDialogContent
         className="w-11/12 max-w-md"
         onCloseAutoFocus={(event) => {
@@ -46,12 +93,8 @@ export default function Revoke({
         }}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle>{localize('com_ui_mcp_revoke_title', { 0: title })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {localize(
-              kind === 'oauth' ? 'com_ui_mcp_revoke_oauth' : 'com_ui_mcp_revoke_credentials',
-            )}
-          </AlertDialogDescription>
+          <AlertDialogTitle>{localize(copy.title, name)}</AlertDialogTitle>
+          <AlertDialogDescription>{localize(copy.description, name)}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel asChild>
@@ -59,11 +102,10 @@ export default function Revoke({
               {localize('com_ui_cancel')}
             </Button>
           </AlertDialogCancel>
-          <AlertDialogAction asChild>
-            <Button type="button" variant="destructive" onClick={onConfirm}>
-              {localize('com_ui_revoke')}
-            </Button>
-          </AlertDialogAction>
+          {/* The action draws its own fill over a child's, so the red one is handed down to it. */}
+          <Button asChild variant="destructive">
+            <AlertDialogAction onClick={onConfirm}>{localize(copy.action)}</AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

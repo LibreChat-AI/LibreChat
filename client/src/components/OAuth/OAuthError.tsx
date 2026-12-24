@@ -39,6 +39,26 @@ export default function OAuthError() {
         return localize('com_ui_oauth_error_invalid_state');
       case 'callback_failed':
         return localize('com_ui_oauth_error_callback_failed');
+      case 'access_denied':
+        return localize('com_ui_oauth_error_access_denied');
+      case 'invalid_scope':
+        return localize('com_ui_oauth_error_invalid_scope');
+      case 'invalid_client':
+        return localize('com_ui_oauth_error_invalid_client');
+      case 'unauthorized_client':
+        return localize('com_ui_oauth_error_unauthorized_client');
+      case 'invalid_grant':
+        return localize('com_ui_oauth_error_invalid_grant');
+      case 'invalid_request':
+        return localize('com_ui_oauth_error_invalid_request');
+      case 'invalid_target':
+        return localize('com_ui_oauth_error_invalid_target');
+      case 'unsupported_grant_type':
+        return localize('com_ui_oauth_error_unsupported_grant_type');
+      case 'server_error':
+        return localize('com_ui_oauth_error_server_error');
+      case 'temporarily_unavailable':
+        return localize('com_ui_oauth_error_temporarily_unavailable');
       default:
         return localize('com_ui_oauth_error_generic');
     }

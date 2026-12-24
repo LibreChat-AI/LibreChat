@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import type { ToastPosition } from '@librechat/client';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { MessageIconProps, MessagesHost } from '../../react/messages/host';
@@ -52,6 +53,8 @@ export type ChatPanelRootProps = ChatBackendOptions & {
   extendBackend?: (backend: ChatBackend) => Partial<ChatBackend>;
   /** Told what happens in the panel. It may be written inline. */
   onEvent?: (event: ChatPanelEvent) => void;
+  /** Where in the panel its notifications appear; at the bottom, above the message box. */
+  notificationPosition?: ToastPosition;
   /** The panel's parts, and any of the host's own elements around and between them, in a column that
    *  fills its container. */
   children: ReactNode;
@@ -73,6 +76,7 @@ export function ChatPanelRoot({
   chat,
   extendBackend,
   onEvent,
+  notificationPosition,
   children,
 }: ChatPanelRootProps): ReactElement {
   const hooks = useRef({ headers, extendPayload });
@@ -107,6 +111,7 @@ export function ChatPanelRoot({
               renderMessageIcon={renderMessageIcon}
               chat={chat}
               onEvent={onEvent}
+              notificationPosition={notificationPosition}
             >
               {children}
             </Shared>
@@ -138,10 +143,17 @@ function Shared({
   renderMessageIcon: renderIcon,
   chat,
   onEvent,
+  notificationPosition,
   children,
 }: Pick<
   ChatPanelRootProps,
-  'sessionKey' | 'slots' | 'renderMessageIcon' | 'chat' | 'onEvent' | 'children'
+  | 'sessionKey'
+  | 'slots'
+  | 'renderMessageIcon'
+  | 'chat'
+  | 'onEvent'
+  | 'notificationPosition'
+  | 'children'
 > & {
   backend: ChatBackend;
 }): ReactElement {
@@ -190,7 +202,7 @@ function Shared({
       <MessagePartsHostProvider host={parts}>
         <MessagesHostProvider host={rows}>
           <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
-            <NoticeProvider>{children}</NoticeProvider>
+            <NoticeProvider position={notificationPosition}>{children}</NoticeProvider>
           </div>
         </MessagesHostProvider>
       </MessagePartsHostProvider>

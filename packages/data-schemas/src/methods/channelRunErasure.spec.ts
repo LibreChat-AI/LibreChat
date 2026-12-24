@@ -220,6 +220,7 @@ it.each([['while the answer is written'], ['after the answer was sent']])(
     const { execution } = await storage.prepareExecution(tenantId, fence(run), clock, {
       threadContext: 'Ann: the numbers are attached',
       viewedChannelId: 'C2',
+      timezone: 'Asia/Tokyo',
     });
     await mongoose.models.Conversation.create({
       tenantId,
@@ -229,9 +230,11 @@ it.each([['while the answer is written'], ['after the answer was sent']])(
     });
     const left = async () => {
       const stored = JSON.stringify(await read(run));
-      return ['salaries', 'ann,100', 'Ann:', '"C2"'].filter((text) => stored.includes(text));
+      return ['salaries', 'ann,100', 'Ann:', '"C2"', 'Asia/Tokyo'].filter((text) =>
+        stored.includes(text),
+      );
     };
-    expect(await left()).toHaveLength(4);
+    expect(await left()).toHaveLength(5);
     const stored = { text: ANSWER };
     if (expect.getState().currentTestName?.includes('was sent')) {
       await mongoose.models.ChannelRun.updateOne(

@@ -394,6 +394,7 @@ describe('createRemoteAgentExecutor', () => {
         isCreatedByUser: false,
         content: [{ type: 'text', text: edited }],
         userSubmittedPaths: ['/content/0/text'],
+        contextMeta: { calibrationRatio: 1.2, encoding: 'claude' },
       },
     ];
     Object.assign(deps, {
@@ -436,6 +437,7 @@ describe('createRemoteAgentExecutor', () => {
       { previous_response_id: 'answer' },
       { filters: { messages: { pii: { starterPatterns: ['sk_prefix'] } } } },
     );
+    const pausedContextMeta = { calibrationRatio: 1.4, encoding: 'claude' };
     const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
     const seedAggregator = jest.fn();
     const keepAuthoredSkills = jest.fn();
@@ -457,6 +459,7 @@ describe('createRemoteAgentExecutor', () => {
       graphOptions: async () => resumed.graphOptions,
       graphMessages: () => [],
       pausedSkills: () => ['called'],
+      pausedContextMeta: () => pausedContextMeta,
       keepAuthoredSkills,
       inputChain: (chain: object) => chain,
       toolContext: () => ({ streamId: 'resp_1' }),
@@ -464,10 +467,11 @@ describe('createRemoteAgentExecutor', () => {
     Object.assign(host.services, {
       buildScopedContext: async () => new Map(),
       primeSkills,
+      prewarmCode: () => undefined,
       resolveParameters: async () => undefined,
       getConfigServers: async () => undefined,
       applyContext: async () => undefined,
-      buildMemory: async () => '',
+      openMemories: () => async () => ({ contents: [] }),
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,
       openRunFiles: () => runFileTurn,
@@ -488,6 +492,7 @@ describe('createRemoteAgentExecutor', () => {
     );
     const [params] = createRemoteRun.mock.calls[0];
     expect(params.processRun).toBe(resumed.processRun);
+    expect(params.contextMeta).toBe(pausedContextMeta);
     expect(params.initialSessions).toBe(skillSessions);
     expect(params.sdkFiles).toBe(sdkFiles.session);
     expect(files).toHaveBeenCalledWith(
@@ -503,7 +508,8 @@ describe('createRemoteAgentExecutor', () => {
       expect.objectContaining({ createdAt: 7, emitAttachment }),
     );
     expect(runFileTurn.close).toHaveBeenCalledTimes(1);
-    expect(params.options).toMatchObject({ ...resumed.graphOptions, messages: [] });
+    expect(params.options).toMatchObject(resumed.graphOptions);
+    expect(params.messages).toEqual([]);
     const inspect = (sourceMessageId: string) => {
       const message = new AIMessage({ content: edited, additional_kwargs: { sourceMessageId } });
       for (const callback of params.modelCallbacks ?? []) {

@@ -6,6 +6,7 @@ const {
   createArtifactReportLimiter,
   createLinkLimiters,
   createLiveLimiter,
+  createSlotLimiter,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
@@ -13,6 +14,7 @@ const {
   artifactHandlers: handlers,
   linkHandlers,
   liveHandlers,
+  slotHandlers,
 } = require('~/server/services/Exhibits');
 const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
@@ -24,6 +26,7 @@ const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
 const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
 const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
 const limitLive = createLiveLimiter({ limiterCache, removePorts });
+const limitSlots = createSlotLimiter({ limiterCache, removePorts });
 const checkUse = generateCheckAccess({
   permissionType: PermissionTypes.ARTIFACTS,
   permissions: [Permissions.USE],
@@ -46,6 +49,7 @@ router.use(checkUse);
 
 router.get('/', handlers.list);
 router.post('/', checkCreate, limitWrites, handlers.create);
+router.post('/embeds', limitSlots, slotHandlers.forPerson);
 router.get('/:id', handlers.get);
 router.patch('/:id', limitWrites, handlers.update);
 router.delete('/:id', handlers.remove);

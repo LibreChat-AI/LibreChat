@@ -1,7 +1,6 @@
 import { callerMay } from 'librechat-data-provider';
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
-import type { MemoryMethods } from '@librechat/data-schemas';
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
@@ -29,7 +28,7 @@ import { stripActivityLabelParts as defaultStripActivityLabelParts } from '../ac
 import { formatResponseMessages as defaultFormatResponseMessages } from '../responses/continuation';
 import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } from '../truncation';
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
-import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
+import { addYouTubeVideos, getYouTubeVideoParts } from '~/endpoints/google/youtube';
 import { collectLoadedAgents, completeInstructions } from '../instructions/run';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { hasResponseReasoning } from '../responses/reasoning';
@@ -39,7 +38,6 @@ import { shouldReplayReasoningContent } from '../run';
 import { formatTranscript } from '../transcript';
 import { readAgentFiles } from '../attachments';
 
-type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type FileAgents = Parameters<typeof readAgentFiles>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
@@ -51,6 +49,7 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   provider?: string | null;
   model?: string | null;
   model_parameters?: { model?: string | null };
+  tools?: unknown;
   includeReasoningHistory?: boolean | null;
   instructions?: string | null;
   additional_instructions?: string | null;
@@ -67,10 +66,7 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
 export interface OpenAIRunContextParams {
   runAgents: readonly RemotePromptAgent[];
   req: ServerRequest;
-  userId: string;
-  memoryAvailable: boolean;
-  getUserMemories: MemoryMethods['getUserMemories'];
-  getFormattedMemories: MemoryMethods['getFormattedMemories'];
+  readMemories: RunInstructions['readMemories'];
   mcpManager: MCPManager;
   configServers?: Record<string, ParsedServerConfig>;
   user?: MCPLookupUser;
@@ -79,7 +75,6 @@ export interface OpenAIRunContextParams {
 
 export interface OpenAIRunContextDeps {
   buildAgentScopedContext?: typeof buildAgentScopedContext;
-  buildInlineMemoryContext?: typeof defaultBuildInlineMemoryContext;
   applyContextToAgent?: RunInstructions['applyContext'];
 }
 
@@ -88,10 +83,13 @@ export interface PrepareOpenAIRunPromptParams {
   messages: ChatMessage[];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
+  appConfig?: PrepareResponseRunPromptParams['appConfig'];
   logger?: Pick<Logger, 'warn'>;
 }
 
-export interface PrepareOpenAIRunPromptDeps extends FormatTranscriptDeps {
+export interface PrepareOpenAIRunPromptDeps
+  extends FormatTranscriptDeps,
+    Pick<VideoPolicy, 'assertModelBoundContent'> {
   convertMessages?: typeof defaultConvertMessages;
   formatAgentMessages?: typeof defaultFormatAgentMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
@@ -103,6 +101,8 @@ export interface PreparedOpenAIRunPrompt {
   initialSummary: ReturnType<typeof defaultFormatAgentMessages>['summary'];
   indexTokenCountMap: ReturnType<typeof defaultFormatAgentMessages>['indexTokenCountMap'];
   applyContext: (params: OpenAIRunContextParams, deps?: OpenAIRunContextDeps) => Promise<void>;
+  /** Whether the model gets a YouTube video, which Google may refuse without a reason. */
+  hasVideo: boolean;
 }
 
 /**
@@ -113,9 +113,6 @@ export async function applyRemoteAgentContext(
   contextParams: OpenAIRunContextParams,
   contextDeps: OpenAIRunContextDeps = {},
 ): Promise<void> {
-  const buildInlineMemoryContext =
-    contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
-
   const contextAgents = collectLoadedAgents(contextParams.runAgents);
   /** API-only: a caller sends its files inside the messages, which are admitted apart, so no
    *  file of the turn is read beside an agent's own. */
@@ -135,21 +132,7 @@ export async function applyRemoteAgentContext(
           logger: contextParams.logger,
           mcpManager: contextParams.mcpManager,
           configServers: contextParams.configServers,
-          /** API-only: the API's own memory rule, kept apart from web chat's on purpose. Only an
-           *  agent that can change memories is told them, and the content filter has checked them
-           *  by the time they are returned. */
-          readMemories: async () => ({
-            contents: [],
-            // eslint-disable-next-line no-restricted-syntax -- the API's own memory rule, above
-            context: await buildInlineMemoryContext({
-              agent: runAgent as unknown as InlineMemoryAgentParam,
-              req: contextParams.req,
-              userId: contextParams.userId,
-              memoryAvailable: contextParams.memoryAvailable,
-              getUserMemories: contextParams.getUserMemories,
-              getFormattedMemories: contextParams.getFormattedMemories,
-            }),
-          }),
+          readMemories: contextParams.readMemories,
         },
       ),
     ),
@@ -174,13 +157,81 @@ function shareMessages<T extends { role: string; content?: unknown }>(
     : shared.map(readAsPerson);
 }
 
+/** What the person wrote in a message, without the files that came with it. */
+function readTypedText(content: unknown): string {
+  if (!Array.isArray(content)) {
+    return typeof content === 'string' ? content : '';
+  }
+  return content
+    .flatMap((part) => (part?.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
+    .join('\n');
+}
+
+function findPersonIndex(messages: readonly { role: string }[]): number {
+  let index = messages.length - 1;
+  while (index >= 0 && messages[index].role !== 'user') index--;
+  return index;
+}
+
+interface VideoPolicy {
+  appConfig?: PrepareResponseRunPromptParams['appConfig'];
+  assertModelBoundContent?: typeof defaultAssertModelBoundContent;
+  onTraversalFailure?: LocatorTraversalReporter;
+}
+
+/**
+ * Adds the YouTube videos that the newest message of the person links to, by the rule of web chat.
+ * `written` holds the messages before the contents of their files were put in. Tool results after
+ * that message belong to the same turn, so its videos stay.
+ */
+function attachVideos<T extends { role: string; content: string | unknown[] }>(
+  messages: T[],
+  written: readonly { role: string; content?: unknown }[],
+  agent: RemotePromptAgent,
+  {
+    appConfig,
+    assertModelBoundContent = defaultAssertModelBoundContent,
+    onTraversalFailure = defaultReportLocatorTraversalFailure,
+  }: VideoPolicy,
+): { turns: T[]; hasVideo: boolean } {
+  const index = findPersonIndex(messages);
+  const content =
+    index === -1
+      ? undefined
+      : addYouTubeVideos({
+          agent,
+          text: readTypedText(written[findPersonIndex(written)]?.content),
+          content: messages[index].content,
+        });
+  if (!content) {
+    return { turns: messages, hasVideo: false };
+  }
+  /** The rest of the message has its own check. */
+  assertModelBoundContent({
+    onTraversalFailure,
+    filters: appConfig?.filters,
+    legacyPii: appConfig?.messageFilter?.pii,
+    submittedMessages: [{ role: 'user', content: getYouTubeVideoParts(content) }],
+  });
+  const turns = messages.slice();
+  turns[index] = { ...messages[index], content };
+  return { turns, hasVideo: true };
+}
+
 /**
  * Prepares OpenAI-compatible chat-completion messages and binds post-context instruction folding.
  * Leading text system messages are removed before formatting, then appended after MCP context
  * so the stable agent + MCP prefix precedes per-request client prompts.
  */
 export function prepareOpenAIRunPrompt(
-  { messages, primaryConfig, handoffAgents, logger, onSkillPrimed }: PrepareOpenAIRunPromptParams,
+  {
+    messages,
+    primaryConfig,
+    handoffAgents,
+    appConfig,
+    logger,
+    onSkillPrimed,
+  }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
 ): PreparedOpenAIRunPrompt {
   const convertMessages = deps.convertMessages ?? defaultConvertMessages;
@@ -191,8 +242,13 @@ export function prepareOpenAIRunPrompt(
 
   const handoffList = [...handoffAgents];
   const allowed = callerMay(primaryConfig, 'instructions');
-  const replayed = replayChatToolHistory(messages, convertMessages(messages));
-  const convertedMessages = allowed ? replayed : replayed.map(readAsPerson);
+  const { turns, hasVideo } = attachVideos(
+    replayChatToolHistory(messages, convertMessages(messages)),
+    messages,
+    primaryConfig,
+    { appConfig, assertModelBoundContent: deps.assertModelBoundContent },
+  );
+  const convertedMessages = allowed ? turns : turns.map(readAsPerson);
   const openaiMessages = shareMessages(convertedMessages, [primaryConfig, ...handoffList]);
 
   const { formatted, indexTokenCountMap } = formatTranscript(
@@ -241,6 +297,7 @@ export function prepareOpenAIRunPrompt(
     initialSummary,
     indexTokenCountMap,
     applyContext,
+    hasVideo,
   };
 }
 
@@ -254,6 +311,8 @@ export interface PrepareResponseRunPromptParams {
   /** The caller's own instructions for this response, added after those of the agent. */
   instructions?: string;
   submitted: InternalMessage[];
+  /** The conversation before the contents of its files were put in. */
+  written?: InternalMessage[];
   inputMessages: InternalMessage[];
   /** The instructions of the skills that the previous messages call, by name. */
   skills?: Map<string, string>;
@@ -276,6 +335,7 @@ export interface PreparedResponseRunPrompt {
   initialSummary: ReturnType<typeof defaultFormatResponseMessages>['summary'];
   indexTokenCountMap: ReturnType<typeof defaultFormatResponseMessages>['indexTokenCountMap'];
   modelBoundFiles: FileContentInput[];
+  hasVideo: boolean;
 }
 
 /**
@@ -292,6 +352,7 @@ export function prepareResponseRunPrompt(
     requestInput,
     instructions,
     submitted,
+    written = [...previousMessages, ...submitted],
     inputMessages,
     skills,
     appConfig,
@@ -313,7 +374,12 @@ export function prepareResponseRunPrompt(
 
   const handoffList = [...handoffAgents];
   const allowed = callerMay(primaryConfig, 'instructions');
-  const turns = [...previousMessages, ...submitted];
+  const { turns, hasVideo } = attachVideos(
+    [...previousMessages, ...submitted],
+    written,
+    primaryConfig,
+    { appConfig, assertModelBoundContent, onTraversalFailure: reportLocatorTraversalFailure },
+  );
   const rawMessages = allowed ? turns : turns.map(readAsPerson);
   const allMessages = shareMessages(rawMessages, [primaryConfig, ...handoffList]);
 
@@ -375,6 +441,7 @@ export function prepareResponseRunPrompt(
     initialSummary,
     indexTokenCountMap,
     modelBoundFiles,
+    hasVideo,
   };
 }
 
@@ -427,7 +494,12 @@ export async function prepareRemoteResponsePrompt<
       ...params,
       requestInput: params.input,
       previousMessages: turn.previousMessages,
-      submitted: turn.submitted,
+      /** Under the ids they are stored with: a summary names the first message it leaves out. */
+      submitted: turn.submitted.map((message, i) => ({
+        ...message,
+        messageId: params.chain[i]?.messageId,
+      })),
+      written: [...params.previousMessages, ...params.submitted],
     },
     deps,
   );

@@ -4,6 +4,7 @@ import type {
   TPlugin,
   TAttachment,
   MemoryScope,
+  MemoryAccess,
   SkillsScope,
   AgentProvider,
   TMessageTrigger,
@@ -1277,6 +1278,8 @@ export type Agent = {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
+  /** `read` or `none`; unset leaves it to the entry point. The memory tool adds writing. */
+  memory_access?: MemoryAccess | null;
   /** In lists only: what the agent runs on, when that is not a model set up here. */
   runtime?: AgentRuntimeKind;
 };
@@ -1322,6 +1325,7 @@ export type AgentCreateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'memory_access'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
@@ -1367,6 +1371,7 @@ export type AgentUpdateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'memory_access'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'

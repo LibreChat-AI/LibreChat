@@ -3,7 +3,7 @@ import { probeStyle } from './style.helpers';
 
 test.use({ viewport: { width: 1280, height: 860 }, hasTouch: false, isMobile: false });
 
-test('revoking a disconnected MCP account requires confirmation @scenario:mcp-revoke-confirm', async ({
+test('removing the sign-in of an MCP server requires confirmation @scenario:mcp-revoke-confirm', async ({
   page,
 }) => {
   const server = 'e2e-memory';
@@ -27,15 +27,15 @@ test('revoking a disconnected MCP account requires confirmation @scenario:mcp-re
   const card = page.getByRole('listitem').filter({ hasText: 'E2E Memory' });
   await card.hover();
   await card.getByRole('button', { name: 'More options' }).click();
-  const revoke = page.getByRole('menuitem', { name: 'Revoke', exact: true });
-  await revoke.click();
-  const dialog = page.getByRole('alertdialog', { name: 'Revoke access for E2E Memory?' });
+  const remove = page.getByRole('menuitem', { name: 'Remove sign-in', exact: true });
+  await remove.click();
+  const dialog = page.getByRole('alertdialog', { name: 'Remove sign-in?' });
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(revoke).toBeFocused();
+  await expect(remove).toBeFocused();
   expect(requests).toEqual([]);
-  await revoke.press('Enter');
-  const confirm = dialog.getByRole('button', { name: 'Revoke', exact: true });
+  await remove.press('Enter');
+  const confirm = dialog.getByRole('button', { name: 'Remove', exact: true });
   for (const theme of ['light', 'dark']) {
     await page.evaluate(
       (dark) => document.documentElement.classList.toggle('dark', dark),

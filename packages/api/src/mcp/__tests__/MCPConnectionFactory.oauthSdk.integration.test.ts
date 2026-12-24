@@ -1582,6 +1582,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
       server = await createOAuthMCPServer({ requireResourceParameter: true });
       allowServer();
       const neverPublished = jest.fn();
+      const flowManager = createFlowManager();
 
       await expect(
         new MCPManager().getUserConnection({
@@ -1593,7 +1594,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
             initTimeout: 15000,
             requiresOAuth: true,
           },
-          flowManager: createFlowManager(),
+          flowManager,
           tokenMethods: {
             findToken: tokenStore.findToken,
             createToken: tokenStore.createToken,
@@ -1608,6 +1609,9 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
 
       /** Unguarded, this call publishes the prompt and waits out the OAuth handling timeout. */
       expect(neverPublished).not.toHaveBeenCalled();
+      /** A pending one would show the person a sign-in under way that they cannot get to. */
+      const flowId = MCPOAuthHandler.generateFlowId(USER_ID, SERVER_NAME);
+      expect(await flowManager.getFlowState(flowId, 'mcp_oauth')).toBeFalsy();
     });
 
     describe('when it opens a connection and returns on sign-in, as a tool load does', () => {
@@ -1656,7 +1660,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
       }
 
       it('needs sign-in when no sign-in is open for the server', async () => {
-        const { open } = await signInRequired();
+        const { open, flowManager } = await signInRequired();
         const neverPublished = jest.fn();
         const error = await open({ unattended: true, oauthStart: neverPublished }).catch(
           (reason: unknown) => reason,
@@ -1664,6 +1668,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         expect(error).toMatchObject(reauthRequired);
         expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
         expect(neverPublished).not.toHaveBeenCalled();
+        expect(await flowManager.getFlowState(flowId, 'mcp_oauth')).toBeFalsy();
       });
 
       it("needs sign-in while the owner's sign-in is open", async () => {

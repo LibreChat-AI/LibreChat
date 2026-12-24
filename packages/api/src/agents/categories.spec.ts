@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, createMethods } from '@librechat/data-schemas';
+import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { TAgentCategoriesConfig } from 'librechat-data-provider';
 import { listAgentCategories } from './categories';
 
@@ -53,7 +53,7 @@ beforeEach(async () => {
     mongoose.models.Agent.deleteMany({}),
     mongoose.models.AgentCategory.deleteMany({}),
   ]);
-  await methods.ensureDefaultCategories();
+  await runAsSystem(() => methods.ensureDefaultCategories());
 });
 
 describe('listAgentCategories', () => {
@@ -106,5 +106,18 @@ describe('listAgentCategories', () => {
 
     expect(await values('manager', config)).toEqual(['general', 'legal', 'Education', 'all']);
     expect(await values('stranger', config)).toEqual(['general', 'legal', 'all']);
+  });
+
+  it('offers a tenant the built-in categories and still hides them when turned off', async () => {
+    const inTenant = (config?: TAgentCategoriesConfig) =>
+      tenantStorage.run({ tenantId: 'tenant-a' }, () => values('ann', config));
+
+    expect(await inTenant()).toEqual([...BUILT_IN, 'all']);
+    expect(await inTenant({ list: [{ value: 'legal' }] })).toEqual([...BUILT_IN, 'legal', 'all']);
+    expect(await inTenant({ enableDefaultCategories: false, list: [{ value: 'legal' }] })).toEqual([
+      'general',
+      'legal',
+      'all',
+    ]);
   });
 });

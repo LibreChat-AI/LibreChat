@@ -132,6 +132,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.preview !== undefined) patch.preview = metadata.preview;
   if (metadata.previewLength !== undefined) patch.previewLength = metadata.previewLength;
   if (metadata.previewActivity !== undefined) patch.previewActivity = metadata.previewActivity;
+  if (metadata.a2aAnswers !== undefined) patch.a2aAnswers = metadata.a2aAnswers;
   if (metadata.previewTasks !== undefined) {
     const valid = parsePreviewTasks(metadata.previewTasks);
     if (valid) patch.previewTasks = valid;

@@ -12,8 +12,10 @@ import {
   Permissions,
   PrincipalType,
   ResourceType,
+  EToolResources,
   PermissionBits,
   PermissionTypes,
+  isAgentToolResourceKey,
   InstructionsPromptErrorCode,
 } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
@@ -210,6 +212,8 @@ describe('legacy MCP grants', () => {
         const [snapshot] = await methods.getAgents({ id });
         const principals = await methods.getUserPrincipals({ userId: ownerId });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: snapshot,
           versionTools: snapshot.versions?.[0].tools,
           authorizeTools: filter,
@@ -280,6 +284,8 @@ describe('legacy MCP grants', () => {
         );
         const [current] = await methods.getAgents({ id });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: current,
           versionTools: current.versions?.[0].tools,
           authorizeTools: (request) =>
@@ -326,6 +332,42 @@ describe('legacy MCP grants', () => {
       ]);
     },
   );
+});
+
+describe('restoring a version of an agent with attached files', () => {
+  it('keeps the file resource names a version lists and still drops an unknown tool', async () => {
+    const resources = Object.values(EToolResources).filter(isAgentToolResourceKey);
+    const { id } = await saveAgent();
+    for (const tool_resource of resources) {
+      await methods.addAgentResourceFile({
+        agent_id: id,
+        tool_resource,
+        file_id: `file-${tool_resource}`,
+        updatingUserId: ownerId,
+      });
+    }
+    await methods.updateAgent({ id }, { name: 'With files' }, { updatingUserId: ownerId });
+    await mongoose.models.Agent.updateOne({ id }, { $push: { 'versions.1.tools': 'unlisted' } });
+    const [current] = await methods.getAgents({ id });
+
+    const plan = await authorizeAgentRestore({
+      userId: ownerId,
+      pruneFiles: async () => 0,
+      agent: current,
+      versionTools: current.versions?.[1].tools,
+      versionToolResources: current.versions?.[1].tool_resources,
+      authorizeTools: (request) =>
+        authorizeAgentTools(
+          { ...request, userId: ownerId, availableTools: {} },
+          { getAllServerConfigs: async () => ({}), canUseServers: async () => true },
+        ),
+      getPermissions: async () => new Map(),
+    });
+    const restored = await methods.revertAgentVersion({ id }, 1, plan);
+
+    expect(resources).toContain(EToolResources.context);
+    expect(restored.tools).toEqual(resources);
+  });
 });
 
 describe('updateAgent service', () => {

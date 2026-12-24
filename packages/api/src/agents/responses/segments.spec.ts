@@ -1,4 +1,14 @@
-import type { Response, OutputItem, Usage } from './types';
+import { ContentTypes } from '@librechat/agents';
+import { ContentTypes as PartTypes } from 'librechat-data-provider';
+import type { SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
+import type { Response, OutputItem, RunSummary, Usage } from './types';
+import {
+  responseSummary,
+  responseSubagents,
+  responseContextMeta,
+  responseToolRound,
+  responsePrivateReasoning,
+} from './types';
 import {
   pausedOutput,
   stoppedOutput,
@@ -13,7 +23,7 @@ import {
 } from './service';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { responsePrivateReasoning, responseToolRound } from './types';
+import { projectStoredResponseMessage } from './foreground';
 import { projectResponseMessage } from './persistence';
 
 const usage = (count: number): Usage => ({
@@ -347,4 +357,192 @@ it('restores each private pause prefix and retains its receipts and function rou
     { ...receipt(99), encrypted_content: 'lc_reason_1.' + 'a'.repeat(600000) },
   ];
   expect(combineResponseSegments(large, large, 'bytes')[responsePrivateReasoning]).toBeNull();
+});
+
+describe('the summary of a conversation too long for its model', () => {
+  const summary = (text: string, afterCallId?: string): RunSummary => ({
+    part: { type: ContentTypes.SUMMARY, content: [{ type: ContentTypes.TEXT, text }] },
+    ...(afterCallId && { afterCallId }),
+  });
+  const types = (reply: Response) => projectResponseMessage(reply).content.map(({ type }) => type);
+  const paused = () =>
+    response(
+      [message('before', 'Before. '), call('done-call', 'done'), call('open-call', 'open')],
+      1,
+      '0.1',
+    );
+  const resumed = () =>
+    response([result('open-result', 'open', 'ok'), message('after', 'After.')], 1, '0.1');
+
+  it('is stored before what the run wrote after it, and shown to no caller', () => {
+    const reply = response(
+      [call('one', 'one'), result('r1', 'one', 'ok'), message('text', 'Done.')],
+      1,
+      '0.1',
+    );
+    reply[responseSummary] = summary('Short.');
+    expect(types(reply)).toEqual(['summary', 'tool_call', 'text']);
+    reply[responseSummary] = summary('Short.', 'one');
+    expect(types(reply)).toEqual(['tool_call', 'summary', 'text']);
+    expect(projectResponseMessage(reply).text).toBe('Done.');
+    expect(JSON.stringify(reply)).not.toContain('Short.');
+  });
+
+  it('outlives a pause', () => {
+    const first = paused();
+    first[responseSummary] = summary('Short.');
+    const restored: Response = JSON.parse(JSON.stringify(first));
+    readResponseProjectionState(
+      restored,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(first))),
+    );
+    const whole = combineResponseSegments(restored, resumed(), 'resume');
+    expect(whole[responseSummary]).toEqual(summary('Short.'));
+  });
+
+  it('covers what was written before the pause when the run makes it after', () => {
+    const first = paused();
+    first[responseSummary] = summary('Short.');
+    const second = resumed();
+    second[responseSummary] = summary('Newer.');
+    const whole = combineResponseSegments(first, second, 'resume');
+    expect(whole[responseSummary]).toEqual(summary('Newer.', 'open'));
+    expect(types(whole)).toEqual(['text', 'tool_call', 'summary', 'text']);
+  });
+
+  it('is refused when what was stored is no summary', () => {
+    const state = JSON.parse('{"summary":{"part":{"type":"summary"}}}');
+    expect(() => readResponseProjectionState(paused(), state)).toThrow(
+      'Invalid private response turn projection',
+    );
+  });
+});
+
+describe('how a run counted and shortened its context', () => {
+  const state = (calibrationRatio: number) => ({ calibrationRatio, encoding: 'claude' });
+  const reply = (ratio?: number) => {
+    const value = response([message('text', 'Done.')], 1, '0.1');
+    if (ratio) value[responseContextMeta] = state(ratio);
+    return value;
+  };
+  const restore = (from: Response) => {
+    const value: Response = JSON.parse(JSON.stringify(from));
+    readResponseProjectionState(
+      value,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(from) ?? {})),
+    );
+    return value;
+  };
+
+  it('is stored with the reply, and shown to no caller', () => {
+    expect(projectStoredResponseMessage(reply(1.2), 'parent').contextMeta).toEqual(state(1.2));
+    expect(projectStoredResponseMessage(reply(), 'parent')).not.toHaveProperty('contextMeta');
+    expect(JSON.stringify(reply(1.2))).not.toContain('claude');
+  });
+
+  it('outlives a pause, and the part after it has the last word', () => {
+    const paused = restore(reply(1.2));
+    const kept = combineResponseSegments(paused, reply(), 'resume');
+    expect(kept[responseContextMeta]).toEqual(state(1.2));
+    const newer = combineResponseSegments(paused, reply(1.4), 'resume');
+    expect(newer[responseContextMeta]).toEqual(state(1.4));
+  });
+
+  it('is refused when what was stored is something else', () => {
+    const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
+    expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
+  });
+});
+
+describe('what the subagents of a run did', () => {
+  type Buffer = { subagentIdentity?: SubagentIdentity; contentParts: TMessageContentParts[] };
+  const text = (value: string): TMessageContentParts => ({ type: PartTypes.TEXT, text: value });
+  const nested = (id: string, output = ''): TMessageContentParts => ({
+    type: PartTypes.TOOL_CALL,
+    tool_call: { id, name: 'subagent', args: '{}', output },
+  });
+  const ran = (contentParts: TMessageContentParts[], agentId?: string): Buffer => ({
+    contentParts,
+    ...(agentId && {
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: agentId },
+    }),
+  });
+  const delegated = (output: OutputItem[]) =>
+    response([Object.assign(call('open-call', 'open'), { name: 'subagent' }), ...output], 1, '0.1');
+  const restore = (reply: Response) => {
+    const restored: Response = JSON.parse(JSON.stringify(reply));
+    readResponseProjectionState(
+      restored,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(reply))),
+    );
+    return restored;
+  };
+  const stored = (reply: Response) => projectResponseMessage(reply).content[0];
+
+  it('is stored with the call that started them, and shown to no caller', () => {
+    const reply = delegated([result('open-result', 'open', 'ok')]);
+    reply[responseSubagents] = new Map([['open', ran([text('Looked.')], 'agent_child')]]);
+
+    const expected = {
+      tool_call: {
+        id: 'open',
+        output: 'ok',
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
+        subagent_content: [text('Looked.')],
+      },
+    };
+    expect(stored(restore(reply))).toMatchObject(expected);
+    expect(stored(reply)).toMatchObject(expected);
+    expect(JSON.stringify(reply)).not.toContain('Looked.');
+  });
+
+  it('is joined when they paused and went on, also in a subagent of a subagent', () => {
+    const first = delegated([]);
+    first[responseSubagents] = new Map([
+      ['open', ran([text('Asked another.'), nested('inner')], 'agent_child')],
+      ['inner', ran([text('Looked.')], 'agent_grandchild')],
+    ]);
+    const second = response([result('open-result', 'open', 'ok')], 1, '0.1');
+    second[responseSubagents] = new Map([
+      ['inner', ran([text('Booked.')])],
+      ['open', ran([nested('inner', 'Booked.'), text('Done.')])],
+    ]);
+
+    expect(stored(combineResponseSegments(restore(first), second, 'resume'))).toMatchObject({
+      tool_call: {
+        subagentIdentity: { subagentAgentId: 'agent_child' },
+        subagent_content: [
+          text('Asked another.'),
+          {
+            tool_call: {
+              id: 'inner',
+              output: 'Booked.',
+              subagentIdentity: { subagentAgentId: 'agent_grandchild' },
+              subagent_content: [text('Looked.'), text('Booked.')],
+            },
+          },
+          text('Done.'),
+        ],
+      },
+    });
+  });
+
+  it('leaves out the content that no longer fits, and still says who ran', () => {
+    const reply = delegated([result('open-result', 'open', 'ok')]);
+    reply[responseSubagents] = new Map([
+      ['open', ran([text('a'.repeat(2_000_001))], 'agent_child')],
+    ]);
+    const part = stored(restore(reply));
+    expect(part).toMatchObject({
+      tool_call: { output: 'ok', subagentIdentity: { subagentAgentId: 'agent_child' } },
+    });
+    expect(part).not.toHaveProperty('tool_call.subagent_content');
+  });
+
+  it('is refused when what was stored is something else', () => {
+    const state = JSON.parse('{"subagents":[["open",{}]]}');
+    expect(() => readResponseProjectionState(delegated([]), state)).toThrow(
+      'Invalid private response turn projection',
+    );
+  });
 });

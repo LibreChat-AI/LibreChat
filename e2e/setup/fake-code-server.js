@@ -426,5 +426,5 @@ const server = http.createServer((req, res) => {
 
 keepIdleConnections(server);
 server.listen(PORT, HOST, () => {
-  console.log(`[e2e] fake code API listening on http://${HOST}:${PORT}/v1`);
+  console.log(`[e2e] fake code API listening on http://${HOST}:${server.address().port}/v1`);
 });

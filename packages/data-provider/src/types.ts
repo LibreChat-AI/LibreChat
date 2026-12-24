@@ -306,6 +306,7 @@ export type TError = {
   response?: {
     data?: {
       message?: string;
+      code?: string;
     };
     status?: number;
   };
@@ -802,6 +803,8 @@ export type TConfig = {
   allowedProviders?: (string | EModelEndpoint)[];
   /** The remote A2A agents that the user's role may pick. */
   a2aAgents?: A2AAgentOption[];
+  /** Saved agents can be called over A2A, with an agent API key. */
+  a2aServing?: boolean;
   plugins?: Record<string, string>;
   name?: string;
   iconURL?: string;

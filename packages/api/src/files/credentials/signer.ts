@@ -1,16 +1,9 @@
 import { Worker } from 'node:worker_threads';
 import type { SignJob, SignReply } from './signing-worker';
 import type { SigningIdentity } from './identity';
+import type { UnsignedCode } from './codes';
 
-/** Why an image was saved unsigned. */
-export type UnsignedCode =
-  | 'no_identity'
-  | 'queue_full'
-  | 'queue_timeout'
-  | 'timeout'
-  | 'worker_stopped'
-  | 'sign_failed'
-  | 'unsupported_format';
+export type { UnsignedCode };
 
 export type SignResult =
   | { ok: true; image: Buffer; stamp?: boolean }
@@ -88,7 +81,7 @@ export function createImageSigner(
         return;
       }
       if (!reply.ok) {
-        finish(running, { ok: false, code: 'sign_failed' });
+        finish(running, { ok: false, code: reply.code });
         return;
       }
       const { buffer, byteOffset, byteLength } = reply.image;

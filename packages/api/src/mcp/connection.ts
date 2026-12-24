@@ -26,6 +26,7 @@ import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
 import type { MCPOAuthTokens } from './oauth/types';
+import type { MCPServerProxy } from './proxy';
 import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
@@ -56,17 +57,24 @@ import {
   createSSRFSafeUndiciConnect,
 } from '~/auth';
 import {
+  getServerProxy,
+  getProxyConnect,
+  isUncheckedName,
+  assertProxyAllowed,
+  usesCheckedAddress,
+  reportUnresolvedTarget,
+} from './proxy';
+import {
   createMCPAppSSEEventGuard,
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
-import { isHttpProxy, reportUnresolvedTarget, usesCheckedAddress } from './proxy';
-import { isOAuthServer, isToolAllowed, isUserSourced } from './utils';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
+import { isOAuthServer, isToolAllowed } from './utils';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { countCycle, releaseCycle } from './cycles';
@@ -114,14 +122,10 @@ function getToolsListBudgetExceededReason(
 }
 
 type MCPProxyConfig =
-  | {
-      type: 'explicit';
-      proxyUrl: string;
-      /** librechat.yaml does not set this proxy, so its address must be public or exempt. */
-      checked?: boolean;
-    }
+  | ({ type: 'explicit' } & MCPServerProxy)
   | {
       type: 'env';
+      proxyUrl?: undefined;
       httpProxy?: string;
       httpsProxy?: string;
       noProxy?: string;
@@ -702,9 +706,6 @@ function getUrlPort(url: URL | string): string {
   return '';
 }
 
-/** The port a proxy connection uses; SOCKS has its own default. */
-const getProxyPort = (proxyUrl: string): string => getUrlPort(proxyUrl) || '1080';
-
 function getTrimmedEnv(...keys: string[]): string | undefined {
   for (const key of keys) {
     const rawValue = process.env[key];
@@ -716,11 +717,9 @@ function getTrimmedEnv(...keys: string[]): string | undefined {
 }
 
 function getMCPProxyConfig(options: t.ParsedServerConfig): MCPProxyConfig | undefined {
-  const configuredProxy =
-    'proxy' in options && typeof options.proxy === 'string' ? options.proxy.trim() : '';
+  const configuredProxy = getServerProxy(options);
   if (configuredProxy) {
-    const checked = options.storedProxy === true || isUserSourced(options);
-    return { type: 'explicit', proxyUrl: configuredProxy, ...(checked && { checked }) };
+    return { type: 'explicit', ...configuredProxy };
   }
 
   const libreChatProxy = process.env.PROXY?.trim() ?? '';
@@ -1022,33 +1021,6 @@ function createMCPDispatcher(options: {
   });
 }
 
-/** The connector that checks a proxy librechat.yaml does not set, on the address it connects to. */
-function getProxyConnect(
-  proxyConfig: MCPProxyConfig | undefined,
-  allowedAddresses?: string[] | null,
-): ReturnType<typeof createSSRFSafeUndiciConnect> | undefined {
-  if (proxyConfig?.type !== 'explicit' || !proxyConfig.checked) {
-    return undefined;
-  }
-  return createSSRFSafeUndiciConnect(allowedAddresses, getProxyPort(proxyConfig.proxyUrl));
-}
-
-/** Refuses such a proxy by name or IP literal, which a connection does not look up. */
-function assertProxyAllowed(
-  proxyConfig: MCPProxyConfig | undefined,
-  allowedAddresses?: string[] | null,
-): void {
-  if (proxyConfig?.type !== 'explicit' || !proxyConfig.checked) {
-    return;
-  }
-  const { hostname } = new URL(proxyConfig.proxyUrl);
-  if (isSSRFTarget(hostname, allowedAddresses, getProxyPort(proxyConfig.proxyUrl))) {
-    throw new Error(
-      'SSRF protection: the MCP proxy must have a public address, or be listed in mcpSettings.allowedAddresses in librechat.yaml',
-    );
-  }
-}
-
 async function assertProxiedRequestTargetAllowed(
   urlString: string,
   proxyConfig: MCPProxyConfig | undefined,
@@ -1066,7 +1038,7 @@ async function assertProxiedRequestTargetAllowed(
     return;
   }
   const isLiteral = parseIPLiteral(targetUrl.hostname) != null;
-  if (!isLiteral && !isHttpProxy(proxyUrl)) {
+  if (isUncheckedName(proxyUrl, targetUrl, allowedAddresses)) {
     throw new Error(
       `SSRF protection: proxied MCP request target "${targetUrl.hostname}" must be an IP literal or an explicitly allowed host`,
     );

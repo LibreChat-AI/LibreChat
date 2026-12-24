@@ -343,6 +343,10 @@ export interface MCPAuthValuesResponse {
   success: boolean;
   serverName: string;
   authValueFlags: Record<string, boolean>;
+  /** The saved values of the variables marked `sensitive: false`; secrets are never included. */
+  authValues?: Record<string, string>;
+  /** Whether a sign-in is stored for the server, also one that has expired. */
+  signedIn?: boolean;
 }
 
 /**

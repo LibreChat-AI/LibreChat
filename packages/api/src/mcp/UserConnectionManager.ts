@@ -50,6 +50,7 @@ import { isMCPDomainAllowed } from '~/auth/domain';
 import { fingerprintUserVars } from '~/mcp/auth';
 import { getMCPRequestSignal } from './request';
 import { MCPConnection } from './connection';
+import { getServerProxy } from './proxy';
 import { mcpConfig } from './mcpConfig';
 import { UserCycles } from './cycles';
 import { isEnabled } from '~/utils';
@@ -1568,6 +1569,7 @@ export abstract class UserConnectionManager {
       resolvedConfig.url,
       allowedDomains,
       allowedAddresses,
+      getServerProxy(resolvedConfig),
     );
 
     return {

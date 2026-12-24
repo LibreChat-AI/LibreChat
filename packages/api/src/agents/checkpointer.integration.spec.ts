@@ -723,6 +723,96 @@ describe('checkpointer (mongodb-memory-server integration)', () => {
   });
 });
 
+describe('a checkpoint index build that never settles', () => {
+  /** The collection does not exist until one of its indexes is built. */
+  const expiring = async () => {
+    const collection = mongoose.connection.db!.collection('agent_checkpoints');
+    const indexes = await collection.indexes().catch(() => []);
+    return indexes.some((index) => index.expireAfterSeconds === MONGO_CFG.ttl);
+  };
+  const appears = async () => {
+    const until = Date.now() + 5_000;
+    while (!(await expiring()) && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return expiring();
+  };
+  /** Runs out every wait of a first build, on a faked clock. */
+  const build = async (config: typeof MONGO_CFG) => {
+    let settled = false;
+    const saver = getAgentCheckpointer(config).finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      await jest.advanceTimersByTimeAsync(1_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return saver;
+  };
+  const stall = () => new Promise<never>(() => undefined);
+
+  beforeEach(async () => {
+    await mongoose.connection.dropDatabase();
+    __resetCheckpointerForTests();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('@scenario:index-wait hands out the saver, then builds the index on a later call', async () => {
+    const createIndex = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(stall);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const saver = await build(MONGO_CFG);
+    jest.useRealTimers();
+    expect(saver).toBeDefined();
+    createIndex.mockRestore();
+    expect(await expiring()).toBe(false);
+
+    expect(await getAgentCheckpointer(MONGO_CFG)).toBe(saver);
+
+    expect(await appears()).toBe(true);
+  });
+
+  it('@scenario:index-wait retries the current saver when an older retry ends after it', async () => {
+    const older = {
+      ...MONGO_CFG,
+      checkpointCollectionName: 'older_checkpoints',
+      checkpointWritesCollectionName: 'older_checkpoint_writes',
+    };
+    /** A peer's build first, so the older retry outlasts the newer saver's first wait. */
+    let conflicts = 0;
+    const createIndex = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(function (this: mongoose.mongo.Collection) {
+        if (conflicts > 0 && this.collectionName.startsWith('older')) {
+          conflicts -= 1;
+          return Promise.reject(
+            new mongoose.mongo.MongoServerError({
+              code: 40333,
+              message: 'index build in progress',
+            }),
+          );
+        }
+        return stall();
+      });
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await build(older);
+    conflicts = 4;
+    await getAgentCheckpointer(older);
+    const saver = await build(MONGO_CFG);
+    jest.useRealTimers();
+    createIndex.mockRestore();
+
+    expect(await getAgentCheckpointer(MONGO_CFG)).toBe(saver);
+
+    expect(await appears()).toBe(true);
+  });
+});
+
 describe('LazyMongoSaver (lazy persistence — mongodb-memory-server)', () => {
   it('does NOT persist a clean-exit checkpoint (a bare put with no pending writes)', async () => {
     const saver = await getAgentCheckpointer(MONGO_CFG);

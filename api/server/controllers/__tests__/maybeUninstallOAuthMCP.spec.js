@@ -456,6 +456,7 @@ describe('maybeUninstallOAuthMCP', () => {
       { 'X-Tenant': 'acme' },
       undefined,
       undefined,
+      undefined,
     );
   });
 

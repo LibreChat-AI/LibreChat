@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AgentChannelMethods, AgentChannelRecord } from '@librechat/data-schemas';
 import type { SlackWorkspaceFetch } from './workspaces';
+import { isValidTimezone } from '~/schedules/cadence';
 import { readSlackJSON } from './workspaces';
 
 /** What Slack says about an account right now. Reading it needs optional scopes of the app. */
@@ -12,6 +13,8 @@ export interface SlackProfile {
    * `users:read.email` as well.
    */
   email?: string;
+  /** The IANA time zone the account is set to. Needs `users:read`. */
+  timezone?: string;
   /** Why there is no email, for the log. */
   missing?: string;
 }
@@ -44,6 +47,7 @@ const userSchema = z.object({
   user: z.object({
     id: z.string(),
     team_id: z.string().optional(),
+    tz: z.string().nullish(),
     deleted: z.boolean().optional(),
     is_bot: z.boolean().optional(),
     is_restricted: z.boolean().optional(),
@@ -111,7 +115,11 @@ export function createSlackProfileReader({
     const { user } = userSchema.parse(body);
     if (user.id !== externalUserId && user.enterprise_user?.id !== externalUserId)
       return { missing: 'other_account' };
-    return { name: toName(user), ...toEmail(user, teamId) };
+    return {
+      name: toName(user),
+      ...(user.tz && isValidTimezone(user.tz) && { timezone: user.tz }),
+      ...toEmail(user, teamId),
+    };
   }
 
   return async ({ channelId, revision }, externalUserId) => {
@@ -123,7 +131,7 @@ export function createSlackProfileReader({
       (): SlackProfile => ({ missing: 'slack_unavailable' }),
     );
     /** A failure is not kept, so an outage that is over counts at once. */
-    if (profile.email || profile.name) {
+    if (profile.email || profile.name || profile.timezone) {
       const [oldest] = known.keys();
       if (known.size >= CACHE_ENTRIES && oldest) known.delete(oldest);
       const lifetime = profile.email ? SLACK_PROFILE_CACHE_MS : SLACK_NAME_CACHE_MS;

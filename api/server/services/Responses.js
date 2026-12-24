@@ -91,6 +91,7 @@ const host = createInteractiveResponsesHost({
 });
 
 module.exports = {
+  backgroundResponses: host.responses,
   configureBackgroundResponseQueue: producer.bind,
   readInteractiveReview: host.readInteractiveReview,
   submitInteractiveReview: host.submitInteractiveReview,

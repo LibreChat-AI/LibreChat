@@ -8,6 +8,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ImageSource, SignJob } from './signing-worker';
 import type { ImageSigner, UnsignedCode } from './signer';
+import type { TrySigning } from './identity';
 import { GEMINI_IMAGE_GEN_TOOL, IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
 import { BUILTIN_IMAGE_GENERATION_TOOLS, isMcpImageToolName } from '../watermark';
 import { createIdentityStore } from './identity';
@@ -15,6 +16,11 @@ import { createImageSigner } from './signer';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_SIZE_MB = 50;
+/** One pixel, enough to learn whether the C2PA module accepts a certificate. */
+const TRIAL_IMAGE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
 const SIGNABLE_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/jpeg',
@@ -28,12 +34,39 @@ type CredentialsSetting =
       contentCredentials?: TImageCredentialsConfig;
     });
 
-const identities = createIdentityStore(() => ({
-  key: process.env.IMAGE_SIGNING_KEY_PATH?.trim(),
-  chain: process.env.IMAGE_SIGNING_CERT_PATH?.trim(),
-}));
+const getWorkerPath = (): string =>
+  path.join(
+    path.dirname(require.resolve('@librechat/api')),
+    'files/credentials/signing-worker.cjs',
+  );
+
+/** Signs a tiny image, because only the C2PA module knows which certificates it accepts. */
+const trySigning: TrySigning = async (identity) => {
+  const trial = createImageSigner(getWorkerPath(), async () => identity);
+  const result = await trial.sign(
+    {
+      image: TRIAL_IMAGE,
+      type: 'image/png',
+      source: 'generated',
+      actions: [],
+      version: String(Constants.VERSION),
+    },
+    trialTimeoutMs,
+  );
+  await trial.close();
+  return result.ok ? true : result.code;
+};
+
+const identities = createIdentityStore(
+  () => ({
+    key: process.env.IMAGE_SIGNING_KEY_PATH?.trim(),
+    chain: process.env.IMAGE_SIGNING_CERT_PATH?.trim(),
+  }),
+  trySigning,
+);
 let signer: ImageSigner | undefined;
 let timestampUrl: string | undefined;
+let trialTimeoutMs = DEFAULT_TIMEOUT_MS;
 
 /**
  * Applies `librechat.yaml` at startup. The time stamp address is taken here and nowhere else, so
@@ -42,6 +75,7 @@ let timestampUrl: string | undefined;
  */
 export async function configureImageCredentials(config?: TImageCredentialsConfig): Promise<void> {
   timestampUrl = config?.timestampUrl;
+  trialTimeoutMs = config?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (config?.enabled === true) {
     await identities.load();
   }
@@ -169,13 +203,7 @@ export async function signImage(params: {
     warnUnsigned('unsupported_format');
     return null;
   }
-  signer ??= createImageSigner(
-    path.join(
-      path.dirname(require.resolve('@librechat/api')),
-      'files/credentials/signing-worker.cjs',
-    ),
-    identities.load,
-  );
+  signer ??= createImageSigner(getWorkerPath(), identities.load);
   const maxBytes = (settings?.maxSizeMB ?? DEFAULT_MAX_SIZE_MB) * 1024 * 1024;
   const result = await signer.sign(
     {

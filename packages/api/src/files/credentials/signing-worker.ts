@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { parentPort } from 'node:worker_threads';
 import { initSync, WasmBuilder, WasmReader } from '@contentauth/c2pa-wasm';
 import type { CoseSigner, SigningAlgorithm, StampRequest } from './cose';
+import { createCoseSigner, DOES_NOT_FIT } from './cose';
 import { getEnvProxyDispatcher } from '~/utils/proxy';
 import { FileReaderSync, SyncBlob } from './blob';
-import { createCoseSigner } from './cose';
 
 /**
  * How the image came to be, as far as the server knows:
@@ -33,9 +33,12 @@ export interface SignJob {
   remainingMs: number;
 }
 
+/** The first two hold for the key and certificate whatever the image. */
+export type SignFailure = 'certificate_refused' | 'chain_too_long' | 'sign_failed';
+
 export type SignReply =
   | { id: number; ok: true; image: Uint8Array; stamp?: boolean }
-  | { id: number; ok: false };
+  | { id: number; ok: false; code: SignFailure };
 
 const SOURCE_TYPES = {
   generated: 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
@@ -60,12 +63,23 @@ const FINISH_MS = 2_000;
 /** What the module reports for a file without a record, as opposed to one it cannot read. */
 const NO_RECORD = 'C2pa(JumbfNotFound)';
 
+/** The C2PA status code in the module's error when a certificate does not fit its profile. */
+const CERTIFICATE_REFUSED = 'signingCredential.invalid';
+
 /** The time stamp call below imports its own `fetch`, so this only stops the C2PA module. */
 const refuse = () => Promise.reject(new TypeError('Network access is disabled'));
 Object.assign(globalThis, { FileReaderSync, fetch: refuse });
 initSync({ module: readFileSync(require.resolve('@contentauth/c2pa-wasm/c2pa.wasm')) });
 
 type RecordState = 'present' | 'absent' | 'unreadable';
+
+function describeFailure(error: unknown): SignFailure {
+  const text = String(error);
+  if (text.includes(CERTIFICATE_REFUSED)) {
+    return 'certificate_refused';
+  }
+  return text.includes(DOES_NOT_FIT) ? 'chain_too_long' : 'sign_failed';
+}
 
 async function readRecordState(job: SignJob): Promise<RecordState> {
   if (!job.original || !job.originalType) {
@@ -202,8 +216,8 @@ parentPort?.on('message', async (job: SignJob) => {
   let reply: SignReply;
   try {
     reply = { id: job.id, ok: true, ...(await signJob(job)) };
-  } catch {
-    reply = { id: job.id, ok: false };
+  } catch (error) {
+    reply = { id: job.id, ok: false, code: describeFailure(error) };
   }
   parentPort?.postMessage(reply);
 });

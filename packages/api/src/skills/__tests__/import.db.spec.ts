@@ -65,6 +65,7 @@ describe('skill import invocation flags', () => {
       'always-apply: true',
       'user-invocable: false',
       'disable-model-invocation: true',
+      'code-env-references: true',
     ]);
 
     expect(status).toBe(201);
@@ -72,6 +73,7 @@ describe('skill import invocation flags', () => {
       alwaysApply: true,
       userInvocable: false,
       disableModelInvocation: true,
+      frontmatter: { 'code-env-references': true },
     });
   });
 
@@ -85,11 +87,14 @@ describe('skill import invocation flags', () => {
     expect(stored).toMatchObject({ userInvocable: false, disableModelInvocation: false });
   });
 
-  it('rejects a flag that is not a boolean and creates nothing', async () => {
-    const { status, body, stored } = await upload('skill.zip', ['user-invocable: yes']);
+  it.each(['user-invocable', 'code-env-references'])(
+    'rejects a %s that is not a boolean and creates nothing',
+    async (flag) => {
+      const { status, body, stored } = await upload('skill.zip', [`${flag}: yes`]);
 
-    expect(status).toBe(400);
-    expect(body).toMatchObject({ issues: [{ field: 'frontmatter.user-invocable' }] });
-    expect(stored).toBeNull();
-  });
+      expect(status).toBe(400);
+      expect(body).toMatchObject({ issues: [{ field: `frontmatter.${flag}` }] });
+      expect(stored).toBeNull();
+    },
+  );
 });

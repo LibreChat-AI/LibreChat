@@ -55,7 +55,7 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
-  applyDiscordAskMemoryPolicy: jest.fn(),
+  applyTurnMemoryPolicy: jest.fn(),
   captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
@@ -107,6 +107,7 @@ jest.mock('~/server/routes/agents/v1', () => ({
 }));
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
+jest.mock('~/server/routes/agents/a2a', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
 jest.mock('~/server/routes/agents/files', () => require('express').Router());
 jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
