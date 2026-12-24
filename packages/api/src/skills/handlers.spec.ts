@@ -106,6 +106,31 @@ describe('skill delete handler', () => {
     expect(res.json).toHaveBeenCalledWith({ id, deleted: true, cleanupComplete: false });
   });
 
+  it('says when cleanup is turned off rather than unfinished', async () => {
+    const { id, deps } = deletionHarness();
+    deps.deleteSkillById.mockResolvedValueOnce({
+      found: true,
+      deleted: false,
+      skillAbsent: false,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+      failedSteps: [],
+    });
+    const handlers = createSkillsHandlers(deps as unknown as SkillsHandlersDeps);
+    const req = { params: { id } } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.delete(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      id,
+      deleted: true,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+    });
+  });
+
   it('reports pending cleanup when another worker holds the claim', async () => {
     const { id, deps } = deletionHarness();
     deps.deleteSkillById.mockResolvedValueOnce({

@@ -184,7 +184,9 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
     if (!journal) return pendingDeletion(false);
     const config = loadedConfig === null ? await deps.loadConfig() : loadedConfig;
     if (config?.skillDeletion?.finalizationEnabled !== true) {
-      return journal.completedAt ? completedDeletion() : pendingDeletion(true);
+      return journal.completedAt
+        ? completedDeletion()
+        : { ...pendingDeletion(true), cleanupDeferred: true };
     }
     const owner = randomUUID();
     if (!(await deps.persistence.claimSkillDeletion(skillId, owner, claimLeaseMs))) {

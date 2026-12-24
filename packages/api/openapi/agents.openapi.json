@@ -5103,6 +5103,10 @@
           },
           "cleanupComplete": {
             "type": "boolean"
+          },
+          "cleanupDeferred": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [
