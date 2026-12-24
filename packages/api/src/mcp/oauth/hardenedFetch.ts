@@ -1,5 +1,5 @@
+import { Agent } from 'undici';
 import { isIP } from 'node:net';
-import { Agent, ProxyAgent } from 'undici';
 import { logger } from '@librechat/data-schemas';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport';
 import type { Dispatcher } from 'undici';
@@ -8,6 +8,7 @@ import {
   isHttpProxy,
   getProxyConnect,
   isUncheckedName,
+  createProxyAgent,
   assertProxyAllowed,
   usesCheckedAddress,
   reportUnresolvedTarget,
@@ -32,8 +33,10 @@ export interface HardenedOAuthFetchOptions {
   proxy?: MCPServerProxy;
 }
 
+type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
+
 const MAX_OAUTH_DISPATCHERS = 64;
-const oauthDispatchers = new Map<string, Agent | ProxyAgent>();
+const oauthDispatchers = new Map<string, ManagedDispatcher>();
 
 function normalizeAddresses(allowedAddresses?: string[] | null): string {
   return Array.isArray(allowedAddresses) ? [...new Set(allowedAddresses)].sort().join('\n') : '';
@@ -91,20 +94,21 @@ function createOAuthDispatcher(
   proxy: string | undefined,
   checkedAddress: boolean,
   proxyConnect: ReturnType<typeof getProxyConnect>,
-): Agent | ProxyAgent {
+): ManagedDispatcher {
   if (!proxy) {
     return new Agent({ connect: createSSRFSafeUndiciConnect(allowedAddresses, port) });
   }
+  if (!checkedAddress) {
+    return createProxyAgent({ uri: proxy }, proxyConnect);
+  }
   const options = proxyConnect ? { proxyTls: proxyConnect } : {};
-  return checkedAddress
-    ? createSSRFSafeProxyAgent(proxy, allowedAddresses, options, null, reportUnresolvedTarget)
-    : new ProxyAgent({ uri: proxy, ...options });
+  return createSSRFSafeProxyAgent(proxy, allowedAddresses, options, null, reportUnresolvedTarget);
 }
 
 function getOAuthDispatcher(
   url: string | URL,
   { allowedDomains, allowedAddresses, proxy: serverProxy }: HardenedOAuthFetchOptions,
-): Agent | ProxyAgent {
+): ManagedDispatcher {
   const parsedUrl = url instanceof URL ? url : new URL(url);
   const port = getOAuthUrlPort(parsedUrl);
   const domainsRestricted = Array.isArray(allowedDomains) && allowedDomains.length > 0;

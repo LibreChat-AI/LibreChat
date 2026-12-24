@@ -1,8 +1,8 @@
 import { isIP } from 'node:net';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
+import { fetch as undiciFetch, Agent } from 'undici';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
-import { fetch as undiciFetch, Agent, ProxyAgent } from 'undici';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -43,6 +43,15 @@ import {
   isSseOpenFailure,
 } from './errors';
 import {
+  getServerProxy,
+  getProxyConnect,
+  isUncheckedName,
+  createProxyAgent,
+  assertProxyAllowed,
+  usesCheckedAddress,
+  reportUnresolvedTarget,
+} from './proxy';
+import {
   withMCPRequestSignal,
   getMCPDispatchSignal,
   holdMCPRequestFailure,
@@ -56,14 +65,6 @@ import {
   createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect,
 } from '~/auth';
-import {
-  getServerProxy,
-  getProxyConnect,
-  isUncheckedName,
-  assertProxyAllowed,
-  usesCheckedAddress,
-  reportUnresolvedTarget,
-} from './proxy';
 import {
   createMCPAppSSEEventGuard,
   getMCPAppOperationLimits,
@@ -88,7 +89,7 @@ import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
-type ManagedDispatcher = Agent | ProxyAgent;
+type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
 type ParsedIP = { version: 4 | 6; bits: 32 | 128; value: bigint };
 type MCPTool = MCPListToolsResult['tools'][number];
 
@@ -999,20 +1000,19 @@ function createMCPDispatcher(options: {
   };
 
   if (proxyUrl) {
-    const proxyOptions = {
-      ...baseOptions,
-      ...(proxyConnect != null ? { proxyTls: proxyConnect } : {}),
-    };
     if (checkedAddress) {
       return createSSRFSafeProxyAgent(
         proxyUrl,
         allowedAddresses,
-        proxyOptions,
+        { ...baseOptions, ...(proxyConnect != null ? { proxyTls: proxyConnect } : {}) },
         null,
         reportUnresolvedTarget,
       );
     }
-    return new ProxyAgent({ uri: proxyUrl, ...proxyOptions, ...getTunnelOptions(baseOptions) });
+    return createProxyAgent(
+      { uri: proxyUrl, ...baseOptions, ...getTunnelOptions(baseOptions) },
+      proxyConnect,
+    );
   }
 
   return new Agent({
