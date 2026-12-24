@@ -82,10 +82,8 @@ export function openChatFiles(req: DeletionRequest, deps: ChatFileDeps): ChatFil
   };
 
   return {
-    async deleteConvos(user, filter, options) {
-      /** A retry finds the chat already gone, so no wave would name what its messages still carry. */
-      if (typeof filter.conversationId === 'string') await collect([filter.conversationId]);
-      return deps.deleteConvos(user, filter, {
+    deleteConvos: (user, filter, options) =>
+      deps.deleteConvos(user, filter, {
         ...options,
         /** Queued turns go before `beforeDelete`; what a run still wrote is there only after it. */
         beforeWave: collect,
@@ -93,8 +91,7 @@ export function openChatFiles(req: DeletionRequest, deps: ChatFileDeps): ChatFil
           await options?.beforeDelete?.(ids);
           await collect(ids);
         },
-      });
-    },
+      }),
     async settle(result) {
       if (fileIds.size === 0) return result;
       moves = moves.then(move);

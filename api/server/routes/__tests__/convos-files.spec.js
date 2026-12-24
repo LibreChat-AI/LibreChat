@@ -197,8 +197,14 @@ describe('DELETE chats and their files', () => {
   });
 
   it('moves the files of every chat when all chats are deleted, except the ones in use', async () => {
-    const files = await Promise.all([createFile(), createFile(), createFile(), createFile()]);
-    const [first, second, queued, scheduled] = files;
+    const files = await Promise.all([
+      createFile(),
+      createFile(),
+      createFile(),
+      createFile(),
+      createFile(),
+    ]);
+    const [first, second, queued, left, scheduled] = files;
     const library = await createFile();
     await createChat({ files: [{ file_id: first }, { file_id: scheduled }] });
     const chat = await createChat({ attachments: [{ file_id: second }] });
@@ -208,6 +214,9 @@ describe('DELETE chats and their files', () => {
       conversationId: chat,
       files: [{ file_id: queued }],
     });
+    /** An earlier attempt that failed halfway removed this chat but not its messages. */
+    const gone = await createChat({ files: [{ file_id: left }] });
+    await mongoose.models.Conversation.deleteOne({ conversationId: gone });
     await mongoose.models.Schedule.collection.insertOne({ file_ids: [scheduled] });
 
     await request(app)
@@ -216,7 +225,7 @@ describe('DELETE chats and their files', () => {
       .expect(201);
 
     const moved = await trashed();
-    expect(moved).toEqual(expect.arrayContaining([first, second, queued]));
+    expect(moved).toEqual(expect.arrayContaining([first, second, queued, left]));
     expect(moved).not.toContain(scheduled);
     expect(moved).not.toContain(library);
   });

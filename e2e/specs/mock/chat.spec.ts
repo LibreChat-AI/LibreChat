@@ -460,8 +460,11 @@ test.describe('core chat loop', () => {
     expect(response.ok()).toBeTruthy();
     await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
 
-    /** The header menu: the sidebar with the chat's row is closed on a phone. */
-    await page.getByRole('button', { name: 'Chat options' }).click();
+    /** The header menu, which phones have under another name: the sidebar is closed there. */
+    await page
+      .getByRole('button', { name: 'Chat options' })
+      .or(page.getByTestId('header-overflow-menu'))
+      .click();
     await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Delete chat?' });
     const box = dialog.getByRole('checkbox', { name: 'Also move its files to Trash' });

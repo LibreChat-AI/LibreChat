@@ -124,25 +124,30 @@ export async function findChatFileIds(
   for (let start = 0; start < conversationIds.length; start += BATCH) {
     const chats = { user, conversationId: { $in: conversationIds.slice(start, start + BATCH) } };
     const carried = new Set<string>();
-    const rows = await Conversation.find({ ...chats, 'files.0': { $exists: true } })
-      .select('files')
-      .lean<Pick<IConversation, 'files'>[]>();
+    const readMessages = async () => {
+      const messages = Message.find({
+        ...chats,
+        $or: CARRIED.map((path) => ({ [path]: { $exists: true } })),
+      })
+        .select(CARRIED.join(' '))
+        .lean<FileReferences[]>()
+        .cursor();
+      for await (const message of messages) {
+        for (const id of referencedFileIds(message)) carried.add(id);
+      }
+    };
+    const [rows, turns] = await Promise.all([
+      Conversation.find({ ...chats, 'files.0': { $exists: true } })
+        .select('files')
+        .lean<Pick<IConversation, 'files'>[]>(),
+      QueuedTurn?.find({ ...chats, tenantId, 'files.0': { $exists: true } })
+        .select('files.file_id')
+        .lean<Pick<IAgentQueuedTurn, 'files'>[]>(),
+      readMessages(),
+      own({ conversationId: chats.conversationId }),
+    ]);
     for (const row of rows) for (const id of row.files ?? []) carried.add(id);
-    const messages = Message.find({
-      ...chats,
-      $or: CARRIED.map((path) => ({ [path]: { $exists: true } })),
-    })
-      .select(CARRIED.join(' '))
-      .lean<FileReferences[]>()
-      .cursor();
-    for await (const message of messages) {
-      for (const id of referencedFileIds(message)) carried.add(id);
-    }
-    const turns = await QueuedTurn?.find({ ...chats, tenantId, 'files.0': { $exists: true } })
-      .select('files.file_id')
-      .lean<Pick<IAgentQueuedTurn, 'files'>[]>();
     for (const turn of turns ?? []) for (const file of turn.files ?? []) carried.add(file.file_id);
-    await own({ conversationId: chats.conversationId });
     const ids = [...carried].filter((id) => !owned.has(id));
     for (let from = 0; from < ids.length; from += BATCH) {
       await own({ file_id: { $in: ids.slice(from, from + BATCH) } });
