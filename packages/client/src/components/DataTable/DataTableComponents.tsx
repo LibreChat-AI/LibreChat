@@ -122,11 +122,15 @@ interface GenericRowProps {
   cellsVersion?: number;
 }
 
-export const MemoizedTableRow: React.MemoExoticComponent<(props: GenericRowProps) => JSX.Element> =
+type MemoizedRowProps = GenericRowProps & React.RefAttributes<HTMLTableRowElement>;
+
+export const MemoizedTableRow: React.MemoExoticComponent<(props: MemoizedRowProps) => JSX.Element> =
   memo(
-    ForwardTableRowComponent as (props: GenericRowProps) => JSX.Element,
+    ForwardTableRowComponent as (props: MemoizedRowProps) => JSX.Element,
     (prev: GenericRowProps, next: GenericRowProps) =>
       prev.row.original === next.row.original &&
+      /** A measured height is stored for the index the row carries. */
+      prev.virtualIndex === next.virtualIndex &&
       prev.selected === next.selected &&
       prev.cellsVersion === next.cellsVersion &&
       /** The row height follows the theme, so a theme switch has to reach mounted rows. */

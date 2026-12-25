@@ -67,6 +67,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       overscan = 10,
       minRows = 50,
       rowHeight: configuredRowHeight,
+      measureRows = false,
       fastOverscanMultiplier = 4,
     } = {},
   } = config || {};
@@ -326,6 +327,14 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
     rowVirtualizer.measure();
   }, [rowHeight, rowVirtualizer]);
 
+  /** Without measuring every row has the one height again. Turning it on has nothing to drop, and
+   *  would lose what the mounted rows just measured. */
+  const measuredRef = useRef(measureRows);
+  useEffect(() => {
+    if (measuredRef.current && !measureRows) rowVirtualizer.measure();
+    measuredRef.current = measureRows;
+  }, [measureRows, rowVirtualizer]);
+
   // Only read the virtualizer when active; the non-virtualized branch renders rows directly,
   // so engaging it for small tables is wasted render-phase work.
   const virtualRows = virtualizationActive ? rowVirtualizer.getVirtualItems() : [];
@@ -370,6 +379,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
           return (
             <MemoizedTableRow
               key={virtualRow.key}
+              ref={measureRows ? rowVirtualizer.measureElement : undefined}
               row={row as unknown as Row<Record<string, unknown>>}
               virtualIndex={virtualRow.index}
               selected={row.getIsSelected()}

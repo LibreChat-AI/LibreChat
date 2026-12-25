@@ -1,6 +1,6 @@
 import { Schema } from 'mongoose';
-import { scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
 import { scheduleTargets, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { runMissedReasons, scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
 import { mcpOutcomeSchema } from './mcpOutcome';
 
@@ -273,6 +273,23 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       default: undefined,
       _id: false,
     },
+    /** Occurrences given up for lateness whose run row and card are not written yet. Pushed
+     *  by the same write that moves `nextRunAt`, pulled once both are. */
+    pendingMissed: {
+      type: [
+        {
+          _id: false,
+          scheduledFor: { type: Date, required: true },
+          reason: { type: String, enum: runMissedReasons, required: true },
+          revision: { type: Number },
+        },
+      ],
+      default: undefined,
+    },
+    /** When a due occurrence of this schedule last found every run place taken. */
+    capacityFullAt: {
+      type: Date,
+    },
     runCount: {
       type: Number,
       default: 0,
@@ -357,5 +374,10 @@ scheduleSchema.index(
 
 // Erasure sweeps read `deleting: true` ordered by last attempt (rotation).
 scheduleSchema.index({ deleting: 1, eraseAttemptedAt: 1 });
+// Missed occurrences still to be written; only rows that hold one are in it.
+scheduleSchema.index(
+  { 'pendingMissed.scheduledFor': 1 },
+  { partialFilterExpression: { 'pendingMissed.scheduledFor': { $exists: true } } },
+);
 
 export default scheduleSchema;

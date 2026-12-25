@@ -2,7 +2,7 @@
 # https://www.librechat.ai/docs/configuration/librechat_yaml
 
 # Configuration version (required)
-version: 1.3.19
+version: 1.3.20
 
 # Where settings saved in the admin panel may use a variable (`${NAME}`). They may use it at the
 # addresses this file or the environment already sends it to, at the provider's own address for the
@@ -28,11 +28,11 @@ cache: true
 #       redis: true
 #       oidc: true
 
-# Role entries expire and use generation fencing by default. For a rolling
-# upgrade from a version with unfenced roles, first enable roleCache on every
-# old replica and restart them with changeStreamsEnabled: false. Otherwise
-# drain the old fleet before admitting requests on the new version. Do not
-# mix unfenced readers and writers with the upgraded fleet.
+# Role entries expire and use generation fencing by default. Coming from
+# v0.8.9, stop every old server before the new version takes traffic, and add
+# roleCache only then: v0.8.9 rejects a file that contains it. An older build
+# that accepts roleCache can use a rolling upgrade: first enable it on every
+# old replica and restart them with changeStreamsEnabled: false.
 # Before rolling back to an unfenced deployment, stop its API replicas and
 # clear only the ROLES cache namespace in each backing cache.
 # Enable change streams on the roles collection before starting the watcher.
@@ -1071,8 +1071,8 @@ actions:
 #   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
 #   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
 #   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, the hostname of
-#   # every MCP server must be listed, and that of the OAuth sign-in host when a server's own
-#   # `proxy` is SOCKS. If `allowedDomains` is set, it must allow that sign-in host too.
+#   # every MCP server must be listed, and that of its OAuth sign-in host too. If `allowedDomains`
+#   # is set, it must allow that sign-in host as well.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
@@ -1427,8 +1427,9 @@ endpoints:
   #     # files under references/ are uploaded only for a skill that has files under scripts/, since
   #     # its scripts may open them; the model reads them with read_file either way. Set all to
   #     # always upload them, or nonReference to never do so. `code-env-references: true` or `false`
-  #     # in a skill's own SKILL.md frontmatter wins over this setting.
-  #     codeEnvFiles: nonReference
+  #     # in a skill's own SKILL.md frontmatter wins over this setting. No value stands for the
+  #     # default, so leave the next line commented out to keep it.
+  #     # codeEnvFiles: all
   #   # (optional) MCP tools added to an agent start with "Defer Loading" on; needs "deferred_tools".
   #   defaultDeferLoading: true
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.

@@ -7,7 +7,6 @@ import type {
 } from 'librechat-data-provider';
 import {
   artifactError,
-  isArtifactGone,
   isArtifactBlocked,
   usePublishArtifactMutation,
 } from '~/data-provider/Exhibits';
@@ -35,7 +34,6 @@ export type SaveFailure =
   | { kind: 'build'; errors: TArtifactBuildError[]; texts: Record<string, string> }
   /** Nothing is wrong with the files. They could not be built at this moment. */
   | { kind: 'builder' }
-  | { kind: 'gone' }
   | { kind: 'failed' };
 
 const size = (text: string): number => new TextEncoder().encode(text).byteLength;
@@ -88,7 +86,8 @@ export function useSave(
       if (isArtifactBlocked(error)) {
         return { kind: 'blocked' };
       }
-      return isArtifactGone(error) ? { kind: 'gone' } : { kind: 'failed' };
+      /** What became of the access says `ended`, from what is known of the artifact. */
+      return { kind: 'failed' };
     },
     [artifactId],
   );

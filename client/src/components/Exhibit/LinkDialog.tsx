@@ -1,7 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
-import useOwnFocus from './useOwnFocus';
 
 /**
  * Asks before a link of an artifact opens, always and with the whole address: a script can click a
@@ -24,7 +23,7 @@ export default function LinkDialog({
     setTarget(url);
   }
   const isOpen = url !== null;
-  const address = useOwnFocus<HTMLParagraphElement>(isOpen);
+  const address = useRef<HTMLParagraphElement>(null);
   return (
     <OGDialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <OGDialogTemplate

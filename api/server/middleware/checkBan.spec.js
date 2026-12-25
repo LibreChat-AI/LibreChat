@@ -110,7 +110,8 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
     await checkBan(bannedUserReq, bannedUserRes, bannedUserNext);
 
     expect(bannedUserNext).not.toHaveBeenCalled();
-    expect(bannedUserRes.status).toHaveBeenCalledWith(403);
+    // A ban ends by itself, so the event is tried again and not refused for good.
+    expect(bannedUserRes.status).toHaveBeenCalledWith(429);
     expect(bannedUserReq.banned).toBe(true);
   });
 

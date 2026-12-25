@@ -59,7 +59,9 @@ export type ScheduleRunStatus =
   /** An event subscription's delivery its hourly cap left out. */
   | 'skipped_cap'
   /** An event subscription's delivery refused before its run started; the row keeps why. */
-  | 'refused';
+  | 'refused'
+  /** An occurrence given up because it could not start in time: nothing ran. */
+  | 'missed';
 
 export const structuredCadenceSchema = z.object({
   frequency: z.enum(scheduleStructuredFrequencies),
@@ -215,7 +217,14 @@ export const updateSchedulePayloadSchema = partialWithoutDefaults(
 });
 export type TUpdateSchedule = z.infer<typeof updateSchedulePayloadSchema>;
 
+/** Why an occurrence was missed. `no_capacity` is said only when a full deployment was
+ *  observed; everything else, a stopped server included, is `not_started`. */
+export const runMissedReasons = ['no_capacity', 'not_started'] as const;
+export type RunMissedReason = (typeof runMissedReasons)[number];
+
 export type TScheduleLastRun = {
+  /** Set on a missed run. */
+  reason?: RunMissedReason;
   conversationId?: string;
   status: ScheduleRunStatus;
   error?: string;
@@ -271,6 +280,8 @@ export type TSchedule = {
 /** One fired run in an owner's history across their schedules. */
 export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
   id: string;
+  /** Set on a missed run. */
+  reason?: RunMissedReason;
 };
 
 /** A page of run history, newest first; `next` asks for the page after it. */

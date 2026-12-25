@@ -180,7 +180,9 @@ export default function useResumablePane({
         ),
       settleFirstQueue: (submission, conversationId, generationCreatedAt, responseMessageId) => {
         const request = submission.clientRequestId ?? submission.userMessage.messageId;
-        if (settleFirstQueue(jotaiStore, request, conversationId) && conversationId) {
+        /* The reply's id, not the user message's: a repeated regenerate leaves only the reply. */
+        const replyId = submission.initialResponse?.messageId;
+        if (settleFirstQueue(jotaiStore, request, conversationId, replyId) && conversationId) {
           jotaiStore.set(detachedRunByConvoId(conversationId), {
             generationCreatedAt,
             clientRequestId: submission.clientRequestId,

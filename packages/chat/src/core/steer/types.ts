@@ -86,8 +86,10 @@ export type QueuedMessage = {
   needsExplicitSend?: boolean;
   /** Set when the user chose "Disable Queue" on this row, so only that choice can undo the hold. */
   heldByUser?: boolean;
-  /** Recovered after a rejected first turn. Stays in the new composer until manually sent. */
-  refusedFirstTurn?: true;
+  /** Held in the new composer after the first turn it was queued behind failed to start: that
+   * turn's request, and the reply its failure left on screen. A retry sent from that screen takes
+   * the row along, as does proof that the request started a chat after all. It stays manual. */
+  heldFirstTurn?: { request: string; replyId: string };
   /** Stable identity for server enqueue/retry. Recovered steer rows also use
    * it to dismiss their parked source; a later recovery attempt gets a fresh
    * identity. */

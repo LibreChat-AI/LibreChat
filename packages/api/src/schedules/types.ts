@@ -358,6 +358,8 @@ export interface FireResult {
   mcpPreflightUnavailable?: boolean;
   fired: boolean;
   conversationId?: string;
+  /** With `skipped: 'capacity'`: no schedule had a place, not only this owner's. */
+  deploymentFull?: boolean;
   skipped?:
     | 'overlap'
     | 'balance'

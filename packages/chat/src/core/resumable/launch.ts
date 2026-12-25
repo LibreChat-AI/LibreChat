@@ -23,12 +23,7 @@ import {
 } from './start';
 import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
 import { restoreRefusedStart, restoreReleasedSource } from './steers';
-import { isDefiniteSteerRejection } from '../steer/errors';
 import { isInitialNewConversation } from './messages';
-
-/** A conflicting start can still identify an admitted generation. */
-const isRefusedFirstStart = (error: unknown): boolean =>
-  toStartGenerationError(error)?.response?.status !== 409 && isDefiniteSteerRejection(error);
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -43,6 +38,23 @@ export async function startGeneration(
   currentSubmission: TSubmission,
   signal?: AbortSignal,
   transportSignal: AbortSignal | undefined = signal,
+): Promise<StartGenerationResult | null> {
+  try {
+    return await requestGeneration(run, host, currentSubmission, signal, transportSignal);
+  } finally {
+    /** A pane that left took its queued rows along. A reply that named no chat hands them back. */
+    if (signal?.aborted) {
+      host.queue.settleFirstQueue?.(currentSubmission, null);
+    }
+  }
+}
+
+async function requestGeneration(
+  run: ResumableRun,
+  host: ResumableHost,
+  currentSubmission: TSubmission,
+  signal: AbortSignal | undefined,
+  transportSignal: AbortSignal | undefined,
 ): Promise<StartGenerationResult | null> {
   const payloadData = createPayload(currentSubmission);
   let { payload } = payloadData;
@@ -166,9 +178,6 @@ export async function startGeneration(
       break;
     } catch (error) {
       if (signal?.aborted) {
-        if (!transportSignal?.aborted && isRefusedFirstStart(error)) {
-          host.queue.settleFirstQueue?.(currentSubmission, null);
-        }
         return null;
       }
 
@@ -231,12 +240,13 @@ export async function startGeneration(
 
   host.logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
+  /** Whatever the start answered, the pane cannot learn a chat from it. Clearing the submission
+   * below detaches the rows, so hand them back first. An ambiguous reply may still have started
+   * the run, which is why they return for a manual send. */
   if (
     isInitialNewConversation(currentSubmission) &&
-    isRefusedFirstStart(lastError) &&
     host.queue.detachFirstQueue?.(currentSubmission)
   ) {
-    // Clearing the submission also detaches the pane. Restore these rows before that cleanup.
     host.queue.settleFirstQueue?.(currentSubmission, null);
   }
   const startError = toStartGenerationError(lastError);

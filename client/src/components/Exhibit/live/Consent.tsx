@@ -16,7 +16,6 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { LiveSession, LiveState } from './session';
 import { useGetUserQuery } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
-import useOwnFocus from '../useOwnFocus';
 import reveal from './reveal';
 import Offer from './Offer';
 
@@ -185,7 +184,7 @@ export default function Consent({
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   const [isBusy, setBusy] = useState(false);
   const { hasMore, look, setBox } = useMore();
-  const heading = useOwnFocus<HTMLSpanElement>(dialog !== undefined);
+  const heading = useRef<HTMLSpanElement>(null);
   const stamp = question?.stamp;
   const { box, isArmed } = useArmed(stamp);
 

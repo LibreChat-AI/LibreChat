@@ -80,6 +80,27 @@ describe('createDeadLetters', () => {
     await expect(letters.get('tenant-a', occurrence.id)).resolves.toBeNull();
   });
 
+  it('offers no requeue for an event that is on record, and refuses one', async () => {
+    const event = { ...letter, source: 'subscription' };
+    const { methods, requeue } = setup({
+      listAgentTriggerDeadLetterPage: jest.fn(async () => ({
+        letters: [event, { ...event, deliveryKey: 'trigger_2' }],
+        total: 2,
+      })),
+      getAgentTriggerDeadLetter: jest.fn(async () => event),
+    });
+    const onRecord = async () => new Set(['trigger_1']);
+    const letters = createDeadLetters({ methods, requeue, onRecord });
+
+    const page = await letters.list(undefined, { limit: 5, offset: 0 });
+    expect(page.letters.map(({ requeueable }) => requeueable)).toEqual([false, true]);
+    await expect(letters.requeue(undefined, event.id)).resolves.toEqual({
+      ok: false,
+      error: { code: 'conflict' },
+    });
+    expect(requeue).not.toHaveBeenCalled();
+  });
+
   it('reports a dead letter the store left in place as a conflict', async () => {
     const { letters } = setup({ dismissAgentTriggerDeadLetter: jest.fn(async () => false) });
 

@@ -486,7 +486,7 @@ one-time schedule again every year. Turn off or delete the unfinished ones first
 
 A one-time schedule runs on a whole minute and without jitter. The interval floor does not apply
 to it. One that is late runs for up to `interface.schedules.once.lateMinutes`; after that it is
-finished with `disabledReason: 'missed'`. A run that starts five minutes late or more is told its
+finished with `disabledReason: 'missed'`, and its history shows the missed run. A run that starts five minutes late or more is told its
 planned time and how late it is, at the end of its prompt, and Automations shows it as late.
 
 A finished schedule is turned off, has `finishedAt`, and gives its slot back. It is removed with

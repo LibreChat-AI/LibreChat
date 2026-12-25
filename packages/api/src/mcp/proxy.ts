@@ -4,7 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
 import type { BlockedDestinationHandler } from '~/auth';
 import type { ParsedServerConfig } from './types';
-import { createSocksDispatcher, isSocksProxy, unbracket } from '~/utils/socks';
+import { assertProxyUrl, createSocksDispatcher, isSocksProxy, unbracket } from '~/utils/socks';
 import { createSSRFSafeUndiciConnect, isSSRFTarget } from '~/auth';
 import { isAddressAllowed } from '~/auth/domain';
 import { getOAuthUrlPort } from './oauth/url';
@@ -41,7 +41,10 @@ export function resolveServerProxy(config: ParsedServerConfig): MCPServerProxy |
 }
 
 /** The port a proxy connection uses; SOCKS has its own default. */
-const getProxyPort = (proxyUrl: string): string => getOAuthUrlPort(new URL(proxyUrl)) || '1080';
+function getProxyPort(proxyUrl: string): string {
+  assertProxyUrl(proxyUrl);
+  return getOAuthUrlPort(new URL(proxyUrl)) || '1080';
+}
 
 /** The connector that checks a proxy librechat.yaml does not set, on the address it connects to. */
 export function getProxyConnect(
@@ -62,6 +65,7 @@ export function createProxyAgent(
   options: ProxyAgent.Options & { uri: string },
   connect?: ReturnType<typeof getProxyConnect>,
 ): Dispatcher {
+  assertProxyUrl(options.uri);
   if (isSocksProxy(options.uri)) {
     const { uri, headersTimeout, bodyTimeout, keepAliveTimeout, keepAliveMaxTimeout, requestTls } =
       options;
@@ -81,6 +85,7 @@ export function assertProxyAllowed(
   if (!proxy?.proxyUrl || !proxy.checked) {
     return;
   }
+  assertProxyUrl(proxy.proxyUrl);
   const { hostname } = new URL(proxy.proxyUrl);
   if (isSSRFTarget(hostname, allowedAddresses, getProxyPort(proxy.proxyUrl))) {
     throw new Error(

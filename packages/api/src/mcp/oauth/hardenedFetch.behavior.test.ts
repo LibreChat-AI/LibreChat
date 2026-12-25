@@ -362,6 +362,22 @@ describe('createHardenedOAuthFetch behind an outbound proxy', () => {
           proxy: { proxyUrl: `socks5://127.0.0.1:${(socks.address() as AddressInfo).port}` },
         })('http://auth.example.com/token');
 
+      it('of the environment carries a listed host and no other', async () => {
+        const { port } = socks.address() as AddressInfo;
+        process.env.PROXY = `socks5://127.0.0.1:${port}`;
+        const url = 'http://auth.example.com/token';
+
+        await expect(
+          createHardenedOAuthFetch()(url, { signal: AbortSignal.timeout(1000) }),
+        ).rejects.toThrow('must be listed to be reached through SOCKS');
+        expect(named).not.toHaveBeenCalled();
+        const response = await createHardenedOAuthFetch({
+          allowedAddresses: ['auth.example.com:80'],
+        })(url);
+        await expect(response.json()).resolves.toEqual({ ok: true });
+        expect(named.mock.calls).toEqual([['auth.example.com']]);
+      });
+
       it('gets the name of a listed host', async () => {
         const response = await socksFetch(['auth.example.com:80']);
         await expect(response.json()).resolves.toEqual({ ok: true });

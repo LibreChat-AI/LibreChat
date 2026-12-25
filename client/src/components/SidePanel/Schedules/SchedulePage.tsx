@@ -276,7 +276,6 @@ function ScheduleEditor({
                     canWrite={canWrite}
                     saving={f.isLoading}
                     nextRun={view.nextRun}
-                    rowState={view.rowState}
                     agentNames={agentNames}
                     actions={actions}
                   />

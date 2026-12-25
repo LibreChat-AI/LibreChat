@@ -85,7 +85,7 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_source_webhook: 'a webhook',
       com_ui_automations_error: 'This could not be loaded.',
       com_ui_automations_none_match: 'No automation matches these filters.',
-      com_ui_automations_state_failed: 'Failed',
+      com_ui_automations_result_failed: 'Failed',
       com_ui_automations_state_attention: 'Attention',
       com_ui_automations_state_on: 'On',
       com_ui_automations_state_off: 'Off',

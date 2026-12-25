@@ -16,6 +16,7 @@ import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './ser
 import type { AgentTriggerFetch } from './host';
 import { createBackgroundToolCompletionWakeupHandler } from '../backgroundCompletionWakeup';
 import { __resetShutdownStateForTests } from '../../app/shutdown';
+import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { createAgentTriggerEnvelope } from './envelope';
 import { createAgentTriggerService } from './service';
@@ -171,6 +172,111 @@ describe('durable trigger delivery integration', () => {
     expect(delivered).toMatchObject({ tenantId: 'tenant-1', attempts: 1 });
     expect(scopes).toEqual([{ protected: true, tenantId: 'tenant-1' }]);
     expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
+  it('checks an event against its API key when its run starts', async () => {
+    const methods = createMethods(mongoose);
+    const sent: string[] = [];
+    let refused: 'key' | 'access' | undefined;
+    const asked: unknown[] = [];
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      authorizeKey: async (...args) => {
+        asked.push(args);
+        return refused ? { ok: false, reason: refused } : { ok: true, config: {} as never };
+      },
+      mintToken: () => 'trigger-token',
+      fetch: async (_url, init) => {
+        const { conversationId } = JSON.parse(String(init?.body)) as { conversationId?: string };
+        sent.push('sent');
+        return Response.json({
+          status: 'started',
+          streamId: 's',
+          conversationId,
+          generationCreatedAt: 25,
+        });
+      },
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const run = () => {
+      const base = envelope();
+      return service!.dispatch({
+        ...base,
+        event: { ...base.event, source: { id: 'key-1', type: 'remote_api_key' } },
+      });
+    };
+    await run().catch(() => undefined);
+    expect(sent).toHaveLength(1);
+    refused = 'key';
+    await expect(run()).rejects.toMatchObject({ code: 'API_KEY_GONE', retryable: false });
+    refused = 'access';
+    await expect(run()).rejects.toMatchObject({ code: 'API_KEY_NOT_ALLOWED', retryable: false });
+    expect(sent).toHaveLength(1);
+    expect(asked[0]).toEqual([
+      { userId: expect.any(String), tenantId: 'tenant-1' },
+      'agent-1',
+      'key-1',
+    ]);
+  });
+
+  it('holds up what is queued behind an event only for so long when it cannot be put on record', async () => {
+    const methods = createMethods(mongoose);
+    const sent: string[] = [];
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      deliveryOptions: { concurrency: 1, tickMs: 5, maxIdleTickMs: 20 },
+      settleGivenUp: async () => Promise.reject(new Error('The row could not be written')),
+      mintToken: () => 'trigger-token',
+      fetch: async (_url, init) => {
+        sent.push(JSON.parse(String(init?.body)).text);
+        return Response.json({ code: 'REFUSED' }, { status: 403 });
+      },
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const user = new mongoose.Types.ObjectId().toString();
+    const enqueue = async (id: string) => {
+      const base = envelope();
+      const { deliveryKey } = await service!.enqueue(
+        {
+          ...base,
+          deliveryId: id,
+          principal: { userId: user },
+          event: { ...base.event, id, source: { id: 'sub_1', type: SUBSCRIPTION_SOURCE } },
+          input: id,
+        },
+        { orderingKey: 'one-conversation' },
+      );
+      return deliveryKey;
+    };
+    const until = async (met: () => Promise<boolean>) => {
+      for (let i = 0; i < 300 && !(await met()); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const first = await enqueue('first');
+    await enqueue('second');
+    await until(async () => (await service!.getDelivery(first))?.lastError != null);
+    expect(await service.getDelivery(first)).toMatchObject({ status: 'pending' });
+    expect(sent).toHaveLength(1);
+
+    const now = new Date();
+    const { AgentTriggerDelivery } = mongoose.models;
+    await AgentTriggerDelivery.updateOne(
+      { deliveryKey: first },
+      { $set: { 'lastError.attemptedAt': new Date(now.getTime() - 16 * 60_000) } },
+    );
+    await until(async () => {
+      await AgentTriggerDelivery.updateMany(
+        { status: 'pending' },
+        { $set: { availableAt: now, claimAvailableAt: now } },
+      );
+      return sent.length === 2;
+    });
+    expect(await service.getDelivery(first)).toMatchObject({
+      status: 'dead',
+      lastError: { code: 'REFUSED' },
+    });
+    expect(sent).toHaveLength(2);
   });
 
   it('recovers an abandoned publication across two idle workers without a producer wake', async () => {

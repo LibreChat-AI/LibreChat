@@ -14,6 +14,7 @@ import {
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
+import { isNothingToSendError, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
 import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
@@ -188,6 +189,7 @@ export function createRemoteRunFailure({
     if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
     if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
+    if (isNothingToSendError(error)) return NOTHING_TO_SEND_MESSAGE;
     return getContentFilterError(error)?.message;
   };
 
