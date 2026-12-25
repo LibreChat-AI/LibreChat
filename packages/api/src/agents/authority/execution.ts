@@ -67,6 +67,12 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly enrolled: boolean;
   /** Why the grant, as read when this run was admitted, no longer covers a server. */
   readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
+  /** Checks the recipient before a readiness probe can obtain a delegated bearer. */
+  readonly checkRecipient: (
+    serverName: string,
+    config: ParsedServerConfig,
+    agentId?: string,
+  ) => void;
   /** The grant snapshot fenced at admission, when the caller requires a live revision. */
   readonly admission?: { grant: string; expiresAtMs: number };
   /**
@@ -420,6 +426,24 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         structuredClone(resource),
       ]),
     );
+    const checkRecipient: RunGrantExecution<Identity>['checkRecipient'] = (
+      serverName,
+      config,
+      agentId,
+    ) => {
+      const resource = resources.get(serverName);
+      if (!resource) {
+        if (config.obo) throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
+        return;
+      }
+      try {
+        if (getRunGrantConfigurationRevision(config, resource) === resource.configurationRevision)
+          return;
+      } catch (error) {
+        if (!(error instanceof RunGrantError)) throw error;
+      }
+      throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
+    };
     const granted = new Map<string, Map<string, ReadonlySet<string>>>(
       (snapshot.enrollment?.consents ?? []).map(({ resource, permittedTools }) => [
         resource.serverName,
@@ -606,6 +630,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      checkRecipient,
       lapsed: (serverName: string) => {
         const grant = snapshot.enrollment;
         if (!grant) return undefined;
@@ -754,16 +779,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               return;
             }
             if (!resource) deny('tool_policy_denied');
-            try {
-              if (
-                getRunGrantConfigurationRevision(serverConfig, resource!) !==
-                resource!.configurationRevision
-              )
-                deny('binding_mismatch');
-            } catch (error) {
-              if (error instanceof RunGrantError) deny('binding_mismatch');
-              throw error;
-            }
+            checkRecipient(serverName, serverConfig, agentId);
             // Resolve the actual upstream operation, including legacy and prefix-stripped keys.
             if (
               selectionName !== toolName &&

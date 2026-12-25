@@ -509,19 +509,23 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             try {
               /** The owner's stored token goes nowhere without the consent this run needs. */
               const [ownerId] = serverAgentIds.get(server) ?? [];
-              const lapsed = upstreamTokenProvider && execution?.lapsed?.(server);
-              if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
-              if (upstreamTokenProvider && execution?.enrolled === false) {
-                const everyTool = String(Constants.mcp_all);
-                await execution.bind(ownerId, everyTool).authorize({
-                  user,
-                  serverName: server,
-                  serverConfig,
-                  toolName: everyTool,
-                  loadTools: () => Promise.reject(new Error('Not connected yet')),
-                  signal,
-                  readiness: true,
-                });
+              if (execution && (upstreamTokenProvider || upstreamTokenProviderResolver)) {
+                const lapsed = execution.lapsed?.(server);
+                if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
+                if (execution.enrolled) {
+                  execution.checkRecipient(server, serverConfig, ownerId);
+                } else {
+                  const everyTool = String(Constants.mcp_all);
+                  await execution.bind(ownerId, everyTool).authorize({
+                    user,
+                    serverName: server,
+                    serverConfig,
+                    toolName: everyTool,
+                    loadTools: () => Promise.reject(new Error('Not connected yet')),
+                    signal,
+                    readiness: true,
+                  });
+                }
               }
               const connection = await deps.connect({
                 user,

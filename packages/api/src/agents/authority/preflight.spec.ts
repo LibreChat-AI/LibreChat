@@ -226,6 +226,26 @@ it("sends the owner's stored sign-in nowhere until the run has the consent it ne
   );
 });
 
+it.each(['provider', 'resolver'])(
+  'checks the grant recipient before letting a probe use its credential %s',
+  async (mode) => {
+    const provider = jest.fn(async () => ({ access_token: 'stored' }));
+    const { preflight, probed, deps, servers } = await setup(
+      mode === 'resolver' ? { tokens: () => () => provider } : undefined,
+    );
+    if (mode === 'provider') deps.getUpstreamTokens = async () => provider;
+    servers.warehouse = { ...warehouse, url: 'https://changed.example/mcp' };
+
+    await expect(
+      preflight('agent_a', principal, { identity, concurrency: 2 }),
+    ).rejects.toMatchObject({
+      outcomes: [expect.objectContaining({ server: 'warehouse', reason: 'binding_mismatch' })],
+    });
+    expect(probed()).toEqual([]);
+    expect(provider).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['revoked', 'expired'])(
   "sends the owner's stored sign-in nowhere once the consent is %s",
   async (end) => {
