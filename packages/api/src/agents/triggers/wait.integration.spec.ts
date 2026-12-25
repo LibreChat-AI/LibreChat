@@ -207,7 +207,7 @@ describe('an event run that waits for a free place', () => {
     expect(started).toEqual(['first', 'second', 'third']);
   });
 
-  it('wakes one run for a place when two callers look for the next at the same time', async () => {
+  it('wakes a run for each of two places that free at the same moment', async () => {
     const keys = [];
     for (const id of ['first', 'second', 'third']) {
       keys.push(await queue(id));
@@ -234,46 +234,89 @@ describe('an event run that waits for a free place', () => {
     const passes = await runAsSystem(async () => Promise.all([wake(), wake()]));
     spy.mockRestore();
 
-    expect(passes.map(({ woken }) => woken).sort()).toEqual([0, 1]);
+    expect(passes.map(({ woken }) => woken)).toEqual([1, 1]);
     const parked = await Promise.all(keys.map(async (key) => (await row(key)).wait?.parkedUntil));
-    expect(parked.map((until) => until != null)).toEqual([false, true, true]);
+    expect(parked.map((until) => until != null)).toEqual([false, false, true]);
   });
 
-  it('gives a place its owner has no use for to who waits longest and may start, one run each', async () => {
-    const [full, next, last] = Array.from({ length: 3 }, () =>
+  describe('when a place of the deployment frees', () => {
+    const [ended, second, third] = Array.from({ length: 3 }, () =>
       String(new mongoose.Types.ObjectId()),
     );
-    const keys: string[] = [];
-    for (const [id, user] of [
-      ['full', full],
-      ['next', next],
-      ['next-2', next],
-      ['last', last],
-    ]) {
-      keys.push(await queue(id, id, true, 60, user));
-      clock += 1;
-    }
-    await server(() => refused).tick();
-    const free = async (user: string) =>
-      runAsSystem(async () =>
-        methods.wakeParkedAgentTriggerDeliveries({
-          now: new Date(clock),
-          limit: 50,
-          user,
-          others: async (id) => id !== full,
-        }),
-      );
-    const woken = async () => {
-      const rows = await Promise.all(keys.map(row));
-      return rows.map(({ wait }) => wait?.parkedUntil == null);
-    };
-
-    expect(await free(owner)).toMatchObject({ woken: 1 });
-    expect(await woken()).toEqual([false, true, false, false]);
-    expect(await free(owner)).toMatchObject({ woken: 1 });
-    expect(await woken()).toEqual([false, true, false, true]);
-    expect(await free(full)).toMatchObject({ woken: 1 });
-    expect(await woken()).toEqual([true, true, false, true]);
+    /** Waiting runs as [person, lane], longest first; a run in a `busy` lane cannot start yet. */
+    it.each<[string, Array<[string, string]>, string[], number[]]>([
+      [
+        'takes turns by how long they wait, also when the person whose run ended has a long line',
+        [
+          [ended, 'a'],
+          [second, 'b'],
+          [ended, 'c'],
+          [ended, 'd'],
+          [third, 'e'],
+        ],
+        [],
+        [0, 1, 2, 3],
+      ],
+      [
+        'passes over the person whose run ended while they are at their own limit',
+        [
+          [ended, 'a'],
+          [second, 'b'],
+          [second, 'c'],
+          [third, 'd'],
+        ],
+        [ended],
+        [1, 3],
+      ],
+      [
+        'starts their next run at once when those before it are at their limit or have a busy lane',
+        [
+          [second, 'a'],
+          [third, 'busy'],
+          [ended, 'b'],
+        ],
+        [second],
+        [2],
+      ],
+    ])('%s', async (_case, line, full, order) => {
+      const keys: string[] = [];
+      for (const [i, [user, lane]] of line.entries()) {
+        keys.push(await queue(`run-${i}`, lane, true, 60, user));
+        clock += 1;
+      }
+      await server(() => refused).tick();
+      const { AgentTriggerDelivery } = mongoose.models;
+      for (const key of keys.filter((_key, i) => line[i][1] === 'busy')) {
+        const {
+          _id,
+          wait: _wait,
+          ...rest
+        } = await AgentTriggerDelivery.findOne({
+          deliveryKey: key,
+        }).lean();
+        await AgentTriggerDelivery.collection.insertOne({
+          ...rest,
+          deliveryKey: `before-${key}`,
+          laneSequence: rest.laneSequence - 1,
+          status: 'leased',
+          leaseUntil: new Date(clock + MINUTE),
+        });
+      }
+      const woken: number[] = [];
+      for (const _place of order) {
+        await runAsSystem(async () =>
+          methods.wakeParkedAgentTriggerDeliveries({
+            now: new Date(clock),
+            limit: 50,
+            user: ended,
+            mayStart: async (id) => !full.includes(id),
+          }),
+        );
+        const rows = await Promise.all(keys.map(row));
+        woken.push(rows.findIndex(({ wait }, i) => !woken.includes(i) && !wait?.parkedUntil));
+      }
+      expect(woken).toEqual(order);
+    });
   });
 
   it('lets a woken run try before the line pass wakes the next, and waits for no lost server', async () => {

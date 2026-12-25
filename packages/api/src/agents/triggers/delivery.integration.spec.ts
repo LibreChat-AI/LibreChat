@@ -333,9 +333,9 @@ describe('durable trigger delivery integration', () => {
     });
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     const owner = new mongoose.Types.ObjectId().toString();
-    const others = async () => true;
-    freed?.(owner, others);
-    expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner, others }));
+    const mayStart = async () => true;
+    freed?.(owner, mayStart);
+    expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner, mayStart }));
   });
 
   describe('events that arrive as the line fills up', () => {

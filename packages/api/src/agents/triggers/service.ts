@@ -914,11 +914,11 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
 
   /**
    * Wakes the next waiting run: one owner's when a run of theirs ended, or a round of owners.
-   * With `others`, a place that owner has no use for wakes a run of someone it answers true for.
+   * With `mayStart`, the place may go to anyone it answers true for, who waited longest first.
    */
   const wakeWaiting = async (
     user?: string,
-    others?: (userId: string) => Promise<boolean>,
+    mayStart?: (userId: string) => Promise<boolean>,
   ): Promise<boolean> => {
     const wakeParked = deps.methods?.wakeParkedAgentTriggerDeliveries;
     if (wakeParked == null || !deliveryReady || stopping) {
@@ -929,7 +929,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       wakeParked({
         now: new Date(),
         limit: LINE_PASS_OWNERS,
-        ...(user != null && { user, others }),
+        ...(user != null && { user, mayStart }),
         ...(from != null && { after: from }),
       }),
     );

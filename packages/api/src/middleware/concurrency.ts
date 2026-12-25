@@ -70,8 +70,8 @@ export function bindEventRunSettings(
 }
 
 /**
- * Hears whose event run gave its place back. When it was one of the deployment's as well, someone
- * else's run may have it, and `mayStart` says whether that person has a place of their own left.
+ * Hears whose event run gave its place back. When it was one of the deployment's as well, anyone's
+ * run may have it, and `mayStart` says whether that person has a place of their own left.
  */
 export type PlaceFreedListener = (
   userId: string,
@@ -283,8 +283,8 @@ export async function decrementPendingRequest(req?: PendingRequest): Promise<voi
   const userId = req.user?.id;
   /** Nothing waits for a place to chat in. */
   if (!userId || !freed.some((owner) => owner.startsWith(EVENT_RUNS))) return;
-  const others = freed.includes(ALL_EVENT_RUNS) ? mayStart : undefined;
-  freedListeners.forEach((listener) => listener(userId, others));
+  const open = freed.includes(ALL_EVENT_RUNS) ? mayStart : undefined;
+  freedListeners.forEach((listener) => listener(userId, open));
 }
 
 /**

@@ -545,16 +545,17 @@ export interface AgentTriggerDeliveryMethods {
   getLastAgentTriggerLaneDelivery: (orderingKey: string) => Promise<AgentTriggerLaneTail | null>;
   /**
    * Wakes deliveries put aside until a place frees: for each owner the one longest in line
-   * whose lane is free. `user` asks for one owner; otherwise up to `limit` owners after the
-   * `after` cursor. When nothing of `user`'s can start, `others` lets the place go to whoever is
-   * longest in line of those it answers true for, of up to `limit` owners. Answers how many
-   * it woke, how many owners it found waiting, and the cursor to go on from, absent at the end.
+   * whose lane is free. `user` tells whose place just freed, and only a run of theirs is woken;
+   * with `mayStart` anyone may have the place, and it goes to the run longest in line of those
+   * it answers true for, `user` being one of them, of up to `limit` owners. Without `user` it
+   * looks at up to `limit` owners after the `after` cursor. Answers how many it woke, how many
+   * owners it looked at, and the cursor to go on from, absent at the end.
    */
   wakeParkedAgentTriggerDeliveries: (input: {
     now: Date;
     limit: number;
     user?: string | Types.ObjectId;
-    others?: (user: string) => Promise<boolean>;
+    mayStart?: (user: string) => Promise<boolean>;
     after?: string;
   }) => Promise<{ woken: number; owners: number; after?: string }>;
   completeAgentTriggerDelivery: (
@@ -2686,7 +2687,7 @@ export function createAgentTriggerDeliveryMethods(
     now,
     limit,
     user,
-    others,
+    mayStart,
     after,
   }: Parameters<AgentTriggerDeliveryMethods['wakeParkedAgentTriggerDeliveries']>[0]): Promise<{
     woken: number;
@@ -2698,11 +2699,7 @@ export function createAgentTriggerDeliveryMethods(
     let woken = 0;
     let owners = 0;
     if (user != null) {
-      const own = await wakeFirstParked(user, now, true);
-      if (own !== 'none' || others == null) {
-        return { woken: own === 'woken' ? 1 : 0, owners: 1 };
-      }
-      return wakeOtherParked(user, others, now, limit);
+      return wakeFirstParked({ now, limit, freed: String(user), mayStart });
     }
     while (owners < limit) {
       const next = await Delivery()
@@ -2718,85 +2715,94 @@ export function createAgentTriggerDeliveryMethods(
       }
       owners += 1;
       cursor = String(next.user);
-      if ((await wakeFirstParked(next.user, now, false)) === 'woken') {
-        woken += 1;
-      }
+      woken += (await wakeFirstParked({ now, limit, user: cursor })).woken;
     }
     return { woken, owners, after: cursor };
   }
 
   /**
-   * Gives a place `user` has no run for to whoever is longest in line and may have it. An owner
-   * whose run was woken moments ago has a place coming, so theirs is not woken a second time.
+   * Moves the longest waiting delivery that can start, and only `availableAt`: `user`'s, or that
+   * of anyone `mayStart` answers true for. Rows are read as they are needed, and one of an owner
+   * who may not start costs nothing further. A place `freed` just now wakes one run, so whoever
+   * comes second to a row goes on to the next. Everyone but the owner of that place lets a run
+   * of theirs that was woken moments ago try first; only its time is looked at, so a server that
+   * goes away with it holds nobody up for longer.
    */
-  async function wakeOtherParked(
-    user: string | Types.ObjectId,
-    may: (user: string) => Promise<boolean>,
-    now: Date,
-    limit: number,
-  ): Promise<{ woken: number; owners: number }> {
-    const seen = [user];
-    while (seen.length <= limit) {
-      const next = await Delivery()
-        .findOne({ ...parkedAt(now), user: { $nin: seen } })
-        .sort({ claimAvailableAt: 1, _id: 1 })
-        .select('user')
-        .lean<Pick<IAgentTriggerDelivery, 'user'>>();
-      if (next == null) break;
-      seen.push(next.user);
-      if (!(await may(String(next.user)))) continue;
-      const result = await wakeFirstParked(next.user, now, false);
-      if (result !== 'none') {
-        return { woken: result === 'woken' ? 1 : 0, owners: seen.length };
-      }
-    }
-    return { woken: 0, owners: seen.length };
-  }
-
-  /**
-   * Moves the owner's longest waiting delivery whose lane is free, and only `availableAt`. Rows
-   * are read as they are needed, so a long line costs no more than the part that cannot start.
-   * One place wakes one run: whoever comes second to a row wakes no other. Without a place that
-   * `freed` just now, a run woken moments ago is let try first; only its time is looked at, so a
-   * server that goes away with it holds nobody up for longer. `taken` says that another caller
-   * moved the row, `none` that nothing of the owner's is to be woken now.
-   */
-  async function wakeFirstParked(
-    user: string | Types.ObjectId,
-    now: Date,
-    freed: boolean,
-  ): Promise<'woken' | 'taken' | 'none'> {
+  async function wakeFirstParked({
+    now,
+    limit,
+    user,
+    freed,
+    mayStart,
+  }: {
+    now: Date;
+    limit: number;
+    user?: string;
+    freed?: string;
+    mayStart?: (user: string) => Promise<boolean>;
+  }): Promise<{ woken: number; owners: number }> {
+    const only = mayStart == null ? (user ?? freed) : undefined;
+    /** Cut to what is read here before the sort, which would otherwise hold every event's text. */
     const rows = Delivery()
-      .find({ ...parkedAt(now), user })
-      .sort({ claimAvailableAt: 1, _id: 1 })
-      .select('orderingKey laneSequence availableAt status requeueCount wait')
-      .lean<
-        Array<
-          Pick<
-            IAgentTriggerDelivery,
-            | '_id'
-            | 'orderingKey'
-            | 'laneSequence'
-            | 'availableAt'
-            | 'status'
-            | 'requeueCount'
-            | 'wait'
-          >
+      .aggregate<
+        Pick<
+          IAgentTriggerDelivery,
+          | '_id'
+          | 'user'
+          | 'orderingKey'
+          | 'laneSequence'
+          | 'availableAt'
+          | 'status'
+          | 'requeueCount'
+          | 'wait'
         >
-      >()
+      >([
+        {
+          $match: {
+            ...parkedAt(now),
+            ...(only != null && { user: new mongoose.Types.ObjectId(only) }),
+          },
+        },
+        {
+          $project: {
+            user: 1,
+            orderingKey: 1,
+            laneSequence: 1,
+            availableAt: 1,
+            status: 1,
+            requeueCount: 1,
+            wait: 1,
+            claimAvailableAt: 1,
+          },
+        },
+        { $sort: { claimAvailableAt: 1, _id: 1 } },
+      ])
       .cursor({ batchSize: WAKE_BATCH });
     /** Lanes held by a run that is going or due by itself: nothing parked in them can start. */
     const held = new Set<string>();
+    /** Whether each owner met so far may have the place. */
+    const owners = new Map<string, boolean>();
     try {
       for await (const row of rows) {
+        const owner = String(row.user);
+        let may = owners.get(owner);
+        if (may == null) {
+          if (owners.size >= limit) break;
+          may = mayStart == null || (await mayStart(owner));
+          owners.set(owner, may);
+        }
         /** A server that does not know the field may have given the row another time since. */
-        if (held.has(row.orderingKey) || !isParked(row)) continue;
+        if (!may || held.has(row.orderingKey) || !isParked(row)) continue;
         const earlier = await findEarlierAgentTriggerDelivery(row);
         if (earlier != null) {
           if (!earlier.parked) held.add(row.orderingKey);
           continue;
         }
-        if (!freed && (await isTrying(user, now))) return 'none';
+        if (owner !== freed && (await isTrying(owner, now))) {
+          if (only != null) break;
+          owners.set(owner, false);
+          continue;
+        }
         const parkedUntil = row.wait?.parkedUntil;
         const moved = await Delivery().updateOne(
           {
@@ -2807,12 +2813,12 @@ export function createAgentTriggerDeliveryMethods(
           },
           { $set: { availableAt: now }, $unset: { 'wait.parkedUntil': 1 } },
         );
-        return moved.modifiedCount === 1 ? 'woken' : 'taken';
+        if (moved.modifiedCount === 1) return { woken: 1, owners: owners.size };
       }
     } finally {
       await rows.close();
     }
-    return 'none';
+    return { woken: 0, owners: owners.size };
   }
 
   /** Whether a run of the owner's that was refused a place was just woken to try again. */
