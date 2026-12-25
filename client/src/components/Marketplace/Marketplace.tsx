@@ -30,12 +30,12 @@ import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
 import PageError, { usePageRetry } from './PageError';
 import { useHasAccess, useLocalize } from '~/hooks';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
-import useLoadFailure from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 
 function ReviewDot() {
   const localize = useLocalize();

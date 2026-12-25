@@ -56,7 +56,7 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_activity_empty_description:
         'Runs from your schedules and event triggers will appear here.',
       com_ui_automations_activity_none_match: 'No activity matches these filters.',
-      com_ui_automations_activity_error: "Couldn't load your automation runs.",
+      com_ui_automations_activity_error: "Couldn't load your automation runs",
       com_ui_events_activity_more: 'Show older',
       com_ui_events_activity_run_success: 'Ran',
       com_ui_events_type_github_issue_opened: 'An issue is opened on GitHub',
@@ -485,7 +485,7 @@ describe('Automations Activity page', () => {
     renderActivity();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't load your automation runs.",
+      "Couldn't load your automation runs",
     );
     expect(service.getScheduleRunHistory).toHaveBeenCalledTimes(1);
     expect(service.getAgentEventActivity).toHaveBeenCalledTimes(1);
@@ -618,7 +618,7 @@ describe('Automations Activity page', () => {
     renderActivity();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't load your automation runs.",
+      "Couldn't load your automation runs",
     );
     expect(within(screen.getByRole('table')).getByText('Morning briefing')).toBeInTheDocument();
 
@@ -667,7 +667,7 @@ describe('Automations Activity page', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't load your automation runs.",
+      "Couldn't load your automation runs",
     );
     expect(within(table).getByText('Morning briefing')).toBeInTheDocument();
     expect(service.getScheduleRunHistory).toHaveBeenCalledWith({ before: 'cursor-1' });

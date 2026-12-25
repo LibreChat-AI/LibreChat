@@ -141,11 +141,12 @@
 /* Phone: every control in the editor and its bar is a 44px target. The primitives size for
    a pointer and have no touch size of their own, so the page asks for the minimum here
    and leaves their appearance alone. A file chip's remove control and a switch keep their
-   shape and reach the target size with an invisible area of their own; a checkbox gets one here. */
+   shape and reach the target size with an invisible area of their own; a checkbox gets one here.
+   The failed state that stands in for the page keeps the size it has on every other page. */
 @media (max-width: 47.99rem) {
   [data-page]
     :is(
-      button:not([data-remove-file], [role='switch'], [role='checkbox']),
+      button:not([data-remove-file], [role='switch'], [role='checkbox'], [data-load-error] *),
       [role='radio'],
       [role='combobox'],
       input:not([type='file'])

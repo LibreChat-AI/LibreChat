@@ -13,6 +13,8 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { Agents, Endpoints, Models } from './Usage';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { Period, ScopePicker } from './Filters';
 import Conversations from './Conversations';
 import Sections from './Items/Sections';
@@ -22,8 +24,6 @@ import People from './People';
 import Rhythm from './Rhythm';
 import { cn } from '~/utils';
 import Tiles from './Tiles';
-import useLoadFailure from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 
 const responseStatus = (error: unknown) =>
   (error as { response?: { status?: number } } | undefined)?.response?.status;
@@ -162,6 +162,8 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
+  const accessError = useLoadFailure(access);
+  const insightsError = useLoadFailure(insights);
   const loading =
     (access.isLoading && !accessError) ||
     (scopes.length > 0 && insights.isLoading && !insightsError);
@@ -189,8 +191,6 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
       </Alert>
     ) : null;
 
-  const accessError = useLoadFailure(access);
-  const insightsError = useLoadFailure(insights);
   const renderContent = () => {
     const accessStatus = responseStatus(accessError?.error ?? access.error);
     /** A lookup that failed is not a refusal: it says so and can be retried. A 403 or 404 is. */

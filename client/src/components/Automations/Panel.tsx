@@ -26,14 +26,13 @@ import {
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import useLoadFailure, { joinFailures, useKeptFailure } from '~/hooks/useLoadFailure';
+import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
-import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
-import useLoadFailure, { joinFailures, useKeptFailure } from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -46,6 +45,7 @@ import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
+import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
@@ -743,7 +743,14 @@ function AvailableAutomations({
             }
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <LoadError title={localize('com_ui_automations_load_error')} failure={editorFailure} />
+            <LoadError
+              title={localize(
+                editor.id === 'new'
+                  ? 'com_ui_automations_load_error'
+                  : 'com_ui_automations_item_load_error',
+              )}
+              failure={editorFailure}
+            />
           </PanelContent>
         </section>
       );

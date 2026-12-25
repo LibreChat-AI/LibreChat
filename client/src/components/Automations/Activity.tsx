@@ -3,6 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
+  Button,
+  Chip,
+  Dropdown,
+  EmptyState,
+  TooltipAnchor,
+  VirtualizedDataTable,
+} from '@librechat/client';
+import {
   CircleCheck,
   Clock,
   Eye,
@@ -12,14 +20,6 @@ import {
   TriangleAlert,
   Workflow,
 } from 'lucide-react';
-import {
-  Button,
-  Chip,
-  Dropdown,
-  EmptyState,
-  TooltipAnchor,
-  VirtualizedDataTable,
-} from '@librechat/client';
 import type { TableColumn } from '@librechat/client';
 import type { ActivityResultFilter, ActivityRow } from './activityRows';
 import type { WorkspaceTab } from '~/components/Workspace/Tabs';
@@ -39,13 +39,13 @@ import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ProviderIcon } from '~/components/Events/Provider';
 import WorkspaceShell from '~/components/Workspace/Shell';
+import { FilterMenu, useRefresh } from '~/components/ui';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
-import { FIXED_RUN_PARAM } from './fixed/route';
-import { FilterMenu, useRefresh } from '~/components/ui';
-import { useKeptFailure } from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
+import { FIXED_RUN_PARAM } from './fixed/route';
 import { subscriptionTitle } from './items';
 import { resultWords } from './results';
 import Line from './Line';

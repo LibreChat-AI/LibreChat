@@ -25,6 +25,8 @@ import {
 import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import PageError, { usePageRetry } from '../PageError';
 import { ContentBody, Disclosure } from './Content';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { KINDS, REASON_LABELS } from '../meta';
 import { CardMeta } from '../Publish/Steps';
 import { MUTED, Title } from '../Listings';
@@ -32,8 +34,6 @@ import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
 import Retry from '../Retry';
-import useLoadFailure from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 
 function Reports({ id }: { id: string }) {
   const localize = useLocalize();

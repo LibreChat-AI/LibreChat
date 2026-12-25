@@ -96,7 +96,12 @@ function Editor({ id, agentId, onLeave }: { id: string; agentId?: string; onLeav
           onSaveAndLeave={(leave) => leave()}
         />
         {loadError ? (
-          <LoadError title={localize('com_ui_automations_load_error')} failure={loadError} />
+          <LoadError
+            title={localize(
+              isNew ? 'com_ui_automations_load_error' : 'com_ui_automations_item_load_error',
+            )}
+            failure={loadError}
+          />
         ) : (
           <EmptyState
             icon={CalendarClock}

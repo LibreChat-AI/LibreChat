@@ -21,13 +21,13 @@ import WorkspaceTabs from '~/components/Workspace/Tabs';
 import PageError, { usePageRetry } from '../PageError';
 import { useGetStartupConfig } from '~/data-provider';
 import Back from '~/components/Workspace/Page/Back';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { useLocalize } from '~/hooks';
 import Reported from './Reported';
 import { cn } from '~/utils';
 import Jobs from './Jobs';
 import Item from './Item';
-import useLoadFailure from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 
 const blank = <Skeleton className="h-3 w-14 rounded" />;
 

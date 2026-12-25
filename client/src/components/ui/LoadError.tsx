@@ -19,6 +19,8 @@ interface LoadErrorProps {
   /** For the Retry of the one line, so a dialog can move focus to it. */
   id?: string;
   className?: string;
+  /** For a list whose deployment sets how often it is asked again by itself. */
+  retryDelaysMs?: readonly number[];
 }
 
 /**
@@ -32,6 +34,7 @@ export default function LoadError({
   beside = false,
   id,
   className,
+  retryDelaysMs,
 }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
   const localize = useLocalize();
@@ -74,7 +77,7 @@ export default function LoadError({
   }, [ref]);
 
   return (
-    <div ref={ref} className="contents">
+    <div ref={ref} className="contents" data-load-error={beside ? undefined : ''}>
       {beside ? (
         <ErrorCard
           className={cn('shrink-0', className)}
@@ -105,6 +108,7 @@ export default function LoadError({
           onRetry={retry}
           isRetrying={isRetrying}
           autoRetry={shown && isTransientError(error)}
+          retryDelaysMs={retryDelaysMs}
           className={className}
           labels={{
             retry: localize('com_ui_retry'),

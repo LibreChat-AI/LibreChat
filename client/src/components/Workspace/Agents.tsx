@@ -1,24 +1,17 @@
 import { useRef, useId, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
 import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
-import {
-  QueryKeys,
-  PermissionBits,
-  PermissionTypes,
-  Permissions,
-  SystemRoles,
-} from 'librechat-data-provider';
-import type { ApiError } from '~/components/Agents/ErrorDisplay';
+import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
 import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import { useListAgentsInfiniteQuery, useGetStartupConfig } from '~/data-provider';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
-import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
-import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import useAnchor from '~/components/ui/anchor';
 import { insertUserName } from '~/utils/name';
 import { TileSkeletons } from './Skeletons';
@@ -67,15 +60,15 @@ export default function Agents() {
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.CREATE,
   });
-  const queryClient = useQueryClient();
   const listParams = {
     requiredPermission: PermissionBits.VIEW,
     ...(query ? { search: query } : {}),
     limit: 25,
   };
   const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
-  /** Kept while the first load is asked again, so the card stays and counts its retries. */
   const failure = useLoadFailure(agents);
+  const stale = useStaleFailure(agents);
+  const { data: startupConfig } = useGetStartupConfig();
   const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
   const anchor = useAnchor<HTMLDivElement>(rows.length === 0);
   if (agentId === 'new' && !canCreate) {
@@ -85,28 +78,11 @@ export default function Agents() {
    *  through every retry. The browser's offline flag is only trusted when it says offline. */
   const offline =
     rows.length === 0 && (agents.fetchStatus === 'paused' || (!online && agents.isLoading));
-  const errorCard = (
-    <div ref={anchor} className="w-full pt-2 pb-5">
-      <ErrorDisplay
-        error={
-          offline
-            ? { code: 'ERR_NETWORK', message: 'Network Error' }
-            : (((failure?.error ?? agents.error) as ApiError | null) ?? localize('com_ui_error'))
-        }
-        onRetry={() => {
-          /* Rows on screen do not mean a page failed: a refresh on focus or reconnect fails
-             the same way, and only a failed page asks for the next cursor again. */
-          const meta: { fetchMore?: { direction?: string } } | undefined =
-            queryClient.getQueryState([QueryKeys.agents, listParams])?.fetchMeta;
-          void (meta?.fetchMore?.direction === 'forward'
-            ? agents.fetchNextPage({ cancelRefetch: false })
-            : agents.refetch({ cancelRefetch: false }));
-        }}
-        isRetrying={agents.isFetching}
-        context={{ searchQuery: query }}
-      />
-    </div>
-  );
+  /** The operator's cadence for asking the agent lists again, when one is set. */
+  const delays = startupConfig?.interface?.marketplace?.retryDelaysMs;
+  /* An empty list whose refresh failed says so too, rather than that there are none. */
+  const lost = failure ?? (rows.length === 0 ? stale : null);
+  const kept = rows.length > 0 ? (stale ?? failure) : null;
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_agents')}>
       {/* The editor has nothing to search, so its bar leads back to the list instead. */}
@@ -167,13 +143,22 @@ export default function Agents() {
               )}
               {/* Offline, React Query pauses the request instead of failing it, which would
                 otherwise leave a spinner up for as long as the connection is gone. */}
-              {offline && errorCard}
-              {/* With nothing loaded the card stands in for the list; after a failed page it
-                sits below the rows already shown, and retries that page rather than the list. */}
-              {!offline &&
-                rows.length === 0 &&
-                (failure != null || (!agents.isLoading && agents.isError)) &&
-                errorCard}
+              {offline && (
+                <div ref={anchor} className="w-full pt-2 pb-5">
+                  <ErrorDisplay
+                    error={{ code: 'ERR_NETWORK', message: 'Network Error' }}
+                    onRetry={() => void agents.refetch({ cancelRefetch: false })}
+                    isRetrying={agents.isFetching}
+                  />
+                </div>
+              )}
+              {!offline && lost && (
+                <LoadError
+                  title={localize('com_ui_agents_load_error')}
+                  failure={lost}
+                  retryDelaysMs={delays}
+                />
+              )}
               {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
@@ -210,7 +195,11 @@ export default function Agents() {
                   ))}
                 </TileGrid>
               )}
-              {rows.length > 0 && agents.isError && errorCard}
+              {kept && (
+                <div className="pt-2 pb-5">
+                  <LoadError beside title={localize('com_ui_agents_load_error')} failure={kept} />
+                </div>
+              )}
             </div>
             <EdgeFades surface="page" />
           </div>

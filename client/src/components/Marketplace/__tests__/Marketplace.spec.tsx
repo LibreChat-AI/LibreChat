@@ -327,6 +327,23 @@ describe('Marketplace promoted rail', () => {
 });
 
 describe('Listing detail', () => {
+  it('says the listing, not the marketplace, could not be loaded', async () => {
+    mockService.getListing.mockRejectedValue(new Error('boom'));
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/live']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this listing");
+  });
+
   it.each(['mcpServer', 'agent'] as const)(
     'offers live setup for an installed %s after the latest version drops its key',
     async (kind) => {

@@ -23,8 +23,6 @@ import {
   resolveProjectSortTimestamp,
 } from './format';
 import { GridHeading, PanelContent, PanelHeader, VirtualGrid, useRefresh } from '~/components/ui';
-import { useKeptFailure } from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -34,9 +32,11 @@ import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import LoadError from '~/components/ui/LoadError';
 import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import { useRelativeClock } from './clock';

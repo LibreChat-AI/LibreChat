@@ -436,7 +436,7 @@ test.describe('chat list properties menu', () => {
     const retry = submenu.getByRole('menuitem', { name: 'Retry' });
     await openFilterSubmenu(page);
     await page.getByRole('menuitem', { name: /^Endpoint\b/ }).click();
-    await expect(status).toHaveText("Couldn't load endpoints.", { timeout: 30000 });
+    await expect(status).toHaveText("Couldn't load endpoints", { timeout: 30000 });
     await expect(submenu.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     failEndpoints = false;

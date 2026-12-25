@@ -305,7 +305,9 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_automations_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_automations_item_load_error',
+    );
     expect(screen.queryByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));

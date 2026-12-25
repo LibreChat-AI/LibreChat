@@ -32,6 +32,8 @@ import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, STATES, errorCode, formatCount } from './meta';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
 import { viewerSummary } from './Listings';
@@ -42,8 +44,6 @@ import Capabilities from './Capabilities';
 import PageError from './PageError';
 import Connect from './Connect';
 import Retry from './Retry';
-import useLoadFailure from '~/hooks/useLoadFailure';
-import LoadError from '~/components/ui/LoadError';
 
 /** Where a saved install record stands when it is not a working copy. */
 const INSTALL_STATES: Partial<Record<InstallState, TranslationKeys>> = {
@@ -403,7 +403,7 @@ export default function Detail() {
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
         <Back />
         <div className="flex flex-1 flex-col">
-          <LoadError title={localize('com_marketplace_error_load')} failure={loadError} />
+          <LoadError title={localize('com_marketplace_listing_load_error')} failure={loadError} />
         </div>
       </div>
     );
