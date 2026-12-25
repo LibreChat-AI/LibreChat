@@ -5,6 +5,7 @@ import type {
   TSchedule,
   TCreateSchedule,
   TUpdateSchedule,
+  TDecideScheduleWait,
   TScheduleRunNowResponse,
 } from 'librechat-data-provider';
 import type { UseMutationOptions } from '@tanstack/react-query';
@@ -63,6 +64,21 @@ export const useDeleteScheduleMutation = (
         queryClient.invalidateQueries([QueryKeys.schedules]);
         queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);
+      },
+    },
+  );
+};
+
+export const useDecideScheduleWaitMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation<TSchedule, Error, TDecideScheduleWait & { id: string }>(
+    [MutationKeys.decideScheduleWait],
+    ({ id, ...payload }) => dataService.decideScheduleWait(id, payload),
+    {
+      // A refusal says the run stopped waiting, so the list is behind then too.
+      onSettled: () => {
+        queryClient.invalidateQueries([QueryKeys.schedules]);
+        queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
       },
     },
   );

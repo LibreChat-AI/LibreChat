@@ -56,6 +56,8 @@ export type ScheduleRunStatus =
   | 'interrupted'
   | 'skipped_overlap'
   | 'skipped_balance'
+  /** Its owner, or the schedule's setting, had it wait for an MCP server and then not run. */
+  | 'skipped_mcp'
   /** An event subscription's delivery its hourly cap left out. */
   | 'skipped_cap'
   /** An event subscription's delivery refused before its run started; the row keeps why. */
@@ -239,6 +241,25 @@ export type TScheduleLastRun = {
   firedAt: string;
 };
 
+/** What the owner of a waiting run has it do: go on without the servers, or not at all. */
+export const scheduleWaitActions = ['run', 'skip'] as const;
+export type ScheduleWaitAction = (typeof scheduleWaitActions)[number];
+
+export type TScheduleMCPWait = {
+  servers: string[];
+  /** When the run stops waiting. */
+  until: string;
+  /** Set once the owner decided, until the run starts or is skipped. */
+  decision?: ScheduleWaitAction;
+};
+
+export const decideScheduleWaitSchema = z.object({
+  action: z.enum(scheduleWaitActions),
+  /** The due run the owner saw waiting, so a late answer never decides the next one. */
+  scheduledFor: z.string().datetime({ offset: true }),
+});
+export type TDecideScheduleWait = z.infer<typeof decideScheduleWaitSchema>;
+
 /** The chat an agent made a schedule from, for its owner. */
 export type TScheduleOrigin = { conversationId: string };
 
@@ -267,6 +288,8 @@ export type TSchedule = {
   nextRunAt?: string;
   /** Set while the run due at `nextRunAt` has not started, by the server's clock. */
   waiting?: true;
+  /** Set while the due run waits for MCP servers that cannot be reached. */
+  mcpWait?: TScheduleMCPWait;
   lastRun?: TScheduleLastRun;
   /**
    * The occurrences generating right now. Read from their own run rows, not from

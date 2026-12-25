@@ -56,6 +56,7 @@ const invoke =
 module.exports = {
   getLimits: invoke('getLimits'),
   fireScheduleNow: invoke('fireScheduleNow'),
+  wakeSchedules: invoke('wake'),
   recordScheduleOutcome: invoke('recordScheduleOutcome'),
   registerMCPSettlement: invoke('registerMCPSettlement'),
   recordMCPToolAuthFailure: (input) =>

@@ -176,7 +176,7 @@ export type TriggerRunPause = Replay &
 
 /** The row of a run that never starts: its columns as given, with the skip it is recorded as. */
 export type TriggerRunSkip = TriggerRunRow & {
-  status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
+  status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance' | 'skipped_mcp'>;
 };
 
 /**

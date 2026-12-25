@@ -16,7 +16,12 @@ export const useSchedulesQuery = (
     // panel is open; refresh on focus and on a modest interval so it stays current.
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    refetchInterval: 60_000,
+    // A waiting run changes within seconds, and at once when its owner has just decided it.
+    refetchInterval: (data) => {
+      const waits = data?.schedules.flatMap(({ mcpWait }) => (mcpWait ? [mcpWait] : [])) ?? [];
+      if (waits.length === 0) return 60_000;
+      return waits.some(({ decision }) => decision != null) ? 3_000 : 10_000;
+    },
     ...config,
   });
 };

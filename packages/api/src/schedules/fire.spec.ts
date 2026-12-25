@@ -1438,7 +1438,12 @@ describe('a server that cannot be reached', () => {
     const { methods, deps } = setup(down());
     const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(1));
     expect(result).toEqual({ fired: false, skipped: 'server_wait' });
-    expect(methods.deferSchedule).toHaveBeenCalledWith('sched-1', 'ct-1', expect.any(Date));
+    expect(methods.deferSchedule).toHaveBeenCalledWith(
+      'sched-1',
+      'ct-1',
+      expect.any(Date),
+      expect.objectContaining({ servers: ['ClickStack'], until: expect.any(Date) }),
+    );
     expect(methods.reserveStartedRun).not.toHaveBeenCalled();
     expect(methods.advanceSchedule).not.toHaveBeenCalled();
     expect(deps.enqueueTrigger).not.toHaveBeenCalled();
@@ -1463,5 +1468,57 @@ describe('a server that cannot be reached', () => {
     const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(0), { manual: true });
     expect(result).toMatchObject({ fired: true });
     expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  const decided = (scheduledFor: Date, decision: 'run' | 'skip') => ({
+    mcpWait: { scheduledFor, until: ago(-4), servers: ['ClickStack'], decision },
+  });
+
+  it.each([false, true])('goes on without the server on request, strict: %s', async (mcpStrict) => {
+    const { methods, deps } = setup(down());
+    const due = ago(1);
+    const schedule = makeSchedule({ mcpStrict, ...decided(due, 'run') });
+    const result = await fireSchedule(deps, schedule, WAITING, due);
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  it('skips on request without checking the servers, and asks for nothing', async () => {
+    const { methods, deps } = setup(down());
+    const due = ago(1);
+    const result = await fireSchedule(deps, makeSchedule(decided(due, 'skip')), WAITING, due);
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    const [skip] = methods.recordSkippedRun.mock.calls[0];
+    expect(skip).toMatchObject({ status: 'skipped_mcp' });
+    expect(skip).not.toHaveProperty('mcp');
+    expect(methods.advanceSchedule).toHaveBeenCalled();
+    expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+  });
+
+  it('ignores a decision about an earlier run', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(
+      deps,
+      makeSchedule(decided(ago(1500), 'skip')),
+      WAITING,
+      ago(1),
+    );
+    expect(result).toEqual({ fired: false, skipped: 'server_wait' });
+    expect(methods.recordSkippedRun).not.toHaveBeenCalled();
+  });
+
+  it('skips a strict schedule once the wait is over, which is no failure', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule({ mcpStrict: true }), WAITING, ago(5));
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    const [skip] = methods.recordSkippedRun.mock.calls[0];
+    expect(skip).toMatchObject({
+      status: 'skipped_mcp',
+      mcp: expect.arrayContaining([
+        expect.objectContaining({ server: 'ClickStack', skipped: true }),
+      ]),
+    });
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+    expect(methods.advanceSchedule).toHaveBeenCalled();
   });
 });

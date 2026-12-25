@@ -1,6 +1,6 @@
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { FireableSchedule } from './types';
-import { recheckAt, RECHECK_MS } from './wait';
+import { decisionOf, onlyUnreachable, recheckAt, RECHECK_MS } from './wait';
 import { computeNextRunAt } from './cadence';
 
 const MINUTE = 60_000;
@@ -33,18 +33,18 @@ const next = (minutes: number) => new Date(at(minutes).getTime() + RECHECK_MS);
 
 describe('recheckAt', () => {
   it('checks a server that is down once a minute until the wait is over', () => {
-    expect(recheckAt(schedule(), [down], due, at(0), limits)).toEqual(next(0));
-    expect(recheckAt(schedule(), [down], due, at(4), limits)).toEqual(next(4));
+    expect(recheckAt(schedule(), [down], due, at(0), limits)?.at).toEqual(next(0));
+    expect(recheckAt(schedule(), [down], due, at(4), limits)?.at).toEqual(next(4));
     expect(recheckAt(schedule(), [down], due, at(4.5), limits)).toBeNull();
   });
 
   it('does not wait when it is turned off, or for a server only its owner can fix', () => {
     expect(recheckAt(schedule(), [down], due, at(0), { ...limits, mcpWaitMinutes: 0 })).toBeNull();
     expect(recheckAt(schedule(), [signIn], due, at(0), limits)).toBeNull();
-    expect(recheckAt(schedule(), [down, signIn], due, at(0), limits)).toEqual(next(0));
+    expect(recheckAt(schedule(), [down, signIn], due, at(0), limits)?.at).toEqual(next(0));
     const strict = schedule({ mcpStrict: true });
     expect(recheckAt(strict, [down, signIn], due, at(0), limits)).toBeNull();
-    expect(recheckAt(strict, [down], due, at(0), limits)).toEqual(next(0));
+    expect(recheckAt(strict, [down], due, at(0), limits)?.at).toEqual(next(0));
   });
 
   it('does not wait again for a server the last run went without', () => {
@@ -53,14 +53,34 @@ describe('recheckAt', () => {
     });
     expect(recheckAt(missed, [down], due, at(0), limits)).toBeNull();
     const other: ScheduleMCPOutcome = { server: 'Linear', status: 'mcp_unavailable' };
-    expect(recheckAt(missed, [down, other], due, at(0), limits)).toEqual(next(0));
+    expect(recheckAt(missed, [down, other], due, at(0), limits)?.at).toEqual(next(0));
   });
 
   it('leaves half of the time a run may be late, and stops before the next run', () => {
     const short = { ...limits, mcpWaitMinutes: 60, startWithinMinutes: 6 };
-    expect(recheckAt(schedule(), [down], due, at(2), short)).toEqual(next(2));
+    expect(recheckAt(schedule(), [down], due, at(2), short)?.at).toEqual(next(2));
     expect(recheckAt(schedule(), [down], due, at(2.5), short)).toBeNull();
     const often = schedule({ cadence: { frequency: 'cron', expression: '* * * * *' } });
     expect(recheckAt(often, [down], due, at(1), limits)).toBeNull();
   });
+});
+
+it('says when the wait ends, which is no later than the next run', () => {
+  expect(recheckAt(schedule(), [down], due, at(0), limits)?.until).toEqual(at(5));
+  const often = schedule({ cadence: { frequency: 'cron', expression: '*/3 * * * *' } });
+  const until = recheckAt(often, [down], due, at(0), limits)?.until;
+  expect(until!.getTime()).toBeLessThan(at(5).getTime());
+});
+
+it('takes a decision only for the run it was made about', () => {
+  const mcpWait = { scheduledFor: due, until: at(5), servers: ['CS'], decision: 'skip' as const };
+  expect(decisionOf(schedule({ mcpWait }), due)).toBe('skip');
+  expect(decisionOf(schedule({ mcpWait }), at(1))).toBeUndefined();
+  expect(decisionOf(schedule(), due)).toBeUndefined();
+});
+
+it('tells servers that are down from ones their owner has to fix', () => {
+  expect(onlyUnreachable([{ server: 'Linear', status: 'ready' }, down])).toBe(true);
+  expect(onlyUnreachable([down, signIn])).toBe(false);
+  expect(onlyUnreachable([])).toBe(false);
 });

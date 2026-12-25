@@ -1,6 +1,10 @@
 import { Schema } from 'mongoose';
 import { scheduleTargets, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
-import { runMissedReasons, scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
+import {
+  runMissedReasons,
+  scheduleWaitActions,
+  scheduledMCPEnrollmentSchema,
+} from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
 import { mcpOutcomeSchema } from './mcpOutcome';
 
@@ -294,6 +298,17 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     /** The due occurrence waits for a server that could not be reached; not claimed before. */
     retryAt: {
       type: Date,
+    },
+    /** What the due occurrence waits for; about that occurrence only, so it is never cleared. */
+    mcpWait: {
+      type: {
+        _id: false,
+        scheduledFor: { type: Date, required: true },
+        until: { type: Date, required: true },
+        servers: { type: [String], required: true },
+        decision: { type: String, enum: scheduleWaitActions },
+      },
+      default: undefined,
     },
     runCount: {
       type: Number,

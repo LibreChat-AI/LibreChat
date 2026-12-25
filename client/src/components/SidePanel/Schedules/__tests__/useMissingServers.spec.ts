@@ -49,3 +49,14 @@ it('reads no connections while no run missed a server', () => {
   expect(mockAsked).toHaveBeenCalledWith(false);
   expect(mockAsked).not.toHaveBeenCalledWith(true);
 });
+
+it('names the server a due run waits for, and one a run was skipped for even once it is back', () => {
+  const mcpWait = { servers: ['clickstack'], until: '2026-12-25T14:05:00Z' };
+  expect([...read([schedule({ lastRun: undefined, mcpWait })])]).toEqual([['s1', 'ClickStack']]);
+  mockStatus = {
+    clickstack: { requiresOAuth: false, connectionState: 'connected' } as MCPServerStatus,
+  };
+  const { lastRun } = schedule();
+  const skipped = schedule({ lastRun: { ...lastRun!, status: 'skipped_mcp' } });
+  expect([...read([skipped])]).toEqual([['s1', 'ClickStack']]);
+});

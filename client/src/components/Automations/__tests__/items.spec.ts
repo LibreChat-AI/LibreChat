@@ -218,3 +218,24 @@ describe('a schedule whose last run missed a server', () => {
     expect(item().attention).toBeUndefined();
   });
 });
+
+describe('a schedule whose run waits for a server, or was skipped for one', () => {
+  const mcpWait = { servers: ['clickstack'], until: '2026-12-25T14:05:00Z' };
+  const item = (over: Partial<TSchedule>, missing?: string) =>
+    scheduleItem({ ...baseSchedule, ...over }, localize, 'en-US', false, 0, missing);
+
+  it('names the server it waits for, which asks for no attention', () => {
+    const waits = item({ waiting: true, mcpWait }, 'ClickStack');
+    expect(waits.note).toBe('com_ui_automations_waiting_server:{"0":"ClickStack"}');
+    expect(waits.attention).toBeUndefined();
+  });
+
+  it('asks for attention when it was skipped by itself, not when its owner chose to', () => {
+    const lastRun = { status: 'skipped_mcp' as const, firedAt: '2026-12-25T14:05:25Z' };
+    const missed = { server: 'clickstack', status: 'mcp_unavailable', skipped: true } as const;
+    const skipped = item({ lastRun: { ...lastRun, mcp: [missed] } }, 'ClickStack');
+    expect(skipped.note).toBe('com_ui_automations_skipped_server:{"0":"ClickStack"}');
+    expect(skipped.attention).toBeDefined();
+    expect(item({ lastRun }).attention).toBeUndefined();
+  });
+});

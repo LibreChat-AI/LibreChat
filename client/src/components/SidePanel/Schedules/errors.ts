@@ -123,7 +123,7 @@ export function scheduleDisabledMCPLabel(
 }
 
 export function scheduleMCPRecoveryOutcomes(
-  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun'>,
+  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun' | 'finishedAt'>,
 ) {
   const reason = schedule.disabledReason;
   const preservesMCPRecovery =
@@ -132,9 +132,10 @@ export function scheduleMCPRecoveryOutcomes(
     reason === 'mcp_permission_denied' ||
     reason === 'too_many_failures';
   const persisted = scheduleMCPOutcomeSchema.array().safeParse(schedule.lastRun?.mcp);
-  // A schedule that is on shows only what its last run went without: those servers were
-  // not ready, and it ran all the same.
-  if (schedule.enabled)
+  // A schedule that is on shows only what its last run went without, or was skipped for. A
+  // one-time one is off once it was skipped, and still has its run to give.
+  const finished = schedule.finishedAt != null && schedule.lastRun?.status === 'skipped_mcp';
+  if (schedule.enabled || finished)
     return persisted.success ? persisted.data.filter((outcome) => outcome.skipped === true) : [];
   if (!preservesMCPRecovery) return [];
   return persisted.success ? persisted.data : readScheduleMCPOutcomes(schedule.lastRun?.error);

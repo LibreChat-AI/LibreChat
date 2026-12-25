@@ -81,7 +81,12 @@ export function classifyRun(run: { status: ScheduleRunStatus; reason?: string; s
   if (status === 'missed') {
     return { tone: 'warning', bucket: 'missed' };
   }
-  if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
+  if (
+    status === 'skipped_overlap' ||
+    status === 'skipped_balance' ||
+    status === 'skipped_cap' ||
+    status === 'skipped_mcp'
+  ) {
     return { tone: 'warning', bucket: 'skipped' };
   }
   return { tone: 'neutral', bucket: 'progress' };

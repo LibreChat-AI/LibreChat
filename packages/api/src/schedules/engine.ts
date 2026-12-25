@@ -403,7 +403,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 | 'error'
                 | 'interrupted'
                 | 'skipped_balance'
-                | 'skipped_overlap',
+                | 'skipped_overlap'
+                | 'skipped_mcp',
               conversationId: run.conversationId,
               error: run.error,
               mcp: run.mcp,

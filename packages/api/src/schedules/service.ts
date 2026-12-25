@@ -224,6 +224,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
 
 export interface SchedulesService extends ScheduleExecutionMethods {
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
+  /** Looks for due runs at once; nothing where this process runs no scheduler. */
+  wake: () => void;
   engineDeps: ScheduleEngineDeps;
   fireScheduleNow: (
     schedule: FireableSchedule,
@@ -2885,6 +2887,7 @@ export function createSchedulesService(
 
   return {
     getLimits,
+    wake: () => engine?.wake(),
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,

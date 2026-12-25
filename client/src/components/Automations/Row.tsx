@@ -191,7 +191,8 @@ export default function Row({
         id: `automation-run-${item.id}`,
         label: localize('com_ui_schedule_run_now'),
         icon: <Zap aria-hidden="true" />,
-        disabled: running,
+        /* The due run is about to start or be skipped; another would come on top of it. */
+        disabled: running || item.schedule?.mcpWait != null,
         onClick: runNow,
       });
     }
@@ -218,6 +219,7 @@ export default function Row({
     canDelete,
     toggling,
     running,
+    item.schedule?.mcpWait,
     localize,
     onOpen,
     toggle,
@@ -291,7 +293,9 @@ export default function Row({
               dir="auto"
               className={cn(
                 'truncate text-xs font-normal',
-                item.note != null ? 'text-text-warning' : 'text-text-secondary',
+                item.note != null && item.attention != null
+                  ? 'text-text-warning'
+                  : 'text-text-secondary',
               )}
             >
               {item.note ?? `${item.when} · ${agentName}`}

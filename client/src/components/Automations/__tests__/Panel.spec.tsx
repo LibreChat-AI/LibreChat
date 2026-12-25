@@ -163,6 +163,7 @@ jest.mock('~/data-provider', () => ({
     return mockSchedulesState;
   },
   useUpdateScheduleMutation: () => ({ mutate: mockUpdateScheduleMutate, isLoading: false }),
+  useDecideScheduleWaitMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: mockRunScheduleMutate, isLoading: false }),
   useDeleteScheduleMutation: () => ({ mutate: mockDeleteScheduleMutate, isLoading: false }),
 }));

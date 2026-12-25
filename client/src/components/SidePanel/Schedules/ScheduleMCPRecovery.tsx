@@ -13,6 +13,8 @@ interface RecoveryProps {
   outcomes: ScheduleMCPOutcome[];
   /** When the run that went without these servers started. */
   at?: string;
+  /** The run did not take place for want of these servers, rather than going without them. */
+  passed?: boolean;
   fallbackAgentId: string;
   agentNames?: Record<string, string>;
   /** Starts the schedule now, offered once a server a run missed is back. */
@@ -25,6 +27,7 @@ function describe(
   item: ScheduleMCPOutcome,
   title: string,
   time: string | undefined,
+  passed: boolean,
   back: boolean,
   /** Trying it from here just failed, which the notice says rather than looking untouched. */
   tried: boolean,
@@ -33,7 +36,8 @@ function describe(
   if (back && item.skipped !== true) return `${title}: ${localize('com_ui_schedule_mcp_ready')}`;
   if (!back && tried) return localize('com_ui_schedule_mcp_still_offline', { 0: title });
   if (item.status === 'mcp_unavailable' && item.skipped === true && time != null) {
-    return localize(back ? 'com_ui_schedule_mcp_back' : 'com_ui_schedule_mcp_offline', {
+    const offline = passed ? 'com_ui_schedule_mcp_offline_skipped' : 'com_ui_schedule_mcp_offline';
+    return localize(back ? 'com_ui_schedule_mcp_back' : offline, {
       0: title,
       1: time,
     });
@@ -50,6 +54,7 @@ function describe(
 function Servers({
   outcomes,
   at,
+  passed = false,
   fallbackAgentId,
   agentNames,
   onRunAgain,
@@ -98,7 +103,7 @@ function Servers({
             className="text-text-secondary flex flex-wrap items-center justify-between gap-2 text-xs"
           >
             <p className="min-w-0 flex-1 basis-40">
-              {describe(item, title, time, back, !busy && tried.has(item.server), localize)}
+              {describe(item, title, time, passed, back, !busy && tried.has(item.server), localize)}
               {/* Only for a subagent's server: the schedule's own agent is on the same screen. */}
               {ownerId !== fallbackAgentId && ` (${owner})`}
             </p>
@@ -137,7 +142,7 @@ function Servers({
       })}
       {allBack && onRunAgain != null && (
         <Button type="button" variant="outline" size="xs" onClick={onRunAgain}>
-          {localize('com_ui_schedule_mcp_run_again')}
+          {localize(passed ? 'com_ui_schedule_run_now' : 'com_ui_schedule_mcp_run_again')}
         </Button>
       )}
       {dialog != null && (

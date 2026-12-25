@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, FireResult, FireableSchedule } from './types';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { JsonValue } from '../agents/json';
@@ -11,12 +12,12 @@ import {
 import { onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
+import { decisionOf, onlyUnreachable, recheckAt } from './wait';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
-import { recheckAt } from './wait';
 
 /** Consecutive balance skips (pre-fire or mid-generation) before auto-disable. */
 export const BALANCE_SKIP_DISABLE_THRESHOLD: number = 5;
@@ -512,6 +513,29 @@ export async function fireSchedule(
       return stepAsideSuperseded();
     }
 
+    const decision =
+      options?.manual === true || claimToken == null
+        ? undefined
+        : decisionOf(schedule, scheduledFor);
+    /** Ends the occurrence without a run, which is neither a failure nor a reason to stop. */
+    const skipForMCP = async (outcomes?: ScheduleMCPOutcome[]): Promise<FireResult> => {
+      try {
+        await methods.recordSkippedRun({
+          ...baseRun,
+          status: 'skipped_mcp',
+          ...(outcomes != null && { mcp: outcomes }),
+          ...claimedRevision,
+        });
+      } catch (skipError) {
+        // Left due, as for the other skips: nothing repairs one that was half applied.
+        logger.error(`[schedules] skip bookkeeping failed for ${schedule.id}:`, skipError);
+        return { fired: false, skipped: 'mcp' };
+      }
+      await advance();
+      return { fired: false, skipped: 'mcp' };
+    };
+    if (decision === 'skip') return skipForMCP();
+
     // Readiness is admission work, not generation work. Probe before reserving a
     // durable started row or a global generation slot so a slow MCP endpoint cannot
     // consume the capacity healthy ready schedules need to dispatch.
@@ -543,17 +567,26 @@ export async function fireSchedule(
         return stepAsideSuperseded();
       }
       const failure = error instanceof PreflightError ? error : null;
-      const at =
-        failure == null || options?.manual === true || claimToken == null
+      const wait =
+        failure == null || options?.manual === true || claimToken == null || decision != null
           ? null
           : recheckAt(schedule, failure.outcomes, scheduledFor, new Date(), {
               ...ownerLimits,
               // The deployment decides how late a repeating run may start.
               startWithinMinutes: deploymentLimits.startWithinMinutes,
             });
-      if (at != null && claimToken != null) {
+      if (failure != null && wait != null && claimToken != null) {
+        const servers = failure.outcomes.flatMap((item) =>
+          item.status === 'mcp_unavailable' ? [item.server] : [],
+        );
         // Nothing is reserved yet, so the run holds no place while it waits.
-        if (!(await methods.deferSchedule(schedule.id, claimToken, at))) {
+        if (
+          !(await methods.deferSchedule(schedule.id, claimToken, wait.at, {
+            scheduledFor,
+            until: wait.until,
+            servers: [...new Set(servers)],
+          }))
+        ) {
           return stepAsideSuperseded();
         }
         logger.info(`[schedules] ${schedule.id} waits for a server that cannot be reached`);
@@ -563,8 +596,11 @@ export async function fireSchedule(
       // ones that are not: each is marked as skipped, which records why without failing the
       // run or suspending the schedule. With no outcome there is no server to leave out, and
       // a check that could not be made at all says nothing about any of them.
-      if (failure && schedule.mcpStrict !== true && failure.outcomes.length > 0) {
+      const strict = schedule.mcpStrict === true && decision !== 'run';
+      if (failure && !strict && failure.outcomes.length > 0) {
         mcp = failure.outcomes.map(skipUnready);
+      } else if (failure && options?.manual !== true && onlyUnreachable(failure.outcomes)) {
+        return skipForMCP(failure.outcomes.map(skipUnready));
       } else {
         mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
       }

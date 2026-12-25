@@ -10,6 +10,7 @@ import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { passedReason } from '~/components/Automations/results';
 import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
+import ScheduleMCPWait from './ScheduleMCPWait';
 import useScheduleActions from './actions';
 import { useLocalize } from '~/hooks';
 
@@ -115,18 +116,28 @@ export default function Overview({
         </div>
       )}
       <div className="mt-2">
-        <ScheduleMCPRecovery
-          outcomes={outcomes}
-          at={lastRun?.firedAt}
-          onRunAgain={
-            !canWrite || saving || toggling || actions.running || guard != null
-              ? undefined
-              : () => actions.runNow()
-          }
-          fallbackAgentId={schedule.agent_id}
-          agentNames={agentNames}
-          onOpenAgent={(ownerId) => leave(`/c/new?agent_id=${encodeURIComponent(ownerId)}`)}
-        />
+        {schedule.mcpWait != null ? (
+          <ScheduleMCPWait
+            wait={schedule.mcpWait}
+            strict={schedule.mcpStrict === true}
+            busy={actions.deciding}
+            onDecide={canWrite ? actions.decide : undefined}
+          />
+        ) : (
+          <ScheduleMCPRecovery
+            passed={lastRun?.status === 'skipped_mcp'}
+            outcomes={outcomes}
+            at={lastRun?.firedAt}
+            onRunAgain={
+              !canWrite || saving || toggling || actions.running || guard != null
+                ? undefined
+                : () => actions.runNow()
+            }
+            fallbackAgentId={schedule.agent_id}
+            agentNames={agentNames}
+            onOpenAgent={(ownerId) => leave(`/c/new?agent_id=${encodeURIComponent(ownerId)}`)}
+          />
+        )}
       </div>
     </Section>
   );

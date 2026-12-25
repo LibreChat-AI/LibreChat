@@ -136,3 +136,18 @@ it('offers no button for what only an administrator can fix', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_schedule_mcp_background_sign_in');
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+it('offers the run itself when it was skipped', () => {
+  render(
+    <ScheduleMCPRecovery
+      outcomes={[down]}
+      at="2026-12-25T14:03:25Z"
+      passed={true}
+      fallbackAgentId="root-agent"
+      agentNames={{}}
+      onRunAgain={jest.fn()}
+      onOpenAgent={jest.fn()}
+    />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_schedule_mcp_offline_skipped');
+});

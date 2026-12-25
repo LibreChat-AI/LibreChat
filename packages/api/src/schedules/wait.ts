@@ -1,4 +1,4 @@
-import type { ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { ScheduleMCPOutcome, ScheduleWaitAction } from 'librechat-data-provider';
 import type { FireableSchedule, ScheduleLimits } from './types';
 import { computeNextRunAt, onceAt } from './cadence';
 
@@ -10,7 +10,7 @@ export const RECHECK_MS: number = MINUTE_MS;
 type WaitLimits = Pick<ScheduleLimits, 'mcpWaitMinutes' | 'startWithinMinutes' | 'once'>;
 
 /**
- * When to check a due run's servers again, or null to go on without the ones that are down.
+ * When to check a due run's servers again and when to stop, or null to go on without the ones that are down.
  * Only a server that could not be reached is worth waiting for: it may just be starting. One the
  * last run already went without is taken to be down for longer, so an outage delays a schedule
  * once and not at every run. The wait never takes more than half the time the run may be late,
@@ -22,7 +22,7 @@ export function recheckAt(
   scheduledFor: Date,
   now: Date,
   limits: WaitLimits,
-): Date | null {
+): { at: Date; until: Date } | null {
   const minutes = limits.mcpWaitMinutes ?? 0;
   if (minutes <= 0) return null;
   const missing = outcomes.filter((item) => item.status !== 'ready');
@@ -39,14 +39,30 @@ export function recheckAt(
   const once = onceAt(schedule.cadence) != null;
   const late = once ? limits.once.lateMinutes : limits.startWithinMinutes;
   const at = new Date(now.getTime() + RECHECK_MS);
-  const until = scheduledFor.getTime() + Math.min(minutes, late / 2) * MINUTE_MS;
-  if (at.getTime() > until) return null;
-  if (once) return at;
+  const until = new Date(scheduledFor.getTime() + Math.min(minutes, late / 2) * MINUTE_MS);
+  if (at > until) return null;
+  if (once) return { at, until };
   const next = computeNextRunAt({
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     scheduleId: schedule.id,
     after: scheduledFor,
   });
-  return next != null && next.getTime() <= at.getTime() ? null : at;
+  if (next == null || next > until) return { at, until };
+  return next <= at ? null : { at, until: next };
+}
+
+/** What the owner decided about the run due at `scheduledFor`, while it waited for a server. */
+export function decisionOf(
+  schedule: Pick<FireableSchedule, 'mcpWait'>,
+  scheduledFor: Date,
+): ScheduleWaitAction | undefined {
+  const { mcpWait } = schedule;
+  return mcpWait?.scheduledFor.getTime() === scheduledFor.getTime() ? mcpWait.decision : undefined;
+}
+
+/** Whether nothing but servers that could not be reached keeps the run from having them all. */
+export function onlyUnreachable(outcomes: readonly ScheduleMCPOutcome[]): boolean {
+  const missing = outcomes.filter((item) => item.status !== 'ready');
+  return missing.length > 0 && missing.every((item) => item.status === 'mcp_unavailable');
 }

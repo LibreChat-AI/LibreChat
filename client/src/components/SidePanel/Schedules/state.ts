@@ -32,6 +32,7 @@ const RUN_TONE: Record<ScheduleRunStatus, { tone: ScheduleRowTone; label: Transl
   started: { tone: 'running', label: 'com_ui_schedule_run_started' },
   skipped_overlap: { tone: 'running', label: resultWords.skipped },
   skipped_balance: { tone: 'warning', label: resultWords.skipped },
+  skipped_mcp: { tone: 'warning', label: resultWords.skipped },
   // A subscription's statuses; a schedule's run never ends in either.
   skipped_cap: { tone: 'running', label: resultWords.skipped },
   refused: { tone: 'warning', label: resultWords.skipped },
@@ -67,7 +68,9 @@ export function scheduleRowState(
       label: localize(resultWords.stopped),
     };
   }
-  const lastRun = schedule.lastRun ? RUN_TONE[schedule.lastRun.status] : null;
+  /** A run its owner skipped names no server, and asks nothing more of them. */
+  const chosen = schedule.lastRun?.status === 'skipped_mcp' && !schedule.lastRun.mcp?.length;
+  const lastRun = schedule.lastRun && !chosen ? RUN_TONE[schedule.lastRun.status] : null;
   if (lastRun != null && lastRun.tone !== 'running') {
     return {
       tone: lastRun.tone,

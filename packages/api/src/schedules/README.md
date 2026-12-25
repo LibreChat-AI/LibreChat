@@ -55,7 +55,9 @@ unavailable, is not configured or may not be used does not refuse the schedule:
 - A server that cannot be reached may only be starting. The occurrence stays due and its
   servers are checked again about once a minute, for up to `interface.schedules.mcpWaitMinutes`
   (default 5, 0 does not wait). It holds no place meanwhile (`retryAt` on the schedule keeps it
-  from being claimed), and Run now does not wait. A server the last run already went without
+  from being claimed), and Run now does not wait. `mcpWait` says which servers and until when,
+  for the card. The owner can end the wait there: `POST /:id/wait` stores the decision and a new
+  `claimToken`, so a check already going steps aside, and the next claim carries it out. A server the last run already went without
   is not waited for again, so an outage delays a schedule once (`wait.ts`).
 - At each occurrence the readiness check still runs. The servers that are not ready are
   recorded on the run, each with its status and marked `skipped`, and named in the trigger
@@ -87,9 +89,10 @@ unavailable, is not configured or may not be used does not refuse the schedule:
 - A check that names no server, or that could not be made at all, still stops the occurrence.
 
 An owner who wants the schedule to run only with every server ready sets `mcpStrict` on it
-("Only run when every MCP server is ready" in the form). Such a schedule behaves as the
-paragraphs above describe: it is refused while a server is not ready, and a failed check
-stops the occurrence and suspends it.
+("If a tool is unavailable: Skip the run" in the form). When its servers only cannot be
+reached, the run waits as above and is then skipped (`skipped_mcp`), which is no failure and
+never suspends the schedule. When one needs sign-in, setup or access, it behaves as the
+paragraphs above describe: the occurrence is refused and the schedule suspended.
 
 The schedule card shows failed servers and links to the selected agent for recovery.
 A pure pause remains available even when MCP validation fails. This change does not

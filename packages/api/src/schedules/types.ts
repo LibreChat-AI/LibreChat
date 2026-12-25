@@ -374,6 +374,8 @@ export interface FireResult {
     | 'duplicate'
     /** A server could not be reached: the run stays due and checks again shortly. */
     | 'server_wait'
+    /** The run would not go without a server, or its owner skipped it while it waited. */
+    | 'mcp'
     | 'superseded'
     | 'agent_deleted'
     | 'user_missing'
