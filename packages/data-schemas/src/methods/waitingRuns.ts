@@ -8,7 +8,11 @@ type Reason = 'START_CHANGED' | 'START_OFF' | 'START_DENIED' | 'API_KEY_GONE';
 
 /** Whose waiting runs end: those of one trigger or API key, or every one for an agent. */
 type Scope =
-  | { user: string; source: string; /** Runs queued for it still start. */ revision?: number }
+  | {
+      user: string;
+      source: string;
+      /** Runs queued for this revision or later still start. */ before?: number;
+    }
   | { agentId: string; tenantId?: string | null };
 
 /**
@@ -30,9 +34,10 @@ export async function endWaitingRuns(
       : {
           user: scope.user,
           'envelope.event.source.id': scope.source,
-          ...(scope.revision != null && {
-            'envelope.run.metadata.revision': { $ne: scope.revision },
-            'envelope.event.payload.subscriptionRevision': { $ne: scope.revision },
+          /* Not a plain "less than": a run queued without a revision is an older one. */
+          ...(scope.before != null && {
+            'envelope.run.metadata.revision': { $not: { $gte: scope.before } },
+            'envelope.event.payload.subscriptionRevision': { $not: { $gte: scope.before } },
           }),
         };
   try {

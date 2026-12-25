@@ -105,12 +105,15 @@ describe('runs that wait for a place', () => {
     expect(await ended()).toEqual([`mine:${code}`]);
   });
 
-  it('stay when they were queued for the edited trigger', async () => {
+  it.each([
+    ['this edit', 1],
+    ['a later one, saved before this cleanup ran', 2],
+  ])('stay when they were queued for %s', async (_what, revision) => {
     const { id } = await trigger();
     const envelope = {
       event: { source: { id } },
       target: { agentId: 'agent_1' },
-      run: { metadata: { revision: 1 } },
+      run: { metadata: { revision } },
     };
     await queue('new', id, { envelope });
     await subscriptions.update(id, String(owner), { prompt: 'Do more.' });

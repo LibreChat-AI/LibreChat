@@ -359,7 +359,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     if (row != null) {
       const { revision, enabled } = row;
       const code = enabled ? 'START_CHANGED' : 'START_OFF';
-      await endWaitingRuns(mongoose, { user: owner, source: id, revision }, code);
+      await endWaitingRuns(mongoose, { user: owner, source: id, before: revision }, code);
       return { ok: true, value: view(row) };
     }
     // Nothing matched: the owner has no such subscription, or its revision has moved.
@@ -523,16 +523,17 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     // the last count of, is turned off, so it happens once.
     const row = await Model.findOne(
       { ...mine, enabled: true, counted: run.key },
-      { failures: 1 },
-    ).lean<Pick<SubscriptionRecord, 'failures'>>();
+      { failures: 1, revision: 1 },
+    ).lean<Pick<SubscriptionRecord, 'failures' | 'revision'>>();
     const failures = row?.failures ?? 0;
-    if (failures < threshold) return { suspended: false };
+    if (row == null || failures < threshold) return { suspended: false };
     const { modifiedCount } = await Model.updateOne(
       { ...mine, enabled: true, counted: run.key, failures },
       { $set: { enabled: false, suspended: { reason: 'failures', at, failures } } },
     );
     if (modifiedCount !== 1) return { suspended: false };
-    await endWaitingRuns(mongoose, { user: owner, source: id }, 'START_OFF');
+    const before = row.revision + 1;
+    await endWaitingRuns(mongoose, { user: owner, source: id, before }, 'START_OFF');
     return { suspended: true };
   }
 
