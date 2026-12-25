@@ -18,6 +18,8 @@ import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import useAnchor from '~/components/ui/anchor';
 import { insertUserName } from '~/utils/name';
 import { TileSkeletons } from './Skeletons';
 import CreateButton from './CreateButton';
@@ -72,24 +74,24 @@ export default function Agents() {
     limit: 25,
   };
   const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
+  /** Kept while the first load is asked again, so the card stays and counts its retries. */
+  const failure = useLoadFailure(agents);
+  const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
+  const anchor = useAnchor<HTMLDivElement>(rows.length === 0);
   if (agentId === 'new' && !canCreate) {
     return <EmptyState icon={SectionIcons.agents} title={localize('com_ui_no_read_access')} />;
   }
-  const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
   /** Queries here keep retrying while offline, so without this the list would show a spinner
    *  through every retry. The browser's offline flag is only trusted when it says offline. */
   const offline =
     rows.length === 0 && (agents.fetchStatus === 'paused' || (!online && agents.isLoading));
   const errorCard = (
-    <div
-      data-empty-state={rows.length === 0 ? '' : undefined}
-      className={cn('w-full pt-2 pb-5', rows.length === 0 && 'flex flex-1 flex-col justify-center')}
-    >
+    <div ref={anchor} className="w-full pt-2 pb-5">
       <ErrorDisplay
         error={
           offline
             ? { code: 'ERR_NETWORK', message: 'Network Error' }
-            : ((agents.error as ApiError | null) ?? localize('com_ui_error'))
+            : (((failure?.error ?? agents.error) as ApiError | null) ?? localize('com_ui_error'))
         }
         onRetry={() => {
           /* Rows on screen do not mean a page failed: a refresh on focus or reconnect fails
@@ -155,7 +157,7 @@ export default function Agents() {
                 fadeInset,
               )}
             >
-              {agents.isLoading && !offline && (
+              {agents.isLoading && !offline && !failure && (
                 <>
                   <span className="sr-only" role="status">
                     {localize('com_ui_loading')}
@@ -168,7 +170,10 @@ export default function Agents() {
               {offline && errorCard}
               {/* With nothing loaded the card stands in for the list; after a failed page it
                 sits below the rows already shown, and retries that page rather than the list. */}
-              {!agents.isLoading && agents.isError && rows.length === 0 && errorCard}
+              {!offline &&
+                rows.length === 0 &&
+                (failure != null || (!agents.isLoading && agents.isError)) &&
+                errorCard}
               {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
                 <EmptyState
                   icon={SectionIcons.agents}

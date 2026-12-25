@@ -609,6 +609,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
             )}
           </div>
           <ProjectChatList
+            key={projectId}
             openChat={panel?.openChat}
             conversations={conversations}
             isLoading={isConversationsLoading}

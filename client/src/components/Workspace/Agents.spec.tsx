@@ -116,6 +116,20 @@ it('offers retry after a failed list request', () => {
   fireEvent.click(screen.getByRole('button', { name: 'com_agents_error_retry' }));
   expect(mockRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
 });
+it('keeps the failed card while a first load is asked for again, so its retries are counted', () => {
+  const failed = { ...mockResult, data: undefined, errorUpdatedAt: 1 };
+  mockQuery.mockReturnValue({ ...failed, isError: true, error: new Error('Network Error') });
+  const view = mount();
+  const card = screen.getByRole('alert');
+  mockQuery.mockReturnValue({ ...failed, isLoading: true, isFetching: true, error: null });
+  view.rerender(
+    <MemoryRouter initialEntries={['/workspace/agents']}>
+      <Agents />
+    </MemoryRouter>,
+  );
+  expect(card).toBeInTheDocument();
+  expect(screen.queryByLabelText('com_ui_loading')).not.toBeInTheDocument();
+});
 it('shows the connection card instead of a spinner while offline', () => {
   mockQuery.mockReturnValue({
     ...mockResult,

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { Button, RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
@@ -6,6 +6,7 @@ import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 import ErrorCard from './ErrorCard';
+import useAnchor from './anchor';
 import Refresh from './Refresh';
 import { cn } from '~/utils';
 
@@ -34,7 +35,7 @@ export default function LoadError({
 }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
   const localize = useLocalize();
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useAnchor<HTMLDivElement>(!beside);
   /** A panel out of sight does not keep asking. */
   const shown = usePanelShown();
 
@@ -70,7 +71,7 @@ export default function LoadError({
         host.focus({ preventScroll: true });
       });
     };
-  }, []);
+  }, [ref]);
 
   return (
     <div ref={ref} className="contents">

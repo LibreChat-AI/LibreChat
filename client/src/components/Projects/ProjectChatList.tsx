@@ -347,7 +347,8 @@ const ProjectChatList = ({
     [flattenedItems.length, hasNextPage, isError, isFetchingNextPage, throttledLoadMore],
   );
 
-  if (failure && !isLoading && !conversations.length) {
+  /* Ahead of loading: a retry puts a list without rows back to loading. */
+  if (failure && !conversations.length) {
     return (
       <div className="flex min-h-[280px] flex-1 flex-col">
         <LoadError title={localize('com_ui_chats_load_error')} failure={failure} />

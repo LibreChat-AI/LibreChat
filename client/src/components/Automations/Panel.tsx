@@ -32,7 +32,7 @@ import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
-import { useKeptFailure } from '~/hooks/useLoadFailure';
+import useLoadFailure, { joinFailures, useKeptFailure } from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
@@ -335,6 +335,9 @@ function AvailableAutomations({
   };
   const retry = useRefresh({ isError, isFetching: retrying, refetch });
   const failure = useKeptFailure(loadError, retry);
+  /* The event editor needs only these two, and keeps its failure while they are asked again. */
+  const connectionsFailure = useLoadFailure(connections);
+  const subscriptionsFailure = useLoadFailure(subscriptions);
 
   const maxPerUser = schedules.data?.limits.maxPerUser;
   /** A finished one has given its place back. */
@@ -691,15 +694,14 @@ function AvailableAutomations({
     const subscriptionRemoved =
       editor.id !== 'new' && liveSubscription == null && lastSubscriptionRef.current != null;
     const eventConnectionsLoading = connections.data == null && connections.isLoading;
-    const eventConnectionsFailed = connections.isError && connections.data == null;
-    const eventSubscriptionsFailed =
-      editor.id !== 'new' &&
-      editingSubscription == null &&
-      subscriptions.isError &&
-      subscriptions.data == null;
+    const editorFailure = joinFailures(
+      connectionsFailure,
+      editor.id !== 'new' && editingSubscription == null ? subscriptionsFailure : null,
+    );
     if (
-      (editor.id !== 'new' && editingSubscription == null && subscriptions.isLoading) ||
-      eventConnectionsLoading
+      editorFailure == null &&
+      ((editor.id !== 'new' && editingSubscription == null && subscriptions.isLoading) ||
+        eventConnectionsLoading)
     ) {
       return (
         <section
@@ -714,7 +716,7 @@ function AvailableAutomations({
         </section>
       );
     }
-    if (eventConnectionsFailed || eventSubscriptionsFailed) {
+    if (editorFailure) {
       return (
         <section
           aria-labelledby={titleId}
@@ -741,16 +743,7 @@ function AvailableAutomations({
             }
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <LoadError
-              title={localize('com_ui_automations_load_error')}
-              failure={
-                failure ?? {
-                  error: connections.error ?? subscriptions.error,
-                  isRetrying: retrying,
-                  retry: retry.run,
-                }
-              }
-            />
+            <LoadError title={localize('com_ui_automations_load_error')} failure={editorFailure} />
           </PanelContent>
         </section>
       );

@@ -4,11 +4,10 @@ import { EmptyState, Spinner } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import { useAllEventSubscriptions, useEventConnections } from '~/data-provider/Events';
+import useLoadFailure, { joinFailures } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider';
 import Back from '~/components/Workspace/Page/Back';
 import { useHasAccess, useLocalize } from '~/hooks';
-import type { LoadFailure } from '~/hooks/useLoadFailure';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import { AutomationFrame } from './Schedule';
 import EventPage from './EventPage';
@@ -85,17 +84,8 @@ function EventEditorRoute({
 
   const subscriptionsError = useLoadFailure(subscriptions);
   const connectionsError = useLoadFailure(connections);
-  const failures = [resolved == null ? subscriptionsError : null, connectionsError].filter(
-    (failure) => failure != null,
-  );
-  const loadError: LoadFailure | null =
-    canUse && failures.length > 0
-      ? {
-          error: failures[0].error,
-          isRetrying: failures.some((failure) => failure.isRetrying),
-          retry: () => failures.forEach((failure) => failure.retry()),
-        }
-      : null;
+  const failure = joinFailures(resolved == null ? subscriptionsError : null, connectionsError);
+  const loadError = canUse ? failure : null;
 
   if (
     canUse &&

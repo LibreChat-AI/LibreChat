@@ -84,6 +84,19 @@ export function useStaleFailure(query: LoadQuery): LoadFailure | null {
   return failed ? { error: query.error, stale: true, ...retry } : null;
 }
 
+/** One failure for a page that needs several queries: its Retry asks each failed one again. */
+export function joinFailures(...failures: (LoadFailure | null)[]): LoadFailure | null {
+  const failed = failures.filter((failure): failure is LoadFailure => failure != null);
+  if (failed.length === 0) {
+    return null;
+  }
+  return {
+    error: failed[0].error,
+    isRetrying: failed.some((failure) => failure.isRetrying),
+    retry: () => failed.forEach((failure) => failure.retry()),
+  };
+}
+
 /**
  * The failure of a page that already holds its own `useRefresh`, or `null`. The error is kept
  * while the page asks again, so the automatic retries are not started over by their own request.

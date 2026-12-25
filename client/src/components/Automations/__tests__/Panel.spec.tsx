@@ -44,6 +44,8 @@ let mockSubsState: {
 };
 let mockConnectionsState: {
   data?: ConnectionChoice[];
+  error?: unknown;
+  errorUpdatedAt?: number;
   isLoading: boolean;
   isError: boolean;
   isFetching: boolean;
@@ -589,6 +591,29 @@ describe('AutomationsPanel', () => {
 
     guard.mock.calls[0][0]();
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
+  });
+
+  it('keeps the failed state of an event editor while it is asked for again', () => {
+    mockConnectionsState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('Network Error'),
+      errorUpdatedAt: 1,
+      refetch: mockRefetchConnections,
+    };
+    const view = renderPanel({ target: { kind: 'event', id: 'sub-gh' } });
+    const card = screen.getByRole('alert');
+    mockConnectionsState = {
+      ...mockConnectionsState,
+      isLoading: true,
+      isError: false,
+      isFetching: true,
+      error: null,
+    };
+    view.rerender(<AutomationsPanel />);
+    expect(card).toBeInTheDocument();
   });
 
   it('opens event subscriptions and provider creation inside the side panel without modal dialogs', () => {
