@@ -101,14 +101,15 @@ export class Answers {
   /** Runs `work` for a new key; a repeated one waits for the first and yields nothing. */
   async once<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
     const now = Date.now();
+    const known = this.entries.get(key);
+    if (known && known.expiresAt > now) {
+      await known.work;
+      return undefined;
+    }
+    // Room is made only for a new key, so a repeated one is never dropped before it is found.
     for (const [entry, { expiresAt }] of this.entries) {
       if (expiresAt > now && this.entries.size < ANSWERS_MAX_ENTRIES) break;
       this.entries.delete(entry);
-    }
-    const known = this.entries.get(key);
-    if (known) {
-      await known.work;
-      return undefined;
     }
     const running = work();
     this.entries.set(key, { work: running, expiresAt: now + ANSWERS_TTL_MS });
