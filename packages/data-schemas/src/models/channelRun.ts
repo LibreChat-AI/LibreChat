@@ -15,7 +15,10 @@ export interface ChannelRunInboundFiles {
 }
 
 export interface ChannelRunRecord
-  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl' | 'inboundFiles'> {
+  extends Omit<
+    ChannelRunView,
+    'revision' | 'live' | 'conversationUrl' | 'signInUrl' | 'inboundFiles'
+  > {
   inboundFiles?: ChannelRunInboundFiles;
   tenantId: string;
   agentId: string;

@@ -1182,3 +1182,57 @@ it.each([
   shared.admission.externalChannelId = 'D1';
   expect(privateReason(shared, 'Acme')).toBeUndefined();
 });
+
+it('handles background_sign_in_required like other personal reasons in channels and direct chats', () => {
+  const url = 'https://chat.example/background-sign-in';
+  for (const channel of ['C1', 'G1']) {
+    const view = run();
+    view.admission.externalChannelId = channel;
+    view.snapshot = {
+      status: 'failed',
+      failureCode: 'background_sign_in_required',
+      text: '',
+      elapsedMs: 100,
+    };
+    const publicMessage = durableSlackMessage(
+      makeSlackPlan(view, false, undefined, { signInUrl: url }).parts[0],
+      rendererVersion,
+    );
+    expect(publicMessage.text).toBe(
+      'This request could not be started. The reason is only for you, so I send it privately.',
+    );
+    expect(publicMessage.text).not.toContain(url);
+
+    const reason = privateReason(view, 'Acme', url);
+    expect(reason?.text).toContain('It needs your sign-in to act as you.');
+    expect(JSON.stringify(reason?.blocks ?? [])).toContain(`<${url}|Sign in>`);
+
+    const unsafe = privateReason(view, 'Acme', 'javascript:alert(1)');
+    expect(unsafe?.text).toContain('It needs your sign-in to act as you.');
+    expect(unsafe?.blocks).toBeUndefined();
+  }
+
+  const direct = run();
+  direct.admission.externalChannelId = 'D1';
+  direct.snapshot = {
+    status: 'failed',
+    failureCode: 'background_sign_in_required',
+    text: '',
+    elapsedMs: 100,
+  };
+  const unsafeDirect = durableSlackMessage(
+    makeSlackPlan(direct, false, undefined, { signInUrl: 'javascript:alert(1)' }).parts[0],
+    rendererVersion,
+  );
+  expect(unsafeDirect.text).toContain('It needs your sign-in to act as you.');
+  expect(unsafeDirect.text).not.toContain('cancelled');
+  expect(unsafeDirect.text).not.toContain('javascript:');
+
+  const safeDirect = durableSlackMessage(
+    makeSlackPlan(direct, false, undefined, { signInUrl: url }).parts[0],
+    rendererVersion,
+  );
+  expect(safeDirect.text).toContain('It needs your sign-in to act as you.');
+  expect(safeDirect.text).toContain(`<${url}|Sign in>`);
+  expect(privateReason(direct, 'Acme', url)).toBeUndefined();
+});
