@@ -100,7 +100,7 @@ export default function Menu({
             ) : (
               <Play className="size-4" aria-hidden="true" />
             )}
-            {localize('com_ui_schedule_run_now')}
+            <span className="max-md:sr-only">{localize('com_ui_schedule_run_now')}</span>
           </Button>
         </>
       )}

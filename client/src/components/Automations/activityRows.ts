@@ -21,7 +21,7 @@ import {
 } from '~/components/SidePanel/Agents/Events/labels';
 import { passedReason } from './results';
 
-export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped' | 'missed';
+export type ActivityResultFilter = 'all' | 'progress' | 'success' | 'failed' | 'skipped' | 'missed';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
 
 export type ActivityRow = {
@@ -38,7 +38,7 @@ export type ActivityRow = {
   extraNote?: string;
   statusLabel: string;
   tone: ActivityTone;
-  bucket: Exclude<ActivityResultFilter, 'all'> | 'other';
+  bucket: Exclude<ActivityResultFilter, 'all'>;
   at: string;
   conversationId?: string;
 } & Record<string, unknown>;
@@ -67,7 +67,7 @@ export function classifyRunStatus(status: ScheduleRunStatus): {
   if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
     return { tone: 'warning', bucket: 'skipped' };
   }
-  return { tone: 'neutral', bucket: 'other' };
+  return { tone: 'neutral', bucket: 'progress' };
 }
 
 function classifyEvent(
@@ -97,7 +97,7 @@ function classifyEvent(
   if (entry.outcome === 'skipped' || entry.outcome === 'duplicate') {
     return { statusLabel, tone: 'warning', bucket: 'skipped' };
   }
-  return { statusLabel, tone: 'neutral', bucket: 'other' };
+  return { statusLabel, tone: 'neutral', bucket: 'progress' };
 }
 
 function eventReason(entry: EventActivity, localize: LocalizeFunction): string | undefined {
