@@ -2,24 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import type { TScheduledChat } from 'librechat-data-provider';
+import {
+  useActiveJobs,
+  useScheduledChat,
+  askScheduledChat,
+  useGetStartupConfig,
+  expireScheduledChats,
+} from '~/data-provider';
+import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { invalidateConversationLists } from '~/utils';
-import { useActiveJobs } from '~/data-provider';
-
-/**
- * How long an open chat asks for a run that is due and does not start. A server that is busy
- * starts it later than that; returning to the tab finds its answer then.
- */
-export const SCHEDULED_START_WAIT_MS = 10 * 60_000;
 
 /** The longest delay a timer takes; a later time is reached in steps. */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-/** The last known plan of one chat. */
-type Plan = Pick<TScheduledChat, 'nextRunAt' | 'running'> & { id: string };
-
-/** A run is over once it is gone from the list, or once its planned time moved on without it:
- *  the server records a run as started before it plans the next one. */
-function hasEnded(before: Plan, next: Plan): boolean {
+/** A run is over once it is gone, or once its planned time moved on without it: the server
+ *  records a run as started before it plans the next one. */
+function hasEnded(before: TScheduledChat, next: TScheduledChat): boolean {
   if (next.running) {
     return false;
   }
@@ -30,67 +28,82 @@ function hasEnded(before: Plan, next: Plan): boolean {
 
 /**
  * Shows the answer a schedule wrote into the open chat. Such a run has a private stream, so
- * there is nothing to attach to: the page learns when the next run is planned from the
- * active-jobs answer it already reads, stays quiet until then, asks while the run is due or
- * going on, and reads the messages again once it is over.
+ * there is nothing to attach to: the page learns when the next run is planned from an
+ * active-jobs answer, stays quiet until then, asks while the run is due or going on, and reads
+ * the messages again once it is over.
  */
 export default function useScheduledAnswer(
   conversationId: string | null | undefined,
   isSubmitting: boolean,
 ): void {
   const queryClient = useQueryClient();
-  const id = conversationId === Constants.NEW_CONVO ? null : conversationId;
-  const [expected, setExpected] = useState(false);
+  const { data: config } = useGetStartupConfig();
+  const id =
+    conversationId != null &&
+    conversationId !== Constants.NEW_CONVO &&
+    fixedSchedulesEnabled(config?.interface?.schedules)
+      ? conversationId
+      : null;
+  const { data: jobs } = useActiveJobs(id != null);
+  const plan = useScheduledChat(id);
+  const nextRunAt = plan?.nextRunAt;
   /** The chat whose messages are older than its last scheduled run. */
   const [stale, setStale] = useState<string | null>(null);
-  const plan = useRef<Plan | null>(null);
+  const seen = useRef<{ id: string; plan: TScheduledChat } | null>(null);
 
-  const { data } = useActiveJobs(id != null, expected);
-  /** An answer without the plans means the server could not read them: the last ones stand. */
-  const [plans, setPlans] = useState(data?.scheduled);
-  if (data?.scheduled != null && data.scheduled !== plans) {
-    setPlans(data.scheduled);
-  }
-  const chat = plans?.find((entry) => entry.conversationId === id);
-  const nextRunAt = chat?.nextRunAt;
-  const running = chat?.running;
-
+  /** The page's first request has asked already; a chat opened later asks for itself. */
   useEffect(() => {
     if (id == null) {
-      plan.current = null;
       return;
     }
-    const before = plan.current;
-    const next = { id, nextRunAt, running };
-    plan.current = next;
-    if (before?.id === id && hasEnded(before, next)) {
-      setStale(id);
+    void askScheduledChat(queryClient, id);
+    return () => expireScheduledChats(queryClient);
+  }, [id, queryClient]);
+
+  /** The agent may have planned something in the answer that just ended. The next poll asks:
+   *  polling goes on for a while after the last job. */
+  const answering = id != null && jobs?.activeJobIds.includes(id) === true;
+  useEffect(() => {
+    if (answering) {
+      return () => expireScheduledChats(queryClient);
     }
-  }, [id, nextRunAt, running]);
+  }, [answering, queryClient]);
 
   useEffect(() => {
-    if (running) {
-      setExpected(true);
+    if (id == null || plan == null) {
       return;
     }
-    setExpected(false);
+    const last = seen.current;
+    seen.current = { id, plan };
+    if (last?.id === id && hasEnded(last.plan, plan)) {
+      setStale(id);
+    }
+  }, [id, plan]);
+
+  useEffect(() => {
     if (id == null || nextRunAt == null) {
       return;
     }
-    const due = new Date(nextRunAt).getTime();
-    let timer: ReturnType<typeof setTimeout>;
+    const left = () => new Date(nextRunAt).getTime() - Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const wait = () => {
-      const left = due - Date.now();
-      if (left > 0) {
-        timer = setTimeout(wait, Math.min(left, MAX_DELAY_MS));
-        return;
-      }
-      setExpected(true);
-      timer = setTimeout(() => setExpected(false), SCHEDULED_START_WAIT_MS);
+      timer = setTimeout(
+        () => {
+          if (left() > 0) {
+            wait();
+            return;
+          }
+          expireScheduledChats(queryClient);
+          void askScheduledChat(queryClient, id);
+        },
+        Math.min(left(), MAX_DELAY_MS),
+      );
     };
-    wait();
+    if (left() > 0) {
+      wait();
+    }
     return () => clearTimeout(timer);
-  }, [id, nextRunAt, running]);
+  }, [id, nextRunAt, queryClient]);
 
   /** An answer this page is receiving writes the end of the history itself, so the read waits
    *  for it. The mark is cleared only by a read nothing else wrote over in the meantime. */

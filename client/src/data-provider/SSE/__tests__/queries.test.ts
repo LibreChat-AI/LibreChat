@@ -25,7 +25,11 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@tanstack/react-query', () => ({
   useQuery: jest.fn(() => ({ data: undefined })),
   useQueries: jest.fn(() => []),
-  useQueryClient: jest.fn(() => ({ setQueryData: jest.fn(), removeQueries: jest.fn() })),
+  useQueryClient: jest.fn(() => ({
+    setQueryData: jest.fn(),
+    removeQueries: jest.fn(),
+    invalidateQueries: jest.fn(async () => undefined),
+  })),
 }));
 
 /** `queries.ts` imports `useGetStartupConfig` from `../Endpoints` (i.e.
@@ -36,7 +40,7 @@ jest.mock('../../Endpoints', () => ({
 }));
 
 import { useQuery } from '@tanstack/react-query';
-import { request, dataService } from 'librechat-data-provider';
+import { request } from 'librechat-data-provider';
 import {
   fetchStreamStatus,
   useStreamStatus,
@@ -52,7 +56,6 @@ import {
   ACTIVE_JOBS_POLL_MS,
   ACTIVE_JOBS_SUCCESSOR_GRACE_MS,
 } from '../queries';
-import { useGetStartupConfig } from '../../Endpoints';
 
 describe('fetchStreamStatus generation protocol advertisement', () => {
   it('starts a separate status query for each detached visit, including while a previous read is pending', () => {
@@ -109,7 +112,7 @@ describe('useActiveJobs focus behaviour', () => {
      * off while nothing is listed, so nothing else would come back for it.
      * Returning to a tab is exactly when a pane needs to know its history moved.
      */
-    expect(options.refetchOnWindowFocus).toBe('always');
+    expect(options.refetchOnWindowFocus()).toBe('always');
     expect(options.staleTime).toBe(5_000);
   });
 
@@ -121,24 +124,6 @@ describe('useActiveJobs focus behaviour', () => {
 
     const options = (useQuery as jest.Mock).mock.calls[0][0];
     expect(options.refetchInterval({ activeJobIds: ['convo-1'] })).toBe(ACTIVE_JOBS_POLL_MS);
-  });
-});
-
-describe('useActiveJobs scheduled chats', () => {
-  const useAsked = (schedules?: object) => {
-    jest
-      .mocked(useGetStartupConfig as jest.Mock)
-      .mockReturnValueOnce({ data: schedules && { interface: { schedules } } });
-    useActiveJobs();
-    jest.mocked(useQuery as jest.Mock).mock.lastCall?.[0].queryFn();
-    return jest.mocked(dataService.getActiveJobs).mock.lastCall;
-  };
-
-  it('asks for them where a schedule can continue a chat, and until that is known', () => {
-    expect(useAsked()).toEqual([{ scheduled: true }]);
-    expect(useAsked({ use: true, fixed: true })).toEqual([{ scheduled: true }]);
-    expect(useAsked({ use: true })).toEqual([undefined]);
-    expect(useAsked({ use: false, fixed: true })).toEqual([undefined]);
   });
 });
 

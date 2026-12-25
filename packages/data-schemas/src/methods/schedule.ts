@@ -122,10 +122,11 @@ export interface ClaimDueScheduleParams {
 /** A due occurrence nobody holds: whose it is, and since when it waits. */
 export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
 
-/** A chat that schedules continue: when the next run is planned, and whether one is going on. */
+/** What schedules plan for one chat that they continue. */
 export interface ScheduledChat {
-  conversationId: string;
+  /** When the next run is planned. In the past while that run waits for its start. */
   nextRunAt?: Date;
+  /** Set from the start of a run until its answer is stored. */
   running?: true;
 }
 
@@ -444,8 +445,11 @@ export type ScheduleMethods = {
     finishedBy?: Date,
   ) => Promise<ISchedule | null>;
   getActiveRunsForSchedule: (scheduleId: string) => Promise<IScheduleRun[]>;
-  /** The existing chats the user's schedules write into, soonest planned run first. */
-  getScheduledChats: (userId: string | Types.ObjectId) => Promise<ScheduledChat[]>;
+  /** What the user's schedules plan for one existing chat; empty when none continues it. */
+  getScheduledChat: (
+    userId: string | Types.ObjectId,
+    conversationId: string,
+  ) => Promise<ScheduledChat>;
   getActiveRunsForUser: (
     userId: string | Types.ObjectId,
     statuses?: readonly ScheduleRunStatus[],
@@ -3127,40 +3131,35 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * A run is on record as started before its schedule moves on to the next time, and it is
-   * settled only once its answer is stored. So the schedules are read first: a chat whose time
-   * moved on and that has no run here has its answer. A schedule holds its slot until its last
-   * run is over, which lets the owner's slot index answer for everybody without such schedules.
+   * What the owner's schedules plan for one chat; empty when none of them continues it. The
+   * schedules are read first: a run is recorded as started before its schedule's time moves on,
+   * so an answer with a later time and no run means that the run is over.
    */
-  async function getScheduledChats(userId: string | Types.ObjectId): Promise<ScheduledChat[]> {
+  async function getScheduledChat(
+    userId: string | Types.ObjectId,
+    conversationId: string,
+  ): Promise<ScheduledChat> {
     const schedules = await Schedule()
-      .find({ user: userId, deleting: false, slot: { $exists: true }, target: 'fixed' })
-      .sort({ nextRunAt: 1 })
-      .select('-_id id enabled targetConversationId nextRunAt')
-      .lean<Pick<ISchedule, 'id' | 'enabled' | 'targetConversationId' | 'nextRunAt'>[]>();
-    if (schedules.length === 0) {
-      return [];
-    }
-    const runs = await ScheduleRun()
       .find({
-        scheduleId: { $in: schedules.map(({ id }) => id) },
-        status: 'started',
-        fixedScheduleTarget: { $exists: true },
+        user: userId,
+        deleting: false,
+        slot: { $exists: true },
+        target: 'fixed',
+        targetConversationId: conversationId,
       })
-      .select('-_id conversationId')
-      .lean<Pick<IScheduleRun, 'conversationId'>[]>();
-    const chats = new Map<string, ScheduledChat>();
-    for (const { enabled, targetConversationId: conversationId, nextRunAt } of schedules) {
-      if (enabled && conversationId && nextRunAt && !chats.has(conversationId)) {
-        chats.set(conversationId, { conversationId, nextRunAt });
-      }
+      .sort({ nextRunAt: 1 })
+      .select('-_id id enabled nextRunAt')
+      .lean<Pick<ISchedule, 'id' | 'enabled' | 'nextRunAt'>[]>();
+    if (schedules.length === 0) {
+      return {};
     }
-    for (const { conversationId } of runs) {
-      if (conversationId) {
-        chats.set(conversationId, { conversationId, ...chats.get(conversationId), running: true });
-      }
-    }
-    return [...chats.values()];
+    const running = await ScheduleRun().exists({
+      scheduleId: { $in: schedules.map(({ id }) => id) },
+      status: 'started',
+      conversationId,
+    });
+    const nextRunAt = schedules.find((entry) => entry.enabled && entry.nextRunAt)?.nextRunAt;
+    return { ...(nextRunAt && { nextRunAt }), ...(running && { running: true }) };
   }
 
   async function hasFixedScheduleHoldForUser(userId: string): Promise<boolean> {
@@ -3653,7 +3652,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     markScheduleDeleting,
     getActiveRunsForSchedule,
     getActiveRunsForUser,
-    getScheduledChats,
+    getScheduledChat,
     listScheduleRunHistory,
     suspendUserSchedulesForDeletion,
     restoreUserSchedulesFromDeletion,

@@ -5,17 +5,32 @@ import { QueryKeys, dataService } from 'librechat-data-provider';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import type { TMessage, TScheduledChat } from 'librechat-data-provider';
-import { resetActiveJobsGrace, ACTIVE_JOBS_POLL_MS } from '~/data-provider/SSE/queries';
+import {
+  useActiveJobs,
+  ACTIVE_JOBS_POLL_MS,
+  resetActiveJobsGrace,
+  SCHEDULED_START_WAIT_MS,
+  ACTIVE_JOBS_SUCCESSOR_GRACE_MS,
+} from '~/data-provider/SSE/queries';
 import { useGetMessagesByConvoId } from '~/data-provider/Messages/queries';
-import useScheduledAnswer, { SCHEDULED_START_WAIT_MS } from '../scheduled';
+import useScheduledAnswer from '../scheduled';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return { ...actual, dataService: { ...actual.dataService } };
 });
 
+jest.mock('~/data-provider/Endpoints', () => ({
+  useGetStartupConfig: () =>
+    jest.requireActual('@tanstack/react-query').useQuery({
+      queryKey: ['config'],
+      queryFn: async () => ({ interface: { schedules: mockSchedules } }),
+    }),
+}));
+
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider/SSE/queries'),
+  ...jest.requireMock('~/data-provider/Endpoints'),
 }));
 
 const CHAT = 'chat-1';
@@ -32,11 +47,19 @@ const message = (messageId: string): TMessage => ({
 });
 
 /** What the server would answer now. */
-let scheduled: TScheduledChat[] | undefined;
+let scheduled: TScheduledChat | undefined;
+let running: string[];
 let stored: TMessage[];
+let mockSchedules: { use: boolean; fixed?: boolean };
 let jobs: jest.SpyInstance;
 let reads: jest.SpyInstance;
 const clients: QueryClient[] = [];
+
+/** Mounts before the chat does, and sends the first request. */
+function Sidebar() {
+  useActiveJobs();
+  return null;
+}
 
 function Chat({ id, submitting }: { id: string; submitting: boolean }) {
   const [draft, setDraft] = useState('');
@@ -62,18 +85,22 @@ async function open(id = CHAT, submitting = false) {
     <RecoilRoot>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[`/c/${props.id}`]}>
-          <Chat {...props} />
+          <Sidebar />
+          <Chat key={props.id} {...props} />
         </MemoryRouter>
       </QueryClientProvider>
     </RecoilRoot>
   );
+  window.history.replaceState(null, '', `/c/${id}`);
   const view = render(tree({ id, submitting }));
   await pass(0);
   return {
     ...view,
     client,
-    show: (props: { id?: string; submitting?: boolean }) =>
-      view.rerender(tree({ id, submitting, ...props })),
+    show: (props: { id?: string; submitting?: boolean }) => {
+      window.history.replaceState(null, '', `/c/${props.id ?? id}`);
+      view.rerender(tree({ id, submitting, ...props }));
+    },
   };
 }
 
@@ -88,17 +115,21 @@ async function pass(ms: number) {
   await skip(1);
 }
 const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+/** The chats that were asked about, one entry per request that asked. */
+const asked = () => jobs.mock.calls.flatMap(([params]) => (params ? [params.scheduled] : []));
 const texts = () => screen.getAllByRole('listitem').map((item) => item.textContent);
 
 beforeEach(() => {
   jest.useFakeTimers();
   resetActiveJobsGrace();
   stored = [message('question')];
-  scheduled = [];
-  jest.spyOn(dataService, 'getStartupConfig').mockReturnValue(new Promise(() => undefined));
-  jobs = jest
-    .spyOn(dataService, 'getActiveJobs')
-    .mockImplementation(async () => ({ activeJobIds: [], ...(scheduled && { scheduled }) }));
+  scheduled = {};
+  running = [];
+  mockSchedules = { use: true, fixed: true };
+  jobs = jest.spyOn(dataService, 'getActiveJobs').mockImplementation(async (params) => ({
+    activeJobIds: running,
+    ...(params && scheduled && { scheduled }),
+  }));
   reads = jest
     .spyOn(dataService, 'getMessagesByConvoId')
     .mockImplementation(async () => [...stored]);
@@ -112,46 +143,46 @@ afterEach(() => {
 });
 
 it('shows the answer of a run it saw going on', async () => {
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(2 * MINUTE) }];
+  scheduled = { nextRunAt: at(2 * MINUTE) };
   await open();
   await pass(2 * MINUTE);
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   await pass(3 * ACTIVE_JOBS_POLL_MS);
   expect(reads).toHaveBeenCalledTimes(1);
 
   stored = [...stored, message('answer')];
-  scheduled = [];
+  scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
   expect(reads).toHaveBeenCalledTimes(2);
 });
 
 it('shows the answer of a run that started late and was over before it looked', async () => {
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(MINUTE) }];
+  scheduled = { nextRunAt: at(MINUTE) };
   await open();
   await pass(3 * MINUTE);
   expect(texts()).toEqual(['question']);
 
   stored = [...stored, message('answer')];
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(60 * MINUTE) }];
+  scheduled = { nextRunAt: at(60 * MINUTE) };
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
 
-  const asked = jobs.mock.calls.length;
+  const sent = jobs.mock.calls.length;
   await pass(30 * MINUTE);
-  expect(jobs).toHaveBeenCalledTimes(asked);
+  expect(jobs).toHaveBeenCalledTimes(sent);
   expect(reads).toHaveBeenCalledTimes(2);
 });
 
 it('asks nothing between loading and the planned time, and nothing at all without a plan', async () => {
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(60 * MINUTE) }];
+  scheduled = { nextRunAt: at(60 * MINUTE) };
   const view = await open();
   expect(jobs).toHaveBeenCalledTimes(1);
   await skip(59 * MINUTE);
   expect(jobs).toHaveBeenCalledTimes(1);
   view.unmount();
 
-  scheduled = [];
+  scheduled = {};
   await open();
   await skip(24 * 60 * MINUTE);
   expect(jobs).toHaveBeenCalledTimes(2);
@@ -159,7 +190,7 @@ it('asks nothing between loading and the planned time, and nothing at all withou
 
 it('waits for a time further away than one timer reaches', async () => {
   const month = 30 * 24 * 60 * MINUTE;
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(month) }];
+  scheduled = { nextRunAt: at(month) };
   await open();
   await skip(2 ** 31 - 1);
   await skip(month - MINUTE - 2 ** 31);
@@ -169,47 +200,93 @@ it('waits for a time further away than one timer reaches', async () => {
 });
 
 it('stops asking for a run that does not start, and finds its answer on return', async () => {
-  scheduled = [{ conversationId: CHAT, nextRunAt: at(MINUTE) }];
+  scheduled = { nextRunAt: at(MINUTE) };
   await open();
   await pass(MINUTE + SCHEDULED_START_WAIT_MS + ACTIVE_JOBS_POLL_MS);
-  const asked = jobs.mock.calls.length;
+  const sent = jobs.mock.calls.length;
   await skip(60 * MINUTE);
-  expect(jobs).toHaveBeenCalledTimes(asked);
+  expect(jobs).toHaveBeenCalledTimes(sent);
 
   stored = [...stored, message('answer')];
-  scheduled = [];
+  scheduled = {};
   focusManager.setFocused(false);
   focusManager.setFocused(true);
   await pass(0);
   expect(texts()).toEqual(['question', 'answer']);
 });
 
-it('leaves a chat no schedule writes into alone', async () => {
-  scheduled = [{ conversationId: 'chat-2', nextRunAt: at(MINUTE) }];
-  const view = await open();
-  await pass(5 * MINUTE);
-  expect(jobs).toHaveBeenCalledTimes(1);
-  expect(reads).toHaveBeenCalledTimes(1);
+it('leaves ordinary polls as they are, and asks once more after an answer', async () => {
+  running = [CHAT];
+  await open();
+  await pass(MINUTE);
+  expect(jobs.mock.calls.length).toBeGreaterThan(MINUTE / ACTIVE_JOBS_POLL_MS);
+  expect(asked()).toEqual([CHAT]);
 
-  /** Opened after its time: only a run it can compare with counts as over. */
+  running = [];
+  await pass(ACTIVE_JOBS_SUCCESSOR_GRACE_MS + MINUTE);
+  expect(asked()).toEqual([CHAT, CHAT]);
+});
+
+it('learns of a schedule that the answer on screen made', async () => {
+  running = [CHAT];
+  await open();
+  await pass(4 * ACTIVE_JOBS_POLL_MS);
+  scheduled = { nextRunAt: at(5 * MINUTE) };
+  running = [];
+  await pass(ACTIVE_JOBS_SUCCESSOR_GRACE_MS + MINUTE);
+
+  stored = [...stored, message('answer')];
+  scheduled = {};
+  await pass(4 * MINUTE);
+  expect(texts()).toEqual(['question', 'answer']);
+});
+
+it('asks on return to the tab', async () => {
+  await open();
+  await skip(MINUTE);
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await pass(MINUTE);
+  expect(asked()).toEqual([CHAT, CHAT]);
+  expect(jobs).toHaveBeenCalledTimes(2);
+});
+
+it('asks about a chat opened later, for that chat alone', async () => {
+  const view = await open();
   view.show({ id: 'chat-2' });
-  await pass(0);
-  const before = reads.mock.calls.length;
-  scheduled = [];
+  await pass(MINUTE);
+  expect(asked()).toEqual([CHAT, 'chat-2']);
+  expect(jobs).toHaveBeenCalledTimes(2);
+});
+
+it('reads nothing again for a chat opened after its time', async () => {
+  scheduled = { nextRunAt: at(-MINUTE) };
+  await open();
   await pass(ACTIVE_JOBS_POLL_MS);
-  expect(reads).toHaveBeenCalledTimes(before + 1);
-  expect(reads).toHaveBeenLastCalledWith('chat-2', expect.anything());
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+it('never asks where schedules cannot continue a chat', async () => {
+  mockSchedules = { use: true };
+  const view = await open();
+  view.show({ id: 'chat-2' });
+  await pass(MINUTE);
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await pass(MINUTE);
+  /** The first request leaves before the page has its config. */
+  expect(asked()).toEqual([CHAT]);
 });
 
 it('keeps what the person is typing', async () => {
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   await open();
   const input = screen.getByLabelText('draft');
   input.focus();
   fireEvent.change(input, { target: { value: 'half a sen' } });
 
   stored = [...stored, message('answer')];
-  scheduled = [];
+  scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
   expect(screen.getByLabelText('draft')).toBe(input);
@@ -218,10 +295,10 @@ it('keeps what the person is typing', async () => {
 });
 
 it('waits for the end of an answer the page is receiving', async () => {
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   const view = await open(CHAT, true);
   view.client.setQueryData([QueryKeys.messages, CHAT], [...stored, message('own, so far')]);
-  scheduled = [];
+  scheduled = {};
   await pass(6 * ACTIVE_JOBS_POLL_MS);
   expect(reads).toHaveBeenCalledTimes(1);
   expect(texts()).toEqual(['question', 'own, so far']);
@@ -234,11 +311,11 @@ it('waits for the end of an answer the page is receiving', async () => {
 });
 
 it('reads again when the page wrote to the messages during the read', async () => {
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   const view = await open();
   let finish: (messages: TMessage[]) => void = () => undefined;
   reads.mockImplementationOnce(() => new Promise<TMessage[]>((resolve) => (finish = resolve)));
-  scheduled = [];
+  scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
 
   const own = [...stored, message('own')];
@@ -255,24 +332,24 @@ it('reads again when the page wrote to the messages during the read', async () =
 });
 
 it('shows the answer in each of two tabs', async () => {
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   await open();
   await open();
   stored = [...stored, message('answer')];
-  scheduled = [];
+  scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer', 'question', 'answer']);
   expect(reads).toHaveBeenCalledTimes(4);
 });
 
 it('keeps the plan it knew when the server cannot say', async () => {
-  scheduled = [{ conversationId: CHAT, running: true }];
+  scheduled = { running: true };
   await open();
   scheduled = undefined;
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(reads).toHaveBeenCalledTimes(1);
   stored = [...stored, message('answer')];
-  scheduled = [];
+  scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
 });

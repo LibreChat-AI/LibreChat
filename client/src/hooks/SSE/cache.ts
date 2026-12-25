@@ -40,7 +40,6 @@ import { fetchConvoSnapshot } from '~/utils/convos';
 /** Lists a generation as running before the active-job poll has seen it. */
 export function addActiveJob(queryClient: QueryClient, jobId: string): void {
   queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
-    ...old,
     activeJobIds: [...new Set([...(old?.activeJobIds ?? []), jobId])],
   }));
 }
@@ -48,7 +47,6 @@ export function addActiveJob(queryClient: QueryClient, jobId: string): void {
 /** Takes a generation that ended off the list before the active-job poll has seen it end. */
 export function removeActiveJob(queryClient: QueryClient, jobId: string): void {
   queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
-    ...old,
     activeJobIds: (old?.activeJobIds ?? []).filter((id) => id !== jobId),
   }));
 }

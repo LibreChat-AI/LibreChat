@@ -466,7 +466,7 @@ test.describe('scheduled chat execution', () => {
       page.on('request', (sent) => {
         if (sent.url().includes('/api/agents/chat/active')) asked += 1;
       });
-      await page.waitForTimeout(due.getTime() - Date.now());
+      await page.waitForTimeout(due.getTime() - Date.now() - 1_000);
       expect(asked).toBe(0);
 
       await tickSchedules(request);

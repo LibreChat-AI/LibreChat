@@ -77,7 +77,7 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const { getFiles, getConvoCodeApprovalMode, getScheduledChats } = require('~/models');
+const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = require('~/models');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const a2a = require('./a2a');
@@ -459,14 +459,14 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
 
 /**
  * @route GET /chat/active
- * @desc Get all active generation job IDs for the current user, with `?scheduled=true` also the
- * chats their schedules write into
+ * @desc Get all active generation job IDs for the current user; with `?scheduled=<conversationId>`
+ * also what schedules plan for that chat
  * @access Private
- * @returns { activeJobIds: string[], scheduled?: TScheduledChat[] }
+ * @returns { activeJobIds: string[], scheduled?: TScheduledChat }
  */
 router.get(
   '/chat/active',
-  createActiveJobsHandler({ jobs: GenerationJobManager, getScheduledChats }),
+  createActiveJobsHandler({ jobs: GenerationJobManager, getScheduledChat }),
 );
 
 /**
