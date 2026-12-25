@@ -16,8 +16,8 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { ToolInputValidationError } from '../toolValidation';
 import type { A2AFileDelivery, A2AFileHost } from './files';
+import type { A2AModelInput, A2APausedTask } from './model';
 import type { ReachableAgent } from '../traversal';
-import type { A2AModelInput } from './model';
 import type { A2ABinding } from './context';
 import {
   createAskUserQuestionTool,
@@ -197,6 +197,8 @@ export interface A2AChildHost {
   conversationId?: string | null;
   toolInputValidationErrors?: Map<string, ToolInputValidationError>;
   onStart?: (agentId: string) => void;
+  onPause?: (task: A2APausedTask) => void;
+  onResume?: (task: A2APausedTask) => void;
 }
 
 /**
@@ -252,6 +254,8 @@ export function createA2AChildInputs(
             canAsk: canAsk === true,
             asker: name ?? undefined,
             onStart: () => host.onStart?.(agentId),
+            onPause: host.onPause,
+            onResume: host.onResume,
           }),
       );
     },

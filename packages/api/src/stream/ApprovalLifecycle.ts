@@ -154,6 +154,9 @@ export class ApprovalLifecycle {
         ? Math.ceil((pendingAction.expiresAt - Date.now()) / 1000) + 60
         : 0,
     );
+    const clearFields: Array<'contextMeta' | 'a2aPausedTasks'> = [];
+    if (contextMeta == null) clearFields.push('contextMeta');
+    if (!pendingAction.a2aPausedTasks?.length) clearFields.push('a2aPausedTasks');
     const persistenceStartedAt = Date.now();
     let ok: boolean;
     try {
@@ -167,6 +170,9 @@ export class ApprovalLifecycle {
             options.persistencePending === true
               ? pausePersistenceActionId(pendingAction.actionId)
               : pendingAction.actionId,
+          ...(pendingAction.a2aPausedTasks?.length
+            ? { a2aPausedTasks: pendingAction.a2aPausedTasks }
+            : {}),
           ...(options.persistencePending === true && {
             terminalPersistencePending: true,
             terminalPersistenceStartedAt: persistenceStartedAt,
@@ -187,8 +193,8 @@ export class ApprovalLifecycle {
             : {}),
         },
         /** A re-pause with nothing persistable must not leave the previous
-         * segment's calibration and tier on the job for the next resume. */
-        ...(contextMeta == null ? { clear: ['contextMeta' as const] } : {}),
+         * segment's calibration, tier, or prior A2A pause ids on the job. */
+        ...(clearFields.length > 0 ? { clear: clearFields } : {}),
         expectCreatedAt: expectedCreatedAt,
         expectProviderExecutionId: options.expectedProviderExecutionId,
         notAfterMs: pendingAction.expiresAt,
@@ -538,7 +544,10 @@ export class ApprovalLifecycle {
         /** The old suspension marker must not survive into the resumed provider
          * segment. If that segment re-pauses, its canonical successor is stored
          * before a new marker is published; clearing here makes a terminal job
-         * in that gap unambiguously recoverable as an unpublished re-pause. */
+         * in that gap unambiguously recoverable as an unpublished re-pause.
+         * Keep `a2aPausedTasks` across `requires_action -> running` so a Stop
+         * arriving while the resume controller rebuilds the run can still cancel
+         * the waiting remote task; a subsequent pause replaces or clears it. */
         clear: [
           'pendingAction',
           'pendingActionId',

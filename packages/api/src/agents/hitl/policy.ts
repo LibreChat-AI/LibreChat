@@ -485,6 +485,8 @@ export interface PendingActionContext {
   codeExecutionBinding?: Agents.CodeExecutionApprovalBinding;
   /** Server-only alias pairs of the offered "Always allow" tools; see `collectAllowAlwaysAliases`. */
   toolApprovalAliases?: Agents.PendingAction['toolApprovalAliases'];
+  /** Server-only paused remote A2A tasks to cancel if this pause is stopped or expires. */
+  a2aPausedTasks?: Agents.PendingAction['a2aPausedTasks'];
 }
 
 /** Request fields that decide which agent/graph + tool set a turn runs. */
@@ -1024,6 +1026,7 @@ export function buildPendingAction(
     ...(ctx.heldCredits == null ? {} : { heldCredits: ctx.heldCredits }),
     codeExecutionBinding: ctx.codeExecutionBinding,
     toolApprovalAliases: ctx.toolApprovalAliases,
+    ...(ctx.a2aPausedTasks?.length ? { a2aPausedTasks: ctx.a2aPausedTasks } : {}),
   };
 }
 
@@ -1050,6 +1053,7 @@ export function toClientPendingAction(
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
+    a2aPausedTasks: _a2aPausedTasks,
     ...clientSafe
   } = pendingAction;
   const agent = resumeContext?.agent_id;
