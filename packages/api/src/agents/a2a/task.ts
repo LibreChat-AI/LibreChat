@@ -9,6 +9,7 @@ import type { A2AAgent } from './card';
 import type { A2AStep } from './parts';
 import { ArtifactText, ArtifactThoughts, renderPart } from './artifacts';
 import { isADKEvent, readMessage, readParts } from './parts';
+import { A2AFetchError } from './fetch';
 import { A2ARunError } from './errors';
 import { StepFilter } from './steps';
 
@@ -47,6 +48,15 @@ const ENDED = new Set([
   TaskState.TASK_STATE_CANCELED,
   TaskState.TASK_STATE_REJECTED,
 ]);
+
+function isSizeError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 5 && current != null; depth += 1) {
+    if (current instanceof A2AFetchError && current.reason === 'size') return true;
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
 
 /** Settles with `work`, or fails as soon as the signal is aborted. */
 async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -131,9 +141,14 @@ class TaskLeg {
     } catch (error) {
       settled = this.ended;
       this.input.signal?.throwIfAborted();
-      if (error instanceof A2ARunError) throw error;
+      if (error instanceof A2ARunError) {
+        if (error.code === ErrorTypes.A2A_UNAVAILABLE) agent.invalidate?.();
+        throw error;
+      }
+      if (isSizeError(error)) throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
       /** The remote agent's own words can be in the error, so neither it nor its text goes on. */
       agent.log('warn', 'The remote task was lost', error);
+      agent.invalidate?.();
       throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
     } finally {
       if (!settled && this.taskId) cancelA2ATask(agent, this.taskId, options.rpcTimeoutMs);
@@ -206,6 +221,7 @@ class TaskLeg {
     } catch (error) {
       this.signal.throwIfAborted();
       if (error instanceof A2ARunError) throw error;
+      if (isSizeError(error)) throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
       this.input.agent.log('debug', 'The stream was cut', error);
       return count;
     } finally {
@@ -253,6 +269,7 @@ class TaskLeg {
       return await agent.client.getTask({ id: this.taskId, tenant: '' }, { signal });
     } catch (error) {
       this.signal.throwIfAborted();
+      if (isSizeError(error)) throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
       agent.log('debug', 'The task could not be read', error);
       return undefined;
     }

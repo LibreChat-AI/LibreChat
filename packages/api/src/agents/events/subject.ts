@@ -73,6 +73,7 @@ import { createRunGrantOffer } from '~/agents/authority/offer';
 import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
+import { getA2AFailureCode } from '~/agents/a2a/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
@@ -309,7 +310,7 @@ const REASONS: Readonly<Record<string, string>> = {
  */
 export function runReason(error?: string): string | undefined {
   if (!error) return undefined;
-  const fixed = REASONS[error] ?? REFUSED.exec(error)?.[1];
+  const fixed = REASONS[error] ?? getA2AFailureCode(error) ?? REFUSED.exec(error)?.[1];
   if (fixed) return fixed;
   return readScheduleMCPOutcomes(error).find((outcome) => outcome.reason)?.reason ?? 'run_failed';
 }

@@ -1,9 +1,12 @@
 import { TaskState } from '@a2a-js/sdk';
-import { a2aRuntimeSchema } from 'librechat-data-provider';
+import { createServer } from 'node:http';
+import { ErrorTypes, a2aRuntimeSchema } from 'librechat-data-provider';
+import type { AddressInfo } from 'node:net';
 import type { A2AServer } from './server.helper';
 import { startA2AServer } from './server.helper';
 import { connectA2AAgent } from './card';
 import { createA2AFetch } from './fetch';
+import { A2ARunError } from './errors';
 
 const servers: A2AServer[] = [];
 
@@ -96,3 +99,53 @@ it('reads the trusted keys from an exempted address of any origin', async () => 
   );
   expect(last(other)).toMatchObject({ path: '/files/keys.json' });
 });
+
+it.each([
+  ['null', () => 'null'],
+  ['non-array extensions', () => JSON.stringify({ capabilities: { extensions: 'bad' } })],
+  ['non-array interfaces', () => JSON.stringify({ supportedInterfaces: 'bad' })],
+  [
+    'non-string protocolBinding',
+    (origin: string) =>
+      JSON.stringify({
+        supportedInterfaces: [
+          { url: `${origin}/rpc`, protocolVersion: '1.0', protocolBinding: 123 },
+        ],
+      }),
+  ],
+  [
+    'non-array defaultInputModes',
+    (origin: string) =>
+      JSON.stringify({
+        defaultInputModes: 'text/plain',
+        supportedInterfaces: [
+          { url: `${origin}/rpc`, protocolVersion: '1.0', protocolBinding: 'JSONRPC' },
+        ],
+      }),
+  ],
+])(
+  'reports a malformed card (%s) as unavailable instead of throwing a raw error',
+  async (_name, body) => {
+    const server = createServer((_req, res) => {
+      const { port } = server.address() as AddressInfo;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(body(`http://127.0.0.1:${port}`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const address = `127.0.0.1:${port}`;
+    try {
+      const attempt = connectA2AAgent(
+        a2aRuntimeSchema.parse({
+          card: `http://${address}/.well-known/agent-card.json`,
+          allowedAddresses: [address],
+        }),
+        { createFetch: createA2AFetch, log: () => undefined },
+      );
+      await expect(attempt).rejects.toBeInstanceOf(A2ARunError);
+      await expect(attempt).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
