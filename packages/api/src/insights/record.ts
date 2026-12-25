@@ -66,7 +66,11 @@ export function createTurnUsage({
     if (due.length === 0) setImmediate(flush);
     due.push({ at: new Date(), failed: false, ...use, ...actor });
   };
-  const tools = {
+  /** Each call is made once, before or after an approval, so a resumed turn counts its own. */
+  const calls = {
+    mcp(id: string, failed: boolean) {
+      record({ kind: 'mcp', itemId: id, failed });
+    },
     tool(name: string, cause?: ToolCause) {
       record({ kind: 'tool', itemId: name, cause });
     },
@@ -74,19 +78,16 @@ export function createTurnUsage({
       if (cause) record({ kind: 'tool', itemId: name, cause, at: sent, uses: 0 });
     },
   };
-  if (isResume) return { ...tools, skill() {}, prompt() {}, mcp() {} };
+  if (isResume) return { ...calls, skill() {}, prompt() {} };
 
   return {
-    ...tools,
+    ...calls,
     agents: createAgentUsage((itemId, failed) => record({ kind: 'agent', itemId, failed })),
     skill(id) {
       if (!skills.has(id)) {
         skills.add(id);
         record({ kind: 'skill', itemId: id });
       }
-    },
-    mcp(id, failed) {
-      record({ kind: 'mcp', itemId: id, failed });
     },
     prompt(id) {
       record({ kind: 'prompt', itemId: id });
