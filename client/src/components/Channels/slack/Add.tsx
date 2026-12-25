@@ -3,7 +3,6 @@ import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Alert,
   Input,
   Label,
   Button,
@@ -23,8 +22,12 @@ import { ManifestView, slackCreateUrl } from '~/components/SidePanel/Agents/Chan
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { IdError, validId } from './ids';
+import useNotify from '../useNotify';
+import AddButton from '../AddButton';
 import { NameField } from './App';
 import Loading from '../Loading';
+import Empty from '../Empty';
 
 const FIELDS = [
   ['appId', 'com_ui_slack_apps_app_id'],
@@ -66,8 +69,11 @@ export default function Add({
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
+  const notify = useNotify();
   const [form, setForm] = useState<ConfigureSlackApp | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Set by a Save that had a malformed ID; the message leaves once the ID is right. */
+  const [checked, setChecked] = useState(false);
   /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
   const submission = useRef<ConfigureSlackApp | null>(null);
   const apps = useInfiniteQuery(
@@ -86,15 +92,17 @@ export default function Add({
         submission.current = null;
       }
     },
+    /* The dialog closes once the new app is listed, so focus has its add button to return to. */
     onSuccess: async () => {
-      setForm(null);
       await client.invalidateQueries([QueryKeys.slackApps, principalKey]);
+      setForm(null);
+      notify.success('com_ui_slack_apps_saved');
     },
+    onError: (error) => notify.error(channelErrorLabel(error, 'com_ui_slack_apps_error')),
   });
   const page = apps.data?.pages[0];
-  const registrations = (apps.data?.pages.flatMap((one) => one.apps) ?? []).filter(
-    (app) => !active.has(app.appId),
-  );
+  const saved = apps.data?.pages.flatMap((one) => one.apps) ?? [];
+  const registrations = saved.filter((app) => !active.has(app.appId));
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
   /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
@@ -113,6 +121,19 @@ export default function Add({
       form.signingSecret?.trim(),
   );
   const disabled = busy || save.isLoading;
+  const settled = apps.isSuccess && !searching;
+  const none = settled && registrations.length === 0;
+  const open = () => {
+    save.reset();
+    setChecked(false);
+    setForm(empty);
+  };
+  const label = (
+    <>
+      <Plus className="size-4" aria-hidden="true" />
+      {localize('com_ui_slack_apps_add')}
+    </>
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -123,11 +144,6 @@ export default function Add({
           action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
         />
       )}
-      {save.isSuccess && (
-        <Alert variant="success" role="status">
-          {localize('com_ui_slack_apps_saved')}
-        </Alert>
-      )}
       {registrations.length > 0 && (
         <section className="flex flex-col gap-1">
           <h3 className={labelVariants({ variant: 'section' })}>
@@ -137,19 +153,19 @@ export default function Add({
             {registrations.map((app) => {
               const name = app.name || app.appId;
               const pending = busy && installing === app.appId;
-              let label = (
+              let title = (
                 <p className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
                   {name}
                 </p>
               );
               if (pending)
-                label = (
+                title = (
                   <p className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
                     <Shimmer>{name}</Shimmer>
                   </p>
                 );
               else if (!used.has(app.appId))
-                label = (
+                title = (
                   <div className="min-w-0 flex-1">
                     <Button
                       type="button"
@@ -165,17 +181,12 @@ export default function Add({
                 );
               return (
                 <li key={app.appId} aria-label={name} className="flex items-center gap-3 py-2">
-                  <span
-                    aria-hidden="true"
-                    className="border-border-light bg-surface-primary text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg border [&_svg]:size-4"
-                  >
-                    <SlackIcon />
-                  </span>
-                  {label}
+                  {title}
                   <Button
                     type="button"
                     size="sm"
-                    variant="default"
+                    variant="outline"
+                    className="shrink-0"
                     disabled={disabled}
                     aria-label={localize('com_ui_slack_connect_named', { 0: name })}
                     onClick={() => {
@@ -184,6 +195,7 @@ export default function Add({
                     }}
                   >
                     {localize('com_ui_slack_workspaces_connect')}
+                    <ExternalLink className="size-4" aria-hidden="true" />
                   </Button>
                 </li>
               );
@@ -195,24 +207,26 @@ export default function Add({
             disabled={apps.isError}
             onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
           />
+          {settled && (
+            <AddButton ref={addRef} disabled={disabled} onClick={open}>
+              {label}
+            </AddButton>
+          )}
         </section>
       )}
-      {apps.isSuccess && !searching && (
-        <Button
-          ref={addRef}
-          type="button"
-          variant="ghost"
-          size="compact"
-          className="self-start"
-          disabled={disabled}
-          onClick={() => {
-            save.reset();
-            setForm(empty);
-          }}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          {localize('com_ui_slack_apps_add')}
-        </Button>
+      {none && (
+        <Empty
+          icon={SlackIcon}
+          title={localize(saved.length ? 'com_ui_slack_apps_in_use' : 'com_ui_slack_apps_empty')}
+          description={localize(
+            saved.length ? 'com_ui_slack_apps_in_use_hint' : 'com_ui_slack_apps_empty_hint',
+          )}
+          action={
+            <Button ref={addRef} type="button" disabled={disabled} onClick={open}>
+              {label}
+            </Button>
+          }
+        />
       )}
       <OGDialog
         open={form !== null}
@@ -221,7 +235,15 @@ export default function Add({
           if (!open && !save.isLoading) setForm(null);
         }}
       >
-        <OGDialogContent className="w-11/12 max-w-lg" showCloseButton={false}>
+        <OGDialogContent
+          className="w-11/12 max-w-lg grid-cols-1"
+          showCloseButton={false}
+          /* A save closes it from code, and the empty state's button has become the list's. */
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            addRef.current?.focus();
+          }}
+        >
           <OGDialogHeader className="text-start">
             <OGDialogTitle>{localize('com_ui_slack_apps_add')}</OGDialogTitle>
           </OGDialogHeader>
@@ -232,6 +254,14 @@ export default function Add({
               onSubmit={(event) => {
                 event.preventDefault();
                 if (!ready || disabled) return;
+                const wrong = (['appId', 'clientId'] as const).find(
+                  (field) => !validId(field, form[field].trim()),
+                );
+                if (wrong) {
+                  setChecked(true);
+                  document.getElementById(`${id}-${wrong}`)?.focus();
+                  return;
+                }
                 submission.current = {
                   appId: form.appId.trim(),
                   clientId: form.clientId.trim(),
@@ -246,7 +276,7 @@ export default function Add({
               <div className="flex max-h-[60dvh] scrollbar-gutter-stable flex-col gap-3 overflow-y-auto">
                 {manifest !== '' && (
                   <div className="flex flex-col items-start gap-2">
-                    <Button asChild variant="default">
+                    <Button asChild variant="outline">
                       <a href={slackCreateUrl(manifest)} target="_blank" rel="noopener noreferrer">
                         {localize('com_ui_channels_create_in_slack')}
                         <ExternalLink className="size-4" aria-hidden="true" />
@@ -270,6 +300,10 @@ export default function Add({
                 />
                 {FIELDS.map(([field, label]) => {
                   const secret = field === 'clientSecret' || field === 'signingSecret';
+                  const wrong =
+                    checked &&
+                    (field === 'appId' || field === 'clientId') &&
+                    !validId(field, form[field]);
                   const props = {
                     id: `${id}-${field}`,
                     required: true,
@@ -288,16 +322,16 @@ export default function Add({
                       {secret ? (
                         <SecretInput {...props} data-lpignore="true" data-1p-ignore="true" />
                       ) : (
-                        <Input {...props} />
+                        <Input
+                          {...props}
+                          aria-invalid={wrong || undefined}
+                          aria-describedby={wrong ? `${id}-${field}-error` : undefined}
+                        />
                       )}
+                      {wrong && <IdError id={`${id}-${field}-error`} field={field} />}
                     </div>
                   );
                 })}
-                {save.isError && (
-                  <Alert variant="error">
-                    {localize(channelErrorLabel(save.error, 'com_ui_slack_apps_error'))}
-                  </Alert>
-                )}
               </div>
               <div className="flex justify-end gap-2">
                 <OGDialogClose asChild>

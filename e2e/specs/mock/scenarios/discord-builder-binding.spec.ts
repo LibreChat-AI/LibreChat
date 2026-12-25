@@ -174,10 +174,9 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
       await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-builder.png' });
     await remove.click();
-    await expect(
-      restored.getByRole('status').filter({ hasText: 'Engineering, channel 789' }),
-    ).toBeVisible();
-    await restored.getByRole('button', { name: 'Confirm', exact: true }).click();
+    const confirm = page.getByRole('alertdialog', { name: 'Remove assignment?', exact: true });
+    await expect(confirm).toContainText('Engineering');
+    await confirm.getByRole('button', { name: 'Remove assignment', exact: true }).click();
     await expect(restored.getByRole('button', { name: /Engineering.*789/ })).toHaveCount(0);
   } finally {
     await cleanupAgent(page, id);

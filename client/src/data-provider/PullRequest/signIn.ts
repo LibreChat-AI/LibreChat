@@ -14,8 +14,9 @@ export const OAUTH_SETTLED_CHANNEL = 'librechat:oauth-settled';
 
 type Watch = { stop: () => void };
 
-/** What a landing page says about the sign-in it ends, and which one when it knows. */
-export type OAuthSettlement = { outcome: 'succeeded' | 'failed'; flowId?: string };
+/** What a landing page says about the sign-in it ends, and which one when it knows. `error` is the
+ *  failure's code, as the page read it from its own address. */
+export type OAuthSettlement = { outcome: 'succeeded' | 'failed'; flowId?: string; error?: string };
 
 const isSettlement = (value: unknown): value is OAuthSettlement =>
   typeof value === 'object' &&

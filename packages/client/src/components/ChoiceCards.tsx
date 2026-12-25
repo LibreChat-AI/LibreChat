@@ -48,7 +48,8 @@ export function ChoiceCards({
       role="radiogroup"
       aria-labelledby={ariaLabelledBy}
       aria-label={ariaLabel}
-      className={cn('grid auto-cols-fr grid-flow-col gap-3', className)}
+      /* One above the other on a phone, where cards side by side leave no room for their words. */
+      className={cn('grid gap-3 sm:auto-cols-fr sm:grid-flow-col', className)}
     >
       {options.map((option) => {
         const checked = option.value === value;

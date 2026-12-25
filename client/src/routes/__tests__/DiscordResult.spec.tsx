@@ -98,3 +98,32 @@ it('sends a cancelled install to Manage settings and links no removed install pa
   );
   expect(screen.queryByRole('link', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });
+
+it('passes on only a flow ID the server could have made, and renders without a channel', async () => {
+  const posted: { flowId?: string }[] = [];
+  let refuse = false;
+  class Channel {
+    constructor() {
+      if (refuse) throw new Error('refused by browser policy');
+    }
+
+    postMessage(message: { flowId?: string }) {
+      posted.push(message);
+    }
+
+    close() {}
+  }
+  const previous = window.BroadcastChannel;
+  Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: Channel });
+  const query = `applicationId=${APPLICATION_ID}&error=discord_access_denied&flowId=`;
+  const flowId = 'a'.repeat(64);
+
+  open(query + flowId).unmount();
+  open(query + 'another-flow').unmount();
+  expect(posted.map((message) => message.flowId)).toEqual([flowId, undefined]);
+
+  refuse = true;
+  open(query + flowId);
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_discord_install_denied');
+  Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: previous });
+});

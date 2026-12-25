@@ -10,6 +10,17 @@ import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librech
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const toast = (status: 'success' | 'error', message: string) =>
+  expect.objectContaining({ message, status });
+/** A failed action says so in the toast, in words of our own. */
+const failed = (message = 'com_ui_channels_action_error') =>
+  waitFor(() => expect(mockToast).toHaveBeenCalledWith(toast('error', message)));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useDebounce: jest.requireActual('~/hooks/Input/useDebounce').default,
@@ -125,6 +136,7 @@ async function openAdd(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name: /com_ui_channels_slack/ }));
 }
 beforeEach(() => {
+  mockToast.mockClear();
   jest
     .mocked(dataService.getSlackWorkspaces)
     .mockReset()
@@ -219,6 +231,10 @@ test('deleting a connection lives inside its manage dialog behind a confirmation
   );
   await waitFor(() => expect(screen.queryAllByRole('listitem')).toHaveLength(0));
 });
+const threadGroup = { name: 'com_ui_channels_thread_context' };
+const threadChoice = (choice: 'off' | 'own' | 'everyone') => ({
+  name: `com_ui_channels_thread_context_${choice}`,
+});
 test('the add step is a clean choice: cards, one way out, no intro text and no corner close', async () => {
   const user = userEvent.setup();
   renderChannels();
@@ -228,10 +244,10 @@ test('the add step is a clean choice: cards, one way out, no intro text and no c
   expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: 'com_ui_cancel' })).toBeInTheDocument();
   expect(screen.queryByText('com_ui_channels_manual_help')).not.toBeInTheDocument();
-  expect(
-    within(dialog).getByRole('radiogroup', { name: 'com_ui_channel_link_mode' }),
-  ).toBeVisible();
-  expect(within(dialog).getAllByRole('radio')).toHaveLength(2);
+  const mode = within(dialog).getByRole('radiogroup', { name: 'com_ui_channel_link_mode' });
+  expect(within(mode).getAllByRole('radio')).toHaveLength(2);
+  const thread = within(dialog).getByRole('radiogroup', threadGroup);
+  expect(within(thread).getAllByRole('radio')).toHaveLength(3);
 });
 test('Add opens without creating; Escape returns focus and resets mode', async () => {
   const user = userEvent.setup();
@@ -247,16 +263,14 @@ test('Add opens without creating; Escape returns focus and resets mode', async (
   await openAdd(user);
   expect(screen.getByRole('radio', { name: 'com_ui_channel_link_per_user' })).toBeChecked();
 });
-const threadField = { name: /^com_ui_channels_thread_context / };
 test('starts with everyone and keeps a chosen thread setting when the mode changes', async () => {
   const user = userEvent.setup();
   renderChannels();
   await openAdd(user);
-  const field = screen.getByRole('combobox', threadField);
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  expect(field).toHaveAccessibleDescription('com_ui_channels_thread_context_everyone_help');
-  await user.click(field);
-  await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_off' }));
+  const everyone = screen.getByRole('radio', threadChoice('everyone'));
+  expect(everyone).toBeChecked();
+  expect(everyone).toHaveAccessibleDescription('com_ui_channels_thread_context_everyone_help');
+  await user.click(screen.getByRole('radio', threadChoice('off')));
   await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
   await waitFor(() =>
@@ -276,24 +290,64 @@ test('shows everyone for an existing connection and saves a change at once', asy
     .mockResolvedValue({ ...active, threadContext: 'own' });
   renderChannels();
   await user.click(await screen.findByRole('button', { name: 'com_ui_channels_manage' }));
-  const field = await screen.findByRole('combobox', threadField);
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  const choose = async () => {
-    await waitFor(() => expect(field).toBeEnabled());
-    await user.click(field);
-    await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_own' }));
-  };
-  await choose();
-  expect(await screen.findByRole('alert')).not.toHaveTextContent('private-error');
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  await choose();
-  await waitFor(() => expect(field).toHaveTextContent('com_ui_channels_thread_context_own'));
+  const everyone = await screen.findByRole('radio', threadChoice('everyone'));
+  const own = screen.getByRole('radio', threadChoice('own'));
+  expect(everyone).toBeChecked();
+  await user.click(own);
+  await failed();
+  expect(screen.queryByText('private-error')).not.toBeInTheDocument();
+  expect(everyone).toBeChecked();
+  await user.click(own);
+  await waitFor(() => expect(own).toBeChecked());
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      toast('success', 'com_ui_channels_thread_context_saved'),
+    ),
+  );
   expect(dataService.setAgentChannelThreadContext).toHaveBeenLastCalledWith(
     'agent-1',
     'channel-1',
     'own',
   );
 });
+test('sends a thread setting chosen during a save after it, and keeps the last one', async () => {
+  const user = userEvent.setup();
+  const active = { ...pending, status: 'active' as const };
+  jest
+    .mocked(dataService.listAgentChannels)
+    .mockResolvedValueOnce([active])
+    .mockResolvedValue([{ ...active, threadContext: 'off' }]);
+  let finish = () => {};
+  jest
+    .mocked(dataService.setAgentChannelThreadContext)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...active, threadContext: 'own' });
+        }),
+    )
+    .mockResolvedValue({ ...active, threadContext: 'off' });
+  renderChannels();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_manage' }));
+  await user.click(await screen.findByRole('radio', threadChoice('own')));
+  await user.click(screen.getByRole('radio', threadChoice('off')));
+  expect(screen.getByRole('radio', threadChoice('off'))).toBeChecked();
+  act(() => finish());
+  await waitFor(() =>
+    expect(dataService.setAgentChannelThreadContext).toHaveBeenLastCalledWith(
+      'agent-1',
+      'channel-1',
+      'off',
+    ),
+  );
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      toast('success', 'com_ui_channels_thread_context_saved'),
+    ),
+  );
+  expect(screen.getByRole('radio', threadChoice('off'))).toBeChecked();
+});
+
 test.each(['per_user', 'shared'] as const)(
   'Continue creates %s then activation keeps credentials write-only',
   async (mode) => {
@@ -503,7 +557,7 @@ test('a failed activation returns to the credentials step with the error shown',
   await next(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
 
-  expect(await screen.findByText('com_ui_channels_action_error')).toBeInTheDocument();
+  await failed();
   expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
   expect(screen.getByLabelText('com_ui_channels_app_id')).toHaveValue('A123');
 });
@@ -820,7 +874,7 @@ test('list/manifest/activation errors can retry without exposing backend details
   await user.type(screen.getByLabelText('com_ui_channels_bot_token'), 'test-token');
   await next(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-  await screen.findByText('com_ui_channels_action_error');
+  await failed();
   expect(screen.getByText('com_ui_channels_activation_retry')).toBeInTheDocument();
   expect(screen.getByText('com_ui_channels_signing_secret_optional')).toBeInTheDocument();
   expect(screen.queryByText('private-error')).not.toBeInTheDocument();
@@ -840,7 +894,7 @@ test('creation failure stays retryable inside Add', async () => {
   renderChannels();
   await openAdd(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
-  await screen.findByText('com_ui_channels_action_error');
+  await failed();
   expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
   expect(screen.queryByText('private-error')).not.toBeInTheDocument();
 });
@@ -1070,7 +1124,7 @@ test('the actual activation adapter prevents credential-bearing failures reachin
     await user.type(screen.getByLabelText(/com_ui_channels_signing_secret/), 'test-secret');
     await next(user);
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-    await screen.findByText('com_ui_channels_action_error');
+    await failed();
     await user.keyboard('{Escape}');
     const errors = client
       .getMutationCache()
@@ -1151,7 +1205,7 @@ test.each(['success', 'failure', 'pending-close'] as const)(
     });
     expect(cached?.options.mutationFn).toEqual(expect.any(Function));
     if (outcome === 'failure') {
-      await screen.findByText('com_ui_channels_action_error');
+      await failed();
       expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
       expect(screen.getByLabelText(/com_ui_channels_signing_secret/)).toHaveValue('');
     } else if (outcome === 'pending-close') {
@@ -1208,7 +1262,7 @@ test('channel creation can be repeated after a storage failure', async () => {
   renderChannels();
   await openAdd(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
+  await failed();
   expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
 });
 
@@ -1234,7 +1288,7 @@ test('the activation adapter keeps nothing of a failure and clears credentials',
     await user.type(screen.getByLabelText('com_ui_channels_bot_token'), 'test-token');
     await next(user);
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
+    await failed();
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
     const mutations = client.getMutationCache().getAll();
     expect(mutations[0].state.error).toEqual(new Error('Channel credential update failed'));
@@ -1323,7 +1377,6 @@ describe('organization workspace connections', () => {
     expect(
       screen.getByRole('link', { name: 'com_ui_channels_workspace_open_bot' }),
     ).toHaveAttribute('href', 'https://slack.com/app_redirect?app=A123&team=T123');
-    expect(screen.getAllByText('com_ui_channels_workspace_not_assigned').length).toBeGreaterThan(0);
     expect(screen.queryByText('com_ui_channels_pending')).not.toBeInTheDocument();
     await waitFor(() => expect(activate).toBeEnabled());
     expect(screen.queryByText('com_ui_channels_workspace_routes')).not.toBeInTheDocument();
@@ -1333,7 +1386,7 @@ describe('organization workspace connections', () => {
     await user.click(activate);
     expect(dataService.setAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
     const confirmation = screen.getByRole('alertdialog', {
-      name: 'com_ui_channels_workspace_replace_assignment',
+      name: 'com_ui_channels_workspace_replace_default_title',
     });
     expect(screen.queryByLabelText('com_ui_channels_bot_token')).not.toBeInTheDocument();
     await user.click(
@@ -1375,7 +1428,7 @@ describe('organization workspace connections', () => {
     });
     await user.click(remove);
     const confirmation = screen.getByRole('alertdialog', {
-      name: 'com_ui_channels_workspace_delete_connection',
+      name: 'com_ui_channels_workspace_delete_title',
     });
     await user.click(within(confirmation).getByRole('button', { name: /Cancel/i }));
     expect(remove).toHaveFocus();
@@ -1386,7 +1439,7 @@ describe('organization workspace connections', () => {
     await user.click(remove);
     await user.click(
       within(
-        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_delete_connection' }),
+        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_delete_title' }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_delete_connection' }),
     );
     await waitFor(() =>
@@ -1418,7 +1471,7 @@ describe('organization workspace connections', () => {
       await client.invalidateQueries([QueryKeys.agentChannelWorkspaceTarget]);
     });
     const confirmation = screen.getByRole('alertdialog', {
-      name: 'com_ui_channels_workspace_replace_assignment',
+      name: 'com_ui_channels_workspace_replace_default_title',
     });
     expect(
       await within(confirmation).findByText('com_ui_channels_workspace_replacement_changed'),
@@ -1435,7 +1488,9 @@ describe('organization workspace connections', () => {
     );
     await user.click(
       within(
-        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_replace_assignment' }),
+        screen.getByRole('alertdialog', {
+          name: 'com_ui_channels_workspace_replace_default_title',
+        }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_replace_assignment' }),
     );
     await waitFor(() =>
@@ -1507,7 +1562,7 @@ describe('organization workspace connections', () => {
     await user.click(
       await screen.findByRole('button', { name: 'com_ui_channels_workspace_assign' }),
     );
-    await screen.findByRole('alert');
+    await failed('com_ui_channels_workspace_route_error');
     await screen.findAllByText('com_ui_channels_active');
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_workspace_assign' }));
     await waitFor(() =>
@@ -1680,7 +1735,7 @@ describe('organization workspace connections', () => {
     expect(dataService.removeAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
     await user.click(
       within(
-        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_remove_assignment' }),
+        screen.getByRole('alertdialog', { name: 'com_ui_channels_remove_assignment_title' }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_remove_assignment' }),
     );
     await waitFor(() =>
@@ -1711,10 +1766,6 @@ describe('organization workspace connections', () => {
       await openConnection(user, 'disabled');
       const dialog = screen.getByRole('dialog');
       await within(dialog).findByText('com_ui_channels_workspace_unavailable');
-      expect(within(dialog).getByText('com_ui_channels_slack_connection')).toBeInTheDocument();
-      expect(
-        within(dialog).getByText('com_ui_channels_workspace_unavailable_status'),
-      ).toBeInTheDocument();
       expect(dialog).toHaveFocus();
       expect(within(dialog).queryByRole('tooltip')).not.toBeInTheDocument();
       expect(
@@ -1860,21 +1911,22 @@ describe('organization workspace connections', () => {
     });
     await user.click(remove);
     let confirmation = screen.getByRole('alertdialog', {
-      name: 'com_ui_channels_workspace_delete_connection',
+      name: 'com_ui_channels_workspace_delete_title',
     });
     expect(dataService.deleteAgentChannel).not.toHaveBeenCalled();
     await user.click(within(confirmation).getByRole('button', { name: /Cancel/i }));
     expect(remove).toHaveFocus();
     await user.click(remove);
     confirmation = screen.getByRole('alertdialog', {
-      name: 'com_ui_channels_workspace_delete_connection',
+      name: 'com_ui_channels_workspace_delete_title',
     });
     await user.click(
       within(confirmation).getByRole('button', {
         name: 'com_ui_channels_workspace_delete_connection',
       }),
     );
-    await within(confirmation).findByRole('alert');
+    await failed('com_ui_channels_workspace_route_error');
+    expect(confirmation).toBeVisible();
     expect(screen.queryByText('private-error')).not.toBeInTheDocument();
     await user.click(
       within(confirmation).getByRole('button', {

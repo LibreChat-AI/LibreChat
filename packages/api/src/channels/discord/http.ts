@@ -416,7 +416,9 @@ export function createDiscordManagementHandlers(deps: {
     }),
     callback: (async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      let destination: { applicationId: string; installationId?: string } | undefined;
+      let destination:
+        | { applicationId: string; installationId?: string; flowId: string }
+        | undefined;
       const landing = (success: boolean, code?: string, installationId?: string) => {
         const url = slackPublicURL(
           getOAuthCallbackUrl(deps.clientBaseUrl, '/channels/discord/result'),
@@ -425,6 +427,10 @@ export function createDiscordManagementHandlers(deps: {
           url.searchParams.set('applicationId', destination.applicationId);
           const installation = installationId ?? destination.installationId;
           if (installation) url.searchParams.set('installationId', installation);
+          /* Tells the tab that started this flow apart from another connecting the same bot. A
+             call that did not win the flow names none, so it cannot settle the dialog that waits
+             for the one that did. */
+          if (code !== 'invalid_state') url.searchParams.set('flowId', destination.flowId);
         }
         if (success) url.searchParams.set('result', 'connected');
         else url.searchParams.set('error', 'discord_' + (code ?? 'unavailable'));
@@ -469,6 +475,7 @@ export function createDiscordManagementHandlers(deps: {
         destination = {
           applicationId: current.applicationId,
           installationId: current.installationId,
+          flowId: current.flowId,
         };
         clearDiscordOAuthCookies(res, deps.publicBaseUrl, current.flowId);
         const result = await tenantStorage.run({ tenantId: current.tenantId }, async () => {
@@ -496,7 +503,12 @@ export function createDiscordManagementHandlers(deps: {
           );
         });
         if (!result.ok) {
-          res.redirect(landing(false, result.error.code));
+          /* Cancelling in Discord sends no code, so the exchange refuses the input or, without
+             an issuer, the grant. Say what happened instead. */
+          const cancelled =
+            input.data.error === 'access_denied' &&
+            (result.error.code === 'invalid_input' || result.error.code === 'invalid_grant');
+          res.redirect(landing(false, cancelled ? 'access_denied' : result.error.code));
           return;
         }
         res.redirect(landing(true, undefined, result.value.installationId));

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronLeft, Plus } from 'lucide-react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
@@ -17,9 +17,13 @@ import type { RefObject } from 'react';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
+import AddButton from '../AddButton';
 import Workspace from './Workspace';
 import Loading from '../Loading';
 import Hint from '../links/Hint';
+import { Body } from '../Frame';
+import Empty from '../Empty';
+import Mark from '../Mark';
 import App from './App';
 import Add from './Add';
 
@@ -53,17 +57,6 @@ export function connected(workspaces: SlackWorkspace[], configured: boolean): bo
   return workspaces.some((workspace) => !notice(workspace, configured));
 }
 
-function Mark() {
-  return (
-    <span
-      aria-hidden="true"
-      className="border-border-light bg-surface-primary text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg border [&_svg]:size-4"
-    >
-      <SlackIcon />
-    </span>
-  );
-}
-
 /**
  * Manage Slack: one dialog whose workspace list, workspace view and Add workspace view swap in
  * place, with a back button in the header. Only a destructive confirmation opens above it.
@@ -75,6 +68,8 @@ export default function Manage({
   principalKey,
   showLink,
   busy,
+  connections,
+  titleRef,
   onInstall,
 }: {
   open: boolean;
@@ -85,11 +80,19 @@ export default function Manage({
   showLink: boolean;
   /** A Slack connection is in progress; actions that start another wait. */
   busy: boolean;
+  /** Counts finished connections; each one returns the dialog to its first page. */
+  connections: number;
+  /** The dialog's title, where focus goes when the control that had it has gone. */
+  titleRef: RefObject<HTMLHeadingElement>;
   onInstall: (workspaceId?: string, appId?: string) => void;
 }) {
   const localize = useLocalize();
   const [view, setView] = useState<View>({ kind: 'list' });
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [seen, setSeen] = useState(connections);
+  if (connections !== seen) {
+    setSeen(connections);
+    setView({ kind: 'list' });
+  }
   const status = useSlackWorkspaces(principalKey, open);
   /* A view's write keeps it open until it lands, so its outcome is never unmounted unseen. */
   const saving =
@@ -103,7 +106,10 @@ export default function Manage({
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const linkable = first != null && connected(workspaces, first.configured);
   const addable = first?.canManage === true && first.configured;
-  const empty = addable && workspaces.length === 0 && !status.hasNextPage;
+  const empty = first != null && workspaces.length === 0 && !status.hasNextPage;
+  let emptyHint: 'com_ui_slack_empty_hint' | 'com_ui_slack_workspaces_admin' | undefined;
+  if (first?.canManage === false) emptyHint = 'com_ui_slack_workspaces_admin';
+  else if (addable) emptyHint = 'com_ui_slack_empty_hint';
   const current =
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
@@ -124,7 +130,10 @@ export default function Manage({
   if (view.kind === 'app') title = localize('com_ui_slack_edit_app');
   else if (current) title = current.teamName;
   else if (view.kind === 'add') title = localize('com_ui_slack_add_workspace');
-  const back = view.kind !== 'list';
+  /* A workspace that is gone shows the list, which is the first page whatever opened it. */
+  const listed = view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current);
+  const back = !listed;
+  const add = () => go({ kind: 'add' });
 
   return (
     <OGDialog
@@ -136,13 +145,14 @@ export default function Manage({
         if (!next) setView({ kind: 'list' });
       }}
     >
-      <OGDialogContent className="w-11/12 max-w-xl" showCloseButton>
-        <OGDialogHeader className="me-10 flex-row items-center gap-3 space-y-0 text-start">
+      <OGDialogContent className="w-11/12 max-w-xl grid-cols-1" showCloseButton>
+        <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
           {back && (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
+              className="-ms-2"
               aria-label={localize('com_ui_back')}
               disabled={locked}
               onClick={() => go(previous(view))}
@@ -150,7 +160,7 @@ export default function Manage({
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
-          <Mark />
+          {!back && <Mark icon={SlackIcon} />}
           <OGDialogTitle
             ref={titleRef}
             tabIndex={-1}
@@ -159,8 +169,8 @@ export default function Manage({
             {title}
           </OGDialogTitle>
         </OGDialogHeader>
-        {/* A stable gutter: a growing view (an opened manifest) never shifts the content sideways. */}
-        <div className="max-h-[70dvh] scrollbar-gutter-stable overflow-y-auto">
+        {/* A view's body scrolls between the header and, on a workspace or an app, its actions. */}
+        <div className="flex max-h-[70dvh] min-h-0 flex-col gap-6">
           {view.kind === 'workspace' && current && first && (
             <Workspace
               workspace={current}
@@ -181,132 +191,142 @@ export default function Manage({
               onRemoved={() => go({ kind: 'list' })}
             />
           )}
-          {discovering && !isError && <Loading />}
-          {discovering && isError && (
-            <ErrorCard
-              message={localize('com_ui_slack_workspaces_error')}
-              action={{
-                label: localize('com_ui_retry'),
-                onClick: () => void fetchNextPage({ cancelRefetch: false }),
-              }}
-            />
-          )}
-          {view.kind === 'add' && first && !discovering && (
-            <Add
-              principalKey={principalKey}
-              busy={locked}
-              used={new Set(workspaces.map((workspace) => workspace.appId))}
-              active={
-                new Set(
-                  workspaces
-                    .filter((workspace) => workspace.status === 'active')
-                    .map((workspace) => workspace.appId),
-                )
-              }
-              onInstall={(appId) => onInstall(undefined, appId)}
-              onEditApp={(appId) => go({ kind: 'app', appId })}
-            />
-          )}
-          {(view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current)) && (
-            <div className="flex flex-col gap-3">
-              {status.isLoading && <Loading />}
-              {status.isError && (
+          {(view.kind === 'add' || listed) && (
+            <Body>
+              {discovering && !isError && <Loading />}
+              {discovering && isError && (
                 <ErrorCard
-                  message={localize('com_ui_slack_workspaces_error')}
-                  action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
+                  message={localize('com_ui_slack_workspaces_load_error')}
+                  action={{
+                    label: localize('com_ui_retry'),
+                    onClick: () => void fetchNextPage({ cancelRefetch: false }),
+                  }}
                 />
               )}
-              {first && (
-                <section className="flex flex-col gap-1">
-                  {!empty && (
-                    <h3 className={labelVariants({ variant: 'section' })}>
-                      {localize('com_ui_slack_workspaces_list')}
-                    </h3>
-                  )}
-                  <ul
-                    aria-label={localize('com_ui_slack_workspaces_list')}
-                    className="flex flex-col empty:hidden"
-                  >
-                    {workspaces.map((workspace) => {
-                      /* Two apps can join one Slack team; the app name tells their rows apart. */
-                      const shared = workspaces.some(
-                        (other) =>
-                          other.teamId === workspace.teamId &&
-                          other.workspaceId !== workspace.workspaceId,
-                      );
-                      const app = shared ? workspace.appName || workspace.appId : undefined;
-                      const manageable = first.canManage || workspace.canManageBot === true;
-                      const attention = notice(workspace, first.configured);
-                      return (
-                        <li
-                          key={workspace.workspaceId}
-                          aria-label={workspace.teamName}
-                          className="flex items-center gap-3 py-2"
-                        >
-                          <Mark />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-text-primary truncate text-sm font-medium">
-                              {workspace.teamName}
-                            </p>
-                            {app && <p className="text-text-secondary truncate text-xs">{app}</p>}
-                            {attention && (
-                              <p className="text-text-secondary truncate text-xs sm:hidden">
-                                {localize(attention)}
-                              </p>
-                            )}
-                          </div>
-                          {attention && (
-                            <Chip tone="warning" className="hidden sm:inline-flex">
-                              {localize(attention)}
-                            </Chip>
-                          )}
-                          {manageable && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="shrink-0"
-                              disabled={locked}
-                              aria-label={localize('com_ui_slack_manage_named', {
-                                0: app ? `${workspace.teamName} · ${app}` : workspace.teamName,
-                              })}
-                              onClick={() => go({ kind: 'workspace', id: workspace.workspaceId })}
-                            >
-                              {localize('com_ui_manage')}
-                            </Button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  <ScrollSentinel
-                    hasMore={status.hasNextPage === true}
-                    loading={status.isFetchingNextPage}
-                    disabled={status.isError}
-                    onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
-                  />
-                  {showLink && linkable && <Hint provider="slack" />}
-                  {addable && (
-                    <Button
-                      type="button"
-                      variant={empty ? 'default' : 'ghost'}
-                      size={empty ? 'default' : 'compact'}
-                      className={empty ? 'self-center' : 'self-start'}
-                      disabled={locked}
-                      onClick={() => go({ kind: 'add' })}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                      {localize('com_ui_slack_add_workspace')}
-                    </Button>
-                  )}
-                  {!first.canManage && (
-                    <p className="text-text-secondary text-xs">
-                      {localize('com_ui_slack_workspaces_admin')}
-                    </p>
-                  )}
-                </section>
+              {view.kind === 'add' && first && !discovering && (
+                <Add
+                  principalKey={principalKey}
+                  busy={locked}
+                  used={new Set(workspaces.map((workspace) => workspace.appId))}
+                  active={
+                    new Set(
+                      workspaces
+                        .filter((workspace) => workspace.status === 'active')
+                        .map((workspace) => workspace.appId),
+                    )
+                  }
+                  onInstall={(appId) => onInstall(undefined, appId)}
+                  onEditApp={(appId) => go({ kind: 'app', appId })}
+                />
               )}
-            </div>
+              {listed && (
+                <div className="flex flex-col gap-3">
+                  {status.isLoading && <Loading />}
+                  {status.isError && (
+                    <ErrorCard
+                      message={localize('com_ui_slack_workspaces_load_error')}
+                      action={{
+                        label: localize('com_ui_retry'),
+                        onClick: () => void status.refetch(),
+                      }}
+                    />
+                  )}
+                  {first && empty && (
+                    <Empty
+                      icon={SlackIcon}
+                      title={localize('com_ui_slack_empty')}
+                      description={emptyHint && localize(emptyHint)}
+                      action={
+                        addable && (
+                          <Button type="button" disabled={locked} onClick={add}>
+                            <Plus className="size-4" aria-hidden="true" />
+                            {localize('com_ui_slack_add_workspace')}
+                          </Button>
+                        )
+                      }
+                    />
+                  )}
+                  {first && !empty && (
+                    <section className="flex flex-col gap-1">
+                      <h3 className={labelVariants({ variant: 'section' })}>
+                        {localize('com_ui_slack_workspaces_list')}
+                      </h3>
+                      <ul
+                        aria-label={localize('com_ui_slack_workspaces_list')}
+                        className="flex flex-col empty:hidden"
+                      >
+                        {workspaces.map((workspace) => {
+                          /* Two apps can join one Slack team; the app name tells their rows apart. */
+                          const shared = workspaces.some(
+                            (other) =>
+                              other.teamId === workspace.teamId &&
+                              other.workspaceId !== workspace.workspaceId,
+                          );
+                          const app = shared ? workspace.appName || workspace.appId : undefined;
+                          const manageable = first.canManage || workspace.canManageBot === true;
+                          const attention = notice(workspace, first.configured);
+                          return (
+                            <li
+                              key={workspace.workspaceId}
+                              aria-label={workspace.teamName}
+                              className="flex items-center gap-3 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                {/* The notice sits beside the name, and under it where there is no room. */}
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <p className="text-text-primary max-w-full truncate text-sm font-medium">
+                                    {workspace.teamName}
+                                  </p>
+                                  {attention && <Chip tone="warning">{localize(attention)}</Chip>}
+                                </div>
+                                {app && (
+                                  <p className="text-text-secondary truncate text-xs">{app}</p>
+                                )}
+                              </div>
+                              {manageable && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="shrink-0"
+                                  disabled={locked}
+                                  aria-label={localize('com_ui_slack_manage_named', {
+                                    0: app ? `${workspace.teamName} · ${app}` : workspace.teamName,
+                                  })}
+                                  onClick={() =>
+                                    go({ kind: 'workspace', id: workspace.workspaceId })
+                                  }
+                                >
+                                  {localize('com_ui_manage')}
+                                </Button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <ScrollSentinel
+                        hasMore={status.hasNextPage === true}
+                        loading={status.isFetchingNextPage}
+                        disabled={status.isError}
+                        onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
+                      />
+                      {showLink && linkable && <Hint provider="slack" />}
+                      {addable && (
+                        <AddButton disabled={locked} onClick={add}>
+                          <Plus className="size-4" aria-hidden="true" />
+                          {localize('com_ui_slack_add_workspace')}
+                        </AddButton>
+                      )}
+                      {!first.canManage && (
+                        <p className="text-text-secondary text-xs">
+                          {localize('com_ui_slack_workspaces_admin')}
+                        </p>
+                      )}
+                    </section>
+                  )}
+                </div>
+              )}
+            </Body>
           )}
         </div>
       </OGDialogContent>

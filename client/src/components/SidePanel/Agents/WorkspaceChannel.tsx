@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Trans } from 'react-i18next';
 import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -21,20 +20,69 @@ import {
   Radio,
   Spinner,
   Tag,
+  TooltipAnchor,
+  labelVariants,
 } from '@librechat/client';
 import type { AgentChannel, SlackWorkspaceRouteTarget } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import useNotify from '~/components/Channels/useNotify';
 import { ThreadContextSetting } from './ThreadContext';
 import { useLocalize, useDebounce } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
-import ChannelStatus from './ChannelStatus';
 
 type Action =
   | { kind: 'assign'; replacementRevision?: string }
   | { kind: 'remove'; target: SlackWorkspaceRouteTarget }
   | { kind: 'disable' }
   | { kind: 'delete' };
+
+const workspaceQueryKey = (principalKey: string, workspaceId?: string) => [
+  QueryKeys.slackWorkspaces,
+  principalKey,
+  workspaceId,
+];
+
+/** Which bot and workspace a connection belongs to, under the dialog's title. */
+export function WorkspaceName({
+  principalKey,
+  workspaceId,
+}: {
+  principalKey: string;
+  workspaceId: string;
+}) {
+  const localize = useLocalize();
+  const { data } = useQuery(
+    workspaceQueryKey(principalKey, workspaceId),
+    () => dataService.getSlackWorkspace(workspaceId),
+    { retry: false },
+  );
+  if (!data) return null;
+  const { appName, teamName, appId, teamId, status } = data.workspace;
+  const label = localize('com_ui_channels_workspace_open_bot');
+  return (
+    <div className="text-text-secondary flex min-w-0 items-center gap-1 text-sm">
+      <span className="truncate">{appName ? `${appName} · ${teamName}` : teamName}</span>
+      {data.configured && status === 'active' && (
+        <TooltipAnchor
+          description={label}
+          render={
+            <Button asChild variant="ghost" size="icon-xs">
+              <a
+                aria-label={label}
+                href={`https://slack.com/app_redirect?app=${encodeURIComponent(appId)}&team=${encodeURIComponent(teamId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink className="size-3.5" aria-hidden="true" />
+              </a>
+            </Button>
+          }
+        />
+      )}
+    </div>
+  );
+}
 
 /** Installation credentials never enter Agent Builder; only routing and personal-link consent do. */
 export default function WorkspaceChannel({
@@ -55,6 +103,7 @@ export default function WorkspaceChannel({
   onClose: () => void;
 }) {
   const localize = useLocalize();
+  const notify = useNotify();
   const queryClient = useQueryClient();
   const id = useId();
   const mounted = useRef(true);
@@ -83,7 +132,7 @@ export default function WorkspaceChannel({
     | null
   >(null);
   const workspace = useQuery(
-    [QueryKeys.slackWorkspaces, principalKey, channel.workspaceId],
+    workspaceQueryKey(principalKey, channel.workspaceId),
     () => dataService.getSlackWorkspace(channel.workspaceId!),
     { retry: false },
   );
@@ -170,7 +219,19 @@ export default function WorkspaceChannel({
         expectedRevision: target.data.revision,
       });
     },
+    onError: (error) =>
+      notify.error(channelErrorLabel(error, 'com_ui_channels_workspace_route_error')),
     onSuccess: (_result, action) => {
+      notify.success(
+        (
+          {
+            assign: 'com_ui_channels_assigned',
+            remove: 'com_ui_channels_assignment_removed',
+            disable: 'com_ui_channels_connection_disabled',
+            delete: 'com_ui_channels_connection_deleted',
+          } as const
+        )[action.kind],
+      );
       if (mounted.current) {
         if (action.kind === 'remove') actionRef.current = addRef.current;
         setConfirm(null);
@@ -198,6 +259,7 @@ export default function WorkspaceChannel({
   const busy = !enabled || mutation.isLoading || channel.status === 'deleting';
   const deleteDisabled = mutation.isLoading || channel.status === 'deleting' || !ownsChannel;
   const entries = routes.data?.pages.flatMap((page) => page.routes) ?? [];
+  const reactivating = channel.status === 'disabled' && entries.length > 0;
   const replacesOther = settledInput && target.data?.occupied && !target.data.assignedToThisChannel;
   const blocked = replacesOther && target.data?.canReplace !== true;
   const replaceAssignmentLabel = specific
@@ -218,12 +280,17 @@ export default function WorkspaceChannel({
     target.isFetching ||
     Boolean(blocked) ||
     Boolean(replacesOther && !target.data?.revision);
+  let confirmationQuestion: TranslationKeys = 'com_ui_channels_workspace_delete_title';
   let confirmationTitle: TranslationKeys = 'com_ui_channels_workspace_delete_connection';
   let confirmationHelp: TranslationKeys = 'com_ui_channels_workspace_delete_confirm';
   if (confirm?.kind === 'remove') {
+    confirmationQuestion = 'com_ui_channels_remove_assignment_title';
     confirmationTitle = 'com_ui_channels_workspace_remove_assignment';
     confirmationHelp = 'com_ui_channels_workspace_remove_confirm';
   } else if (confirm?.kind === 'assign') {
+    confirmationQuestion = specific
+      ? 'com_ui_channels_workspace_replace_channel_title'
+      : 'com_ui_channels_workspace_replace_default_title';
     confirmationTitle = replaceAssignmentLabel;
     confirmationHelp = specific
       ? 'com_ui_channels_workspace_replace_channel_help'
@@ -231,49 +298,8 @@ export default function WorkspaceChannel({
   }
   return (
     <>
-      <div className="min-h-0 space-y-4 overflow-y-auto text-sm">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 font-medium break-words">
-              {workspace.data?.workspace.appName ??
-                workspace.data?.workspace.teamName ??
-                localize('com_ui_channels_slack_connection')}
-            </span>
-            {unavailable && (
-              <InfoHoverCard text={localize('com_ui_channels_workspace_reconnect_help')} />
-            )}
-          </div>
-          {unavailable && (
-            <Tag
-              variant="warning"
-              label={localize('com_ui_channels_workspace_unavailable_status')}
-            />
-          )}
-          {available && (
-            <ChannelStatus
-              status={channel.status}
-              pendingLabel="com_ui_channels_workspace_not_assigned"
-            />
-          )}
-        </div>
-        {available && workspace.data && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            {workspace.data.workspace.appName && (
-              <span className="text-text-secondary">{workspace.data.workspace.teamName}</span>
-            )}
-            <Button asChild variant="inline-link" className="w-fit">
-              <a
-                href={`https://slack.com/app_redirect?app=${encodeURIComponent(workspace.data.workspace.appId)}&team=${encodeURIComponent(workspace.data.workspace.teamId)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {localize('com_ui_channels_workspace_open_bot')}
-                <ExternalLink className="size-3.5" aria-hidden="true" />
-              </a>
-            </Button>
-          </div>
-        )}
-
+      {/* The padding keeps a focus ring inside the area that scrolls. */}
+      <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1 text-sm">
         {workspace.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
         {workspace.isError && !unavailable && !accessDenied && (
           <ErrorCard
@@ -282,7 +308,10 @@ export default function WorkspaceChannel({
           />
         )}
         {unavailable && (
-          <Alert variant="warning">{localize('com_ui_channels_workspace_unavailable')}</Alert>
+          <Alert variant="warning">
+            <span>{localize('com_ui_channels_workspace_unavailable')}</span>{' '}
+            <span>{localize('com_ui_channels_workspace_reconnect_help')}</span>
+          </Alert>
         )}
         {accessDenied && (
           <Alert variant="warning">{localize('com_ui_channels_workspace_access_denied')}</Alert>
@@ -290,11 +319,6 @@ export default function WorkspaceChannel({
         {!ownsChannel && <p>{localize('com_ui_channels_read_only')}</p>}
         {ownsChannel && available && workspace.data?.workspace.canManageBot !== true && (
           <Alert variant="info">{localize('com_ui_channels_bot_access_required')}</Alert>
-        )}
-        {mutation.isError && (
-          <Alert variant="error">
-            {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
-          </Alert>
         )}
         {!editing && ownsChannel && available && (
           <section
@@ -307,7 +331,7 @@ export default function WorkspaceChannel({
             }
           >
             {entries.length > 0 && (
-              <h4 id={`${id}-routes`} className="font-medium">
+              <h4 id={`${id}-routes`} className={labelVariants({ variant: 'field' })}>
                 {localize('com_ui_channels_workspace_routes')}
               </h4>
             )}
@@ -357,29 +381,34 @@ export default function WorkspaceChannel({
             {mayRoute &&
               (channel.status !== 'active' ||
                 !entries.some((entry) => !entry.externalChannelId)) && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy || !routes.isSuccess}
-                  ref={addRef}
-                  onClick={() => {
-                    mutation.reset();
-                    const target =
-                      channel.status === 'disabled'
-                        ? (entries.find((entry) => !entry.externalChannelId) ?? entries[0])
-                        : undefined;
-                    setSpecific(Boolean(target?.externalChannelId));
-                    setExternalChannel(target?.externalChannelId ?? '');
-                    setEditing(true);
-                  }}
-                >
-                  <Plus className="size-theme-icon" aria-hidden="true" />
-                  {localize(
-                    channel.status === 'disabled' && entries.length > 0
-                      ? 'com_ui_channels_activate'
-                      : 'com_ui_channels_workspace_add_assignment',
-                  )}
-                </Button>
+                <div className="flex flex-col">
+                  {/* Adding sits under the list at the right, its label in line with Remove's. */}
+                  <Button
+                    type="button"
+                    variant={reactivating ? 'outline' : 'ghost'}
+                    size={reactivating ? undefined : 'compact'}
+                    className={reactivating ? 'self-start' : 'self-end'}
+                    disabled={busy || !routes.isSuccess}
+                    ref={addRef}
+                    onClick={() => {
+                      mutation.reset();
+                      const target =
+                        channel.status === 'disabled'
+                          ? (entries.find((entry) => !entry.externalChannelId) ?? entries[0])
+                          : undefined;
+                      setSpecific(Boolean(target?.externalChannelId));
+                      setExternalChannel(target?.externalChannelId ?? '');
+                      setEditing(true);
+                    }}
+                  >
+                    <Plus className="size-4" aria-hidden="true" />
+                    {localize(
+                      reactivating
+                        ? 'com_ui_channels_activate'
+                        : 'com_ui_channels_workspace_add_assignment',
+                    )}
+                  </Button>
+                </div>
               )}
           </section>
         )}
@@ -388,7 +417,7 @@ export default function WorkspaceChannel({
             channel={channel}
             userId={userId}
             tenantId={tenantId}
-            disabled={busy}
+            disabled={mutation.isLoading || channel.status === 'deleting'}
           />
         )}
         {editing && mayRoute && (
@@ -415,29 +444,14 @@ export default function WorkspaceChannel({
                 { value: 'channel', label: localize('com_ui_channels_workspace_specific') },
               ]}
             />
-            <p className="text-text-secondary">
-              <Trans
-                i18nKey={
-                  specific
-                    ? 'com_ui_channels_workspace_channel_help'
-                    : 'com_ui_channels_workspace_default_help'
-                }
-                values={{
-                  botName:
-                    workspace.data?.workspace.appName ??
-                    localize('com_ui_channels_slack_app_fallback', {
-                      0: workspace.data?.workspace.appId ?? '',
-                    }),
-                  workspaceName: workspace.data?.workspace.teamName ?? '',
-                }}
-                components={{ strong: <strong className="font-semibold" /> }}
-              />
-            </p>
             {specific && (
               <div className="space-y-1">
-                <Label variant="field" htmlFor={`${id}-channel`}>
-                  {localize('com_ui_channels_workspace_channel_id')}
-                </Label>
+                <div className="flex items-center gap-1.5">
+                  <Label variant="field" htmlFor={`${id}-channel`} className="w-auto">
+                    {localize('com_ui_channels_workspace_channel_id')}
+                  </Label>
+                  <InfoHoverCard text={localize('com_ui_channels_workspace_channel_id_hint')} />
+                </div>
                 <Input
                   id={`${id}-channel`}
                   value={externalChannel}
@@ -450,7 +464,7 @@ export default function WorkspaceChannel({
                     setExternalChannel(event.target.value);
                   }}
                 />
-                <p id={`${id}-channel-hint`} className="text-text-secondary text-xs">
+                <p id={`${id}-channel-hint`} className="sr-only">
                   {localize('com_ui_channels_workspace_channel_id_hint')}
                 </p>
               </div>
@@ -518,7 +532,7 @@ export default function WorkspaceChannel({
           <>
             <Button
               type="button"
-              variant="destructive"
+              variant="outline"
               className="me-auto"
               disabled={deleteDisabled}
               onClick={(event) => {
@@ -536,6 +550,11 @@ export default function WorkspaceChannel({
                 onClick={() => mutation.mutate({ kind: 'disable' })}
               >
                 {localize('com_ui_channels_disable')}
+              </Button>
+            )}
+            {initialSetup && channel.status === 'pending_install' && (
+              <Button type="button" variant="outline" onClick={onClose}>
+                {localize('com_ui_cancel')}
               </Button>
             )}
           </>
@@ -556,15 +575,15 @@ export default function WorkspaceChannel({
           }}
         >
           <AlertDialogHeader>
-            <AlertDialogTitle>
+            <AlertDialogTitle className="[overflow-wrap:anywhere]">
               {confirm?.kind === 'assign' && target.data?.assignedAgentName
                 ? localize('com_ui_channels_workspace_replace_named', {
                     0: target.data.assignedAgentName,
                   })
-                : localize(confirmationTitle)}
+                : localize(confirmationQuestion)}
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
-              <div className="space-y-1 text-sm">
+              <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
                 {workspace.data?.workspace.teamName && (
                   <p className="text-text-primary font-medium">
                     {workspace.data.workspace.teamName}
@@ -577,11 +596,6 @@ export default function WorkspaceChannel({
           {confirm?.kind === 'assign' && target.data?.revision !== confirm.replacementRevision && (
             <Alert variant="warning">
               {localize('com_ui_channels_workspace_replacement_changed')}
-            </Alert>
-          )}
-          {mutation.isError && (
-            <Alert variant="error">
-              {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
             </Alert>
           )}
           <AlertDialogFooter>
