@@ -20,7 +20,7 @@ export function NewEventAccess({ f }: { f: EventFormModel }) {
       <p>
         {hours == null
           ? localize('com_ui_events_grant_required')
-          : localize('com_ui_events_grant_until', {
+          : localize('com_ui_schedule_consent_deadline', {
               time: new Date(Date.now() + hours * HOUR_MS).toLocaleString(),
             })}
       </p>

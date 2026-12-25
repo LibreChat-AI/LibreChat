@@ -467,7 +467,7 @@ export default function GrantTools({
               {localize('com_ui_schedule_consent_everything_note')}
             </p>
             {everything && kept.length > 0 && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2">
                 <Checkbox
                   id={keepId}
                   checked={keepsAsking}
@@ -475,7 +475,7 @@ export default function GrantTools({
                   aria-labelledby={`${keepId}-label`}
                   onCheckedChange={(checked) => setKeepsAsking(checked === true)}
                 />
-                <Label id={`${keepId}-label`} htmlFor={keepId} className="text-xs break-all">
+                <Label id={`${keepId}-label`} htmlFor={keepId} className="text-xs wrap-anywhere">
                   {localize('com_ui_schedule_consent_everything_asking', {
                     tools: kept.join(', '),
                   })}
@@ -486,7 +486,13 @@ export default function GrantTools({
         </div>
       )}
       {choosing && shortcut && (
-        <Button size="compact" variant="outline-tray" disabled={busy} onClick={allowEverything}>
+        <Button
+          size="compact"
+          variant="outline"
+          className="self-start"
+          disabled={busy}
+          onClick={allowEverything}
+        >
           {localize('com_ui_schedule_consent_allow_all')}
         </Button>
       )}
@@ -593,7 +599,7 @@ export default function GrantTools({
           </legend>
           <ul className="space-y-1 pl-6">
             {offeredOther.map((tool) => (
-              <li key={tool} className="flex items-center gap-2">
+              <li key={tool} className="flex items-start gap-2">
                 <Checkbox
                   id={`${otherId}-${tool}`}
                   checked={other.includes(tool)}
@@ -610,7 +616,7 @@ export default function GrantTools({
                 <Label
                   id={`${otherId}-${tool}-label`}
                   htmlFor={`${otherId}-${tool}`}
-                  className="text-xs break-all"
+                  className="text-xs wrap-anywhere"
                 >
                   {toolLabel(tool)}
                 </Label>
@@ -690,7 +696,6 @@ function ToolChoice({
               id={everyId}
               checked={covered}
               disabled={disabled}
-              className="mt-0.5"
               aria-labelledby={`${everyId}-label`}
               aria-describedby={changed.length > 0 ? `${everyId}-changed` : undefined}
               onCheckedChange={(checked) =>
@@ -716,7 +721,6 @@ function ToolChoice({
                     id={`${groupId}-${asked}-retained`}
                     checked
                     disabled={disabled}
-                    className="mt-0.5"
                     aria-label={localize('com_ui_schedule_consent_ask_tool', { tool: asked })}
                     aria-describedby={askNoteId}
                     onCheckedChange={(checked) => {
@@ -733,7 +737,7 @@ function ToolChoice({
         </div>
       )}
       {named.length > 0 && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-start gap-2">
           <Checkbox
             id={`${groupId}-all`}
             checked={all}
@@ -757,7 +761,7 @@ function ToolChoice({
             ].filter(Boolean);
             return (
               <li key={tool}>
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <Checkbox
                     id={`${groupId}-${tool}`}
                     checked={chosen.includes(tool)}
@@ -775,7 +779,7 @@ function ToolChoice({
                   <Label
                     id={`${groupId}-${tool}-label`}
                     htmlFor={`${groupId}-${tool}`}
-                    className="text-xs break-all"
+                    className="text-xs wrap-anywhere"
                   >
                     {tool}
                   </Label>

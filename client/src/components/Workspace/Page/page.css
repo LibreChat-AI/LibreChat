@@ -162,6 +162,13 @@
     min-width: auto;
   }
 
+  /* Rows of a checkbox list sit close together: each grows to the target, so that a tap never
+     reaches the row beside it. */
+  [data-page] li:has(> [role='checkbox']),
+  [data-page] li > :has(> [role='checkbox']) {
+    padding-block: 0.875rem;
+  }
+
   [data-page] [role='checkbox'] {
     position: relative;
   }
