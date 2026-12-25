@@ -49,13 +49,20 @@ const emitAttachment = (onEvent: EventCallback) => (e: MessageEvent) => {
 
 /**
  * Resolves to the refreshed token, `null` when the refresh failed, or `false` when it answered
- * with a two-factor setup credential and the page is leaving for setup. An access token that
- * expired first turns enrollment enforcement into a 401 the stream cannot read, so the refresh is
- * where enrollment surfaces: it succeeds without a token, which is not a failure to report.
+ * with a two-factor setup credential, another account, or a stale auth generation and the stream
+ * should not retry. An access token that expired first turns enrollment enforcement into a 401 the
+ * stream cannot read, so the refresh is where enrollment surfaces: it succeeds without a token,
+ * which is not a failure to report.
  */
-async function refreshToken(): Promise<string | null | false> {
+async function refreshToken(requestGeneration?: number): Promise<string | null | false> {
+  if (requestGeneration != null && request.getAuthGeneration?.() !== requestGeneration) {
+    return false;
+  }
   try {
     const refreshResponse = await request.refreshToken();
+    if (requestGeneration != null && request.getAuthGeneration?.() !== requestGeneration) {
+      return false;
+    }
     if (request.redirectIfTwoFactorSetupPayload(refreshResponse)) {
       return false;
     }
@@ -63,8 +70,14 @@ async function refreshToken(): Promise<string | null | false> {
     if (!refreshedToken) {
       throw new Error('Token refresh failed.');
     }
+    if (request.rejectIfSessionIdentityMismatch?.(refreshResponse, refreshedToken)) {
+      return false;
+    }
     return refreshedToken;
   } catch (error) {
+    if (requestGeneration != null && request.getAuthGeneration?.() !== requestGeneration) {
+      return false;
+    }
     /* token refresh failed, continue handling the original 401 */
     console.log(error);
     return null;
@@ -193,6 +206,7 @@ export function createSSETransport({
     /** sse.js marks the connection closed on a 401, but the turn is still
      * live until the retry settles, so an abort meanwhile must still cancel. */
     let refreshing = false;
+    const requestGeneration = request.getAuthGeneration?.();
     sse.addEventListener('error', async (e: StreamErrorEvent) => {
       if (!headers && isTwoFactorSetupRefusal(e)) {
         return;
@@ -200,7 +214,7 @@ export function createSSETransport({
       if (!headers && e.responseCode === 401 && !refreshed) {
         refreshed = true;
         refreshing = true;
-        const refreshedToken = await refreshToken();
+        const refreshedToken = await refreshToken(requestGeneration);
         refreshing = false;
         if (signal.aborted || refreshedToken === false) {
           return;
@@ -288,6 +302,7 @@ export function createSSETransport({
     sse.addEventListener('message', emitFrame(dispatch));
 
     let refreshed = false;
+    const requestGeneration = request.getAuthGeneration?.();
     sse.addEventListener('error', async (e: StreamErrorEvent) => {
       failureSeen = true;
       if (!headers && isTwoFactorSetupRefusal(e)) {
@@ -295,7 +310,7 @@ export function createSSETransport({
       }
       if (!headers && e.responseCode === 401 && !refreshed) {
         refreshed = true;
-        const refreshedToken = await refreshToken();
+        const refreshedToken = await refreshToken(requestGeneration);
         if (signal.aborted || refreshedToken === false) {
           return;
         }

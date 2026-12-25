@@ -61,6 +61,7 @@ export {
   useAgentBuilderAccess,
 } from './react/errors';
 export {
+  clearSteerState,
   resetSteerFamilies,
   escalatingSteerFamily,
   pendingSteersByConvoId,
@@ -77,6 +78,7 @@ export type { RevealedQueuedTurn } from './react/steer/atoms';
 export { useCompactionPhase, recordCompactionAtom } from './react/stream/compaction';
 export {
   runEndByIndex,
+  clearQueueState,
   resetQueueFamilies,
   detachFirstQueue,
   settleFirstQueue,
@@ -102,6 +104,7 @@ export {
   pendingQuotesByConvoId,
   pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   clearPendingComposerContext,
   pendingReasoningOverrideFamily,
   clearPendingReasoningOverrides,

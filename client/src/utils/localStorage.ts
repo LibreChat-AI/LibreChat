@@ -1,12 +1,17 @@
 import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import {
+  STORAGE_OWNER_KEY,
+  canWriteAccountStorage,
+  isLocalStorageOwnedByAnotherUser,
+} from './storageOwner';
 import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
 import { VIEWED_BRANCHES_PREFIX } from './branch';
 
+export { canWriteAccountStorage, isLocalStorageOwnedByAnotherUser };
+
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
-/** The account whose choices and last conversation this browser's storage holds. */
-const STORAGE_OWNER_KEY = 'librechat-storage-owner';
 /** Choices that outlive a sign-out for the same account but do not pass to another one. */
 const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,

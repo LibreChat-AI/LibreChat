@@ -25,6 +25,7 @@ import type { InvalidateQueryFilters } from '@tanstack/react-query';
 import type { InfiniteData, Query } from '@tanstack/react-query';
 import type { ConvoTitleState } from '@librechat/chat';
 import { isTemporaryConversation } from './conversation';
+import { canWriteAccountStorage } from './storageOwner';
 import { getSessionPrincipal } from './session';
 
 export function hasRetiredSavedSpec(
@@ -555,7 +556,7 @@ export function removeConvoFromInfinitePages(
 }
 
 export function storeEndpointSettings(conversation: TConversation | null) {
-  if (!conversation) {
+  if (!conversation || !canWriteAccountStorage()) {
     return;
   }
   const { endpoint, model } = conversation;
