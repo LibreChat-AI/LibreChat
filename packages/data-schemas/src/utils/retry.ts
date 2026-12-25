@@ -122,6 +122,9 @@ export function checkIndexesOnly(only = true): void {
   checksOnly = only;
 }
 
+/** Whether this process leaves indexes as they are. */
+export const leavesIndexes = (): boolean => checksOnly;
+
 /** MongoDB's code for a collection that is not there yet. */
 const NAMESPACE_NOT_FOUND = 26;
 

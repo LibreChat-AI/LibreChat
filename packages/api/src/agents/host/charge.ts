@@ -196,11 +196,15 @@ export function addRunChargeCalls(
   signingSecret: () => string,
   { db }: RunChargeDependencies,
 ): void {
-  async function write({ userId: user, balance }: RunTicket, charge: Charge): Promise<object> {
+  async function write(run: RunTicket, charge: Charge): Promise<object> {
+    const { userId: user, balance, signIn } = run;
     switch (charge.kind) {
-      case 'record':
-        await db.bulkInsertTransactions(charge.docs.map((doc) => ({ ...doc, user })));
+      case 'record': {
+        /** The ticket's key wins. Other API key runs name theirs: a key that is not bound, one whose owner has no OpenID sign-in, and events that a key started. */
+        const owner = { user, ...(signIn?.kind === 'key' && { keyId: signIn.keyId }) };
+        await db.bulkInsertTransactions(charge.docs.map((doc) => ({ ...doc, ...owner })));
         return {};
+      }
       case 'debit': {
         const { tokenCredits } = await db.updateBalance({
           user,

@@ -18,6 +18,7 @@ const {
   onlyQueued,
   cacheConfig,
   startRunHost,
+  logRefusals,
   ioredisClient,
   ErrorController,
   keyRunContext,
@@ -180,8 +181,9 @@ startRunHost({
   readSettings: readHostSettings,
   connectCache: waitForKeyvRedisClient,
   connectDatabase: async () => {
-    await connectDb();
+    const connection = await connectDb({ monitorCommands: true });
     await db.useRunUsers();
+    logRefusals(connection.getClient());
   },
   loadConfig: () => getAppConfig({ baseOnly: true }),
   redis: { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },

@@ -6,8 +6,11 @@ import { authorizationFenceIndex } from './mcpAuthorizationFenceRetry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
 import { generationFenceIndex } from './generationFence';
+import { deletionJournalIndex } from './deletionJournal';
 import { runAsSystem } from '~/config/tenantContext';
+import { createEventStopModel } from './eventStop';
 import { ticketIndexes } from './responseTicket';
+import { createTriggerRuns } from './triggerRun';
 import logger from '~/config/winston';
 
 /** Where checkpoints are kept. Undefined where they stay in memory. */
@@ -37,7 +40,11 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
     return [
       mongoose.models.ResourceLock,
       mongoose.models.AuditLog,
+      mongoose.models.ScheduleRun,
+      mongoose.models.AgentEventWatch,
+      createEventStopModel(mongoose),
       publicationRepairIndex(mongoose),
+      deletionJournalIndex(mongoose),
       ...ticketIndexes(mongoose),
       generationFenceIndex(mongoose),
       authorizationFenceIndex(mongoose),
@@ -56,6 +63,11 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
             logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
           });
         }
+        await createTriggerRuns(mongoose)
+          .prepare()
+          .catch((error: Error) => {
+            logger.error('[agent host] Event subscription runs cannot be recorded yet', error);
+          });
       }),
     findMissingRunStorage: (checkpoints) =>
       runAsSystem(async () => {

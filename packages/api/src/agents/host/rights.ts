@@ -1,7 +1,8 @@
 /** The MongoDB actions a run needs. Creating or dropping a collection or an index is never one. */
-type Right = 'find' | 'insert' | 'update' | 'remove' | 'listIndexes';
+type Right = 'find' | 'insert' | 'update' | 'remove' | 'listIndexes' | 'changeStream';
 
 const READ: readonly Right[] = ['find'];
+const CHANGE: readonly Right[] = ['find', 'update'];
 const APPEND: readonly Right[] = ['find', 'insert', 'update'];
 const WRITE: readonly Right[] = ['find', 'insert', 'update', 'remove'];
 
@@ -10,58 +11,89 @@ const WRITE: readonly Right[] = ['find', 'insert', 'update', 'remove'];
  * everything that is not named here.
  */
 export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
-  /* Chats and what belongs to them. */
+  /* Chats and what belongs to them. A chat a run created and could not use is taken back whole. */
   messages: WRITE,
   conversations: WRITE,
   files: WRITE,
+  subagentcontents: WRITE,
   chatpublicationrepairs: [...WRITE, 'listIndexes'],
-  messageDeletionJournal: READ,
-  chatprojects: READ,
+  messageDeletionJournal: ['find', 'update', 'remove', 'listIndexes'],
+  conversationtags: CHANGE,
+  chatprojects: CHANGE,
+  sharedlinks: CHANGE,
+  channelreplies: ['find', 'update', 'remove'],
+  channelfeedbacks: ['find', 'update', 'remove'],
+  channelfeedbackevents: ['find', 'update', 'remove'],
+  channelruns: CHANGE,
 
   /* The state of runs. */
   agent_checkpoints: [...WRITE, 'listIndexes'],
   agent_checkpoint_writes: [...WRITE, 'listIndexes'],
   agent_checkpoint_stores: APPEND,
-  generationWriteFences: [...APPEND, 'listIndexes'],
+  generationWriteFences: [...WRITE, 'listIndexes'],
   resourcelocks: [...WRITE, 'listIndexes'],
   resourceLockClocks: APPEND,
   agentkeyruns: APPEND,
-  usagecoverages: ['find', 'remove'],
-  storedresponses: ['find', 'update'],
-  responsescopes: READ,
-  agenttriggerdeliveries: ['find', 'update'],
+  storedresponses: ['find', 'update', 'remove'],
+  responsescopes: APPEND,
+  agenttriggerdeliveries: CHANGE,
   agenttriggerlanesequences: ['find', 'update', 'remove'],
-  agentqueuedturns: APPEND,
-  agentqueuedturnsequences: APPEND,
-  schedules: ['find', 'update'],
-  scheduleruns: ['find', 'update'],
-  session_handoffs: ['find', 'update'],
+  agentqueuedturns: WRITE,
+  agentqueuedturnsequences: WRITE,
+  schedules: CHANGE,
+  scheduleruns: [...APPEND, 'listIndexes'],
+  session_handoffs: CHANGE,
+
+  /* Events that start runs, and the items a run follows. */
+  agenteventsubscriptions: CHANGE,
+  agenteventconnections: CHANGE,
+  agenteventlogs: CHANGE,
+  agenteventstops: ['find', 'listIndexes'],
+  agenteventwatches: [...WRITE, 'listIndexes'],
+  integrationaccounts: READ,
 
   /* What a run spends is written by the web process (`charge.ts`). */
   balances: READ,
+  transactions: READ,
+  runbudgets: ['insert', 'update'],
+  itemusages: ['insert', 'update', 'remove'],
+  usagecoverages: WRITE,
 
-  /* Who may do what, and what runs are made of. */
   /* Users without their secrets; `users` itself is refused. */
   run_users: READ,
-  roles: READ,
+  /* Who may do what. */
+  groups: READ,
+  roles: ['find', 'changeStream'],
   configs: READ,
   accessroles: READ,
   systemgrants: READ,
-  aclentries: APPEND,
-  agents: READ,
+  aclentries: WRITE,
+  agentapikeys: CHANGE,
+  toolapprovalgrants: WRITE,
+
+  /* What runs are made of, and what an agent can create or change for its user. */
+  agents: WRITE,
   actions: READ,
-  agentapikeys: READ,
   mcpservers: READ,
+  mcpnames: READ,
   pluginauths: READ,
-  tokens: READ,
+  tokens: WRITE,
   prompts: READ,
-  promptgroups: ['find', 'update'],
-  memoryentries: READ,
-  skills: ['find', 'insert'],
-  skillfiles: ['find', 'update'],
+  promptgroups: CHANGE,
+  memoryentries: WRITE,
+  codeenvironments: CHANGE,
+  code_environment_tombstones: READ,
+  skills: WRITE,
+  skillfiles: WRITE,
+  skillrevisions: WRITE,
+  skilldeletions: APPEND,
+  skilluploadintents: APPEND,
+  listings: CHANGE,
+  installs: ['find', 'remove'],
   artifacts: APPEND,
-  artifactversions: ['find', 'insert'],
-  artifactblobs: ['insert'],
+  artifactversions: WRITE,
+  artifactblobs: APPEND,
+  artifactlinks: READ,
   artifactreports: READ,
   auditlogs: ['find', 'insert', 'listIndexes'],
 
@@ -71,7 +103,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   /* Looked at as the process starts. */
   playgroundStaging: READ,
   librechatCredentialMetadata: READ,
-  mcp_authorization_fence_retries: ['find', 'listIndexes'],
+  mcp_authorization_fence_retries: [...WRITE, 'listIndexes'],
+  __transaction_test__: READ,
 };
 
 export interface RunPrivilege {

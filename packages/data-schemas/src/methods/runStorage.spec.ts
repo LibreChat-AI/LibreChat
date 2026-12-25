@@ -5,8 +5,10 @@ import { checkIndexesOnly, collectionIndex, findMissingIndexes } from '~/utils/r
 import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
 import { listHiddenUserFields, USER_VIEW } from '~/models/userView';
 import { createRunStorageMethods } from './runStorage';
+import { createTriggerRuns } from './triggerRun';
 import { createIndexGate } from '~/utils/gate';
 import { createModels } from '~/models';
+import logger from '~/config/winston';
 
 const checkpoints = {
   ttl: 60,
@@ -76,6 +78,32 @@ describe('the indexes of agent runs', () => {
     await repository.setupOwnershipIndexes();
     const missing = await methods.findMissingRunStorage(checkpoints);
     expect(missing.filter((name) => name.startsWith('saved'))).toEqual([]);
+  });
+});
+
+describe('the run indexes that earlier releases declared', () => {
+  const runs = () => mongoose.models.ScheduleRun.collection;
+  const names = async () => (await runs().indexes()).map(({ name }) => name);
+
+  it('are left alone by a process that may not change indexes, and dropped by the other', async () => {
+    await methods.buildRunStorage();
+    const old = await runs().createIndex({ scheduleId: 1, scheduledFor: 1 }, { unique: true });
+    const drop = jest.spyOn(runs(), 'dropIndex');
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    try {
+      checkIndexesOnly();
+      expect(await createTriggerRuns(mongoose).prepare()).toBe(false);
+      expect(drop).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('until the web process'));
+      expect(await names()).toContain(old);
+
+      checkIndexesOnly(false);
+      await methods.buildRunStorage();
+      expect(await names()).not.toContain(old);
+    } finally {
+      drop.mockRestore();
+      error.mockRestore();
+    }
   });
 });
 

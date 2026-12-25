@@ -183,6 +183,18 @@ describe('what a run spends', () => {
     expect(seen).toEqual(['record', 'debit']);
   });
 
+  it('is booked on the key that its ticket was signed in with', async () => {
+    const doc = { user: userId, conversationId: 'c-1', context: 'message' };
+    const record = () =>
+      tenantStorage.run({ keyId: 'another-key' }, () =>
+        host.bulkInsertTransactions([
+          { ...doc, tokenType: 'prompt', rawAmount: -1, tokenValue: -1 },
+        ]),
+      );
+    await asRun(record, { signIn: { kind: 'key', keyId: 'key-1' } });
+    expect((await ledger()).map(({ keyId }) => keyId)).toEqual(['key-1']);
+  });
+
   it('starts a missing balance as its ticket says', async () => {
     await asRun(() =>
       host.updateBalance({

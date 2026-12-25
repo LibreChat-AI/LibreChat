@@ -208,6 +208,11 @@ export interface Setup {
   signIn?: boolean;
   /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
   stored?: boolean;
+  /**
+   * What few deployments turn on: agents that build agents, approvals an agent asks for and
+   * remembers, and counts of what is used. Nothing caches the groups a person is in.
+   */
+  rare?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -343,6 +348,7 @@ export class Server {
         LIMIT_MESSAGE_USER: 'true',
         MESSAGE_USER_MAX: String(this.setup.messages),
       }),
+      ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
     };
     this.boot = this.setup.root
