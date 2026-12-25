@@ -22,26 +22,23 @@ interface LoadQuery {
   fetchNextPage?: (options: { cancelRefetch: boolean }) => unknown;
 }
 
-/** How many pages an infinite query holds. */
-const pagesOf = ({ data }: LoadQuery) =>
-  data != null && typeof data === 'object' && 'pages' in data && Array.isArray(data.pages)
-    ? data.pages.length
-    : null;
-
 /** The Retry of a failed query: busy while it asks, and for `useRefresh`'s hold at the least. */
 function useRetry(query: LoadQuery, failed: boolean) {
-  /** React Query v4 does not say which fetch failed, so the pages held while a next one is asked
-   *  for are noted. As many pages afterwards means that one never arrived. */
-  const asked = useRef<number | null>(null);
+  /** React Query v4 does not say which fetch failed, so the data held while a next page is asked
+   *  for is noted. The same data afterwards means that page never arrived; any other fetch, or
+   *  another list's data, forgets it. */
+  const asked = useRef<unknown>(undefined);
   if (query.isFetchingNextPage === true) {
-    asked.current = pagesOf(query);
+    asked.current = query.data;
+  } else if (asked.current !== undefined && query.isFetching === true) {
+    asked.current = undefined;
   }
   const { busy, run } = useRefresh({
     isError: failed,
     /* Read only while failed, so React Query does not report every fetch to a healthy list. */
     isFetching: failed && query.isFetching === true,
     refetch: () =>
-      asked.current != null && asked.current === pagesOf(query)
+      asked.current !== undefined && asked.current === query.data
         ? query.fetchNextPage?.({ cancelRefetch: false })
         : query.refetch?.({ cancelRefetch: false }),
   });

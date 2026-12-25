@@ -19,22 +19,13 @@ const mockResults: TPrincipalSearchResult[] = [
 ];
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
-const mockRefetch = jest.fn();
-let mockFailed = false;
-
 jest.mock('librechat-data-provider/react-query', () => ({
   useSearchPrincipalsQuery: () => ({
-    data: mockFailed ? undefined : { results: mockResults },
+    data: { results: mockResults },
     isLoading: false,
-    isError: mockFailed,
-    error: mockFailed ? new Error('HTTP 500') : null,
-    refetch: mockRefetch,
+    error: null,
   }),
 }));
-
-afterEach(() => {
-  mockFailed = false;
-});
 
 test('names two groups with one name and address by their source, and others by address', async () => {
   const onAddPeople = jest.fn();
@@ -53,18 +44,4 @@ test('names two groups with one name and address by their source, and others by 
   expect(onAddPeople).toHaveBeenCalledWith([
     expect.objectContaining({ source: 'entra', idOnTheSource: 'directory-1' }),
   ]);
-});
-
-test('says a failed search failed instead of finding nobody, and searches again on request', async () => {
-  mockFailed = true;
-  render(<UnifiedPeopleSearch onAddPeople={jest.fn()} />);
-  const user = userEvent.setup();
-  await user.type(screen.getByRole('combobox'), 'des');
-
-  expect(await screen.findByText('com_ui_search_error')).toBeInTheDocument();
-  expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-  expect(mockRefetch).toHaveBeenCalled();
-  expect(screen.getByRole('combobox')).toHaveFocus();
 });

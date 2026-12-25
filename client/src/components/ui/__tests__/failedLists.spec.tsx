@@ -5,24 +5,29 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
+import { useForm, FormProvider } from 'react-hook-form';
 import { Button, ToastProvider } from '@librechat/client';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
 import type { NavLink } from '~/common';
 import ArchivedChatsTable from '~/components/Nav/SettingsTabs/General/ArchivedChatsTable';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import UnifiedPeopleSearch from '~/components/Sharing/PeoplePicker/UnifiedPeopleSearch';
 import MCPBuilderPanel from '~/components/SidePanel/MCPBuilder/MCPBuilderPanel';
+import SkillsDialog from '~/components/SidePanel/Agents/Tools/SkillsDialog';
 import SkillsSidePanel from '~/components/Skills/sidebar/SkillsSidePanel';
 import SharedLinks from '~/components/Nav/SettingsTabs/Data/SharedLinks';
 import GroupSidePanel from '~/components/Prompts/sidebar/GroupSidePanel';
 import MCPServerPage from '~/components/SidePanel/MCPBuilder/Page/Page';
 import { PromptGroupsProvider } from '~/Providers/PromptGroupsContext';
+import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
 import { useStaleFailure } from '~/hooks/useLoadFailure';
 import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import ShareView from '~/components/Share/ShareView';
+import LoadError from '~/components/ui/LoadError';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -44,6 +49,7 @@ jest.mock('librechat-data-provider', () => {
       getSharedStartupConfig: jest.fn(),
       getAvailableTools: jest.fn(),
       getActions: jest.fn(),
+      getConversationTags: jest.fn(),
     },
   };
 });
@@ -62,6 +68,12 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
+
+/* Reads the auth context itself rather than through `useAuthContext`. */
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: false, canCreate: false }),
+}));
 
 jest.mock('~/hooks/useCatalogWarmup', () => ({
   ...jest.requireActual('~/hooks/useCatalogWarmup'),
@@ -301,6 +313,27 @@ describe('a shared chat that could not be fetched', () => {
   });
 });
 
+function infinite(fetch: (context: { pageParam?: number }) => Promise<number>) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+  });
+  return renderHook(
+    () => {
+      const query = useInfiniteQuery(['list'], fetch, {
+        getNextPageParam: (page) => (page < 2 ? page + 1 : undefined),
+      });
+      /* Read while rendering, as the lists' own scrolling does. */
+      return { query, paging: query.isFetchingNextPage, failure: useStaleFailure(query) };
+    },
+    {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+}
+
 describe('a list whose next page failed', () => {
   it('asks again for that page, not only for the pages it has', async () => {
     let fail: (error: Error) => void = () => undefined;
@@ -310,24 +343,7 @@ describe('a list whose next page failed', () => {
         ? new Promise<number>((_, reject) => (fail = reject))
         : Promise.resolve(pageParam),
     );
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-      logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
-    });
-    const { result } = renderHook(
-      () => {
-        const query = useInfiniteQuery(['list'], fetch, {
-          getNextPageParam: (page) => (page < 2 ? page + 1 : undefined),
-        });
-        /* Read while rendering, as the lists' own scrolling does. */
-        return { query, paging: query.isFetchingNextPage, failure: useStaleFailure(query) };
-      },
-      {
-        wrapper: ({ children }: { children: React.ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      },
-    );
+    const { result } = infinite(fetch);
     await waitFor(() => expect(result.current.query.data?.pages).toEqual([1]));
 
     act(() => {
@@ -342,6 +358,40 @@ describe('a list whose next page failed', () => {
 
     await waitFor(() => expect(result.current.query.data?.pages).toEqual([1, 2]));
     expect(result.current.failure).toBeNull();
+  });
+});
+
+describe('a refresh that fails after a next page did', () => {
+  it('is what Retry repeats, so the rows shown are asked for again', async () => {
+    const down = new Set([2]);
+    let fail: (error: Error) => void = () => undefined;
+    const fetch = jest.fn(({ pageParam = 1 }: { pageParam?: number }) =>
+      down.has(pageParam)
+        ? new Promise<number>((_, reject) => (fail = reject))
+        : Promise.resolve(pageParam),
+    );
+    const { result } = infinite(fetch);
+    await waitFor(() => expect(result.current.query.data?.pages).toEqual([1]));
+    act(() => {
+      void result.current.query.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.paging).toBe(true));
+    act(() => fail(httpError(500)));
+    await waitFor(() => expect(result.current.failure).not.toBeNull());
+
+    down.add(1);
+    act(() => {
+      void result.current.query.refetch();
+    });
+    await waitFor(() => expect(result.current.query.isFetching).toBe(true));
+    act(() => fail(httpError(500)));
+    await waitFor(() => expect(result.current.query.isFetching).toBe(false));
+    down.clear();
+    fetch.mockClear();
+    act(() => result.current.failure?.retry());
+
+    await waitFor(() => expect(result.current.failure).toBeNull());
+    expect(fetch.mock.calls.map(([page]) => page.pageParam ?? 1)).toEqual([1]);
   });
 });
 
@@ -392,6 +442,26 @@ describe('the agent builder tool catalog', () => {
     return <Button aria-label={state} onClick={catalogFailure?.retry} />;
   }
 
+  function Notice() {
+    const { catalogFailure } = useAgentPanelContext();
+    return catalogFailure && <LoadError title="short" failure={catalogFailure} />;
+  }
+
+  it('does not ask again by itself when one of the failed sources refused for now', async () => {
+    jest.mocked(dataService.getMCPServers).mockResolvedValue({});
+    jest.mocked(dataService.getAvailableTools).mockRejectedValue(httpError(500));
+    jest.mocked(dataService.getActions).mockRejectedValue(httpError(429));
+    const client = open(() => (
+      <AgentPanelProvider>
+        <Notice />
+      </AgentPanelProvider>
+    ));
+
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(await screen.findByRole('alert')).toHaveTextContent('short');
+    expect(screen.queryByText('com_agents_error_retry_countdown')).not.toBeInTheDocument();
+  });
+
   it('is marked short when the tools could not be loaded, until a retry brings them', async () => {
     jest.mocked(dataService.getMCPServers).mockResolvedValue({});
     jest.mocked(dataService.getActions).mockResolvedValue([]);
@@ -411,5 +481,59 @@ describe('the agent builder tool catalog', () => {
     jest.mocked(dataService.getAvailableTools).mockRejectedValue(httpError(500));
     await act(() => client.refetchQueries());
     expect(await screen.findByRole('button', { name: 'short' })).toBeInTheDocument();
+  });
+});
+
+describe('a people search that failed', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not say nobody matches, and searches again on request', async () => {
+    const get = jest.spyOn(axios, 'get').mockRejectedValue(httpError(500));
+    open(() => <UnifiedPeopleSearch onAddPeople={jest.fn()} />);
+    await userEvent.type(screen.getByRole('combobox'), 'des');
+
+    expect(await screen.findByText('com_ui_search_error')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
+
+    get.mockResolvedValue({ data: { results: [] } });
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(screen.queryByText('com_ui_search_error')).not.toBeInTheDocument());
+    expect(screen.getByRole('combobox')).toHaveFocus();
+  });
+});
+
+describe('a bookmark filter whose bookmarks could not be loaded', () => {
+  it('does not say there are none, and offers to load them again', async () => {
+    const request = jest.mocked(dataService.getConversationTags);
+    request.mockRejectedValue(httpError(500));
+    open(() => <ChatFilterMenu />);
+    await userEvent.click(screen.getByTestId('chat-filter-menu'));
+    await userEvent.click(await screen.findByTestId('chat-filter-facets'));
+    await userEvent.click(await screen.findByTestId('chat-filter-bookmarks'));
+
+    expect(await screen.findByText('com_ui_bookmarks_load_error')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_bookmarks_title')).not.toBeInTheDocument();
+
+    const asked = request.mock.calls.length;
+    await userEvent.click(screen.getByRole('menuitem', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(asked));
+  });
+});
+
+describe('a skills dialog whose skills could not be loaded', () => {
+  function Dialog() {
+    const methods = useForm();
+    return (
+      <FormProvider {...methods}>
+        <SkillsDialog open={true} onOpenChange={jest.fn()} agentId="agent-1" />
+      </FormProvider>
+    );
+  }
+
+  it('says so instead of finding none', async () => {
+    jest.mocked(dataService.listSkills).mockRejectedValue(httpError(500));
+    open(Dialog);
+
+    expect(await screen.findByText('com_ui_skills_list_load_error')).toBeInTheDocument();
   });
 });

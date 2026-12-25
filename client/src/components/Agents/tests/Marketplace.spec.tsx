@@ -1,4 +1,5 @@
 import React from 'react';
+import axios from 'axios';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { dataService, EModelEndpoint } from 'librechat-data-provider';
@@ -327,15 +328,9 @@ describe('Marketplace controls and agent results', () => {
 
 it('says the categories could not be loaded instead of having none', async () => {
   const { useGetAgentCategoriesQuery } = jest.requireMock('~/data-provider');
-  const refetch = jest.fn();
-  useGetAgentCategoriesQuery.mockImplementation(() => ({
-    data: undefined,
-    isLoading: false,
-    isError: true,
-    error: new Error('HTTP 500'),
-    isFetching: false,
-    refetch,
-  }));
+  const real = jest.requireActual('~/data-provider/Agents/queries').useGetAgentCategoriesQuery;
+  useGetAgentCategoriesQuery.mockImplementation(real);
+  const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('HTTP 500'));
   marketplace.mockResolvedValue(response([]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClients.add(client);
@@ -348,7 +343,12 @@ it('says the categories could not be loaded instead of having none', async () =>
   );
 
   expect(await screen.findByText('com_ui_categories_load_error')).toBeInTheDocument();
+  get.mockResolvedValue({ data: mockCategories });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-  expect(refetch).toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.queryByText('com_ui_categories_load_error')).not.toBeInTheDocument(),
+  );
+
+  get.mockRestore();
   useGetAgentCategoriesQuery.mockImplementation(() => ({ data: mockCategories, isLoading: false }));
 });

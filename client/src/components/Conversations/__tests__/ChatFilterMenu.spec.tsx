@@ -10,20 +10,8 @@ const mockEndpointsConfig: Record<string, unknown> = {
   anthropic: { order: 1 },
 };
 
-const mockRefetchTags = jest.fn();
-let mockBookmarkAccess = false;
-
 jest.mock('~/data-provider', () => ({
-  useGetConversationTags: () =>
-    mockBookmarkAccess
-      ? {
-          data: undefined,
-          isError: true,
-          errorUpdatedAt: 1,
-          isFetching: false,
-          refetch: mockRefetchTags,
-        }
-      : { data: [] },
+  useGetConversationTags: () => ({ data: [] }),
   useGetEndpointsQuery: () => ({
     data: mockEndpointsConfig,
     errorUpdatedAt: 0,
@@ -40,7 +28,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useHasAccess: () => mockBookmarkAccess,
+  useHasAccess: () => false,
   useLocalize: () => (key: string) => key,
   useProjectsAccess: () => ({ loaded: true, canUse: false, canCreate: false }),
 }));
@@ -240,27 +228,5 @@ describe('ChatFilterMenu keyboard focus stability', () => {
 
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
-  });
-});
-
-describe('ChatFilterMenu bookmarks that could not be loaded', () => {
-  afterEach(() => {
-    mockBookmarkAccess = false;
-  });
-
-  it('says so instead of having none, and offers to load them again', async () => {
-    mockBookmarkAccess = true;
-    const user = userEvent.setup();
-    renderMenu();
-
-    await user.click(screen.getByTestId('chat-filter-menu'));
-    await user.click(await screen.findByTestId('chat-filter-facets'));
-    await user.click(await screen.findByTestId('chat-filter-bookmarks'));
-
-    expect(await screen.findByText('com_ui_bookmarks_load_error')).toBeInTheDocument();
-    expect(screen.queryByText('com_ui_no_bookmarks_title')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('menuitem', { name: 'com_ui_retry' }));
-    expect(mockRefetchTags).toHaveBeenCalled();
   });
 });

@@ -17,6 +17,7 @@ import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import { isTransientError } from '~/utils/errors';
 import { Panel } from '~/common';
 import store from '~/store';
 
@@ -118,7 +119,9 @@ export function AgentPanelProvider({
     failures.length === 0
       ? null
       : {
-          error: failures[0].error,
+          /* One refusal among them is enough to stop the automatic attempts, which repeat all. */
+          error: (failures.find((failure) => !isTransientError(failure.error)) ?? failures[0])
+            .error,
           isRetrying: failures.some((failure) => failure.isRetrying),
           stale: failures.every((failure) => failure.stale === true),
           retry: () => failures.forEach((failure) => failure.retry()),

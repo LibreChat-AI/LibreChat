@@ -255,18 +255,3 @@ describe('SkillsDialog pagination', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
-
-test('says the skills could not be loaded instead of finding none', () => {
-  mockInfiniteResult = {
-    ...mockInfiniteResult,
-    data: undefined,
-    isError: true,
-    hasNextPage: false,
-    error: new Error('HTTP 500'),
-  } as typeof mockInfiniteResult;
-
-  render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-
-  expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your skills");
-  expect(screen.queryByRole('list', { name: 'Skills' })).not.toBeInTheDocument();
-});
