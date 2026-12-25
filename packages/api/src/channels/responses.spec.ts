@@ -563,6 +563,46 @@ describe('the answer so far', () => {
       expect(readJob).not.toHaveBeenCalled();
     }));
 
+  const skipped = { server: 'files', status: 'mcp_unavailable', skipped: true } as const;
+  it.each<[string, Partial<Response>, object]>([
+    [
+      'the reason of a failed run',
+      { status: 'failed', reason: 'model_sign_in' },
+      { failureCode: 'model_sign_in', retryable: undefined },
+    ],
+    [
+      'a failure that may pass as retryable',
+      { status: 'failed', reason: 'model_busy' },
+      { failureCode: 'model_busy', retryable: true },
+    ],
+    [
+      'no reason it does not know',
+      { status: 'failed', reason: 'of_a_newer_server' as Response['reason'] },
+      { failureCode: undefined, retryable: true },
+    ],
+    [
+      'the tools an answer did without',
+      { status: 'completed', mcp: [skipped, { server: 'docs', status: 'ready' }] },
+      { toolsLeftOut: 'tool_unavailable' },
+    ],
+    [
+      'nothing left out when every tool loaded',
+      { status: 'completed', mcp: [{ server: 'docs', status: 'ready' }] },
+      { toolsLeftOut: undefined },
+    ],
+  ])('projects %s', (_name, result, expected) =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        completed_at: 5,
+        ...result,
+      });
+      const { snapshot } = await fixture(jest.fn(async () => job())).project(run);
+      for (const [key, value] of Object.entries(expected))
+        expect(snapshot[key as keyof typeof snapshot]).toBe(value);
+    }),
+  );
+
   it.each([
     ['max_output_tokens', 'completed'],
     ['max_tool_calls', 'completed'],

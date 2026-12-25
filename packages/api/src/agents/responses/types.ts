@@ -8,8 +8,12 @@
  * @see https://openresponses.org/specification
  */
 
+import type {
+  ResponseAccounting,
+  ScheduleMCPOutcome,
+  ChannelRunFailureCode,
+} from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librechat/data-schemas';
-import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { SummaryContentBlock } from '@librechat/agents';
 import type { SubagentBuffer } from '../aggregation';
 
@@ -563,6 +567,8 @@ export interface Response {
    * run went without them (each `skipped`); on a failed one, why it was refused.
    */
   mcp?: ScheduleMCPOutcome[];
+  /** LibreChat extension, on a failed channel run only: why it failed, for the gateway to word. */
+  reason?: ChannelRunFailureCode;
   /** Response ID */
   id: string;
 

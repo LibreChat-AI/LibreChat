@@ -539,7 +539,7 @@ describe('durable Channels worker', () => {
     const [reply] = thread.values();
     expect(thread.size).toBe(1);
     expect(reply).toBe(
-      'Something went wrong while generating a reply. Please try again. channel_run_retry',
+      'Something went wrong while generating a reply. Please try again. (code run-1) channel_run_retry',
     );
     await play(fixture());
     expect([...thread.values()]).toEqual([reply, expect.stringContaining('Final answer')]);
@@ -808,6 +808,8 @@ describe('durable Channels worker', () => {
   test('retries the failed terminal commit without posting again or starting optional delivery', async () => {
     const f = fixture();
     f.savedPlan(true);
+    /** A note about an answer that never arrived would read as if it had. */
+    f.state.snapshot!.toolsLeftOut = 'tool_sign_in';
     f.hooks.slack = async () => json({ ok: false, error: 'channel_not_found' });
     let commits = 0;
     f.hooks.commit = () => (commits++ === 0 ? json({ error: 'unavailable' }, 503) : undefined);
@@ -1495,12 +1497,10 @@ describe('several runs at once', () => {
     };
 
     test.each([
-      [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
       [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
       [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
       [404, { error: { code: 'model_not_found' } }, 'Ask your administrator, or use another agent'],
       [404, { error: { code: 'response_not_found' } }, 'Start a new thread'],
-      [429, { error: { code: 'insufficient_quota' } }, 'balance'],
       [400, { error: { code: 'content_policy_violation' } }, 'moderation'],
       [403, { message: 'private detail' }, 'This request could not be started.'],
       [400, { error: { code: 'private_code', message: 'private detail' } }, 'could not be started'],
@@ -1515,6 +1515,22 @@ describe('several runs at once', () => {
       ]);
       expect(JSON.stringify([c.texts(1), refusals()])).not.toContain('private');
       expect(c.log.warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
+      [429, { error: { code: 'insufficient_quota' } }, 'balance'],
+    ])('for the sender alone (%i %j) says why only to them', async (status, body, reason) => {
+      const c = crowd(1);
+      refusedBy(c.runs[0], status, body);
+      await c.work(16);
+      expect(c.texts(1).at(-1)).toBe(
+        'This request could not be started. The reason is only for you, so I send it privately.',
+      );
+      const told = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+      expect(told.map((request) => [request.body.get('user'), request.body.get('text')])).toEqual([
+        ['U1', expect.stringContaining(reason)],
+      ]);
     });
 
     test.each([

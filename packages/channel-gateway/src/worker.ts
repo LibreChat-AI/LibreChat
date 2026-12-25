@@ -28,16 +28,17 @@ import {
   PREVIEW_LIFETIME_MS,
 } from './preview';
 import {
-  buildHydratedThreadContext,
-  fetchThreadMessages,
-  formatThreadTranscript,
-} from './threadContext';
-import {
+  privateReason,
   durableSlackMessage,
   makeSlackPlan,
   streamFinalization,
   supportedRenderer,
 } from './render';
+import {
+  buildHydratedThreadContext,
+  fetchThreadMessages,
+  formatThreadTranscript,
+} from './threadContext';
 import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
 import { SlackClient, SlackWriteError } from './slack';
@@ -909,6 +910,9 @@ export class ChannelWorker {
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.reportUndelivered(run, token, signal);
+    /** A note about what an answer left out means nothing when the answer did not arrive. */
+    if (!deliveryFailed || run.snapshot?.status === 'failed')
+      await this.tellPrivately(run, bundle, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
@@ -1277,7 +1281,7 @@ export class ChannelWorker {
       (receipt.retryAt ?? 0) > now
     )
       return null;
-    const finalized = streamFinalization(run, parts, stream.shown, renderer);
+    const finalized = streamFinalization(run, parts, stream.shown, renderer, this.config.APP_TITLE);
     if (!finalized) return null;
     const closingTasks: SlackStreamChunk[] = [];
     if (stream.taskDisplayMode && stream.terminalTasks?.length) {
@@ -1669,6 +1673,37 @@ export class ChannelWorker {
     }
     receipt.externalFileId = allocation.fileId;
     return settle('confirmed');
+  }
+
+  /** Best effort, once the run is settled: see `privateReason`. */
+  private async tellPrivately(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const reason = privateReason(run, this.config.APP_TITLE);
+    if (!reason) return;
+    const { admission } = run;
+    const { channel, thread_ts: thread } = address(run);
+    try {
+      await sendNotice(
+        this.slack,
+        bundle.credentials.botToken,
+        {
+          channel,
+          user: admission.actor.externalUserId,
+          ...reason,
+          thread,
+          ...(admission.externalThreadKey !== admission.externalMessageKey && {
+            channelThread: thread,
+          }),
+        },
+        this.log,
+        signal,
+      );
+    } catch {
+      this.log.warn('slack_private_reason_unavailable');
+    }
   }
 
   /** Best effort: the run is settled already, and their next message asks them again. */

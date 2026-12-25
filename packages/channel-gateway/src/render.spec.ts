@@ -1,4 +1,8 @@
-import type { ChannelArtifact, ChannelRunView } from 'librechat-data-provider';
+import type {
+  ChannelArtifact,
+  ChannelRunView,
+  ChannelRunFailureCode,
+} from 'librechat-data-provider';
 import {
   chunkText,
   safeMrkdwn,
@@ -15,6 +19,7 @@ import {
   safeConversationURL,
   safeSummarySessionURL,
   accountingPriceDescription,
+  privateReason,
 } from './render';
 
 function run(): ChannelRunView {
@@ -222,6 +227,31 @@ describe('Slack answer rendering', () => {
     if (plan.parts.some((part) => part.kind === 'artifact'))
       expect(plan.parts.some((part) => part.operationId.endsWith(':artifact-status'))).toBe(true);
     else expect(plan.parts[0].text).toContain('omitted');
+  });
+
+  it('keeps what an answer went without when its text is shortened', () => {
+    const view = run();
+    view.snapshot!.text = 'answer '.repeat(15000);
+    view.snapshot!.toolsLeftOut = 'tool_unavailable';
+    const [part] = makeSlackPlan(view, false, 1).parts;
+    expect(part.text).toContain('Reply shortened');
+    expect(part.text).toContain('I answered without a tool server that did not respond.');
+    expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(39000);
+  });
+
+  it('says what an answer went without once when the cut keeps the end of its text', () => {
+    const view = run();
+    /** Long enough that only the footer does not fit beside the answer and its note. */
+    view.snapshot!.text = 'answer '.repeat(5540);
+    view.snapshot!.toolsLeftOut = 'tool_unavailable';
+    view.snapshot!.usage = {
+      inputTokens: 123456789,
+      outputTokens: 123456789,
+      totalTokens: 246913578,
+    };
+    const [part] = makeSlackPlan(view, false, 1, { telemetryFooter: true }).parts;
+    expect(part.text).toContain('Reply shortened');
+    expect(part.text.split('I answered without a tool server')).toHaveLength(2);
   });
 
   it('reflows rich blocks and explicitly bounds oversized required output under a reduced budget', () => {
@@ -1051,8 +1081,8 @@ describe('accounting and actor-lane summary', () => {
     const transient = run();
     transient.snapshot = { status: 'failed', retryable: true, text: '', elapsedMs: 500 };
     const retryMessage = durableSlackMessage(makeSlackPlan(transient).parts[0], rendererVersion);
-    expect(retryMessage.text).toBe(
-      'Something went wrong while generating a reply. Please try again.',
+    expect(retryMessage.text).toMatch(
+      /^Something went wrong while generating a reply\. Please try again\. \(code .+\)$/,
     );
     expect(retryMessage.text).not.toContain('\u2014');
     expect(retryMessage.blocks).toContainEqual({
@@ -1104,4 +1134,51 @@ describe('presentation boundaries', () => {
       }
     },
   );
+});
+
+it.each([
+  ['model_sign_in', 'C1', /did not accept the sign-in.*\(code 89abcdef\)$/],
+  ['model_unavailable', 'C1', /owner or an editor of the agent can change it\. \(code 89abcdef\)$/],
+  ['model_busy', 'C1', /busy or not reachable\. Try again in a moment\.$/],
+  ['tool_missing', 'C1', /owner or an editor of the agent has to remove or replace it\.$/],
+  ['user_key', 'D1', /^Your API key for this agent’s AI provider/],
+  ['user_key', 'C1', /^Something went wrong.*so I send it privately\.$/],
+  ['insufficient_quota', 'C1', /^Something went wrong.*so I send it privately\.$/],
+  ['a_reason_from_a_newer_server', 'D1', /^Something went wrong.*\(code 89abcdef\)$/],
+])('words a failed run with %s in %s', (failureCode, channel, sentence) => {
+  const failed = run();
+  failed.runId = '01234567-0123-4567-89ab-cdef89abcdef';
+  failed.admission.externalChannelId = channel;
+  failed.snapshot = {
+    status: 'failed',
+    responseId: 'resp_1',
+    failureCode: failureCode as ChannelRunFailureCode,
+    text: '',
+    elapsedMs: 500,
+  };
+  const message = durableSlackMessage(makeSlackPlan(failed).parts[0], rendererVersion);
+  expect(message.text).toMatch(sentence);
+});
+
+it.each([
+  ['user_key', 'failed', /^Your API key/, true],
+  ['tool_sign_in', 'failed', /needs your sign-in.*Open Acme/, true],
+  ['insufficient_quota', 'failed', /Acme balance is used up/, false],
+  ['tool_sign_in', 'completed', /^I answered without a tool that needs your sign-in/, true],
+] as const)('tells the sender alone about %s on a %s run', (code, status, sentence, button) => {
+  const shared = run();
+  shared.admission.externalChannelId = 'C1';
+  shared.conversationUrl = 'https://chat.example/c/abc';
+  shared.snapshot = {
+    status,
+    responseId: 'resp_1',
+    text: '',
+    elapsedMs: 500,
+    ...(status === 'failed' ? { failureCode: code } : { toolsLeftOut: code }),
+  };
+  const reason = privateReason(shared, 'Acme');
+  expect(reason?.text).toMatch(sentence);
+  expect(JSON.stringify(reason?.blocks ?? []).includes(shared.conversationUrl)).toBe(button);
+  shared.admission.externalChannelId = 'D1';
+  expect(privateReason(shared, 'Acme')).toBeUndefined();
 });

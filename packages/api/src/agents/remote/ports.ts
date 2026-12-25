@@ -387,7 +387,7 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   createRuntime(
     options: Pick<
       Parameters<typeof createResponseExecutionRuntime>[2],
-      'generateResponseId' | 'describeFailure'
+      'generateResponseId' | 'describeFailure' | 'failureReason'
     >,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */
