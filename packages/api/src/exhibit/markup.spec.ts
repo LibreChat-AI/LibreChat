@@ -70,6 +70,7 @@ it('says in words where each mark is and what is there', () => {
   ).toEqual({
     id: 'mk_1',
     version: 3,
+    how_to_read: expect.stringContaining('Note n of the message is about the element of mark n'),
     visible_area: '800x600',
     marks: [
       {

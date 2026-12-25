@@ -98,6 +98,10 @@ function placeOf([x, y, width, height]: number[]): string {
 const inWords = ({ name, text: said }: ArtifactMarkupElement): string =>
   said ? `${name} ${JSON.stringify(said)}` : name;
 
+/** Short notes were taken for the whole artifact: "rename" changed its title. */
+const HOW_TO_READ =
+  'Note n of the message is about the element of mark n, not about the artifact as a whole: "rename" there means the text of that element, not the title of the artifact. Handle every note.';
+
 /** What the agent reads about a drawing. The notes are in the person's message, by number. */
 export const describeMarkup = ({
   size,
@@ -109,6 +113,7 @@ export const describeMarkup = ({
 > => ({
   id: markupId,
   version: number,
+  how_to_read: HOW_TO_READ,
   visible_area: `${size[0]}x${size[1]}`,
   marks: marks.map(({ type, box, element: at, inside = [] }, index) => ({
     n: index + 1,
