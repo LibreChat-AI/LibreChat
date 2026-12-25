@@ -117,6 +117,12 @@ export default function Overview({
       <div className="mt-2">
         <ScheduleMCPRecovery
           outcomes={outcomes}
+          at={lastRun?.firedAt}
+          onRunAgain={
+            !canWrite || saving || toggling || actions.running || guard != null
+              ? undefined
+              : () => actions.runNow()
+          }
           fallbackAgentId={schedule.agent_id}
           agentNames={agentNames}
           onOpenAgent={(ownerId) => leave(`/c/new?agent_id=${encodeURIComponent(ownerId)}`)}

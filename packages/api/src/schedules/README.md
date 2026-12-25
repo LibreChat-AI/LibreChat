@@ -52,6 +52,11 @@ By default a schedule runs with what is ready. A server its agent uses that need
 unavailable, is not configured or may not be used does not refuse the schedule:
 
 - Creating, editing and enabling it are not refused.
+- A server that cannot be reached may only be starting. The occurrence stays due and its
+  servers are checked again about once a minute, for up to `interface.schedules.mcpWaitMinutes`
+  (default 5, 0 does not wait). It holds no place meanwhile (`retryAt` on the schedule keeps it
+  from being claimed), and Run now does not wait. A server the last run already went without
+  is not waited for again, so an outage delays a schedule once (`wait.ts`).
 - At each occurrence the readiness check still runs. The servers that are not ready are
   recorded on the run, each with its status and marked `skipped`, and named in the trigger
   the run is started from (`metadata.skip`, beside `metadata.servers`: every server the check

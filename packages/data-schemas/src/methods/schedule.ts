@@ -320,6 +320,8 @@ export type ScheduleMethods = {
     expectedConfigRevision?: number,
   ) => Promise<boolean>;
   releaseLease: (id: string, expectedClaimToken?: string) => Promise<boolean>;
+  /** Leaves the due run for later and gives up the lease; false when the claim was lost. */
+  deferSchedule: (id: string, claimToken: string, retryAt: Date) => Promise<boolean>;
   releaseLeaseByHolder: (id: string, leaseBy: string) => Promise<void>;
   revalidateClaim: (id: string, claimToken: string, requireEnabled?: boolean) => Promise<boolean>;
   advanceSchedule: (
@@ -1742,6 +1744,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     enabled: true,
     deleting: { $ne: true },
     nextRunAt: { $lte: now, ...(before && { $lt: before }) },
+    // Also matches the schedules without one.
+    retryAt: { $not: { $gt: now } },
     ...(before && { 'cadence.at': { $exists: false } }),
     ...(notBefore && {
       $and: [{ $or: [{ nextRunAt: { $gte: notBefore } }, { 'cadence.at': { $exists: true } }] }],
@@ -1922,6 +1926,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       filter.claimToken = expectedClaimToken;
     }
     const result = await Schedule().updateOne(filter, { $unset: { leaseUntil: 1, leaseBy: 1 } });
+    return (result.matchedCount ?? 0) > 0;
+  }
+
+  /**
+   * Leaves a claimed run due, not to be claimed again before `retryAt`. A manual run does not
+   * wait for it. The time passes by itself, so nothing has to clear it.
+   */
+  async function deferSchedule(id: string, claimToken: string, retryAt: Date): Promise<boolean> {
+    const result = await Schedule().updateOne(
+      { id, claimToken, enabled: true, deleting: { $ne: true } },
+      { $set: { retryAt }, $unset: { leaseUntil: 1, leaseBy: 1 } },
+    );
     return (result.matchedCount ?? 0) > 0;
   }
 
@@ -3578,6 +3594,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     acquireResumeLease,
     consumeResumeLease,
     releaseLease,
+    deferSchedule,
     releaseLeaseByHolder,
     revalidateClaim,
     advanceSchedule,

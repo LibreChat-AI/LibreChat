@@ -201,3 +201,18 @@ describe('Automations items', () => {
     expect(item.attention).toMatchObject({ tone: 'warning', label });
   });
 });
+
+describe('a schedule whose last run missed a server', () => {
+  const lastRun = { status: 'success' as const, firedAt: '2026-12-25T14:03:25Z' };
+  const item = (missing?: string) =>
+    scheduleItem({ ...baseSchedule, lastRun }, localize, 'en-US', false, 0, missing);
+
+  it('names the server while it is not back, and asks for nothing once it is', () => {
+    expect(item('ClickStack').attention).toMatchObject({
+      tone: 'warning',
+      label: 'com_ui_automations_missed_server:{"0":"ClickStack"}',
+    });
+    expect(groupItems([item('ClickStack')]).attention).toHaveLength(1);
+    expect(item().attention).toBeUndefined();
+  });
+});

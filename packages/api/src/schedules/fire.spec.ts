@@ -148,6 +148,7 @@ function makeMethods() {
     }),
     revalidateClaim: jest.fn(async () => true),
     releaseLeaseByHolder: jest.fn(async () => undefined),
+    deferSchedule: jest.fn(async () => true),
     deleteScheduleRun: jest.fn(
       async (id: string, when: Date, _status?: string, expectedConversationId?: string) => {
         const k = key(id, when);
@@ -1412,4 +1413,55 @@ it('never reserves or dispatches a new chat for a stored fixed target', async ()
   });
   expect(methods.reserveStartedRun).not.toHaveBeenCalled();
   expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+});
+
+describe('a server that cannot be reached', () => {
+  const WAITING: ScheduleLimits = { ...LIMITS, mcpWaitMinutes: 5 };
+  const down = (server = 'ClickStack') =>
+    new PreflightError([
+      { server: 'Linear', status: 'ready' },
+      { server, status: 'mcp_unavailable' },
+    ]);
+  const setup = (failure: Error) => {
+    const { methods } = makeMethods();
+    const deps = makeDeps(methods, {
+      getLimits: async () => WAITING,
+      preflightMCP: async () => {
+        throw failure;
+      },
+    });
+    return { methods, deps };
+  };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+  it('leaves the run due and takes no place while it waits', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(1));
+    expect(result).toEqual({ fired: false, skipped: 'server_wait' });
+    expect(methods.deferSchedule).toHaveBeenCalledWith('sched-1', 'ct-1', expect.any(Date));
+    expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+    expect(methods.advanceSchedule).not.toHaveBeenCalled();
+    expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it('runs without the server once the wait is over', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(5));
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  it('steps aside when it lost its claim meanwhile', async () => {
+    const { methods, deps } = setup(down());
+    methods.deferSchedule.mockResolvedValueOnce(false);
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(1));
+    expect(result).toEqual({ fired: false, skipped: 'superseded' });
+  });
+
+  it('does not make a manual run wait', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(0), { manual: true });
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
 });

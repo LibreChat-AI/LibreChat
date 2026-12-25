@@ -1511,6 +1511,28 @@ describe('acquireManualRunLease / releaseLease', () => {
   });
 });
 
+describe('deferSchedule', () => {
+  it('keeps the run due but unclaimed until the time, and lets a manual run through', async () => {
+    const due = new Date(Date.now() - 60_000);
+    const { id, user } = await methods.createSchedule(scheduleData({ nextRunAt: due }));
+    const claimed = await methods.claimDueSchedule({ instanceId: 'w1', leaseMs: 60_000 });
+    expect(await methods.deferSchedule(id, 'other', new Date())).toBe(false);
+    const later = new Date(Date.now() + 60_000);
+    expect(await methods.deferSchedule(id, claimed!.claimToken!, later)).toBe(true);
+
+    expect(await methods.claimDueSchedule({ instanceId: 'w2', leaseMs: 60_000 })).toBeNull();
+    expect(await methods.getDueSchedules(new Date(0), 10)).toEqual([]);
+    expect((await getSchedule(id)).nextRunAt?.getTime()).toBe(due.getTime());
+
+    const manual = await methods.acquireManualRunLease(id, user, 60_000);
+    expect(manual?.id).toBe(id);
+    await methods.releaseLease(id, manual!.claimToken);
+
+    await Schedule.updateOne({ id }, { $set: { retryAt: new Date(Date.now() - 1) } });
+    expect((await methods.claimDueSchedule({ instanceId: 'w2', leaseMs: 60_000 }))?.id).toBe(id);
+  });
+});
+
 describe('scheduled resume lease fencing', () => {
   it('atomically consumes the same live config generation and releases its lease', async () => {
     const schedule = await methods.createSchedule(scheduleData());

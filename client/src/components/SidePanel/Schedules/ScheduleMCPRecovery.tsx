@@ -1,53 +1,146 @@
+import { useTranslation } from 'react-i18next';
+import { Button, Spinner } from '@librechat/client';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
-import { scheduleMCPStatusLabel, scheduleMCPNeedsAgentRecovery } from './errors';
-import { useLocalize } from '~/hooks';
+import type { LocalizeFunction } from '~/common';
+import { isServerBack, recoveryOf, scheduleMCPStatusLabel } from './errors';
+import { useClockFormat, useLocalize, useMCPServerManager } from '~/hooks';
+import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
+import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
+import { getMessageTimestamp } from '~/utils';
 
-export default function ScheduleMCPRecovery({
-  outcomes,
-  fallbackAgentId,
-  agentNames,
-  onOpenAgent,
-}: {
+interface RecoveryProps {
   outcomes: ScheduleMCPOutcome[];
+  /** When the run that went without these servers started. */
+  at?: string;
   fallbackAgentId: string;
   agentNames?: Record<string, string>;
+  /** Starts the schedule now, offered once a server a run missed is back. */
+  onRunAgain?: () => void;
   onOpenAgent: (agentId: string) => void;
-}) {
+}
+
+/** What to say about a server a run went without, now that its connection is known. */
+function describe(
+  item: ScheduleMCPOutcome,
+  title: string,
+  time: string | undefined,
+  back: boolean,
+  localize: LocalizeFunction,
+): string {
+  if (back && item.skipped !== true) return `${title}: ${localize('com_ui_schedule_mcp_ready')}`;
+  if (item.status === 'mcp_unavailable' && item.skipped === true && time != null) {
+    return localize(back ? 'com_ui_schedule_mcp_back' : 'com_ui_schedule_mcp_offline', {
+      0: title,
+      1: time,
+    });
+  }
+  if (back) return localize('com_ui_schedule_mcp_connected', { 0: title });
+  return `${title}: ${localize(scheduleMCPStatusLabel(item))}`;
+}
+
+/**
+ * The servers a schedule's run went without, or was refused for: what happened, whether it still
+ * holds, and the one step that fixes it, taken here. The connection is read only while there is
+ * such a server to show, and the notice changes by itself once it is back.
+ */
+function Servers({
+  outcomes,
+  at,
+  fallbackAgentId,
+  agentNames,
+  onRunAgain,
+  onOpenAgent,
+}: RecoveryProps) {
   const localize = useLocalize();
-  const failures = outcomes.filter((item) => item.status !== 'ready');
-  if (failures.length === 0) return null;
+  const hour12 = useClockFormat();
+  const { i18n } = useTranslation();
+  const {
+    availableMCPServersMap,
+    connectionViews,
+    initializeServer,
+    isInitializing,
+    getServerStatusIconProps,
+    getConfigDialogProps,
+  } = useMCPServerManager({ observeToolAuthorization: true });
+  useMCPRefresh({ enabled: true });
   /** The run went ahead without these: a note for the owner, not a failure to announce. */
-  const skipped = failures.every((item) => item.skipped === true);
+  const skipped = outcomes.every((item) => item.skipped === true);
+  const time = getMessageTimestamp(at, i18n.language, hour12)?.absolute;
+  const dialog = getConfigDialogProps();
+  const missed = outcomes.filter((item) => item.skipped === true);
+  const allBack =
+    missed.length > 0 && missed.every((item) => isServerBack(item, connectionViews[item.server]));
 
   return (
-    <div className="space-y-1" role={skipped ? 'status' : 'alert'}>
-      {skipped && (
-        <p className="text-text-secondary text-xs">{localize('com_ui_schedule_mcp_skipped')}</p>
-      )}
-      {failures.map((item, index) => {
+    <div className="space-y-2" role={skipped ? 'status' : 'alert'}>
+      {outcomes.map((item, index) => {
         const ownerId = item.agentId ?? fallbackAgentId;
-        const ownerLabel = agentNames?.[ownerId] ?? ownerId;
+        const known = availableMCPServersMap?.[item.server];
+        const title = known?.title?.trim() || item.server;
+        const back = isServerBack(item, connectionViews[item.server]);
+        const step = back ? undefined : recoveryOf(item);
+        const busy = isInitializing(item.server);
+        const owner = agentNames?.[ownerId] ?? ownerId;
         return (
           <div
             key={`${item.server}:${ownerId}:${item.status}:${index}`}
-            className="text-text-secondary flex flex-wrap items-baseline gap-x-2 text-xs"
+            className="text-text-secondary flex flex-wrap items-center justify-between gap-2 text-xs"
           >
-            <p>
-              {item.server} ({ownerLabel}): {localize(scheduleMCPStatusLabel(item))}
+            <p className="min-w-0 flex-1 basis-40">
+              {describe(item, title, time, back, localize)}
+              {/* Only for a subagent's server: the schedule's own agent is on the same screen. */}
+              {ownerId !== fallbackAgentId && ` (${owner})`}
             </p>
-            {scheduleMCPNeedsAgentRecovery([item]) && (
-              <button
+            {step != null && known == null && (
+              <Button
                 type="button"
-                className="text-text-primary underline"
-                aria-label={`${item.server}, ${ownerLabel}: ${localize('com_ui_schedule_mcp_open_agent')}`}
+                variant="outline"
+                size="xs"
                 onClick={() => onOpenAgent(ownerId)}
               >
                 {localize('com_ui_schedule_mcp_open_agent')}
-              </button>
+              </Button>
+            )}
+            {step != null && known != null && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                aria-busy={busy}
+                aria-label={`${title}: ${localize(step.label)}`}
+                onClick={(event) => {
+                  if (step.kind === 'configure') {
+                    getServerStatusIconProps(item.server).onConfigClick(event);
+                  } else {
+                    void initializeServer(item.server);
+                  }
+                }}
+              >
+                {busy && <Spinner className="size-3" aria-hidden="true" />}
+                {localize(step.label)}
+              </Button>
             )}
           </div>
         );
       })}
+      {allBack && onRunAgain != null && (
+        <Button type="button" variant="outline" size="xs" onClick={onRunAgain}>
+          {localize('com_ui_schedule_mcp_run_again')}
+        </Button>
+      )}
+      {dialog != null && (
+        /* A portal's events still reach the schedule's form in React: saving there must not
+           save the schedule. */
+        <div onSubmit={(event) => event.stopPropagation()}>
+          <MCPConfigDialog {...dialog} />
+        </div>
+      )}
     </div>
   );
+}
+
+export default function ScheduleMCPRecovery({ outcomes, ...props }: RecoveryProps) {
+  const failures = outcomes.filter((item) => item.status !== 'ready');
+  return failures.length === 0 ? null : <Servers {...props} outcomes={failures} />;
 }

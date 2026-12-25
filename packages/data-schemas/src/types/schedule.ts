@@ -112,6 +112,8 @@ export interface ISchedule {
   eraseAttemptedAt?: Date;
   pendingMissed?: PendingMissedRun[];
   capacityFullAt?: Date;
+  /** The due run waits for a server until then, and is not claimed before. */
+  retryAt?: Date;
   lastRun?: {
     conversationId?: string;
     status: ScheduleRunStatus;

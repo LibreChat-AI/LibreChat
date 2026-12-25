@@ -28,7 +28,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
 };
 
 type EventMessage = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &
-  Partial<Pick<TMessage, 'text'>>;
+  Partial<Pick<TMessage, 'text' | 'messageId'>>;
 
 /**
  * The turn an event subscription started, drawn as the event rather than as a message the
@@ -100,6 +100,7 @@ export default function EventOrigin({
       subscription={origin.subscription}
       agentId={agentId}
       instructions={message.text}
+      messageId={message.messageId}
     />
   );
 }
@@ -140,6 +141,7 @@ function PostedCard({
       subscription={origin.subscription}
       agentId={agentId}
       instructions={message.text}
+      messageId={message.messageId}
     />
   );
 }
@@ -154,6 +156,7 @@ function Card({
   subscription,
   agentId,
   instructions,
+  messageId,
 }: {
   /** The whole event in one sentence, for screen readers; the visible parts are hidden from them. */
   summary: string;
@@ -165,6 +168,7 @@ function Card({
   subscription: string;
   agentId?: string | null;
   instructions?: string;
+  messageId?: string | null;
 }): ReactElement {
   const localize = useLocalize();
   const language = useLanguage();
@@ -230,6 +234,7 @@ function Card({
           )}
         </p>
       )}
+      {messageId != null && host.renderEventNotice?.({ subscription, agentId, messageId })}
       {text !== '' && (
         <div className="flex min-w-0 flex-col items-start">
           <Button

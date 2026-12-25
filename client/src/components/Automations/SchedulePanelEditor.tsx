@@ -455,6 +455,8 @@ function SchedulePanelBody({
                 outcomes={
                   f.mcpRecoveryOutcomes.length > 0 ? f.mcpRecoveryOutcomes : actions.outcomes
                 }
+                at={current?.lastRun?.firedAt}
+                onRunAgain={pending || busy || actions.running ? undefined : () => actions.runNow()}
                 fallbackAgentId={base?.agent_id ?? selectedAgentId}
                 agentNames={f.mcpRecoveryOutcomes.length > 0 ? agents.names : agentNames}
                 onOpenAgent={(ownerId) =>

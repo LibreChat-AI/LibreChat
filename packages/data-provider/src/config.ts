@@ -5306,6 +5306,10 @@ export const interfaceSchema = z
               'Receipt retry maxMs must be at least baseMs',
             )
             .optional(),
+          /** Minutes a due schedule waits for a server that cannot be reached, checking it about
+           *  once a minute, before it runs without it. Default 5; 0 does not wait. At most half
+           *  of `startWithinMinutes` (of `once.lateMinutes` for a one-time schedule). */
+          mcpWaitMinutes: z.number().int().min(0).max(60).optional(),
           mcpPreflightConcurrency: z.number().int().min(1).max(10).optional(),
           mcpPreflightTimeoutMs: z.number().int().min(1000).max(600000).optional(),
           /** Refuse schedules that are not filed under a chat project. Enforced on

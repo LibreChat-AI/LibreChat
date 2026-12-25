@@ -68,6 +68,8 @@ export function scheduleItem(
   locale: string,
   hour12: boolean,
   weekStartsOn: WeekStartDay,
+  /** The first server the last run went without that is still not back, by the name to show. */
+  missing?: string,
 ): AutomationItem {
   const rowState = scheduleRowState(schedule, localize);
   let attention: AttentionState | undefined;
@@ -89,6 +91,9 @@ export function scheduleItem(
           : localize('com_ui_automations_state_attention'),
       detail: rowState.label ?? localize('com_ui_automations_state_attention'),
     };
+  } else if (missing != null) {
+    const label = localize('com_ui_automations_missed_server', { 0: missing });
+    attention = { tone: 'warning', label, detail: label };
   }
 
   let next: string | undefined;

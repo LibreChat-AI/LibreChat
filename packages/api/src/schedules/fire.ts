@@ -16,6 +16,7 @@ import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
+import { recheckAt } from './wait';
 
 /** Consecutive balance skips (pre-fire or mid-generation) before auto-disable. */
 export const BALANCE_SKIP_DISABLE_THRESHOLD: number = 5;
@@ -542,6 +543,22 @@ export async function fireSchedule(
         return stepAsideSuperseded();
       }
       const failure = error instanceof PreflightError ? error : null;
+      const at =
+        failure == null || options?.manual === true || claimToken == null
+          ? null
+          : recheckAt(schedule, failure.outcomes, scheduledFor, new Date(), {
+              ...ownerLimits,
+              // The deployment decides how late a repeating run may start.
+              startWithinMinutes: deploymentLimits.startWithinMinutes,
+            });
+      if (at != null && claimToken != null) {
+        // Nothing is reserved yet, so the run holds no place while it waits.
+        if (!(await methods.deferSchedule(schedule.id, claimToken, at))) {
+          return stepAsideSuperseded();
+        }
+        logger.info(`[schedules] ${schedule.id} waits for a server that cannot be reached`);
+        return { fired: false, skipped: 'server_wait' };
+      }
       // Unless its owner asked for every server to be ready, a schedule runs without the
       // ones that are not: each is marked as skipped, which records why without failing the
       // run or suspending the schedule. With no outcome there is no server to leave out, and

@@ -71,6 +71,8 @@ jest.mock('~/Providers', () => ({
   }),
 }));
 
+const mockMissing = new Map<string, string>();
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
@@ -179,6 +181,11 @@ jest.mock('~/data-provider/Events', () => ({
     update: { mutate: mockUpdateSubMutate, isLoading: false },
     remove: { mutate: mockDeleteSubMutate, isLoading: false },
   }),
+}));
+
+jest.mock('~/components/SidePanel/Schedules/useMissingServers', () => ({
+  __esModule: true,
+  default: () => mockMissing,
 }));
 
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({

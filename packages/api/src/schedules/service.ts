@@ -582,6 +582,7 @@ export function createScheduleLimitsResolver(
         config.admissionConcurrency ?? DEFAULT_SCHEDULE_LIMITS.admissionConcurrency,
       fireConcurrency: config.fireConcurrency ?? DEFAULT_SCHEDULE_LIMITS.fireConcurrency,
       startWithinMinutes: config.startWithinMinutes ?? DEFAULT_SCHEDULE_LIMITS.startWithinMinutes,
+      mcpWaitMinutes: config.mcpWaitMinutes ?? DEFAULT_SCHEDULE_LIMITS.mcpWaitMinutes,
       mcpPreflightConcurrency:
         config.mcpPreflightConcurrency ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightConcurrency,
       mcpPreflightTimeoutMs:

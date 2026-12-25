@@ -291,6 +291,10 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     capacityFullAt: {
       type: Date,
     },
+    /** The due occurrence waits for a server that could not be reached; not claimed before. */
+    retryAt: {
+      type: Date,
+    },
     runCount: {
       type: Number,
       default: 0,

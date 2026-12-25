@@ -26,6 +26,7 @@ import {
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
@@ -167,6 +168,8 @@ function AvailableAutomations({
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const grantStates = useEventGrantStates(canEvents);
 
+  const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined);
+
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
   const [atomAgentFilter, setAtomAgentFilter] = useAtom(automationsAgentFilterAtom);
@@ -213,7 +216,16 @@ function AvailableAutomations({
     const next: AutomationItem[] = [];
     if (canSchedules) {
       for (const schedule of schedules.data?.schedules ?? []) {
-        next.push(scheduleItem(schedule, localize, i18n.language, hour12, weekStartsOn));
+        next.push(
+          scheduleItem(
+            schedule,
+            localize,
+            i18n.language,
+            hour12,
+            weekStartsOn,
+            missing.get(schedule.id),
+          ),
+        );
       }
     }
     if (canEvents) {
@@ -241,6 +253,7 @@ function AvailableAutomations({
     connectionChoices,
     connectionText,
     grantStates,
+    missing,
     localize,
     i18n.language,
     hour12,
