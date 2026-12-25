@@ -89,8 +89,9 @@ function withPluginServers(configured) {
 
 /**
  * Initialize MCP servers
+ * @param {{ sealed?: boolean }} [options] `sealed` for a process that cannot open stored credentials
  */
-async function initializeMCPs() {
+async function initializeMCPs({ sealed } = {}) {
   const appConfig = await getAppConfig({ baseOnly: true });
   const mcpServers = withPluginServers(appConfig.mcpConfig);
 
@@ -110,6 +111,7 @@ async function initializeMCPs() {
         appConfig?.mcpAppSandbox?.maxActionPreviewChars,
         appConfig?.mcpAppSandbox?.operationLimits,
       ),
+      sealed,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);

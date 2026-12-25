@@ -2,14 +2,9 @@
 /* Not the web process's file, which holds secrets this process refuses to start with. */
 process.env.LIBRECHAT_ENV_PATH ||= '.env.agent-host';
 require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH });
-const {
-  reserveWebSecrets,
-  cleanClientVariables,
-  requireStorageCredentials,
-} = require('@librechat/api/credentials');
+const { reserveWebSecrets, cleanClientVariables } = require('@librechat/api/credentials');
 reserveWebSecrets();
 cleanClientVariables();
-requireStorageCredentials();
 
 const telemetry = require('./telemetry');
 const path = require('path');
@@ -152,7 +147,7 @@ const open = async ({ config, settings, address }) => {
   runSignIn.use(createRunSignInClient(settings));
   ask = createRunAsker(settings);
   await runAsSystem(async () => {
-    await initializeMCPs();
+    await initializeMCPs({ sealed: true });
     await initializeOAuthReconnectManager();
   });
   initializeBackgroundResponses(address);

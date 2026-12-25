@@ -6,6 +6,7 @@ export { readRunHostSettings } from './settings';
 export { createRunIntake, onlyQueued } from './intake';
 export { announceTurn } from './generation';
 export { createPersonTokens, createTurnSignInReader } from './person';
+export { createEventRowReader } from './answer';
 export { createRunGrantReader } from './grant';
 export { createRunSecrets } from './secret';
 export { createRunAsker } from './question';

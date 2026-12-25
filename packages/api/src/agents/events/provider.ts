@@ -415,11 +415,6 @@ export interface Replying {
     kind: 'answer' | 'error',
   ): Promise<ReplyResult>;
   /**
-   * Whether the item waits on an answer whatever its subscription chose, such as a Linear
-   * agent session, which shows as unanswered until the agent responds. Absent, none does.
-   */
-  awaits?(target: ReplyTarget): boolean;
-  /**
    * Shows the item that an agent took the event up, for one that expects a sign within
    * seconds of being raised, such as a new Linear agent session. Called once the event was
    * queued for a run; `key` is the delivery's own id. Never throws.
@@ -643,6 +638,11 @@ export interface Provider<S = unknown> {
    * never asked of it; see `groupOf`. A later `custom` grouping derives its key here as well.
    */
   group?(occurrence: Occurrence, by: SubscriptionGroupBy): Group | null;
+  /**
+   * Whether the item waits on an answer whatever its subscription chose, such as a Linear
+   * agent session, which shows as unanswered until the agent responds. Absent, none does.
+   */
+  awaits?(target: ReplyTarget): boolean;
   /** Event types for an item whose turns can be stopped by the provider. */
   stopEvents?(item: string): readonly string[] | undefined;
   /** Fixed model-facing description of a reply destination, absent for an invalid target. */

@@ -223,6 +223,7 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
     });
 
@@ -248,7 +249,16 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
+    });
+
+    it('tells the registry when this process cannot open stored credentials', async () => {
+      mockGetAppConfig.mockResolvedValue({ mcpConfig: null });
+
+      await initializeMCPs({ sealed: true });
+
+      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-1)).toBe(true);
     });
 
     it('should handle undefined mcpSettings gracefully', async () => {
@@ -272,6 +282,7 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
     });
 

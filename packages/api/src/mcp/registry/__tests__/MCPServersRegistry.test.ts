@@ -8,6 +8,7 @@ import {
   DEFAULT_MCP_APP_MAX_ACTIVE_VIEWS,
   DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS,
 } from 'librechat-data-provider';
+import type { RunSecrets } from '~/agents/host/context';
 import type * as t from '~/mcp/types';
 import {
   MCPServersRegistry,
@@ -17,6 +18,7 @@ import { ServerConfigsCacheInMemory } from '~/mcp/registry/cache/ServerConfigsCa
 import { MCPCommittedWriteError, MCPInspectionFailedError } from '~/mcp/errors';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
+import { withRunTicket } from '~/agents/host/context';
 import { processMCPEnv } from '~/utils/env';
 
 // Mock MCPServerInspector to avoid actual server connections
@@ -106,6 +108,53 @@ describe('MCPServersRegistry', () => {
   // Tests for getPrivateServerConfig have been removed
   // The new architecture uses getServerConfig() which checks cache first, then DB
   // Private server functionality is now handled by the DB repository (not yet implemented)
+
+  describe('in a process that cannot open stored credentials', () => {
+    const sealed = () => {
+      const made = new MCPServersRegistry(
+        mockMongoose,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      const { get, getAll } = made['dbConfigsRepo'];
+      return { made, reads: [jest.mocked(get), jest.mocked(getAll)] };
+    };
+
+    it('reads the servers once for a run', async () => {
+      const { made, reads } = sealed();
+      const secrets = {} as RunSecrets;
+      const read = async () => {
+        await made.getAllServerConfigs('user-1', undefined, 'USER');
+        await made.getServerConfig('notes', 'user-1', undefined, 'USER');
+      };
+      await withRunTicket('ticket', () => read().then(read), { secrets });
+      reads.forEach((found) => expect(found).toHaveBeenCalledTimes(1));
+      await withRunTicket('other', read, { secrets: {} as RunSecrets });
+      reads.forEach((found) => expect(found).toHaveBeenCalledTimes(2));
+    });
+
+    it('reads them again once the web process inspected one', async () => {
+      const { made, reads } = sealed();
+      const inspect = jest.fn(async () => undefined);
+      const secrets = { servers: { inspect } } as unknown as RunSecrets;
+      const failed = { ...testParsedConfig, inspectionFailed: true, source: 'yaml' as const };
+      await made['cacheConfigsRepo'].add('notes', testParsedConfig);
+      await withRunTicket(
+        'ticket',
+        async () => {
+          await made.getAllServerConfigs('user-1');
+          await made.recoverServerConfig('notes', failed, 'user-1');
+          await made.getAllServerConfigs('user-1');
+        },
+        { secrets },
+      );
+      expect(inspect).toHaveBeenCalledWith('notes');
+      expect(reads[1]).toHaveBeenCalledTimes(2);
+    });
+  });
 
   describe('getAllServerConfigs', () => {
     it('should return servers from cache repository', async () => {

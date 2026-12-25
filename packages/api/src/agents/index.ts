@@ -68,7 +68,7 @@ export * from './events/sources';
 export * from './events/tokens';
 export * from './events/receive';
 export { createProviders } from './events/providers';
-export { createAnswerReader, createReplySources } from './events/reply';
+export { awaitsReply, createAnswerReader, createReplySources } from './events/reply';
 export type { ReplyDeps } from './events/reply';
 export { createCancel } from './events/cancel';
 export type { CancelDeps, Cancelled } from './events/cancel';

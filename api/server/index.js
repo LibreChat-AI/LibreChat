@@ -436,6 +436,11 @@ const startServer = async () => {
       service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
       signIn: require('./services/Agents/signin'),
       secrets: require('./services/Agents/secrets'),
+      servers: require('./services/Agents/servers'),
+      events: {
+        takeAnswer: (...run) => require('./services/Events/subject').takeAnswer(...run),
+        locate: (...asked) => require('./services/Events/watch').locate(...asked),
+      },
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));

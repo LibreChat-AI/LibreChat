@@ -13,6 +13,20 @@ const {
   persistMCPAuthorizationFenceRetry,
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 
+/** Fences the tool lists of a server while a person's stored sign-in there changes. */
+async function changeCredentials(scope) {
+  const appConfig = await getAppConfig({ tenantId: getTenantId(), userId: scope.userId });
+  return prepareMCPAuthorizationMutation(scope, {
+    invalidateRecoveryGeneration: invalidateCachedTools,
+    persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+    clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+    clearLocalRecovery: (userId, serverName) =>
+      getMCPManager()?.clearCatalogRecoveryState?.(userId, serverName),
+    retryDelaysMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryMs,
+    attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
+  });
+}
+
 /**
  * Initialize OAuth reconnect manager
  */
@@ -31,18 +45,7 @@ async function initializeOAuthReconnectManager() {
       tokenMethods,
       createOAuthReconnectionTracker(startupConfig),
       undefined,
-      async (scope) => {
-        const appConfig = await getAppConfig({ tenantId: getTenantId(), userId: scope.userId });
-        return prepareMCPAuthorizationMutation(scope, {
-          invalidateRecoveryGeneration: invalidateCachedTools,
-          persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-          clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-          clearLocalRecovery: (userId, serverName) =>
-            getMCPManager()?.clearCatalogRecoveryState?.(userId, serverName),
-          retryDelaysMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryMs,
-          attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
-        });
-      },
+      changeCredentials,
     );
     logger.info(`OAuth reconnect manager initialized successfully.`);
   } catch (error) {
@@ -51,3 +54,4 @@ async function initializeOAuthReconnectManager() {
 }
 
 module.exports = initializeOAuthReconnectManager;
+module.exports.changeCredentials = changeCredentials;

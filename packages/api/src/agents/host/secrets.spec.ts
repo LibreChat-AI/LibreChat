@@ -6,7 +6,6 @@ import { assertNoWebSecrets, WEB_SECRETS, reserveWebSecrets } from './secrets';
 const SHARED = [
   ...['MONGO_URI', 'REDIS_URI', 'REDIS_PASSWORD', 'MEILI_MASTER_KEY'],
   ...['AGENT_SIGNING_KEY', 'RAG_OPENAI_API_KEY'],
-  ...['CREDS_KEY', 'CREDS_KEY_PREVIOUS', 'CREDS_IV'],
   /** Files. */
   ...['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'FIREBASE_API_KEY'],
   ...['CLOUDFRONT_KEY_PAIR_ID', 'CLOUDFRONT_PRIVATE_KEY', 'IMAGE_SIGNING_KEY_PATH'],

@@ -1,3 +1,4 @@
+import type { ParsedServerConfig } from '~/mcp/types';
 import {
   bindToolApprovalIdentity,
   getToolApprovalBinding,
@@ -8,6 +9,7 @@ import {
 } from '~/tools/approval';
 import { buildMCPToolReviewAuthority } from '~/mcp/approval';
 import { createMCPToolApprovalMetadata } from './metadata';
+import { markSecret, withSecretMarks } from '~/mcp/sealed';
 import { buildMCPToolApprovalBinding } from './modes';
 import { createSafeUser } from '~/utils/env';
 
@@ -78,6 +80,34 @@ test('metadata capture is request-local and refreshes effective authority withou
   first.attach([changed]);
   expect(getToolApprovalBinding(changed)).not.toBe(before);
   expect(getToolApprovalBinding(a)).toBe(before);
+});
+
+test('an approval outlives the marks of stored credentials, and ends with a replaced key', () => {
+  const server = (key: string) => ({
+    ...config,
+    source: 'user' as const,
+    dbId: 'db-1',
+    apiKey: { source: 'admin' as const, authorization_type: 'bearer' as const, key },
+  });
+  const marked = (key: string, stored: string) => ({
+    ...server(key),
+    secretMarks: { apiKey: markSecret(stored) },
+  });
+  const sealed = (stored: string) => {
+    const { secretMarks } = marked('', stored);
+    return { ...withSecretMarks({ ...server('key'), secretMarks }), secretMarks };
+  };
+  const digests = (selected: ParsedServerConfig) => [
+    buildMCPToolApprovalBinding('db', selected),
+    buildMCPToolReviewAuthority({ serverName: 'db', config: selected, user }),
+  ];
+  const before = digests(server('key'));
+  expect(before).toEqual([expect.any(String), expect.any(String)]);
+  expect(digests(marked('key', 'stored'))).toEqual(before);
+  expect(digests(marked('other', 'replaced'))).not.toEqual(before);
+  const held = digests(sealed('stored'));
+  expect(digests(sealed('stored'))).toEqual(held);
+  digests(sealed('replaced')).forEach((digest, index) => expect(digest).not.toBe(held[index]));
 });
 
 test('review-only metadata pins resolved routes, preserves raw identity, and excludes unrelated user secrets', () => {

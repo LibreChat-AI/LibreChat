@@ -41,6 +41,16 @@ const secretsWith = (own: Partial<RunSecrets>): RunSecrets => ({
   sandbox: jest.fn(),
   worker: jest.fn(),
   search: jest.fn(),
+  settings: jest.fn(),
+  answer: jest.fn(),
+  find: jest.fn(),
+  servers: {
+    key: jest.fn(),
+    values: jest.fn(),
+    inspect: jest.fn(),
+    tokens: jest.fn(),
+    signIn: jest.fn(),
+  },
   ...own,
 });
 
