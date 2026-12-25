@@ -2,11 +2,13 @@ import { randomBytes } from 'crypto';
 import type { Model } from 'mongoose';
 import type {
   IArtifact,
+  LeanArtifact,
   IArtifactNote,
   LeanArtifactNote,
   KeepArtifactNotesInput,
 } from '~/types/exhibit';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { visibleArtifact } from './read';
 
 /** On one artifact. Two people at the same moment can go over it a little. */
 const MAX_NOTES = 500;
@@ -15,6 +17,8 @@ const MAX_NOTES_EACH = 100;
 export interface ExhibitNoteMethods {
   /** Keeps all of them or none. The caller has checked the access. */
   keepArtifactNotes: (input: KeepArtifactNotesInput) => Promise<'kept' | 'full' | 'gone'>;
+  /** Null if the artifact is deleted. Changes no note, and is no edit of the artifact. */
+  nameArtifactNotes: (artifactId: string, isNamed: boolean) => Promise<LeanArtifact | null>;
   /** Of all versions, in the order they were kept. */
   listArtifactNotes: (artifactId: string) => Promise<LeanArtifactNote[]>;
   /** With `user`, only one of that person. False if there is none. */
@@ -32,6 +36,40 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
     artifactId,
   });
 
+  /**
+   * The number that stands for a person here: the one on their notes, or else the next. Somebody who
+   * deletes all of theirs gets a new one, as nothing else says which one they had.
+   */
+  async function readerOf(artifactId: string, user: string): Promise<number | undefined> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const Note: Model<IArtifactNote> = mongoose.models.ArtifactNote;
+    const key = keyOf(artifactId, 'readerOfArtifactNotes');
+    const own = await Note.findOne({ ...key, user, reader: { $exists: true } })
+      .select('reader')
+      .lean<Pick<IArtifactNote, 'reader'>>();
+    if (own) {
+      return own.reader;
+    }
+    const artifact = await Artifact.findOneAndUpdate(
+      { ...visibleArtifact, ...key },
+      { $inc: { readerCount: 1 } },
+      { returnDocument: 'after', timestamps: false },
+    ).lean<LeanArtifact>();
+    return artifact?.readerCount;
+  }
+
+  async function nameArtifactNotes(
+    artifactId: string,
+    isNamed: boolean,
+  ): Promise<LeanArtifact | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.findOneAndUpdate(
+      { ...visibleArtifact, ...keyOf(artifactId, 'nameArtifactNotes') },
+      isNamed ? { $unset: { hidesNames: 1 } } : { $set: { hidesNames: true } },
+      { returnDocument: 'after', timestamps: false },
+    ).lean<LeanArtifact>();
+  }
+
   async function keepArtifactNotes({
     marks,
     ...about
@@ -47,9 +85,14 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
     if (all + marks.length > MAX_NOTES || own + marks.length > MAX_NOTES_EACH) {
       return 'full';
     }
+    const reader = about.isNamed ? undefined : await readerOf(artifactId, user);
+    if (!about.isNamed && reader === undefined) {
+      return 'gone';
+    }
     const notes = marks.map((mark) => ({
       ...mark,
       ...about,
+      ...(reader !== undefined && { reader }),
       noteId: `nt_${randomBytes(8).toString('hex')}`,
     }));
     await Note.insertMany(notes);
@@ -117,5 +160,5 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
     return true;
   }
 
-  return { keepArtifactNotes, listArtifactNotes, deleteArtifactNote };
+  return { nameArtifactNotes, keepArtifactNotes, listArtifactNotes, deleteArtifactNote };
 }

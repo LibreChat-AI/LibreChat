@@ -18,10 +18,10 @@ import {
 } from './input';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { parseNames, parseNotes } from './notes';
 import { credentialsOf } from './origin/viewer';
 import { parseMarkup } from './markup';
 import { parseReport } from './report';
-import { parseNotes } from './notes';
 
 /** Codes that are not simply a bad request. */
 const statuses: Partial<Record<TArtifactErrorCode, number>> = {
@@ -35,6 +35,7 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   markup_too_large: 413,
   markup_disabled: 403,
   notes_full: 409,
+  names_changed: 409,
   note_not_found: 404,
   version_conflict: 409,
   revision_conflict: 409,
@@ -92,6 +93,8 @@ export interface ArtifactHandlers {
   listNotes: Handler;
   /** Keeps notes on a version, for everybody who sees the artifact. */
   keepNotes: Handler;
+  /** Sets whether notes show who wrote them. */
+  nameNotes: Handler;
   removeNote: Handler;
   getFile: Handler;
 }
@@ -313,6 +316,13 @@ export function createArtifactHandlers({
         ? await service.notes.keep(caller, param(req, 'id'), number, input.value)
         : input;
       send(res, kept, 201);
+    }),
+    nameNotes: handle('Note names', async (req, res, caller) => {
+      const input = parseNames(req.body);
+      const named = input.ok
+        ? await service.notes.name(caller, param(req, 'id'), input.value.isNamed)
+        : input;
+      send(res, named);
     }),
     removeNote: handle('Note deletion', async (req, res, caller) => {
       const removed = await service.notes.remove(caller, param(req, 'id'), param(req, 'noteId'));

@@ -49,7 +49,13 @@ function connect(stage: HTMLElement): MarkLink {
   };
 }
 
-function Host({ canEdit, canKeep }: { canEdit: boolean; canKeep: boolean }) {
+interface HostProps {
+  canEdit: boolean;
+  canKeep: boolean;
+  hidesNames?: boolean;
+}
+
+function Host({ canEdit, canKeep, hidesNames }: HostProps) {
   const [link, setLink] = useState<MarkLink | null>(null);
   return (
     <>
@@ -61,6 +67,7 @@ function Host({ canEdit, canKeep }: { canEdit: boolean; canKeep: boolean }) {
           title="Sales"
           artifactId="one"
           canEdit={canEdit}
+          hidesNames={hidesNames}
           onAsk={onAsk}
           onKept={canKeep ? onKept : undefined}
           onClose={onClose}
@@ -75,20 +82,27 @@ type Session = ContextType<typeof AuthContext>;
 /** Only what is read of it. */
 const signedIn = (id: string) => ({ user: { id } }) as Session;
 
-async function open({ canEdit = true, canKeep = false, atoms = store(), account = 'ana' } = {}) {
-  const view = render(
-    <QueryClientProvider
-      client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
-    >
+async function open({
+  canEdit = true,
+  canKeep = false,
+  hidesNames = false,
+  atoms = store(),
+  account = 'ana',
+} = {}) {
+  const client = new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } });
+  const page = (isHidden: boolean) => (
+    <QueryClientProvider client={client}>
       <Provider store={atoms}>
         <AuthContext.Provider value={signedIn(account)}>
-          <Host canEdit={canEdit} canKeep={canKeep} />
+          <Host canEdit={canEdit} canKeep={canKeep} hidesNames={isHidden} />
         </AuthContext.Provider>
       </Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(page(hidesNames));
   await waitFor(() => expect(screen.getByTestId('exhibit-sketch')).toHaveClass('touch-none'));
-  return view;
+  /** Somebody turns names on the artifact off or on. */
+  return { ...view, hide: (isHidden: boolean) => view.rerender(page(isHidden)) };
 }
 const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));
 const note = (number: number) => screen.getByRole('textbox', { name: `Note for mark ${number}` });
@@ -404,6 +418,7 @@ describe('keeping the notes on the artifact', () => {
         'one',
         3,
         {
+          isNamed: true,
           size: [800, 600],
           marks: [
             { ...box, scroll: 104, note: 'Bigger' },
@@ -434,6 +449,39 @@ describe('keeping the notes on the artifact', () => {
     unmount();
     await open({ canKeep: true });
     expect(screen.getByText(/with your name/)).toBeVisible();
+  });
+
+  it('keeps them only as the person was told, and asks again when that has changed', async () => {
+    const { hide } = await open({ canKeep: true, hidesNames: true });
+    expect(screen.getByText(/without your name/)).toBeVisible();
+    draw([80, 60], [200, 200]);
+    /** Names are turned on meanwhile, which nobody notices while they draw. */
+    hide(false);
+    expect(screen.getByText(/without your name/)).toBeVisible();
+    keep.mockRejectedValueOnce(
+      Object.assign(new AxiosError('changed'), {
+        response: { status: 409, data: { error: { code: 'names_changed' } } },
+      }),
+    );
+    await press('Keep on artifact');
+    expect(await screen.findByText(/Nothing was kept yet.*with your name/)).toBeVisible();
+    expect(keep.mock.calls[0][2].isNamed).toBe(false);
+    expect(onKept).not.toHaveBeenCalled();
+    keep.mockResolvedValue({ notes: [] });
+    await press('Keep on artifact');
+    await waitFor(() => expect(onKept).toHaveBeenCalledTimes(1));
+    expect(keep.mock.calls[1][2].isNamed).toBe(true);
+  });
+
+  it('says what holds now to somebody who has not begun', async () => {
+    const { hide } = await open({ canKeep: true });
+    hide(true);
+    expect(screen.getByText(/without your name/)).toBeVisible();
+    keep.mockResolvedValue({ notes: [] });
+    draw([80, 60], [200, 200]);
+    await press('Keep on artifact');
+    await waitFor(() => expect(keep).toHaveBeenCalled());
+    expect(keep.mock.calls[0][2].isNamed).toBe(false);
   });
 
   it('changes nothing while they are on their way', async () => {

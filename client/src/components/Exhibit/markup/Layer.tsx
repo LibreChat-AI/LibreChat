@@ -108,6 +108,8 @@ export interface LayerProps {
   artifactId: string;
   version: number;
   title: string;
+  /** Notes on the artifact are shown without names. */
+  hidesNames?: boolean;
   /** Whether the person may ask for a change, and not only show something. */
   canEdit: boolean;
   /** Puts the notes into a message, which the person reads and sends, or not. */
@@ -124,6 +126,7 @@ export default function Layer({
   artifactId,
   version,
   title,
+  hidesNames = false,
   canEdit,
   onAsk,
   onKept,
@@ -136,7 +139,12 @@ export default function Layer({
   const keep = useKeepArtifactNotesMutation(artifactId);
   /** What is on its way is what others will read, so nothing changes until the answer. */
   const isLocked = save.isLoading || keep.isLoading;
-  const drawing = useBook(link, useKey(artifactId, version), room, isLocked);
+  const drawing = useBook(link, {
+    key: useKey(artifactId, version),
+    room,
+    isLocked,
+    isNamed: !hidesNames,
+  });
   const { book, edit, isFull, isPlain, drop } = drawing;
   const { marks, notes } = book;
   const { width, height } = book.size;
@@ -196,8 +204,14 @@ export default function Layer({
     save.reset();
     const kept = marks.map((mark) => toKept(mark, notes[mark.id]));
     keep.mutate(
-      { version, notes: { size, marks: kept } },
+      { version, notes: { size, marks: kept, isNamed: book.isNamed } },
       {
+        /** Refused only when it is the other way round by now. The person sees that and decides. */
+        onError: (error) => {
+          if (artifactError(error)?.code === 'names_changed') {
+            drawing.tell(!book.isNamed);
+          }
+        },
         onSuccess: () => {
           drop();
           done();
@@ -219,15 +233,22 @@ export default function Layer({
     }
   };
 
+  const told = localize(
+    book.isNamed ? 'com_ui_exhibit_notes_named' : 'com_ui_exhibit_notes_unnamed',
+  );
   const statusOf = () => {
     if (save.isError || keep.isError) {
-      const isCrowded = artifactError(keep.error)?.code === 'notes_full';
+      const code = artifactError(keep.error)?.code;
+      if (code === 'names_changed') {
+        return `${localize('com_ui_exhibit_names_changed')} ${told}`;
+      }
+      const isCrowded = code === 'notes_full';
       return localize(isCrowded ? 'com_ui_exhibit_notes_full' : 'com_ui_exhibit_mark_failed');
     }
     if (isFull) {
       return localize('com_ui_exhibit_mark_full', { 0: String(MAX_MARKS) });
     }
-    return onKept && localize('com_ui_exhibit_notes_named');
+    return onKept && told;
   };
   return (
     <>

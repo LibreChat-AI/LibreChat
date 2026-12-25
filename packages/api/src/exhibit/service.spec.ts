@@ -179,6 +179,7 @@ beforeAll(async () => {
   router.post('/:id/versions/:number/markup', on(handlers.markup));
   router.post('/:id/versions/:number/notes', on(handlers.keepNotes));
   router.get('/:id/notes', on(handlers.listNotes));
+  router.put('/:id/note-names', on(handlers.nameNotes));
   router.delete('/:id/notes/:noteId', on(handlers.removeNote));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
   app = express();
@@ -201,7 +202,7 @@ beforeEach(async () => {
   await db.seedDefaultRoles();
 });
 
-type Method = 'get' | 'post' | 'patch' | 'delete';
+type Method = 'get' | 'post' | 'patch' | 'delete' | 'put';
 const newUser = () => new mongoose.Types.ObjectId().toString();
 const call = (user: string, method: Method, url = '', body?: object, tenant?: string) => {
   const sent = request(app)[method](`/a${url}`).set('x-user', user);
@@ -535,6 +536,7 @@ const drawing = {
 };
 
 const kept = {
+  isNamed: true,
   size: [800, 600],
   marks: [
     { type: 'pin', points: [[500, 250]], scroll: 96, note: 'Bigger' },
@@ -566,6 +568,7 @@ describe('access', () => {
     ['markup', 'post', '/versions/1/markup', drawing],
     ['notes', 'get', '/notes'],
     ['keep', 'post', '/versions/1/notes', kept],
+    ['names', 'put', '/note-names', { isNamed: true }],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
@@ -592,7 +595,7 @@ describe('access', () => {
     [
       'an owner',
       AccessRoleIds.ARTIFACT_OWNER,
-      { ...reads, ...life, keep: 201, rename: 200, publish: 201, label: 200 },
+      { ...reads, ...life, keep: 201, names: 200, rename: 200, publish: 201, label: 200 },
     ],
     ['a manager', 'manager', { ...all(404), ...life, get: 200 }],
   ])('gives %s exactly their routes', async (_name, role, expected) => {
@@ -1995,6 +1998,88 @@ describe('kept notes', () => {
     }
     settings = { markup: { enabled: true, keep: true } };
     expect(await list(user, url)).toHaveLength(2);
+  });
+
+  describe('without names', () => {
+    const name = (user: string, url: string, isNamed: boolean) =>
+      call(user, 'put', `${url}/note-names`, { isNamed });
+    const unnamed = { ...kept, isNamed: false };
+    type Shown = { author?: string; reader?: number; isUnnamed?: true; createdAt: string };
+    const who = async (user: string, url: string) =>
+      (await list(user, url)).map(({ author, reader, isUnnamed }: Shown) =>
+        isUnnamed ? (reader ?? 'somebody') : author,
+      );
+
+    async function shared() {
+      const people = await Promise.all(['Olga', 'Edda', 'Carl', 'Vera'].map(named));
+      const [owner, editor, commenter, viewer] = people;
+      const { url, artifact } = await create(owner);
+      await grant(editor, artifact._id, AccessRoleIds.ARTIFACT_EDITOR);
+      await grant(commenter, artifact._id, AccessRoleIds.ARTIFACT_COMMENTER);
+      await grant(viewer, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+      return { url, owner, editor, commenter, viewer, people };
+    }
+
+    it('tell nobody who wrote them, or at what time, the owner included', async () => {
+      const { url, owner, editor, commenter, people } = await shared();
+      expect((await name(owner, url, false)).body.hidesNames).toBe(true);
+      const answers = [
+        await keep(commenter, url, unnamed),
+        await keep(editor, url, unnamed),
+        ...(await Promise.all(people.map((person) => call(person, 'get', `${url}/notes`)))),
+      ];
+      for (const { status, body } of answers) {
+        expect(status).toBeLessThan(300);
+        const said = JSON.stringify(body);
+        for (const secret of [...people, 'Olga', 'Edda', 'Carl', 'Vera']) {
+          expect(said).not.toContain(secret);
+        }
+        for (const { createdAt } of body.notes) {
+          expect(createdAt).toMatch(/^\d{4}-\d\d-\d\d$/);
+        }
+      }
+      expect(await who(owner, url)).toEqual([1, 1, 2, 2]);
+      const own = (await list(commenter, url)).map(({ isOwn }: { isOwn: boolean }) => isOwn);
+      expect(own).toEqual([true, true, false, false]);
+    });
+
+    it('stay so when names are shown again, and hide the names of older ones without a number', async () => {
+      const { url, owner, commenter, viewer } = await shared();
+      await keep(commenter, url);
+      expect(await who(viewer, url)).toEqual(['Carl', 'Carl']);
+      await name(owner, url, false);
+      await keep(commenter, url, unnamed);
+      expect(await who(viewer, url)).toEqual(['somebody', 'somebody', 1, 1]);
+      for (const isNamed of [true, false, true]) {
+        expect((await name(owner, url, isNamed)).status).toBe(200);
+      }
+      expect(await who(viewer, url)).toEqual(['Carl', 'Carl', 1, 1]);
+      expect((await call(viewer, 'get', url)).body.artifact).not.toHaveProperty('hidesNames');
+    });
+
+    it('are not kept in another way than their author was told', async () => {
+      const { url, owner, commenter } = await shared();
+      const changed = [409, { error: { code: 'names_changed' } }];
+      const early = await keep(commenter, url, unnamed);
+      expect([early.status, early.body]).toEqual(changed);
+      await name(owner, url, false);
+      const late = await keep(commenter, url);
+      expect([late.status, late.body]).toEqual(changed);
+      expect(await list(owner, url)).toEqual([]);
+      const { isNamed: _isNamed, ...untold } = kept;
+      expect((await keep(commenter, url, untold)).status).toBe(400);
+    });
+
+    it('are for whoever may share the artifact to decide, while notes are on', async () => {
+      const { url, owner, editor, commenter } = await shared();
+      for (const person of [editor, commenter]) {
+        expect((await name(person, url, false)).body).toEqual(forbidden);
+      }
+      expect((await name(newUser(), url, false)).body).toEqual(notFound);
+      expect((await call(owner, 'put', `${url}/note-names`, { isNamed: 'no' })).status).toBe(400);
+      settings = { markup: { enabled: true } };
+      expect((await name(owner, url, false)).status).toBe(403);
+    });
   });
 
   it('take nothing that a page could have written', async () => {

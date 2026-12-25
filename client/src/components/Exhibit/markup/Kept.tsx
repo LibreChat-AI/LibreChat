@@ -38,6 +38,28 @@ function toMark({ noteId, type, points, scroll, isInPart = false }: TArtifactNot
 /** Its number, which it has in the list too, however many are not on the page right now. */
 type Numbered = { note: TArtifactNote; number: number; mark: Mark };
 
+/** Who wrote it, as far as others may know. */
+const authorOf = (
+  { author, reader, isUnnamed }: TArtifactNote,
+  localize: ReturnType<typeof useLocalize>,
+): string => {
+  if (isUnnamed) {
+    return reader === undefined
+      ? localize('com_ui_exhibit_reader_any')
+      : localize('com_ui_exhibit_reader', { 0: String(reader) });
+  }
+  return author ?? localize('com_ui_unknown');
+};
+
+/** Without a name there is only the day, which is the same one everywhere. */
+const timeOf = ({ createdAt, isUnnamed }: TArtifactNote): string =>
+  new Date(createdAt).toLocaleString(
+    undefined,
+    isUnnamed
+      ? { dateStyle: 'medium', timeZone: 'UTC' }
+      : { dateStyle: 'medium', timeStyle: 'short' },
+  );
+
 function Row({
   note,
   number,
@@ -56,10 +78,9 @@ function Row({
   onDelete: () => void;
 }) {
   const localize = useLocalize();
-  const kept = new Date(note.createdAt);
   const about = [
-    note.isOwn ? localize('com_ui_you') : (note.author ?? localize('com_ui_unknown')),
-    kept.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+    note.isOwn ? localize('com_ui_you') : authorOf(note, localize),
+    timeOf(note),
     isElsewhere && localize('com_ui_exhibit_version', { 0: note.version }),
   ];
   return (
@@ -219,9 +240,11 @@ export default function Kept({
       { version, markup: { size: [size.width, size.height], marks: sent } },
       {
         onSuccess: ({ markupId }) => {
-          const lines = added.map(({ note: { author, note } }, i) => {
-            const said = note ? JSON.stringify(note) : localize('com_ui_exhibit_mark_no_note');
-            return `${i + 1}. ${author ?? localize('com_ui_unknown')}: ${said}`;
+          const lines = added.map(({ note }, i) => {
+            const said = note.note
+              ? JSON.stringify(note.note)
+              : localize('com_ui_exhibit_mark_no_note');
+            return `${i + 1}. ${authorOf(note, localize)}: ${said}`;
           });
           const intro = localize('com_ui_exhibit_notes_request', { 0: title, 1: String(version) });
           onClose();

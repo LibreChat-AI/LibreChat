@@ -17,6 +17,8 @@ export type TArtifact = {
   isLive?: true;
   /** Somebody has kept notes on it. */
   isNoted?: true;
+  /** Notes on it are shown without names. */
+  hidesNames?: true;
   /** Send as `expectedRevision` when changing the title or description. */
   revision: number;
   /** Permission bits the caller holds. `0` for someone who only manages artifacts. */
@@ -384,15 +386,24 @@ export type TArtifactNoteMark = {
   note?: string;
 };
 
-export type TKeepArtifactNotes = { size: [number, number]; marks: TArtifactNoteMark[] };
+export type TKeepArtifactNotes = {
+  size: [number, number];
+  marks: TArtifactNoteMark[];
+  /** What the person was told: whether others see their name with these notes. */
+  isNamed: boolean;
+};
 
 export type TArtifactNote = TArtifactNoteMark & {
   noteId: string;
   /** The version it is on. */
   version: number;
   size: [number, number];
-  /** Absent if the name is not known. */
+  /** Absent if the name is not known, or not shown. */
   author?: string;
+  /** Shown without a name. `createdAt` is then only the day. */
+  isUnnamed?: true;
+  /** Tells apart those who kept notes without a name, on this artifact alone. */
+  reader?: number;
   isOwn: boolean;
   createdAt: string;
 };
@@ -464,6 +475,8 @@ export type TArtifactErrorCode =
   | 'too_many_markups'
   /** This person, or everybody together, has kept as many notes on the artifact as it can have. */
   | 'notes_full'
+  /** Names are shown and the person was told that they are not, or the other way round. */
+  | 'names_changed'
   /** Deleted already, or never one that this person may delete. */
   | 'note_not_found'
   | 'links_disabled'

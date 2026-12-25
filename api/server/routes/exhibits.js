@@ -60,6 +60,7 @@ router.get('/:id/link', linkHandlers.get);
 router.put('/:id/link', limitLinks, linkHandlers.save);
 router.delete('/:id/link', linkHandlers.withdraw);
 router.get('/:id/notes', handlers.listNotes);
+router.put('/:id/note-names', limitWrites, handlers.nameNotes);
 router.delete('/:id/notes/:noteId', handlers.removeNote);
 router.post('/:id/archive', handlers.archive);
 router.delete('/:id/archive', handlers.unarchive);

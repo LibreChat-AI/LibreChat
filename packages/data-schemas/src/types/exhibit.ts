@@ -34,6 +34,10 @@ export interface IArtifact {
   isLive?: boolean;
   /** When a note was kept on it last, while there is one. Saves opening it a query. */
   notedAt?: Date;
+  /** Notes are shown without the names of their authors. */
+  hidesNames?: boolean;
+  /** Highest number given to a person who kept notes without a name. */
+  readerCount?: number;
   /** Highest version number handed to a writer, published or not. */
   lastNumber: number;
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
@@ -334,6 +338,13 @@ export interface IArtifactNote {
   scroll: number;
   isInPart?: boolean;
   note?: string;
+  /**
+   * The author was told that others see their name. Never changed later, and without it the name
+   * is shown to nobody.
+   */
+  isNamed?: boolean;
+  /** Stands for the author where they were told that their name is not shown. */
+  reader?: number;
   tenantId?: string;
   createdAt: Date;
 }
@@ -350,6 +361,7 @@ export interface KeepArtifactNotesInput {
   number: number;
   user: string;
   size: number[];
+  isNamed: boolean;
   marks: ArtifactNoteMark[];
 }
 

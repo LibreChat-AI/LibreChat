@@ -151,6 +151,27 @@ it('lists every note with who wrote it, and draws those of this version', async 
   expect(drawn()).toEqual(['2', '3']);
 });
 
+it('says neither who wrote a note without a name, nor when on that day', async () => {
+  const unnamed = { author: undefined, isUnnamed: true, createdAt: '2026-12-01' } as const;
+  await open([
+    note('a', { ...unnamed, reader: 2 }),
+    note('b', unnamed),
+    note('c', { ...unnamed, reader: 1, isOwn: true }),
+  ]);
+  const day = new Date(2026, 11, 1).toLocaleDateString(undefined, { dateStyle: 'medium' });
+  const rows = screen.getAllByRole('listitem').map(({ textContent }) => textContent);
+  expect(rows).toEqual([
+    `1Reader 2 · ${day}Note a`,
+    `2A reader · ${day}Note b`,
+    `3You · ${day}Note c`,
+  ]);
+  await press('Add to message');
+  await waitFor(() => expect(onAsk).toHaveBeenCalled());
+  expect(onAsk.mock.calls[0][0]).toContain(
+    '1. Reader 2: "Note a"\n2. A reader: "Note b"\n3. Reader 1: "Note c"',
+  );
+});
+
 it('has the page at the size that a note was made at, and draws only what belongs there', async () => {
   await open([note('a', { size: [400, 1200] }), note('b')]);
   expect(fit).toHaveBeenLastCalledWith({ width: 800, height: 600, scale: 1, isInert: false });

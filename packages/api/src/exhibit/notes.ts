@@ -1,18 +1,20 @@
 import { z } from 'zod';
 import { ARTIFACT_NOTE_STEP, PermissionBits } from 'librechat-data-provider';
 import type {
+  TArtifact,
   TArtifactNote,
   TArtifactError,
   TArtifactNoteList,
   TKeepArtifactNotes,
 } from 'librechat-data-provider';
-import type { AllMethods, LeanArtifactNote } from '@librechat/data-schemas';
+import type { AllMethods, LeanArtifact, LeanArtifactNote } from '@librechat/data-schemas';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { Parsed } from './input';
 import { MAX_BYTES, MAX_MARKS, UNSEEN, side, thousandth } from './marks';
 import { assertArtifactAllowed } from './filter';
 import { markupSettingsOf } from './markup';
+import { toArtifact } from './view';
 
 const MAX_NOTE = 500;
 const MAX_POINTS = 2_000;
@@ -51,8 +53,16 @@ const notesSchema = z
       )
       .min(1)
       .max(MAX_MARKS),
+    isNamed: z.boolean(),
   })
   .strict();
+
+const namesSchema = z.object({ isNamed: z.boolean() }).strict();
+
+export function parseNames(body: unknown): Parsed<{ isNamed: boolean }> {
+  const { success, data } = namesSchema.safeParse(body);
+  return success ? { ok: true, value: data } : { ok: false, error: { code: 'invalid_request' } };
+}
 
 export function parseNotes(body: unknown): Parsed<TKeepArtifactNotes> {
   if (Buffer.byteLength(JSON.stringify(body ?? null)) > MAX_BYTES) {
@@ -62,12 +72,32 @@ export function parseNotes(body: unknown): Parsed<TKeepArtifactNotes> {
   return success ? { ok: true, value: data } : { ok: false, error: { code: 'invalid_request' } };
 }
 
-/** Whose it is, by name only: the list goes to everybody who sees the artifact. */
-function toNote(
-  { noteId, number, size, type, points, scroll, isInPart, note, user, createdAt }: LeanArtifactNote,
-  { reader, names }: { reader: string; names: ReadonlyMap<string, string> },
-): TArtifactNote {
-  const author = names.get(user.toString());
+type Names = { isShown: boolean; of: ReadonlyMap<string, string> };
+
+/**
+ * Who wrote it, as far as the artifact shows names now and this author was told so. A number only for
+ * who never had a name here: on a named note it would tell whose the others with it are.
+ */
+function toAuthor(
+  { user, isNamed, reader, createdAt }: LeanArtifactNote,
+  names: Names,
+): Pick<TArtifactNote, 'author' | 'isUnnamed' | 'reader' | 'createdAt'> {
+  const time = createdAt.toISOString();
+  if (isNamed && names.isShown) {
+    const author = names.of.get(user.toString());
+    return { ...(author && { author }), createdAt: time };
+  }
+  return {
+    isUnnamed: true,
+    ...(!isNamed && reader !== undefined && { reader }),
+    /** With the time, somebody could tell who was there. */
+    createdAt: time.slice(0, 10),
+  };
+}
+
+/** Never with an id of the author: the list goes to everybody who sees the artifact. */
+function toNote(row: LeanArtifactNote, viewer: string, names: Names): TArtifactNote {
+  const { noteId, number, size, type, points, scroll, isInPart, note, user } = row;
   return {
     noteId,
     version: number,
@@ -77,9 +107,8 @@ function toNote(
     scroll,
     ...(isInPart && { isInPart }),
     ...(note && { note }),
-    ...(author && { author }),
-    isOwn: user.toString() === reader,
-    createdAt: createdAt.toISOString(),
+    isOwn: user.toString() === viewer,
+    ...toAuthor(row, names),
   };
 }
 
@@ -89,6 +118,7 @@ export interface ArtifactNotesDeps {
     | 'getArtifact'
     | 'getUserNames'
     | 'getArtifactVersion'
+    | 'nameArtifactNotes'
     | 'keepArtifactNotes'
     | 'listArtifactNotes'
     | 'deleteArtifactNote'
@@ -106,6 +136,12 @@ export interface ArtifactNotes {
     number: number,
     input: TKeepArtifactNotes,
   ) => Promise<ArtifactOutcome<TArtifactNoteList>>;
+  /** Whether notes show who wrote them, for whoever may share the artifact to decide. */
+  name: (
+    caller: ArtifactCaller,
+    id: string,
+    isNamed: boolean,
+  ) => Promise<ArtifactOutcome<TArtifact>>;
   /** One's own, and for whoever may edit the artifact any. */
   remove: (caller: ArtifactCaller, id: string, noteId: string) => Promise<ArtifactOutcome<null>>;
 }
@@ -120,7 +156,7 @@ export function createArtifactNotes({ db, check }: ArtifactNotesDeps): ArtifactN
   async function enter(
     { user, config }: ArtifactCaller,
     id: string,
-    operation: Extract<ArtifactOperation, 'content' | 'comment'>,
+    operation: Extract<ArtifactOperation, 'content' | 'comment' | 'share'>,
   ) {
     const artifact = await db.getArtifact(id);
     if (!artifact) {
@@ -136,21 +172,40 @@ export function createArtifactNotes({ db, check }: ArtifactNotesDeps): ArtifactN
       : fail('markup_disabled');
   }
 
-  async function read({ user }: ArtifactCaller, id: string): Promise<TArtifactNoteList> {
-    const rows = await db.listArtifactNotes(id);
-    const names = await db.getUserNames([...new Set(rows.map((row) => row.user.toString()))]);
-    return { notes: rows.map((row) => toNote(row, { reader: user.id, names })) };
+  async function read(
+    { user }: ArtifactCaller,
+    { artifactId, hidesNames }: LeanArtifact,
+  ): Promise<TArtifactNoteList> {
+    const isShown = !hidesNames;
+    const rows = await db.listArtifactNotes(artifactId);
+    const named = isShown ? rows.filter(({ isNamed }) => isNamed) : [];
+    const of = await db.getUserNames([...new Set(named.map((row) => row.user.toString()))]);
+    return { notes: rows.map((row) => toNote(row, user.id, { isShown, of })) };
   }
 
   return {
     async list(caller, id) {
       const entered = await enter(caller, id, 'content');
-      return entered.ok ? { ok: true, value: await read(caller, id) } : entered;
+      return entered.ok ? { ok: true, value: await read(caller, entered.artifact) } : entered;
     },
-    async keep(caller, id, number, { size, marks }) {
+    async name(caller, id, isNamed) {
+      const entered = await enter(caller, id, 'share');
+      if (!entered.ok) {
+        return entered;
+      }
+      const artifact = await db.nameArtifactNotes(id, isNamed);
+      return artifact
+        ? { ok: true, value: toArtifact(artifact, entered.permissions) }
+        : fail('not_found');
+    },
+    async keep(caller, id, number, { size, marks, isNamed }) {
       const entered = await enter(caller, id, 'comment');
       if (!entered.ok) {
         return entered;
+      }
+      /** Nobody's notes are kept in another way than they were told. */
+      if (isNamed === Boolean(entered.artifact.hidesNames)) {
+        return fail('names_changed');
       }
       if (!(await db.getArtifactVersion(entered.artifact, number))) {
         return fail('version_not_found');
@@ -161,12 +216,13 @@ export function createArtifactNotes({ db, check }: ArtifactNotesDeps): ArtifactN
         number,
         user: caller.user.id,
         size,
+        isNamed,
         marks,
       });
       if (kept !== 'kept') {
         return fail(kept === 'full' ? 'notes_full' : 'not_found');
       }
-      return { ok: true, value: await read(caller, id) };
+      return { ok: true, value: await read(caller, entered.artifact) };
     },
     async remove(caller, id, noteId) {
       const entered = await enter(caller, id, 'content');

@@ -108,11 +108,22 @@ exhibits:
 ### Notes on the artifact
 
 With `exhibits.markup.keep`, people can also keep their notes on the artifact itself, where everybody
-who can open it reads them, with the name of who wrote them.
+who can open it reads them.
 
 - The role **Commenter** in the sharing dialog lets somebody view an artifact and leave notes on it.
   Editors and owners can do so too, also where the artifact was shared before this existed. Viewers
   read the notes, and can draw for their own agent.
+- Notes show who wrote them and when. Whoever may share the artifact can turn that off with "Notes
+  show names" in the sharing dialog. A note then says "Reader 1" and the day, to everybody, owners
+  and editors included. The number stands for one person on this artifact alone.
+- The line next to "Keep on artifact" says whether others will see the name, and a note stays as its
+  author was told. Turning names on again never shows a name on a note that was kept without one.
+  Turning them off also hides the names on older notes, which then say "A reader".
+- Without names, others can still guess who wrote a note, from its words or because few people have
+  access.
+- The author of a note is always stored, so that people can delete their own and an administrator can
+  look into abuse. No screen and no route shows it: it is `user` in the collection `artifactnotes`,
+  next to `noteId` and `artifactId`.
 - A person deletes their own notes, and an editor any. They also end with the artifact and with the
   account of their author. `retentionDays` does not apply to them.
 - One person can have 100 notes on an artifact, and all people together 500.

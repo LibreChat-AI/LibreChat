@@ -23,13 +23,22 @@ const ALL: Shape = {
 export const useKey = (artifactId: string, version: number): string =>
   `${useAccount()}/${artifactId}:${version}`;
 
+interface Drawn {
+  /** From `useKey`. */
+  key: string;
+  room: Size;
+  isLocked: boolean;
+  /** Whether notes on the artifact show names now. */
+  isNamed: boolean;
+}
+
 /** A drawing on one version, kept in step with the page below it. */
-export default function useBook(link: MarkLink, key: string, room: Size, isLocked: boolean) {
+export default function useBook(link: MarkLink, { key, room, isLocked, isNamed }: Drawn) {
   const [stored, setBook] = useAtom(bookAtom);
   const own = stored?.key === key ? stored : null;
   /** Without a mark there is nothing that depends on the size yet. */
   const isBegun = own !== null && own.marks.length + own.past.length + own.next.length > 0;
-  const book = isBegun ? own : emptyBook(key, room);
+  const book = isBegun ? own : emptyBook(key, room, isNamed);
   const [isBack] = useState(own !== null);
   const [chosen, setChosen] = useState<string | null>(null);
   const { page, last, now, moved, isReady, isPlain, isStill } = usePage(link);
@@ -41,8 +50,8 @@ export default function useBook(link: MarkLink, key: string, room: Size, isLocke
 
   /** Also without a mark, so that a layer that comes back knows it. */
   useEffect(() => {
-    setBook((current) => (current?.key === key ? current : emptyBook(key, room)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `room` changes with every resize
+    setBook((current) => (current?.key === key ? current : emptyBook(key, room, isNamed)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a book without a mark takes both anew
   }, [key, setBook]);
 
   const edit = (update: (book: Book) => Book) => {
@@ -139,6 +148,8 @@ export default function useBook(link: MarkLink, key: string, room: Size, isLocke
       }
     },
     scrollBy: (x: number, y: number, by: number) => page.current?.scroll(x, y, by),
+    /** The person is told something else than when they began. */
+    tell: (named: boolean) => setBook((current) => current && { ...current, isNamed: named }),
     drop: () => setBook(null),
   };
 }

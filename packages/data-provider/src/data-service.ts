@@ -2614,6 +2614,11 @@ export function keepArtifactNotes(
   return request.post(endpoints.artifactVersionNotes(id, number), notes);
 }
 
+/** Whether notes on the artifact show who wrote them. */
+export function nameArtifactNotes(id: string, isNamed: boolean): Promise<ex.TArtifact> {
+  return request.put(endpoints.artifactNoteNames(id), { isNamed });
+}
+
 export function deleteArtifactNote(id: string, noteId: string): Promise<void> {
   return request.delete(endpoints.artifactNote(id, noteId));
 }

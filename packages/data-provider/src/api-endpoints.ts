@@ -944,6 +944,7 @@ export const artifactReport = (id: string, number: number) =>
 export const artifactMarkup = (id: string, number: number) =>
   `${artifactVersion(id, number)}/markup`;
 export const artifactNotes = (id: string) => `${artifact(id)}/notes`;
+export const artifactNoteNames = (id: string) => `${artifact(id)}/note-names`;
 export const artifactNote = (id: string, noteId: string) =>
   `${artifactNotes(id)}/${encodeURIComponent(noteId)}`;
 export const artifactVersionNotes = (id: string, number: number) =>

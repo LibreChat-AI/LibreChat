@@ -315,6 +315,7 @@ export default function Panel({
                     canEdit={can(PermissionBits.EDIT)}
                     canKeep={canKeep}
                     isNoted={isNoted}
+                    hidesNames={known?.hidesNames}
                     onAsk={onAsk}
                     onVersion={(next) => {
                       show(next);
@@ -486,6 +487,7 @@ export default function Panel({
                       artifactId={artifactId}
                       kind={known.kind}
                       isLive={known.isLive}
+                      hidesNames={known.hidesNames}
                       shown={shown ?? known.currentVersion}
                     />
                   }

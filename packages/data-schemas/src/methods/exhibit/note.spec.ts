@@ -42,11 +42,17 @@ afterEach(async () => {
 
 async function publish(): Promise<string> {
   const artifactId = `artifact_${randomUUID()}`;
-  await Artifact.create({ artifactId, author: other, title: 'Sales', kind: 'html' });
+  await Artifact.create({
+    artifactId,
+    author: other,
+    title: 'Sales',
+    kind: 'html',
+    currentVersion: 1,
+  });
   return artifactId;
 }
-const keep = (artifactId: string, user = me, marks = [mark]) =>
-  methods.keepArtifactNotes({ artifactId, number: 2, user, size: [800, 600], marks });
+const keep = (artifactId: string, user = me, marks = [mark], isNamed = true) =>
+  methods.keepArtifactNotes({ artifactId, number: 2, user, size: [800, 600], isNamed, marks });
 const notedAt = async (artifactId: string) =>
   (await Artifact.findOne({ artifactId }).lean<IArtifact>())?.notedAt;
 
@@ -121,6 +127,47 @@ it('keeps none of them where there would be too many', async () => {
   }
   expect(await keep(id, other)).toBe('full');
   expect(await methods.listArtifactNotes(id)).toHaveLength(500);
+});
+
+it('gives a person one number on an artifact, and only where the name is not shown', async () => {
+  const [id, second] = [await publish(), await publish()];
+  await keep(id);
+  await keep(id, other, [mark, mark], false);
+  await keep(id, me, [mark], false);
+  await keep(id, other, [mark], false);
+  await keep(second, me, [mark], false);
+  const readers = async (artifactId: string) =>
+    (await methods.listArtifactNotes(artifactId)).map(({ isNamed, reader }) => [isNamed, reader]);
+  expect(await readers(id)).toEqual([
+    [true, undefined],
+    [false, 1],
+    [false, 1],
+    [false, 2],
+    [false, 1],
+  ]);
+  expect(await readers(second)).toEqual([[false, 1]]);
+});
+
+it('gives nobody the number of somebody whose notes are gone', async () => {
+  const id = await publish();
+  await keep(id, other, [mark], false);
+  await Note.deleteMany({ artifactId: id });
+  await keep(id, me, [mark], false);
+  expect((await methods.listArtifactNotes(id))[0].reader).toBe(2);
+});
+
+it('turns names off and on without changing a note, and without an edit', async () => {
+  const id = await publish();
+  await keep(id);
+  const before = await Artifact.findOne({ artifactId: id }).lean<IArtifact>();
+  const notes = await methods.listArtifactNotes(id);
+  expect((await methods.nameArtifactNotes(id, false))?.hidesNames).toBe(true);
+  const after = await methods.nameArtifactNotes(id, true);
+  expect(after).not.toHaveProperty('hidesNames');
+  expect([after?.revision, after?.updatedAt]).toEqual([before?.revision, before?.updatedAt]);
+  expect(await methods.listArtifactNotes(id)).toEqual(notes);
+  await Artifact.updateOne({ artifactId: id }, { deletingAt: new Date() });
+  expect(await methods.nameArtifactNotes(id, false)).toBeNull();
 });
 
 it('keeps nothing on an artifact that is deleted meanwhile', async () => {

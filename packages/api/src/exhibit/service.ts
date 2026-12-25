@@ -140,6 +140,7 @@ export interface ArtifactServiceDeps {
     | 'saveArtifactReport'
     | 'saveArtifactMarkup'
     | 'getArtifactMarkup'
+    | 'nameArtifactNotes'
     | 'keepArtifactNotes'
     | 'listArtifactNotes'
     | 'deleteArtifactNote'
