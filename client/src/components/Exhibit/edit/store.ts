@@ -24,3 +24,17 @@ export interface Draft {
  * nothing. Emptied when the session of this tab ends.
  */
 export const draftsAtom = atom<Record<string, Draft>>({});
+
+/** Paths whose text differs from what was read, in the order they were first changed. */
+export const changedOf = (draft: Draft | undefined): string[] =>
+  draft
+    ? Object.entries(draft.files)
+        .filter(([, file]) => file.text !== file.original)
+        .map(([path]) => path)
+    : [];
+
+/** Whether the artifact has text that is not saved. */
+export const isUnsavedIn = (drafts: Record<string, Draft>, artifactId: string): boolean =>
+  Object.entries(drafts).some(
+    ([key, draft]) => key.endsWith(`/${artifactId}`) && changedOf(draft).length > 0,
+  );

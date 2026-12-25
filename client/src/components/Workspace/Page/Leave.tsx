@@ -18,6 +18,7 @@ export default function Leave({
   onDiscard,
   onSave,
   canSave = true,
+  isSaving = false,
   triggerRef,
   description,
 }: {
@@ -26,6 +27,8 @@ export default function Leave({
   onDiscard: () => void;
   onSave: () => void;
   canSave?: boolean;
+  /** A save is under way: another one waits, and what it sends cannot be discarded. */
+  isSaving?: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
@@ -42,7 +45,12 @@ export default function Leave({
         </OGDialogHeader>
         {canSave ? (
           <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center">
-            <Button type="button" variant="destructive-soft" onClick={onDiscard}>
+            <Button
+              type="button"
+              variant="destructive-soft"
+              onClick={onDiscard}
+              disabled={isSaving}
+            >
               {localize('com_agents_editor_leave_discard')}
             </Button>
             <OGDialogClose asChild>
@@ -50,7 +58,7 @@ export default function Leave({
                 {localize('com_agents_editor_leave_keep')}
               </Button>
             </OGDialogClose>
-            <Button type="button" variant="submit" onClick={onSave}>
+            <Button type="button" variant="submit" onClick={onSave} disabled={isSaving}>
               {localize('com_agents_editor_leave_save')}
             </Button>
           </div>
@@ -62,7 +70,7 @@ export default function Leave({
                 {localize('com_ui_cancel')}
               </Button>
             </OGDialogClose>
-            <Button type="button" variant="destructive" onClick={onDiscard}>
+            <Button type="button" variant="destructive" onClick={onDiscard} disabled={isSaving}>
               {localize('com_agents_editor_leave_discard')}
             </Button>
           </OGDialogFooter>

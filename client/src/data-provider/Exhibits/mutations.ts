@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider';
+import { QueryKeys, MutationKeys, PermissionBits, dataService } from 'librechat-data-provider';
 import type {
   TArtifact,
   TArtifactView,
@@ -66,6 +66,7 @@ export const usePublishArtifactMutation = (id: string) => {
   return useMutation<TArtifactDetail, unknown, TPublishArtifact, number>(
     (payload) => dataService.publishArtifact(id, payload),
     {
+      mutationKey: [MutationKeys.publishArtifact, id],
       onMutate: () => Date.now(),
       /** A refusal says what is left of the access, also if asking about it again fails. */
       onError: (error, _payload, askedAt = 0) => {

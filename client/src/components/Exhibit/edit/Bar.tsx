@@ -250,6 +250,10 @@ export default function Bar({
     return null;
   }
 
+  /** The note goes with what is sent. One typed since stays for the next version. */
+  const save = (onto?: number) =>
+    void edit.save(note, onto, () => setNote((current) => (current === note ? '' : current)));
+
   const status = () => {
     if (isChanging && !ended) {
       return localize('com_ui_exhibit_editor_waiting');
@@ -289,7 +293,7 @@ export default function Bar({
           event.preventDefault();
 
           if (canSave) {
-            void edit.save(note);
+            save();
           }
         }}
       >
@@ -303,7 +307,7 @@ export default function Bar({
         {noteField(false)}
 
         {/* They wrap together, and stay at the end also with no note field beside them. */}
-        <div className="ms-auto flex items-center gap-2">
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
           <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
             {localize(
               changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
@@ -333,7 +337,7 @@ export default function Bar({
           files={files}
           onOpen={onOpen}
           artifactId={artifactId}
-          onSaveOnto={(newest) => void edit.save(note, newest)}
+          onSaveOnto={save}
         />
       )}
     </div>
