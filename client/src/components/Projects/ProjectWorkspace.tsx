@@ -40,7 +40,6 @@ import { useLocalize, useNewConvo } from '~/hooks';
 import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
-import { FilesSkeleton } from './Skeletons';
 import SharedChats from './SharedChats';
 import { PROJECTS_PATH } from './links';
 import { ProjectIcon } from './icon';
@@ -49,30 +48,18 @@ import store from '~/store';
 type ChatSortField = 'updatedAt' | 'createdAt';
 
 const SKELETON_CHAT_WIDTHS = ['w-44', 'w-56', 'w-48', 'w-60', 'w-40', 'w-52', 'w-56', 'w-44'];
+const SKELETON_FILE_WIDTHS = ['w-32', 'w-40', 'w-36'];
 
 /** Matches the final two-column desktop and stacked phone layout so content lands without shift. */
-/** A section's heading row, as tall as with the button it carries. */
-const SkeletonHeading = ({ width }: { width: string }) => (
-  <div className="h-theme-button-sm flex items-center">
-    <span className={cn('block', width)}>
-      <Skeleton className="h-3 w-full rounded" />
-    </span>
-  </div>
-);
-
 function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: boolean }) {
   return (
     <div role="status" aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <span className="sr-only">{label}</span>
-      <div className="mb-6 flex items-start gap-4" aria-hidden="true">
+      <div className="mb-6 flex items-center gap-4" aria-hidden="true">
         <Skeleton className="size-12 shrink-0 rounded-xl" />
-        <div className="min-w-0 flex-1">
-          <div className="flex h-7 items-center">
-            <Skeleton className="h-5 w-48 max-w-[60%] rounded" />
-          </div>
-          <div className="mt-0.5 flex h-lh items-center text-sm leading-relaxed">
-            <Skeleton className="h-3.5 w-80 max-w-[85%] rounded" />
-          </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Skeleton className="h-5 w-48 max-w-[60%] rounded" />
+          <Skeleton className="h-3.5 w-80 max-w-[85%] rounded" />
         </div>
       </div>
       <div
@@ -84,10 +71,10 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
         aria-hidden="true"
       >
         <div className="flex flex-col gap-3">
-          <SkeletonHeading width="w-14" />
-          <div className="flex flex-col">
+          <Skeleton className="h-3 w-14 rounded" />
+          <div className="flex flex-col gap-2">
             {SKELETON_CHAT_WIDTHS.map((widthClass, index) => (
-              <div key={index} className="flex h-9 items-center gap-2.5 px-2">
+              <div key={index} className="flex items-center gap-2.5 py-1.5">
                 <Skeleton className="size-4 shrink-0 rounded" />
                 <span className={cn('block max-w-[70%]', widthClass)}>
                   <Skeleton className="h-3.5 w-full rounded" />
@@ -98,20 +85,23 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
         </div>
         <div className="flex flex-col gap-8">
           <div className="flex flex-col gap-2.5">
-            <SkeletonHeading width="w-20" />
-            <div className="text-sm leading-relaxed">
-              {['w-full', 'w-11/12', 'w-4/5'].map((widthClass) => (
-                <div key={widthClass} className="flex h-lh items-center">
+            <Skeleton className="h-3 w-20 rounded" />
+            <Skeleton className="h-3.5 w-full rounded" />
+            <Skeleton className="h-3.5 w-11/12 rounded" />
+            <Skeleton className="h-3.5 w-4/5 rounded" />
+          </div>
+          <div className="flex flex-col gap-3">
+            <Skeleton className="h-3 w-12 rounded" />
+            <div className="flex flex-col gap-2.5">
+              {SKELETON_FILE_WIDTHS.map((widthClass, index) => (
+                <div key={index} className="flex items-center gap-3 py-1">
+                  <Skeleton className="size-4 shrink-0 rounded" />
                   <span className={cn('block', widthClass)}>
                     <Skeleton className="h-3.5 w-full rounded" />
                   </span>
                 </div>
               ))}
             </div>
-          </div>
-          <div className="flex flex-col gap-3">
-            <SkeletonHeading width="w-12" />
-            <FilesSkeleton />
           </div>
         </div>
       </div>
@@ -346,12 +336,6 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     return (
       <>
         {back(localize('com_ui_project'))}
-        {/* As wide as the page's actions, so on a phone the row they take is there from the start. */}
-        {!panel && (
-          <WorkspaceActions>
-            <Skeleton className="h-9 w-48 rounded-lg" aria-hidden="true" />
-          </WorkspaceActions>
-        )}
         <ProjectWorkspaceSkeleton panel={Boolean(panel)} label={localize('com_ui_loading')} />
       </>
     );
