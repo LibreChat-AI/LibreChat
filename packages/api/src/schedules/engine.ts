@@ -1,6 +1,7 @@
 import { logger, runAsSystem } from '@librechat/data-schemas';
 import { projectScheduleMCPReceipt, readScheduleMCPReceipts } from 'librechat-data-provider';
-import type { IScheduleRun } from '@librechat/data-schemas';
+import type { IScheduleRun, PendingMissedRun } from '@librechat/data-schemas';
+import type { RunMissedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
@@ -19,6 +20,20 @@ const RECONCILE_BATCH = 100;
 // Occurrences due more than this long ago (server downtime / paused engine) are
 // skipped forward instead of fired, so a restart doesn't burst stale chats.
 const MISFIRE_GRACE_MS = 15 * 60_000;
+
+/**
+ * Why a late occurrence could not start. A full deployment is said only when it was seen
+ * after the occurrence fell due and until about now: a stopped server or a failing
+ * dependency leaves no newer sighting, and is not guessed at.
+ */
+function missedReason(
+  capacityFullAt: Date | undefined,
+  scheduledFor: Date,
+  now: number,
+): RunMissedReason {
+  const seen = capacityFullAt?.getTime() ?? 0;
+  return seen >= scheduledFor.getTime() && now - seen <= LEASE_MS ? 'no_capacity' : 'not_started';
+}
 
 /**
  * Whether the job currently at a run's conversationId is THIS occurrence's
@@ -433,6 +448,15 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           .catch((err) => logger.warn('[schedules] failed to stamp erase attempts:', err));
       });
 
+      // Missed occurrences whose row could not be written when the schedule moved on.
+      await runAsSystem(async () => {
+        for (const id of await deps.methods.getSchedulesWithPendingMissed(RECONCILE_BATCH)) {
+          await deps.methods
+            .recordPendingMissed(id)
+            .catch((err) => logger.warn(`[schedules] missed run not yet recorded for ${id}:`, err));
+        }
+      });
+
       // Re-arm schedules that are enabled but carry no nextRunAt. Creation arms in a
       // second write, so a crash or a failed arm leaves a row that LOOKS enabled to its
       // owner and occupies a slot while claimDueSchedule (which sorts on nextRunAt) can
@@ -505,6 +529,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     // remains the cross-replica authority for actual generations.
     const budget = limits.admissionConcurrency;
     const fires: Promise<unknown>[] = [];
+    const refused: string[] = [];
+    let deploymentFull = false;
     for (let i = 0; i < budget; i++) {
       // Claim + the fire's pre-owner-context bookkeeping (disable/advance,
       // cross-tenant reads) run as system; fireSchedule re-enters owner context
@@ -529,19 +555,25 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
            * lease in place; a fenced miss therefore releases only this worker's unique
            * holder. Infrastructure errors keep the lease as retry backoff, as before.
            */
-          const advanceClaim = async (nextRunAt: Date | null): Promise<void> => {
+          const advanceClaim = async (
+            nextRunAt: Date | null,
+            missed?: PendingMissedRun,
+          ): Promise<boolean> => {
             try {
               const advanced = await deps.methods.advanceSchedule(
                 schedule.id,
                 nextRunAt,
                 scheduledFor,
                 schedule.claimToken,
+                missed,
               );
               if (!advanced && schedule.leaseBy != null) {
                 await deps.methods.releaseLeaseByHolder(schedule.id, schedule.leaseBy);
               }
+              return advanced;
             } catch {
               // Leave the claim lease as bounded backoff for transient storage failures.
+              return false;
             }
           };
           // Use the CLAIM's clock for the misfire cutoff: the claim wrote
@@ -582,7 +614,19 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
             // next FUTURE occurrence. Without it nextRunAt keeps pointing at the stale
             // one, so every later tick reclaims and skips the same occurrence forever and
             // a schedule overdue past an outage never fires again.
-            await advanceClaim(next);
+            const missed = await advanceClaim(next, {
+              scheduledFor,
+              reason: missedReason(schedule.capacityFullAt, scheduledFor, dbNow),
+              revision: schedule.configRevision,
+            });
+            if (missed) {
+              // The schedule has moved on either way: reconciliation writes what this cannot.
+              await deps.methods
+                .recordPendingMissed(schedule.id)
+                .catch((error) =>
+                  logger.warn(`[schedules] missed run not yet recorded for ${schedule.id}:`, error),
+                );
+            }
             logger.info(`[schedules] skipped stale occurrence for ${schedule.id} (misfire grace)`);
             return false;
           }
@@ -603,6 +647,9 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
             );
             if (result.fired) {
               fired += 1;
+            } else if (result.skipped === 'capacity') {
+              refused.push(schedule.id);
+              deploymentFull ||= result.deploymentFull === true;
             }
           } catch (error) {
             // A transient preflight throw (user/config/permission/balance/capacity query)
@@ -644,6 +691,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       );
     }
     const results = await Promise.allSettled(fires);
+    // What a schedule given up later for lateness can honestly say it waited for. A full
+    // deployment holds back the due rows this pass never claimed, too.
+    if (refused.length > 0) {
+      await runAsSystem(() =>
+        deps.methods.markCapacityFull(new Date(), deploymentFull ? undefined : refused),
+      ).catch((error) => logger.warn('[schedules] could not note a full deployment:', error));
+    }
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );

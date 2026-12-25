@@ -84,6 +84,8 @@ export interface DataTableConfig {
     overscan?: number;
     minRows?: number;
     rowHeight?: number;
+    /** Measures each mounted row, for rows whose content can wrap past `rowHeight`. */
+    measureRows?: boolean;
     fastOverscanMultiplier?: number;
   };
   pinning?: {

@@ -1,20 +1,8 @@
-import { useId, useState } from 'react';
-import * as Ariakit from '@ariakit/react';
 import { LISTING_SORTS } from 'librechat-data-provider';
-import { Button, DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
-import {
-  Tag,
-  Eye,
-  Check,
-  Clock,
-  Users,
-  RotateCcw,
-  UserRound,
-  ListFilter,
-  TrendingUp,
-} from 'lucide-react';
+import { Tag, Eye, Clock, Users, UserRound, TrendingUp } from 'lucide-react';
 import type { ListingSort } from 'librechat-data-provider';
-import type { MenuItemProps } from '~/common/menus';
+import type { FilterGroup } from '~/components/ui';
+import { FilterMenu } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 /** The "All categories" choice: a category filter that is not set. */
@@ -49,129 +37,71 @@ export default function Filters({
   update: (changes: Changes) => void;
 }) {
   const localize = useLocalize();
-  const menuId = useId();
-  const [open, setOpen] = useState(false);
-  const wide = useMediaQuery('(min-width: 640px)');
   /** Mine has its own order, so a sort is neither offered nor counted there. */
   const active =
     (sort !== 'newest' && !mine ? 1 : 0) + (mine ? 1 : 0) + (shared ? 1 : 0) + (category ? 1 : 0);
-
-  const sortItems = LISTING_SORTS.map((value): MenuItemProps => {
-    const checked = sort === value;
-    const newest = value === 'newest';
-    return {
-      id: `sort-${value}`,
-      label: localize(newest ? 'com_agents_sort_newest' : 'com_agents_sort_popular'),
-      icon: checked ? <Check /> : SORT_ICONS[value],
-      ariaChecked: checked,
-      ariaRole: 'menuitemradio',
-      hideOnClick: false,
-      onClick: () => update({ sort: newest ? undefined : value }),
-    };
-  });
   let audience = 'all';
   if (mine) {
     audience = 'mine';
   } else if (shared) {
     audience = 'shared';
   }
-  /** One audience at a time: the server applies Mine and ignores Shared beside it. */
-  const showItems = (
-    [
-      ['all', 'com_marketplace_kind_all', <Eye key="all" />],
-      ['mine', 'com_marketplace_mine', <UserRound key="mine" />],
-      ['shared', 'com_marketplace_shared', <Users key="shared" />],
-    ] as const
-  ).map(
-    ([value, label, icon]): MenuItemProps => ({
-      id: `audience-${value}`,
-      label: localize(label),
-      icon: audience === value ? <Check /> : icon,
-      ariaChecked: audience === value,
-      ariaRole: 'menuitemradio',
-      hideOnClick: false,
-      onClick: () =>
+
+  const groups: FilterGroup[] = [
+    {
+      /** One audience at a time: the server applies Mine and ignores Shared beside it. */
+      id: 'audience',
+      label: localize('com_ui_show'),
+      value: audience,
+      options: [
+        { value: 'all', label: localize('com_marketplace_kind_all'), icon: <Eye /> },
+        { value: 'mine', label: localize('com_marketplace_mine'), icon: <UserRound /> },
+        { value: 'shared', label: localize('com_marketplace_shared'), icon: <Users /> },
+      ],
+      onChange: (value) =>
         update({
           mine: value === 'mine' ? '1' : undefined,
           shared: value === 'shared' ? '1' : undefined,
           ...(value === 'mine' && { sort: undefined }),
         }),
-    }),
-  );
-  const categoryItems = [ALL, ...categories].map((value): MenuItemProps => {
-    const checked = (category ?? ALL) === value;
-    return {
-      id: `category-${value}`,
-      label:
-        value === ALL ? localize('com_marketplace_all_categories') : (labels?.get(value) ?? value),
-      icon: checked ? <Check /> : <Tag />,
-      ariaChecked: checked,
-      ariaRole: 'menuitemradio',
-      hideOnClick: false,
-      onClick: () => update({ category: value === ALL ? undefined : value }),
-    };
-  });
-
-  /** Choices keep the menu open, so several can be set in one visit; Clear leads once anything
-   *  is set, where a phone shows it without scrolling. Mine has one order, so no sort there. */
-  const items: MenuItemProps[] = [
-    {
-      id: 'clear',
-      label: localize('com_ui_clear_filters'),
-      icon: <RotateCcw />,
-      show: active > 0,
-      onClick: () =>
-        update({ sort: undefined, mine: undefined, shared: undefined, category: undefined }),
-    },
-    { separate: true, show: active > 0 },
-    { id: 'show', label: localize('com_ui_show'), groupItems: showItems },
-    { separate: true, show: !mine },
-    { id: 'sort', label: localize('com_ui_sort'), groupItems: sortItems, show: !mine },
-    { separate: true, show: categories.length > 0 },
-    {
-      id: 'category',
-      label: localize('com_ui_category'),
-      groupItems: categoryItems,
-      show: categories.length > 0,
     },
   ];
+  if (!mine) {
+    groups.push({
+      id: 'sort',
+      label: localize('com_ui_sort'),
+      value: sort,
+      options: LISTING_SORTS.map((value) => ({
+        value,
+        label: localize(value === 'newest' ? 'com_agents_sort_newest' : 'com_agents_sort_popular'),
+        icon: SORT_ICONS[value],
+      })),
+      onChange: (value) => update({ sort: value === 'newest' ? undefined : value }),
+    });
+  }
+  if (categories.length > 0) {
+    groups.push({
+      id: 'category',
+      label: localize('com_ui_category'),
+      value: category ?? ALL,
+      options: [ALL, ...categories].map((value) => ({
+        value,
+        label:
+          value === ALL
+            ? localize('com_marketplace_all_categories')
+            : (labels?.get(value) ?? value),
+        icon: <Tag />,
+      })),
+      onChange: (value) => update({ category: value === ALL ? undefined : value }),
+    });
+  }
 
-  const title =
-    active > 0
-      ? localize('com_ui_filters_active', { count: active })
-      : localize('com_marketplace_filters');
   return (
-    <DropdownPopup
-      portal
-      focusLoop
-      unmountOnHide
-      menuId={menuId}
-      isOpen={open}
-      setIsOpen={setOpen}
-      items={items}
-      trigger={
-        <TooltipAnchor
-          description={title}
-          /* Only the icon shows on a phone, so the name comes from the tooltip there. */
-          enabled={!wide}
-          render={
-            <Ariakit.MenuButton
-              aria-label={title}
-              render={
-                <Button
-                  type="button"
-                  variant="outline-toggle"
-                  aria-pressed={active > 0}
-                  className="shrink-0"
-                />
-              }
-            >
-              <ListFilter className="size-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{localize('com_marketplace_filters')}</span>
-              {active > 0 && <span className="tabular-nums">{active}</span>}
-            </Ariakit.MenuButton>
-          }
-        />
+    <FilterMenu
+      groups={groups}
+      active={active}
+      onClear={() =>
+        update({ sort: undefined, mine: undefined, shared: undefined, category: undefined })
       }
     />
   );

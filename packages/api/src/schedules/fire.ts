@@ -681,7 +681,12 @@ export async function fireSchedule(
             await releaseSupersededLease();
           }
         }
-        return { fired: false, skipped: 'capacity' as const };
+        return {
+          fired: false,
+          skipped: 'capacity' as const,
+          // Full for every schedule, not only for an owner held to a lower limit.
+          deploymentFull: ownerLimits.fireConcurrency >= deploymentLimits.fireConcurrency,
+        };
       }
       reservation = allocation.claimed;
     }

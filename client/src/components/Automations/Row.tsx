@@ -1,7 +1,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash, Zap } from 'lucide-react';
+import { Button, Chip, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
 import type { AutomationItem } from './items';
@@ -227,18 +227,7 @@ export default function Row({
   const scheduled = item.kind === 'schedule';
   const renderStatus = () => {
     if (item.attention != null) {
-      return (
-        <span
-          className={cn(
-            'rounded-full px-2 py-0.5 font-medium',
-            item.attention.tone === 'error'
-              ? 'bg-status-error-subtle text-status-error'
-              : 'bg-status-warning-subtle text-status-warning',
-          )}
-        >
-          {item.attention.label}
-        </span>
-      );
+      return <Chip tone={item.attention.tone}>{item.attention.label}</Chip>;
     }
     if (scheduled && !item.next) {
       return null;
@@ -300,7 +289,7 @@ export default function Row({
           </span>
         </span>
       </Button>
-      <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
+      <span className="me-2 flex max-w-36 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
           {scheduled && <span className="sr-only">{state} </span>}
           {renderStatus()}

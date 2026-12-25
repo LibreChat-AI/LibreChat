@@ -4,7 +4,15 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Clock, History, Pencil, Plug, ShieldCheck, Webhook, Workflow, X } from 'lucide-react';
-import { Alert, Button, EmptyState, FilterInput, Skeleton, TooltipAnchor } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Chip,
+  EmptyState,
+  FilterInput,
+  Skeleton,
+  TooltipAnchor,
+} from '@librechat/client';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
@@ -53,16 +61,9 @@ function tileIcon(item: AutomationItem): LucideIcon {
 function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
   if (item.attention != null) {
     return (
-      <span
-        className={cn(
-          'shrink-0 rounded-full px-2 py-0.5 text-xs font-medium',
-          item.attention.tone === 'error'
-            ? 'bg-status-error-subtle text-status-error'
-            : 'bg-status-warning-subtle text-status-warning',
-        )}
-      >
+      <Chip tone={item.attention.tone} className="shrink-0">
         {item.attention.label}
-      </span>
+      </Chip>
     );
   }
   if (!item.enabled) {

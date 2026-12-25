@@ -19,8 +19,9 @@ import {
   runReason,
   skipLabels,
 } from '~/components/SidePanel/Agents/Events/labels';
+import { passedReason } from './results';
 
-export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped';
+export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped' | 'missed';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
 
 export type ActivityRow = {
@@ -50,7 +51,7 @@ export function providerFromEventType(type: string): ConnectionProvider | undefi
   return undefined;
 }
 
-function classifyRunStatus(status: ScheduleRunStatus): {
+export function classifyRunStatus(status: ScheduleRunStatus): {
   tone: ActivityTone;
   bucket: ActivityRow['bucket'];
 } {
@@ -59,6 +60,9 @@ function classifyRunStatus(status: ScheduleRunStatus): {
   }
   if (status === 'error' || status === 'interrupted' || status === 'refused') {
     return { tone: 'error', bucket: 'failed' };
+  }
+  if (status === 'missed') {
+    return { tone: 'warning', bucket: 'missed' };
   }
   if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
     return { tone: 'warning', bucket: 'skipped' };
@@ -77,7 +81,7 @@ function classifyEvent(
   if (entry.run != null) {
     const { tone, bucket } = classifyRunStatus(entry.run.status);
     return {
-      statusLabel: localize(runLabel(entry.run, activityRunLabels)),
+      statusLabel: localize(runLabel(entry.run)),
       tone: ranWithoutTools(entry.run) ? 'warning' : tone,
       bucket,
     };
@@ -135,6 +139,7 @@ export function buildActivityRows({
     const schedule = schedulesById.get(run.scheduleId);
     const agent = schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined;
     const { tone, bucket } = classifyRunStatus(run.status);
+    const why = passedReason(run);
     rows.push({
       id: `schedule:${run.id}`,
       automationKey: `schedule:${run.scheduleId}`,
@@ -147,6 +152,7 @@ export function buildActivityRows({
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
       statusLabel: localize(activityRunLabels[run.status]),
+      extraNote: why != null ? localize(why) : undefined,
       tone,
       bucket,
       at,

@@ -2,8 +2,8 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   EventActivityPage,
   Subscription,
@@ -38,7 +38,6 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_all_automations: 'All automations',
       com_ui_automations_filter_result: 'Filter by result',
       com_ui_automations_all_results: 'All results',
-      com_ui_automations_result_succeeded: 'Succeeded',
       com_ui_automations_result_failed: 'Failed',
       com_ui_automations_result_skipped: 'Skipped',
       com_ui_automations_open_chat: 'Open chat',
@@ -54,7 +53,6 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_error: 'This could not be loaded.',
       com_ui_events_activity_more: 'Show older',
       com_ui_events_activity_run_success: 'Ran',
-      com_ui_events_activity_run_error: 'Run failed',
       com_ui_events_type_github_issue_opened: 'An issue is opened on GitHub',
       com_ui_events_activity_by: `by ${values?.[0] ?? ''}`,
       com_ui_clear_search: 'Clear search',
@@ -501,6 +499,58 @@ describe('Automations Activity page', () => {
     expect(headers.length).toBeGreaterThan(0);
     for (const header of headers) {
       expect(header).not.toHaveAttribute('aria-sort');
+    }
+  });
+
+  it('offers the filters in one menu on a phone and keeps the choices on desktop', async () => {
+    const original = window.matchMedia;
+    let phone = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return phone && query.includes('max-width');
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderActivity();
+      fireEvent.click(await screen.findByRole('button', { name: 'com_marketplace_filters' }));
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Everyone' }));
+      expect(screen.getByRole('menuitemradio', { name: 'Everyone' })).toBeChecked();
+      expect(screen.queryByRole('menuitemradio', { name: 'Morning briefing' })).toBeNull();
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Skipped' }));
+      expect(screen.getByRole('button', { name: 'com_ui_filters_active' })).toHaveTextContent('2');
+
+      act(() => {
+        phone = false;
+        listeners.forEach((listener) => listener());
+      });
+      expect(await screen.findByRole('radio', { name: 'Everyone' })).toBeChecked();
+      expect(screen.getByTestId('activity-filter-result')).toHaveTextContent('Skipped');
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('leaves the scope out of the phone menu without the right to see every run', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    try {
+      renderActivity({ initialEntry: '/automations?scope=everyone' });
+      await screen.findAllByText('Morning briefing');
+      fireEvent.click(screen.getByRole('button', { name: 'com_marketplace_filters' }));
+      expect(await screen.findByRole('menuitemradio', { name: 'All results' })).toBeChecked();
+      expect(screen.queryByRole('menuitemradio', { name: 'Everyone' })).toBeNull();
+    } finally {
+      window.matchMedia = original;
     }
   });
 

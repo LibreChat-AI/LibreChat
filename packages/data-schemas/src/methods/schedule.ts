@@ -21,6 +21,7 @@ import type {
   IScheduleDocument,
   IScheduleRun,
   IScheduleRunDocument,
+  PendingMissedRun,
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
@@ -55,6 +56,8 @@ const LEASE_SKEW_MARGIN_MS = 30_000;
  * possible crash-replay, while the array stays bounded.
  */
 const COUNTED_FOR_WINDOW = 64;
+/** Missed occurrences a schedule holds while their run rows cannot be written. */
+const PENDING_MISSED_WINDOW = 20;
 
 /** Card statuses that represent a SETTLED occurrence — everything except the pause. */
 const TERMINAL_CARD_STATUSES = [
@@ -257,7 +260,11 @@ export type ScheduleMethods = {
     nextRunAt: Date | null,
     expectedNextRunAt?: Date | null,
     expectedClaimToken?: string,
+    missed?: PendingMissedRun,
   ) => Promise<boolean>;
+  markCapacityFull: (at: Date, ids?: string[]) => Promise<void>;
+  recordPendingMissed: (id: string) => Promise<void>;
+  getSchedulesWithPendingMissed: (limit: number) => Promise<string[]>;
   disableSchedule: (
     id: string,
     reason: ScheduleDisabledReason,
@@ -1817,6 +1824,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     nextRunAt: Date | null,
     expectedNextRunAt?: Date | null,
     expectedClaimToken?: string,
+    missed?: PendingMissedRun,
   ): Promise<boolean> {
     const filter: Record<string, unknown> = { id };
     if (expectedNextRunAt !== undefined) {
@@ -1828,8 +1836,83 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const result = await Schedule().updateOne(filter, {
       $set: { ...(nextRunAt ? { nextRunAt } : {}) },
       $unset: { leaseUntil: 1, leaseBy: 1, ...(nextRunAt ? {} : { nextRunAt: 1 }) },
+      // In the same write as the move, so the occurrence is never left behind unrecorded.
+      // Bounded: it only grows while the run rows cannot be written.
+      ...(missed && {
+        $push: { pendingMissed: { $each: [missed], $slice: -PENDING_MISSED_WINDOW } },
+      }),
     });
     return (result.matchedCount ?? 0) > 0;
+  }
+
+  /** Notes that due occurrences found no free run place: every due one, or those named. */
+  async function markCapacityFull(at: Date, ids?: string[]): Promise<void> {
+    await Schedule().updateMany(
+      { enabled: true, nextRunAt: { $lte: at }, ...(ids && { id: { $in: ids } }) },
+      { $set: { capacityFullAt: at } },
+      { timestamps: false },
+    );
+  }
+
+  /**
+   * Writes the run row and card of each occurrence a schedule gave up on, then forgets it.
+   * Safe to repeat and to run on several servers: the occurrence has one row, the card is
+   * ordered by occurrence, and an occurrence that did run keeps its own row.
+   */
+  async function recordPendingMissed(id: string): Promise<void> {
+    const live = { id, deleting: { $ne: true } };
+    const schedule = await Schedule()
+      .findOne(live)
+      .select('user tenantId pendingMissed')
+      .lean<Pick<ISchedule, 'user' | 'tenantId' | 'pendingMissed'>>();
+    for (const { scheduledFor, reason, revision } of schedule?.pendingMissed ?? []) {
+      const occurrenceFilter = { scheduleId: id, scheduledFor };
+      const inserted = await insertScheduleRun({
+        ...occurrenceFilter,
+        user: schedule!.user,
+        tenantId: schedule!.tenantId,
+        status: 'missed',
+        error: reason,
+        // Nothing fired: history orders and shows the row by the time it was due.
+        firedAt: scheduledFor,
+        settledAt: new Date(),
+        bookkept: true,
+        ...(revision != null && { configRevision: revision }),
+      });
+      // A deletion can erase the schedule and its rows between the read and the insert.
+      if (inserted && (await Schedule().exists(live)) == null) {
+        await ScheduleRun().deleteOne({ ...occurrenceFilter, status: 'missed' });
+        return;
+      }
+      const row =
+        inserted ??
+        (await ScheduleRun()
+          .findOne({ ...occurrenceFilter, status: 'missed' })
+          .select('_id')
+          .lean());
+      if (row != null) {
+        await projectLastRun(
+          id,
+          { status: 'missed', error: reason, firedAt: scheduledFor },
+          scheduledFor,
+          revision != null ? { configRevision: revision } : {},
+        );
+      }
+      await Schedule().updateOne(
+        { id },
+        { $pull: { pendingMissed: { scheduledFor } } },
+        { timestamps: false },
+      );
+    }
+  }
+
+  async function getSchedulesWithPendingMissed(limit: number): Promise<string[]> {
+    const rows = await Schedule()
+      .find({ 'pendingMissed.scheduledFor': { $exists: true }, deleting: { $ne: true } })
+      .select('id')
+      .limit(limit)
+      .lean<Array<Pick<ISchedule, 'id'>>>();
+    return rows.map((row) => row.id);
   }
 
   /**
@@ -2822,7 +2905,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .find(filter)
       .sort({ firedAt: -1, _id: -1 })
       .limit(page.limit)
-      .select('scheduleId scheduledFor firedAt status conversationId durationMs')
+      .select('scheduleId scheduledFor firedAt status error conversationId durationMs')
       .lean<IScheduleRun[]>();
   }
 
@@ -3214,6 +3297,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     releaseLeaseByHolder,
     revalidateClaim,
     advanceSchedule,
+    markCapacityFull,
+    recordPendingMissed,
+    getSchedulesWithPendingMissed,
     disableSchedule,
     insertScheduleRun,
     reserveStartedRun,

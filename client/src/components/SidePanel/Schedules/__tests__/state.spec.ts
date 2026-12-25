@@ -80,7 +80,7 @@ describe('scheduleRowState', () => {
         schedule({ lastRun: { status: 'skipped_balance' } } as Partial<TSchedule>),
         localize,
       ),
-    ).toEqual({ tone: 'warning', label: 'com_ui_schedule_run_skipped' });
+    ).toEqual({ tone: 'warning', label: 'com_ui_automations_result_skipped', result: true });
   });
 
   /** Disabled beats everything: a schedule the system stopped is not "failing", it

@@ -267,6 +267,29 @@ describe('SchedulePage', () => {
     expect(mockFetchProjects).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ status: 'missed', reason: 'not_started' }, 'missed', 'missed_not_started'],
+    [{ status: 'skipped_balance' }, 'skipped', 'skipped_balance'],
+    [{ status: 'skipped_overlap' }, 'skipped', 'skipped_overlap'],
+  ] as const)('says why the last run did not take place: %j', (run, result, reason) => {
+    renderPage({
+      ...stored,
+      lastRun: { ...run, conversationId: 'conv-1', firedAt: '2026-11-30T08:00:00.000Z' },
+    });
+    expect(screen.getByText(`com_ui_automations_result_${result}`)).toBeInTheDocument();
+    expect(screen.getByText(`com_ui_automations_${reason}`)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'com_ui_open' })).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])('says that the last run worked, switched on: %s', (enabled) => {
+    renderPage({
+      ...stored,
+      enabled,
+      lastRun: { conversationId: 'conv-1', status: 'success', firedAt: '2026-11-30T08:00:00.000Z' },
+    });
+    expect(screen.getByText('com_ui_events_activity_run_success')).toBeInTheDocument();
+  });
+
   it('asks before the last run link leaves unsaved edits', async () => {
     const user = userEvent.setup();
     renderPage({
