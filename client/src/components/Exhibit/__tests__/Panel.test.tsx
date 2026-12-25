@@ -779,7 +779,9 @@ describe('editing the text', () => {
     await frame(3);
     await edit('<h1>Garden</h1>\n<p>new</p>\n');
     expect(screen.getByText('1 file changed')).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText('Note for this version (optional)'), 'Fixed');
+    /** jsdom shows both places of the note field. */
+    const [note] = screen.getAllByLabelText('Note for this version (optional)');
+    await userEvent.type(note, 'Fixed');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(publish).toHaveBeenCalledWith('one', {
       baseVersion: 3,
