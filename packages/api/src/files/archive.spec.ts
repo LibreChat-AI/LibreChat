@@ -1,9 +1,11 @@
+import OpenAI from 'openai';
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 import { getStorage } from 'firebase/storage';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { FileContext, FileSources, cloudfrontConfigSchema } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { ClientOptions } from 'openai';
 import {
   getArchiveFileKeys,
   createArchiveFileHandlers,
@@ -397,6 +399,34 @@ it('permits a copy-only download but never deletes the copy without trusted File
   );
   expect(deps.adapters.local.deleteFile).not.toHaveBeenCalled();
   expect(deps.createClient).not.toHaveBeenCalled();
+});
+
+it('uses only the key and address saved in the settings of a user', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    OPENAI_PROJECT_ID: 'server-project',
+    OPENAI_ORGANIZATION: 'server-organization',
+    OPENAI_CUSTOM_HEADERS: 'X-Server: server-header\nAuthorization: Bearer server-openai',
+  });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
+  const { getOpenAIFileStream, deps } = setup({
+    ASSISTANTS_API_KEY: 'user_provided',
+    ASSISTANTS_BASE_URL: 'user_provided',
+  });
+  const baseURL = 'https://203.0.113.7/v1';
+  deps.getUserKeyValues.mockResolvedValue({ apiKey: 'user-key', baseURL });
+  deps.createClient.mockImplementation(
+    (connection: ClientOptions) =>
+      new OpenAI({ organization: process.env.OPENAI_ORGANIZATION, ...connection }),
+  );
+  await getOpenAIFileStream(req, {
+    ...primary,
+    filepath: `${baseURL}/files/owner/file-archive/result.txt`,
+  });
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+  jest.restoreAllMocks();
+  expect(JSON.stringify([...headers])).not.toContain('server-');
+  expect(headers.get('authorization')).toBe('Bearer user-key');
 });
 
 it('does not report the whole file missing when an unconfirmed copy delete fails', async () => {

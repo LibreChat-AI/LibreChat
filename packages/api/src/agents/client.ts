@@ -85,27 +85,20 @@ export function prepareTitleClientOptions({
     }
   }
 
-  /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
-   *  streaming, etc.), which would also drop its `defaultHeaders`; preserve the
-   *  original `clientOptions` object so gateway/reverse-proxy metadata still
-   *  reaches title requests (the proxy may require it for auth/routing). Restore
-   *  the SAME object reference, not a copy: the Vertex `createClient` closure from
-   *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
-   *  the very object the client is built from. */
-  const anthropicClientOptions = source.clientOptions as
-    | { defaultHeaders?: unknown; fetchOptions?: unknown }
-    | undefined;
-
   const prepared: Record<string, unknown> = Object.fromEntries(
     Object.entries(source).filter(([key]) => !omitTitleOptions.has(key)),
   );
 
-  if (
-    (anthropicClientOptions?.defaultHeaders != null ||
-      anthropicClientOptions?.fetchOptions != null) &&
-    prepared.clientOptions == null
-  ) {
-    prepared.clientOptions = anthropicClientOptions;
+  /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
+   *  streaming, etc.), which would also drop its `defaultHeaders`, its transport
+   *  and its `authToken` and `fetch` settings; preserve the original
+   *  `clientOptions` object so gateway/reverse-proxy metadata still reaches title
+   *  requests (the proxy may require it for auth/routing). Restore the SAME object
+   *  reference, not a copy: the Vertex `createClient` closure from `getLLMConfig`
+   *  closes over this object, so `resolveConfigHeaders` must mutate the very object
+   *  the client is built from. */
+  if (source.clientOptions != null) {
+    prepared.clientOptions = source.clientOptions;
   }
 
   return Object.assign(prepared, kept?.options);

@@ -2,6 +2,7 @@ import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
 import { resolveHeaders, processAgentPlaceholders, toHeaderText } from './env';
+import { setResolvedHeaders } from '~/endpoints/environment';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
   '{{LIBRECHAT_USER_TENANTID}}',
@@ -140,7 +141,7 @@ export function addConfiguredHeaders(
   return mergeHeaders(resolved, headers) ?? headers;
 }
 
-type DefaultHeadersContainer = { defaultHeaders?: Record<string, string> };
+type DefaultHeadersContainer = { defaultHeaders?: Record<string, string>; fetch?: unknown };
 type CustomHeadersContainer = { customHeaders?: Record<string, string> };
 
 function resolveTenantPlaceholders(
@@ -304,6 +305,7 @@ export function resolveConfigHeaders({
   const configuration = llmConfig.configuration as DefaultHeadersContainer | undefined;
   if (configuration?.defaultHeaders != null) {
     configuration.defaultHeaders = resolveOnce(configuration.defaultHeaders);
+    setResolvedHeaders(configuration.fetch, configuration.defaultHeaders);
   }
 
   const clientOptions = (llmConfig as AnthropicClientOptions).clientOptions as
@@ -311,6 +313,7 @@ export function resolveConfigHeaders({
     | undefined;
   if (clientOptions?.defaultHeaders != null) {
     clientOptions.defaultHeaders = resolveOnce(clientOptions.defaultHeaders);
+    setResolvedHeaders(clientOptions.fetch, clientOptions.defaultHeaders);
   }
 
   const customHeadersContainer = llmConfig as CustomHeadersContainer;

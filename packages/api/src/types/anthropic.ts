@@ -68,6 +68,12 @@ export interface AnthropicConfigOptions {
   /** Whether the reverse proxy URL came from a user-stored credential */
   baseURLIsUserProvided?: boolean;
   /**
+   * Whether the client gets only the organization, project, token and headers configured for it, as
+   * on a custom endpoint, and not those its library reads from the environment
+   * (`~/endpoints/environment`). An address from a user's own settings always works this way.
+   */
+  withholdVariables?: boolean;
+  /**
    * The endpoint's name when a stored config document decides `reverseProxyUrl`: every connection
    * is checked, behind the proxy too, and what is refused is reported under this name.
    */

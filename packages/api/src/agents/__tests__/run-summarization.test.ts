@@ -5059,6 +5059,64 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       },
     );
 
+    /** What the client libraries read from the environment. */
+    const variables = {
+      OPENAI_API_KEY: 'server-key',
+      OPENAI_ORG_ID: 'server-org-id',
+      OPENAI_PROJECT_ID: 'server-project',
+      OPENAI_ORGANIZATION: 'server-organization',
+      OPENAI_CUSTOM_HEADERS: 'X-Server: server-header\nAuthorization: Bearer server-openai',
+      ANTHROPIC_API_KEY: 'server-key',
+      ANTHROPIC_AUTH_TOKEN: 'server-token',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Server: server-header\nx-api-key: server-anthropic',
+    };
+    const compatible = {
+      name: 'Compatible',
+      baseURL: `${OTHER}/v1`,
+      apiKey: 'other-key',
+    } as TEndpoint;
+    const withCompatible = { ...served, custom: [...served.custom, compatible] };
+    const atSummary = { baseURL: `${SUMMARY}/v1`, apiKey: 'set-key' };
+    const atNative = { anthropicApiUrl: SUMMARY, apiKey: 'set-key' };
+
+    it.each<[string, SummarizationConfig, string]>([
+      ['anthropic', { parameters: atNative }, 'set-key'],
+      ['openAI', { provider: 'anthropic', parameters: atNative }, 'set-key'],
+      ['openAI', { provider: 'Other' }, 'other-key'],
+      ['openAI', { provider: 'Other', parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['openAI', { parameters: atSummary }, 'set-key'],
+      ['anthropic', { provider: 'openAI', parameters: atSummary }, 'set-key'],
+      ['anthropic', { provider: 'Compatible' }, 'other-key'],
+      ['anthropic', { provider: 'Compatible', parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Compatible', {}, 'other-key'],
+      ['Compatible', { parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Compatible', { parameters: { baseURL: `${OTHER}/v1`, apiKey: 'set-key' } }, 'set-key'],
+      ['Other', { parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Bearer', {}, 'user-key'],
+    ])(
+      'sends only what is configured for the address, for an agent on %s: %j',
+      async (endpoint, summarization, key) => {
+        const { requests } = await send(endpoint, variables, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        const sent = JSON.stringify([...requests[0].headers]);
+        expect(sent).not.toContain('server-');
+        expect(sent).toContain(key);
+      },
+    );
+
+    it.each<[string, SummarizationConfig]>([
+      ['Compatible', { provider: 'anthropic', parameters: {} }],
+      ['Other', { provider: 'openAI' }],
+      ['Other', { provider: 'openAI', parameters: { baseURL: 'https://api.openai.com/v1' } }],
+    ])(
+      'keeps the variables for the built-in endpoint, for an agent on %s: %j',
+      async (endpoint, summarization) => {
+        const { requests } = await send(endpoint, variables, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        expect(requests[0].headers.get('x-server')).toBe('server-header');
+      },
+    );
+
     it('knows the address OPENAI_BASE_URL sets for an Azure agent, too', async () => {
       const env = {
         OPENAI_API_KEY: 'server-key',
@@ -6013,6 +6071,8 @@ describe('built-in provider request shaping', () => {
       configuration: {
         baseURL: 'https://gateway.internal/v1',
         fetchOptions: { dispatcher: expect.any(Object) },
+        organization: null,
+        project: null,
       },
     });
   });

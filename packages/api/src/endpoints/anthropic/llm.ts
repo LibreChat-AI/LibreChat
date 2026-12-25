@@ -32,6 +32,7 @@ import {
 } from './helpers';
 import { createAnthropicVertexClient, getVertexDeploymentName } from './vertex';
 import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
+import { withoutAnthropicVariables } from '~/endpoints/environment';
 import { createAnthropicBearerClientFactory } from './bearer';
 import { getStoredTransport } from '~/endpoints/address';
 import { createSSRFSafeUndiciConnect } from '~/auth';
@@ -524,6 +525,12 @@ function getLLMConfig(
       requestOptions.clientOptions.fetch = fetch;
     }
     mergeFetchOptions(requestOptions.clientOptions, fetchOptions);
+  }
+
+  if (apiKey && !isBearerAuth && (options.withholdVariables || shouldProtectUserBaseURL)) {
+    requestOptions.clientOptions = withoutAnthropicVariables(requestOptions.clientOptions, {
+      'x-api-key': apiKey,
+    });
   }
 
   return {
