@@ -627,6 +627,20 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+      expect(
+        await dialog.evaluate((node) => {
+          const cs = getComputedStyle(node);
+          return {
+            bg: cs.backgroundColor,
+            padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+            radius: cs.borderRadius,
+          };
+        }),
+      ).toEqual({
+        bg: 'rgba(0, 0, 0, 0)',
+        padding: ['0px', '0px', '0px', '0px'],
+        radius: '0px',
+      });
 
       const img = dialog.locator('img').first();
       await expect
