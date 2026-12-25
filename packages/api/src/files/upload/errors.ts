@@ -18,3 +18,26 @@ export class SpreadsheetBusyError extends Error {
     this.name = 'SpreadsheetBusyError';
   }
 }
+
+/** The deployment has no Code Interpreter service to receive an upload. */
+export class CodeUploadsNotConfiguredError extends Error {
+  readonly code = 'CODE_UPLOADS_NOT_CONFIGURED';
+
+  constructor() {
+    super('Configure LIBRECHAT_CODE_BASEURL or LIBRECHAT_CODE_API_KEY for code uploads.');
+    this.name = 'CodeUploadsNotConfiguredError';
+  }
+}
+
+/** Uploaded text file cannot be decoded cleanly as supported plain text. */
+export class UnsupportedTextEncodingError extends Error {
+  readonly code = 'UNSUPPORTED_TEXT_ENCODING';
+  readonly userErrorStatusCode = 400;
+  readonly reason?: string;
+
+  constructor(reason?: string) {
+    super('com_error_files_unsupported_text_encoding');
+    this.name = 'UnsupportedTextEncodingError';
+    this.reason = reason;
+  }
+}

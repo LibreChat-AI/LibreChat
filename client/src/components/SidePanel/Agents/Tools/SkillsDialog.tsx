@@ -19,6 +19,7 @@ import type { CategoryOption } from './CategoryFilter';
 import type { AgentItem } from './items/types';
 import type { AgentForm } from '~/common';
 import { useLocalize, useHasAccess, useAuthContext, useToolFavorites } from '~/hooks';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { CreateSkillDialog } from '~/components/Skills/dialogs';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import MarketplaceCatalog from './MarketplaceCatalog';
@@ -27,6 +28,7 @@ import { buildSkillItems } from './items/catalog';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import CategoryFilter from './CategoryFilter';
+import { LoadError } from '~/components/ui';
 import { itemKey } from './items/selectors';
 import { cn } from '~/utils';
 
@@ -60,15 +62,17 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
     permissionType: PermissionTypes.SKILLS,
     permission: Permissions.CREATE,
   });
+  const skillsQuery = useSkillsInfiniteQuery({ limit: 100 }, { enabled: hasSkillsAccess });
   const {
     data: skillsData,
     isLoading: isLoadingSkills,
     isError: isSkillsError,
     fetchNextPage,
-    refetch: refetchSkills,
     hasNextPage,
     isFetchingNextPage,
-  } = useSkillsInfiniteQuery({ limit: 100 }, { enabled: hasSkillsAccess });
+  } = skillsQuery;
+  const loadError = useLoadFailure(skillsQuery);
+  const staleError = useStaleFailure(skillsQuery);
   const { favoriteKeys, toggle: toggleFavorite } = useToolFavorites();
 
   useEffect(() => {
@@ -79,10 +83,6 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
       fetchNextPage();
     }
   }, [hasNextPage, isFetchingNextPage, isSkillsError, fetchNextPage]);
-
-  const handleRetrySkills = useCallback(() => {
-    void refetchSkills();
-  }, [refetchSkills]);
 
   const skillsField = useWatch({ control, name: 'skills' });
   const selectedIds = useMemo(
@@ -235,16 +235,14 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
 
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="border-border-medium w-11/12 max-w-[56.25rem] overflow-hidden p-0 shadow-xl md:max-h-[92vh]">
+      <OGDialogContent className="w-11/12 max-w-[56.25rem] overflow-hidden md:max-h-[92vh]">
         <OGDialogDescription className="sr-only">
           {localize('com_ui_skills_dialog_description')}
         </OGDialogDescription>
-        <div className="flex h-[80dvh] max-h-[47.5rem] flex-col">
-          <div className="border-border-light flex flex-col gap-3 border-b px-4 pt-4 pb-3 md:px-6 md:pt-5 md:pb-4">
+        <div className="flex h-[min(80dvh,calc(90dvh-3rem))] max-h-[47.5rem] flex-col">
+          <div className="border-border-light flex flex-col gap-3 border-b pb-3 md:pb-4">
             <div className="flex items-center gap-2 pe-10">
-              <OGDialogTitle className="text-base font-semibold">
-                {localize('com_ui_skills')}
-              </OGDialogTitle>
+              <OGDialogTitle>{localize('com_ui_skills')}</OGDialogTitle>
             </div>
 
             {/* DOM order is the order each breakpoint reads in, so tab order follows
@@ -272,31 +270,32 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6 md:py-4">
-            {isSkillsError && (
-              <div
-                role="alert"
-                className="border-border-medium text-text-secondary mb-3 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm"
-              >
-                <span>{localize('com_ui_skills_load_error')}</span>
-                <Button type="button" variant="outline" onClick={handleRetrySkills}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+          <div className="min-h-0 flex-1 overflow-y-auto pt-3 md:pt-4">
+            {staleError != null && (
+              <LoadError
+                beside
+                className="mb-3"
+                title={localize('com_ui_skills_list_load_error')}
+                failure={staleError}
+              />
             )}
-            <MarketplaceCatalog
-              items={filtered}
-              selectedIds={selectedIds}
-              onToggle={handleToggle}
-              onConfigure={setDetailItem}
-              view={view}
-              isLoadingSkills={isLoadingSkills || isFetchingNextPage}
-              skillsInView={view !== 'mine'}
-              favoriteKeys={favoriteKeys}
-              onToggleFavorite={toggleFavorite}
-              emptyKey={emptyKey}
-              ariaLabel={localize('com_ui_skills')}
-            />
+            {loadError != null ? (
+              <LoadError title={localize('com_ui_skills_list_load_error')} failure={loadError} />
+            ) : (
+              <MarketplaceCatalog
+                items={filtered}
+                selectedIds={selectedIds}
+                onToggle={handleToggle}
+                onConfigure={setDetailItem}
+                view={view}
+                isLoadingSkills={isLoadingSkills || isFetchingNextPage}
+                skillsInView={view !== 'mine'}
+                favoriteKeys={favoriteKeys}
+                onToggleFavorite={toggleFavorite}
+                emptyKey={emptyKey}
+                ariaLabel={localize('com_ui_skills')}
+              />
+            )}
           </div>
         </div>
         <ItemDialog item={detailItem} agentId={agentId} onClose={() => setDetailItem(null)} />

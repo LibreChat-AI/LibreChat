@@ -50,3 +50,50 @@ describe('updatePluginAuth', () => {
     expect(await mongoose.models.PluginAuth.countDocuments(key)).toBe(1);
   });
 });
+
+describe('deletePluginAuth', () => {
+  const serverA = { userId, pluginKey: 'mcp_server-a', authField: 'API_KEY' };
+  const serverB = { userId, pluginKey: 'mcp_server-b', authField: 'API_KEY' };
+
+  it('deletes only the named plugin field when a pluginKey is given', async () => {
+    await methods.updatePluginAuth({ ...serverA, value: 'a' });
+    await methods.updatePluginAuth({ ...serverB, value: 'b' });
+
+    const result = await methods.deletePluginAuth(serverA);
+
+    expect(result.deletedCount).toBe(1);
+    expect(await mongoose.models.PluginAuth.countDocuments(serverA)).toBe(0);
+    expect(await mongoose.models.PluginAuth.countDocuments(serverB)).toBe(1);
+  });
+
+  it('removes every stored copy of the named plugin field', async () => {
+    await mongoose.models.PluginAuth.create([
+      { ...serverA, value: 'first' },
+      { ...serverA, value: 'second' },
+      { ...serverB, value: 'b' },
+    ]);
+
+    await methods.deletePluginAuth(serverA);
+
+    expect(await mongoose.models.PluginAuth.countDocuments(serverA)).toBe(0);
+    expect(await mongoose.models.PluginAuth.countDocuments(serverB)).toBe(1);
+  });
+
+  it('removes one entry at most when only the field is named', async () => {
+    await methods.updatePluginAuth({ ...serverA, value: 'a' });
+    await methods.updatePluginAuth({ ...serverB, value: 'b' });
+
+    await methods.deletePluginAuth({ userId, authField: 'API_KEY' });
+
+    expect(await mongoose.models.PluginAuth.countDocuments({ userId })).toBe(1);
+  });
+
+  it('keeps deleting by field alone when no pluginKey is given', async () => {
+    await methods.updatePluginAuth({ ...serverA, value: 'a' });
+
+    const result = await methods.deletePluginAuth({ userId, authField: 'API_KEY' });
+
+    expect(result.deletedCount).toBe(1);
+    expect(await mongoose.models.PluginAuth.countDocuments({ userId })).toBe(0);
+  });
+});

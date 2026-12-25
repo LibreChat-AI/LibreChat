@@ -238,10 +238,14 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   let server: TestServer | null = null;
   let conn: MCPConnection | null = null;
   let registry: MCPServersRegistry;
+  let port: number;
+  let address: string;
 
   beforeEach(async () => {
+    port = await getFreePort();
+    address = `127.0.0.1:${port}`;
     (MCPServersRegistry as unknown as { instance: undefined }).instance = undefined;
-    MCPServersRegistry.createInstance(mockMongoose, ['127.0.0.1']);
+    MCPServersRegistry.createInstance(mockMongoose, ['127.0.0.1'], [address]);
     registry = MCPServersRegistry.getInstance();
     await registryStatusCache.reset();
     await registry.reset();
@@ -266,11 +270,10 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('should store a stub config when the MCP server is unreachable at startup', async () => {
-    const deadPort = await getFreePort();
     const configs: t.MCPServers = {
       'speedy-mcp': {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     };
 
@@ -281,7 +284,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
     const config = await registry.getServerConfig('speedy-mcp');
     expect(config).toBeDefined();
     expect(config!.inspectionFailed).toBe(true);
-    expect(config!.url).toBe(`http://127.0.0.1:${deadPort}/`);
+    expect(config!.url).toBe(`http://127.0.0.1:${port}/`);
     expect(config!.tools).toBeUndefined();
     expect(config!.capabilities).toBeUndefined();
     expect(config!.toolFunctions).toBeUndefined();
@@ -289,11 +292,10 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
 
   it('should recover via reinspectServer after the MCP server comes back online', async () => {
     // Phase 1: Server is down at startup
-    const deadPort = await getFreePort();
     const configs: t.MCPServers = {
       'speedy-mcp': {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     };
 
@@ -304,7 +306,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
     expect(stubConfig!.inspectionFailed).toBe(true);
 
     // Phase 2: Start the real server on the same (previously dead) port
-    server = await createMCPServerOnPort(deadPort);
+    server = await createMCPServerOnPort(port);
 
     // Phase 3: Reinspect — this is what the reinitialize button triggers
     const result = await registry.reinspectServer('speedy-mcp', 'CACHE');
@@ -325,11 +327,10 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
 
   it('should allow a real client connection after reinspection succeeds', async () => {
     // Phase 1: Server is down at startup
-    const deadPort = await getFreePort();
     const configs: t.MCPServers = {
       'speedy-mcp': {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     };
 
@@ -337,7 +338,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
     expect((await registry.getServerConfig('speedy-mcp'))!.inspectionFailed).toBe(true);
 
     // Phase 2: Server comes back online on the same port
-    server = await createMCPServerOnPort(deadPort);
+    server = await createMCPServerOnPort(port);
 
     // Phase 3: Reinspect
     await registry.reinspectServer('speedy-mcp', 'CACHE');
@@ -358,9 +359,8 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('should not attempt connections to stub servers via ConnectionsRepository', async () => {
-    const deadPort = await getFreePort();
     await MCPServersInitializer.initialize({
-      'stub-srv': { type: 'streamable-http', url: `http://127.0.0.1:${deadPort}/` },
+      'stub-srv': { type: 'streamable-http', url: `http://127.0.0.1:${port}/` },
     });
     expect((await registry.getServerConfig('stub-srv'))!.inspectionFailed).toBe(true);
 
@@ -391,16 +391,15 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('concurrent reinspectServer calls share one inspection and all recover', async () => {
-    const deadPort = await getFreePort();
     await MCPServersInitializer.initialize({
       'race-server': {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     });
     expect((await registry.getServerConfig('race-server'))!.inspectionFailed).toBe(true);
 
-    server = await createMCPServerOnPort(deadPort);
+    server = await createMCPServerOnPort(port);
     const inspectSpy = jest.spyOn(MCPServerInspector, 'inspect');
 
     // Simulate multiple users clicking Reinitialize at the same time.
@@ -420,12 +419,11 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('concurrent reinitMCPServer-equivalent flows all connect with the recovered tools', async () => {
-    const deadPort = await getFreePort();
     const serverName = 'concurrent-reinit';
     const configs: t.MCPServers = {
       [serverName]: {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     };
 
@@ -439,7 +437,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
     expect((await registry.getServerConfig(serverName))!.inspectionFailed).toBe(true);
 
     // Server comes back online
-    server = await createMCPServerOnPort(deadPort);
+    server = await createMCPServerOnPort(port);
 
     const flowManager = new FlowStateManager<null>(new Keyv(), { ttl: 60_000 });
 
@@ -482,14 +480,13 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('reports an incomplete tool snapshot when a newer config replaces the held app connection', async () => {
-    const deadPort = await getFreePort();
     const serverName = 'replaced-connection';
     (MCPManager as unknown as { instance: null }).instance = null;
     await MCPManager.createInstance({
-      [serverName]: { type: 'streamable-http', url: `http://127.0.0.1:${deadPort}/` },
+      [serverName]: { type: 'streamable-http', url: `http://127.0.0.1:${port}/` },
     });
     const mcpManager = MCPManager.getInstance();
-    server = await createMCPServerOnPort(deadPort);
+    server = await createMCPServerOnPort(port);
     const flowManager = new FlowStateManager<null>(new Keyv(), { ttl: 60_000 });
 
     const firstUser = makeUser();
@@ -515,7 +512,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
 
   it('keeps a connection made after recovery current when another request reinspects mid-flight', async () => {
     const serverName = 'mid-flight-reinspection';
-    server = await createMCPServerOnPort(await getFreePort());
+    server = await createMCPServerOnPort(port);
     (MCPManager as unknown as { instance: null }).instance = null;
     const mcpManager = await MCPManager.createInstance({});
     await registry.addServerStub(serverName, { type: 'streamable-http', url: server.url }, 'CACHE');
@@ -553,18 +550,18 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
 
   it('keeps the first recovery when a reinspection under other allowlists finishes later', async () => {
     const serverName = 'allowlist-reinspection';
+    server = await createMCPServerOnPort(port);
     (MCPServersRegistry as unknown as { instance: undefined }).instance = undefined;
     registry = MCPServersRegistry.createInstance(
       mockMongoose,
       ['127.0.0.1'],
-      undefined,
+      [address],
       async (ctx) => ({
         allowedDomains: ctx?.userId === 'user-b' ? ['127.0.0.1', 'localhost'] : ['127.0.0.1'],
-        allowedAddresses: null,
+        allowedAddresses: [address],
         mcpApps: { enabled: false, legacyHtmlEnabled: false },
       }),
     );
-    server = await createMCPServerOnPort(await getFreePort());
     (MCPManager as unknown as { instance: null }).instance = null;
     const mcpManager = await MCPManager.createInstance({});
     await registry.addServerStub(serverName, { type: 'streamable-http', url: server.url }, 'CACHE');
@@ -600,7 +597,7 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
 
   it('connects a request that read the stub before another request recovered the server', async () => {
     const serverName = 'stale-stub-reinspection';
-    server = await createMCPServerOnPort(await getFreePort());
+    server = await createMCPServerOnPort(port);
     (MCPManager as unknown as { instance: null }).instance = null;
     const mcpManager = await MCPManager.createInstance({});
     await registry.addServerStub(serverName, { type: 'streamable-http', url: server.url }, 'CACHE');
@@ -627,11 +624,10 @@ describe('MCP reinitialize recovery – integration (issue #12143)', () => {
   });
 
   it('reinspectServer should throw MCPInspectionFailedError when the server is still unreachable', async () => {
-    const deadPort = await getFreePort();
     const configs: t.MCPServers = {
       'still-broken': {
         type: 'streamable-http',
-        url: `http://127.0.0.1:${deadPort}/`,
+        url: `http://127.0.0.1:${port}/`,
       },
     };
 

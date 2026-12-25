@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMethods, createModels } from '@librechat/data-schemas';
+import { createMethods, createModels, logger } from '@librechat/data-schemas';
 import type { PullRequestOAuthConfig } from './settings';
 import type { PullRequestOAuthStore } from './oauth';
 import {
@@ -11,6 +11,7 @@ import {
   PULL_REQUEST_OAUTH_TYPE,
   PULL_REQUEST_OAUTH_GENERATION_TYPE,
 } from './oauth';
+import { startRedirect } from './__tests__/helpers/redirect';
 
 const secret = 'test-secret';
 const redirectUri = 'https://chat.example.com/api/pull-requests/oauth/callback';
@@ -389,6 +390,32 @@ describe('token', () => {
     const second = oauth.token(user, gitlab);
     await expect(Promise.all([first, second])).resolves.toEqual(['a2', 'a2']);
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sign-in when the token endpoint answers a refresh with a redirect', async () => {
+    let clock = 1_000_000;
+    const { oauth, fetchFn } = setup(
+      [
+        () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 60 }),
+        () => json({ access_token: 'a2', refresh_token: 'r2', expires_in: 7200 }),
+      ],
+      () => clock,
+    );
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    clock += 120 * 1000;
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const redirect = await startRedirect();
+    try {
+      fetchFn.mockImplementationOnce(redirect.fetchFn);
+      await expect(oauth.token(user, gitlab)).rejects.toThrow();
+      expect(redirect.paths).toEqual(['/oauth/token']);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${gitlab.host} answered`));
+      await expect(oauth.token(user, gitlab)).resolves.toBe('a2');
+    } finally {
+      warn.mockRestore();
+      await redirect.close();
+    }
   });
 
   it('disconnects a user whose refresh token the provider rejects', async () => {

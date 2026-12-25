@@ -141,7 +141,7 @@ async function selectAgent(page: Page, agentName: string) {
     return;
   }
   await trigger.click();
-  await page.getByRole('option', { name: 'My Agents' }).click();
+  await page.getByRole('treeitem', { name: 'My Agents' }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(trigger).toContainText(agentName);
 }

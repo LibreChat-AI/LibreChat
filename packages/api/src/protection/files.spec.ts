@@ -48,13 +48,6 @@ describe('file content inspection policy', () => {
     expect(
       canInspectUploadExtractedTextAfterProcessing({
         ...baseInput,
-        endpoint: 'assistants',
-        mimeType: 'application/pdf',
-      }),
-    ).toBe(false);
-    expect(
-      canInspectUploadExtractedTextAfterProcessing({
-        ...baseInput,
         toolResource: EToolResources.file_search,
         mimeType: 'application/pdf',
       }),
@@ -412,6 +405,14 @@ describe('file content inspection policy', () => {
     {
       name: 'file identifier',
       input: { type: 'input_file', file_id: 'file-private' },
+      field: 'content',
+    },
+    {
+      name: 'remote document URL',
+      input: {
+        type: 'input_file',
+        file_url: 'https://documents.example/report.pdf?signature=private',
+      },
       field: 'content',
     },
     {

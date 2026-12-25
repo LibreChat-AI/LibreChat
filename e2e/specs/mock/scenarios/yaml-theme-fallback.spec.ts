@@ -88,6 +88,15 @@ test.describe('interface.theme in librechat.yaml', () => {
     );
   });
 
+  test('startup and reload serve normalized explicit YAML fields @scenario:yaml-serves-normalized-explicit-values', () => {
+    for (const mode of ['startup', 'reload'] as const) {
+      expect(loadFixture('normalized', mode).outcome.interface).toEqual({
+        theme: 'clickhouse',
+        schedules: { projectId: 'chat-project' },
+      });
+    }
+  });
+
   test('a misspelled bundled theme name falls back with a warning @scenario:yaml-theme-unknown-name-falls-back', () => {
     const { outcome, log } = loadFixture('unknown-name');
 

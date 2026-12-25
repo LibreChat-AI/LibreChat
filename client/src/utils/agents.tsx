@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Feather } from 'lucide-react';
 import { Skeleton } from '@librechat/client';
+import { resolveAppUrl } from 'librechat-data-provider';
 import type t from 'librechat-data-provider';
 
 export { resolveAgentTarget } from '@librechat/chat';
@@ -9,7 +10,7 @@ export { resolveAgentTarget } from '@librechat/chat';
  * Extracts the avatar URL from an agent's avatar property
  * Handles both string and object formats
  */
-export const getAgentAvatarUrl = (agent: t.Agent | null | undefined): string | null => {
+export const getAgentAvatarUrl = (agent: t.AgentDisplay | null | undefined): string | null => {
   if (!agent?.avatar) {
     return null;
   }
@@ -44,7 +45,7 @@ const LazyAgentAvatar = ({
   return (
     <>
       <img
-        src={url}
+        src={resolveAppUrl(url)}
         alt={alt}
         className={`${imgClass} transition-opacity duration-150 motion-reduce:transition-none ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
         loading="lazy"
@@ -66,7 +67,7 @@ const LazyAgentAvatar = ({
  * dominating the row it shares with the agent name.
  */
 export const renderAgentAvatar = (
-  agent: t.Agent | null | undefined,
+  agent: t.AgentDisplay | null | undefined,
   options: {
     size?: 'icon' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
     className?: string;

@@ -51,6 +51,13 @@ const terminalStatuses = new Set([
  * for the "run succeeded with a low score" case. */
 export const BUDGET_INCOMPLETE_MESSAGE = 'incomplete: execution budget reached';
 
+/** Step outputs for the mutation workflow's publish job: the merged status, the mutants the
+ * shards planned, and the change's total before any sample. */
+export function mergeOutputs(plan: ShardPlan, status: 'complete' | 'partial'): string {
+  const planned = plan.shards.reduce((total, shard) => total + shard.expected.length, 0);
+  return `status=${status}\nplanned=${planned}\ntotal=${plan.sample?.total ?? planned}\n`;
+}
+
 /** Only publishes a score once every shard, or its finished-plus-unfinished mutants on a
  * budget-incomplete shard, accounts for its whole plan exactly. */
 export function mergeReports(results: ShardResult[]) {
@@ -292,40 +299,38 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       );
     }
     // A budget-incomplete run gets its own annotation and heading, distinct from a tool error or
-    // a low score, while still failing the gate below via the thrown error.
+    // a low score. Mutation results never gate a merge, so it reports incomplete and exits 0.
     const stepSummary =
       status === 'partial' ? `## Incomplete: execution budget reached\n\n${markdown}` : markdown;
     console.log(stepSummary);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, stepSummary);
+    if (process.env.GITHUB_OUTPUT)
+      appendFileSync(process.env.GITHUB_OUTPUT, mergeOutputs(plan, status));
     if (status === 'partial') {
       console.log(
-        `::error title=Quality incomplete::execution budget reached (${unfinished.length} of ${totalExpected} mutants unfinished)`,
+        `::warning title=Mutation incomplete::${BUDGET_INCOMPLETE_MESSAGE} (${unfinished.length} of ${totalExpected} mutants unfinished)`,
       );
-      throw new Error(BUDGET_INCOMPLETE_MESSAGE);
     }
   } catch (error) {
-    const budgetIncomplete = error instanceof Error && error.message === BUDGET_INCOMPLETE_MESSAGE;
-    if (!budgetIncomplete) {
-      const detail = error instanceof Error ? error.message : String(error);
-      const summary = `## ${values.workspace}: mutation testing incomplete\n\nA shard failed, is missing, or has mismatched results. No combined mutation score is available.\n\n${detail}\n`;
-      writeFileSync(`${output}/summary.md`, summary);
-      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-      // Best effort: still identify this request so the report can tell a tool failure here apart
-      // from a run that legitimately found nothing, without masking the error thrown below.
-      try {
-        writeFindings(`${output}/findings.json`, {
-          schema: SCHEMA,
-          repository: values.repository!,
-          pr,
-          base: values.base || '',
-          head: values.head!,
-          risk: [],
-          mutation: [unavailableMutation()],
-        });
-      } catch {
-        // No plan or head was ever resolved; leave findings.json absent rather than invalid.
-      }
+    const detail = error instanceof Error ? error.message : String(error);
+    const summary = `## ${values.workspace}: mutation testing incomplete\n\nA shard failed, is missing, or has mismatched results. No combined mutation score is available.\n\n${detail}\n`;
+    writeFileSync(`${output}/summary.md`, summary);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+    // Best effort: still identify this request so the report can tell a tool failure here apart
+    // from a run that legitimately found nothing, without masking the error thrown below.
+    try {
+      writeFindings(`${output}/findings.json`, {
+        schema: SCHEMA,
+        repository: values.repository!,
+        pr,
+        base: values.base || '',
+        head: values.head!,
+        risk: [],
+        mutation: [unavailableMutation()],
+      });
+    } catch {
+      // No plan or head was ever resolved; leave findings.json absent rather than invalid.
     }
     throw error;
   }

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Constants } from 'librechat-data-provider';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
+import type { LCTool } from '@librechat/agents';
 import type { Logger } from 'winston';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { AgentWithTools } from './context';
@@ -8,9 +9,9 @@ import {
   extractMCPServers,
   getMCPInstructionsForServers,
   buildAgentInstructions,
-  buildAgentAdditionalInstructions,
   applyContextToAgent,
 } from './context';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 
 // Test schema for DynamicStructuredTool
 const testSchema = z.object({});
@@ -25,6 +26,15 @@ describe('Agent Context Utilities', () => {
     it('should return empty array when agent tools array is empty', () => {
       const agent = { id: 'test-agent', tools: [] };
       expect(extractMCPServers(agent)).toEqual([]);
+    });
+
+    it('gives no guidance for a server that only has a sign-in tool', () => {
+      const { toolDefinitions } = registerMCPSignInTools({
+        signIns: unattendedMCPSignIns(['server1']),
+        toolDefinitions: [{ name: `read${Constants.mcp_delimiter}server2` }],
+        toolRegistry: undefined,
+      });
+      expect(extractMCPServers({ id: 'test-agent', toolDefinitions })).toEqual(['server2']);
     });
 
     it('should extract unique MCP server names from tools', () => {
@@ -120,6 +130,51 @@ describe('Agent Context Utilities', () => {
       const result = extractMCPServers(agent);
 
       expect(result).toEqual([]);
+    });
+
+    it('should extract unique MCP server names from toolDefinitions including deferred and programmatic tools', () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        tools: [],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+            defer_loading: true,
+          } as LCTool,
+          {
+            name: `query${Constants.mcp_delimiter}server-b`,
+            serverName: 'Connector: Server B',
+            allowed_callers: ['code_execution'],
+          } as LCTool,
+          { name: 'web_search' } as LCTool,
+        ],
+      };
+
+      expect(extractMCPServers(agent)).toEqual(['server-a', 'Connector: Server B']);
+    });
+
+    it('should prefer mcpRawServerName on tool instances and deduplicate across tools and toolDefinitions', () => {
+      const tool = new DynamicStructuredTool({
+        name: `inspect${Constants.mcp_delimiter}server_a`,
+        description: 'Loaded tool',
+        schema: testSchema,
+        func: async () => 'result',
+      });
+      (tool as unknown as { mcpRawServerName?: string }).mcpRawServerName = 'Server: A';
+
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        tools: [tool],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server_a`,
+            serverName: 'Server: A',
+          } as LCTool,
+        ],
+      };
+
+      expect(extractMCPServers(agent)).toEqual(['Server: A']);
     });
   });
 
@@ -272,34 +327,6 @@ describe('Agent Context Utilities', () => {
     });
   });
 
-  describe('buildAgentAdditionalInstructions', () => {
-    it('should combine existing additional instructions and shared context', () => {
-      const result = buildAgentAdditionalInstructions({
-        additionalInstructions: 'Existing dynamic',
-        sharedRunContext: 'Shared context',
-      });
-
-      expect(result).toBe('Existing dynamic\n\nShared context');
-    });
-
-    it('should handle only shared context', () => {
-      const result = buildAgentAdditionalInstructions({
-        sharedRunContext: 'Shared context only',
-      });
-
-      expect(result).toBe('Shared context only');
-    });
-
-    it('should return undefined when all dynamic parts are empty', () => {
-      const result = buildAgentAdditionalInstructions({
-        additionalInstructions: '',
-        sharedRunContext: '',
-      });
-
-      expect(result).toBeUndefined();
-    });
-  });
-
   describe('applyContextToAgent', () => {
     let mockMCPManager: jest.Mocked<MCPManager>;
     let mockLogger: Logger;
@@ -333,7 +360,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared context',
+        runContext: { rag: 'Shared context' },
         mcpManager: mockMCPManager,
         agentId: 'test-agent',
         logger: mockLogger,
@@ -344,11 +371,153 @@ describe('Agent Context Utilities', () => {
       expect(mockLogger.debug).toHaveBeenCalledWith('[AgentContext] Applied context to agent');
     });
 
-    it('should use ephemeral agent MCP servers when provided', async () => {
+    it('should not inject instructions for request-listed servers with zero loaded tools', async () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        instructions: 'Base instructions',
+        tools: [
+          new DynamicStructuredTool({
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            description: 'Loaded tool',
+            schema: testSchema,
+            func: async () => 'result',
+          }),
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      await applyContextToAgent({
+        agent,
+        runContext: { rag: 'Context' },
+        mcpManager: mockMCPManager,
+        ephemeralAgent: { mcp: ['server-a', 'server-b'] },
+        logger: mockLogger,
+      });
+
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        undefined,
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+      expect(agent.additional_instructions).toBe('Context');
+    });
+
+    it('should follow loaded toolDefinitions rather than the request MCP list and forward user', async () => {
       const agent: AgentWithTools = {
         id: 'test-agent',
         instructions: 'Base instructions',
         tools: [],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+          } as LCTool,
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
+      await applyContextToAgent({
+        agent,
+        runContext: { rag: 'Context' },
+        mcpManager: mockMCPManager,
+        ephemeralAgent: { mcp: ['server-a', 'server-b'] },
+        logger: mockLogger,
+        user,
+      });
+
+      /** The acting user reaches the lookup, which leaves out servers hidden from them. */
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        user,
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+      expect(agent.additional_instructions).toBe('Context');
+    });
+
+    it('should forward agent requestScopedConnections and agentId to formatInstructionsForContext', async () => {
+      const requestScopedConnections = {
+        connections: new Map(),
+        pending: new Map(),
+      };
+      const agent: AgentWithTools = {
+        id: 'agent_root',
+        instructions: 'Base instructions',
+        requestScopedConnections,
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+          } as LCTool,
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
+      await applyContextToAgent({
+        agent,
+        agentId: 'agent_root',
+        runContext: { rag: 'Context' },
+        mcpManager: mockMCPManager,
+        logger: mockLogger,
+        user,
+      });
+
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        user,
+        {
+          requestScopedConnections,
+          agentId: 'agent_root',
+        },
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+    });
+
+    it('should keep instructions for loaded servers omitted from the request MCP list', async () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        instructions: 'Base instructions',
+        tools: [
+          new DynamicStructuredTool({
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            description: 'Loaded tool',
+            schema: testSchema,
+            func: async () => 'result',
+          }),
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      await applyContextToAgent({
+        agent,
+        runContext: { rag: 'Context' },
+        mcpManager: mockMCPManager,
+        ephemeralAgent: { mcp: ['server-b'] },
+        logger: mockLogger,
+      });
+
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        undefined,
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+    });
+
+    it('should not inject instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        instructions: 'Base instructions',
+        tools: [],
+        toolDefinitions: [{ name: 'web_search' } as LCTool],
       };
 
       mockMCPManager.formatInstructionsForContext.mockResolvedValue('Ephemeral MCP');
@@ -356,20 +525,15 @@ describe('Agent Context Utilities', () => {
       const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: ['ephemeral-server'] },
         logger: mockLogger,
         user,
       });
 
-      /** The acting user reaches the lookup, which leaves out servers hidden from them. */
-      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
-        ['ephemeral-server'],
-        undefined,
-        user,
-      );
-      expect(agent.instructions).toBe('Base instructions\n\nEphemeral MCP');
+      expect(mockMCPManager.formatInstructionsForContext).not.toHaveBeenCalled();
+      expect(agent.instructions).toBe('Base instructions');
       expect(agent.additional_instructions).toBe('Context');
     });
 
@@ -391,7 +555,6 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: '',
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: [] },
         logger: mockLogger,
@@ -415,7 +578,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         logger: mockLogger,
       });
@@ -443,7 +606,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
@@ -470,7 +633,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared context',
+        runContext: { rag: 'Shared context' },
         mcpManager: mockMCPManager,
         agentId: 'test-agent',
         logger: mockLogger,
@@ -498,7 +661,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         logger: mockLogger,
       });
@@ -529,7 +692,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared',
+        runContext: { rag: 'Shared' },
         mcpManager: mockMCPManager,
       });
 
@@ -548,7 +711,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
@@ -568,12 +731,32 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
       expect(agent.instructions).toBe('Base');
       expect(agent.additional_instructions).toBe('Existing dynamic\n\nContext');
+    });
+
+    it('keeps this run\u2019s context out of the text the cache identity follows', async () => {
+      const agent: AgentWithTools & { configuredAdditionalInstructions?: string } = {
+        id: 'test-agent',
+        instructions: 'Base',
+        additional_instructions: 'Authored tail',
+        tools: [],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
+
+      await applyContextToAgent({
+        agent,
+        runContext: { memory: 'Memory: the user prefers brevity' },
+        mcpManager: mockMCPManager,
+      });
+
+      expect(agent.additional_instructions).toContain('Memory: the user prefers brevity');
+      expect(agent.configuredAdditionalInstructions).toBe('Authored tail');
     });
   });
 });

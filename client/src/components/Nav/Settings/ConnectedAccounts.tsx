@@ -24,10 +24,11 @@ import {
   watchPullRequestSignIn,
   pullRequestSignInSession,
 } from '~/data-provider';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
-const PROVIDERS: Record<
+export const PROVIDERS: Record<
   PullRequestProvider,
   { Icon: ComponentType<{ className?: string }>; name: TranslationKeys }
 > = {
@@ -42,6 +43,19 @@ const UNNAMED_PROVIDER: (typeof PROVIDERS)[PullRequestProvider] = {
   name: 'com_ui_settings_label_pull_request_account',
 };
 
+/**
+ * Whether focus went with a removed button: to the page, or to the dialog holding the row, where
+ * a dialog's focus trap puts it.
+ */
+export function focusLost(anchor: Element | null | undefined): boolean {
+  const active = document.activeElement;
+  return (
+    active == null ||
+    active === document.body ||
+    (anchor != null && active === anchor.closest('[role="dialog"]'))
+  );
+}
+
 type ConnectError = 'com_ui_pr_account_connect_error' | 'com_ui_pr_account_popup_blocked';
 
 /** How long a started sign-in is watched for when the server does not say how long it lasts. */
@@ -52,7 +66,14 @@ const DEFAULT_CONNECT_FLOW_SECONDS = 10 * 60;
  * configured: the status, and a single action to connect or disconnect it. The action button is
  * swapped as the state changes, so focus is carried over to whichever button replaces it.
  */
-export default function ConnectedAccounts() {
+export default function ConnectedAccounts({
+  compact = false,
+  connectedOnly = false,
+}: {
+  compact?: boolean;
+  /** Lists a connected account only, where another row offers connecting. */
+  connectedOnly?: boolean;
+}) {
   const localize = useLocalize();
   const rowId = useId();
   const { data: startupConfig } = useGetStartupConfig();
@@ -78,7 +99,7 @@ export default function ConnectedAccounts() {
       if (keepFocus.current) {
         const fallback = fallbackRef.current;
         setTimeout(() => {
-          if (document.activeElement == null || document.activeElement === document.body) {
+          if (focusLost(fallback)) {
             fallback?.focus();
           }
         }, 0);
@@ -96,7 +117,7 @@ export default function ConnectedAccounts() {
       return;
     }
     keepFocus.current = false;
-    if (document.activeElement == null || document.activeElement === document.body) {
+    if (focusLost(button)) {
       button.focus();
     }
   }, []);
@@ -125,7 +146,7 @@ export default function ConnectedAccounts() {
   /** The startup config only until the status loads: after that a grant whose app is gone may
    *  belong to any provider, so the row names it only as an account. */
   const provider = status.data != null ? status.data.provider : startupConfig?.pullRequestsConnect;
-  if (!revocable && (provider == null || status.data?.configured === false)) {
+  if (!revocable && (connectedOnly || provider == null || status.data?.configured === false)) {
     return null;
   }
 
@@ -211,7 +232,7 @@ export default function ConnectedAccounts() {
       }
       /** After React has applied the answer: focus left on nothing goes to the panel. */
       setTimeout(() => {
-        const lost = document.activeElement == null || document.activeElement === document.body;
+        const lost = focusLost(fallback);
         if (groupRef.current == null && lost) {
           fallback?.focus();
         }
@@ -227,7 +248,15 @@ export default function ConnectedAccounts() {
   let action = <Skeleton className="h-8 w-24 rounded-lg" aria-hidden="true" />;
 
   const statusError = (
-    <Chip tone="error" leading={<StatusDot className="bg-status-error" />}>
+    <Chip
+      tone="error"
+      leading={
+        <CompactStatusDot
+          isInitializing={false}
+          serverStatus={{ connectionState: 'error', requiresOAuth: false }}
+        />
+      }
+    >
       {localize('com_ui_pr_account_status_error')}
     </Chip>
   );
@@ -254,14 +283,34 @@ export default function ConnectedAccounts() {
     );
   } else if (status.data?.connected === true) {
     statusContent = unused ? (
-      <Chip tone="neutral" leading={<StatusDot className="bg-status-neutral" />}>
+      <Chip
+        tone="neutral"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'disconnected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_not_in_use')}
       </Chip>
     ) : (
-      <Chip tone="success" leading={<StatusDot className="bg-status-success" />}>
+      <Chip
+        tone="success"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'connected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_connected')}
       </Chip>
     );
+    /** A compact row shows a chip only when something is off. */
+    if (compact && !unused) {
+      statusContent = <span className="sr-only">{localize('com_ui_pr_account_connected')}</span>;
+    }
     action = (
       <OGDialogTrigger asChild>
         <Button
@@ -328,21 +377,32 @@ export default function ConnectedAccounts() {
       >
         <div className="flex items-center gap-3">
           <span
-            className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
+            className={cn(
+              'text-text-primary flex shrink-0 items-center justify-center',
+              compact
+                ? 'bg-surface-tertiary size-6 rounded-full *:size-3.5'
+                : 'border-border-light bg-surface-secondary size-10 rounded-lg border',
+            )}
             aria-hidden="true"
           >
-            <Icon className="size-5" />
+            <Icon className={compact ? 'size-3.5' : 'size-5'} />
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             {/** The status sits beside the name, not in the row, so the description keeps the
              *  column's width on a phone. */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <p id={labelId} className="text-text-primary text-sm font-medium">
+              <p
+                id={labelId}
+                className={cn('text-text-primary text-sm', !compact && 'font-medium')}
+              >
                 {name}
               </p>
               <div role="status">{statusContent}</div>
             </div>
-            <p id={descriptionId} className="text-text-secondary text-xs">
+            <p
+              id={descriptionId}
+              className={cn('text-text-secondary text-xs', compact && 'sr-only')}
+            >
               {localize(
                 unused ? 'com_ui_pr_account_unused_description' : 'com_ui_pr_account_description',
               )}
@@ -381,7 +441,6 @@ export default function ConnectedAccounts() {
             aria-busy={disconnectMutation.isLoading}
             disabled={disconnectMutation.isLoading}
             onClick={disconnect}
-            className="max-sm:order-first max-sm:w-full"
           >
             {disconnectMutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
             {localize(
@@ -394,8 +453,4 @@ export default function ConnectedAccounts() {
       />
     </OGDialog>
   );
-}
-
-function StatusDot({ className }: { className: string }) {
-  return <span className={cn('size-1.5 shrink-0 rounded-full', className)} aria-hidden="true" />;
 }

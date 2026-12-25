@@ -1,3 +1,5 @@
+const path = require('path');
+
 const mockAccess = jest.fn();
 const mockLoadServiceKey = jest.fn();
 const mockIsUserProvided = jest.fn((value) => value === 'user_provided');
@@ -35,8 +37,6 @@ function mockDependencies() {
     EModelEndpoint: {
       agents: 'agents',
       anthropic: 'anthropic',
-      assistants: 'assistants',
-      azureAssistants: 'azureAssistants',
       azureOpenAI: 'azureOpenAI',
       bedrock: 'bedrock',
       google: 'google',
@@ -89,7 +89,9 @@ describe('loadAsyncEndpoints', () => {
     const result = await loadAsyncEndpoints();
 
     expect(result).toEqual({ google: { userProvide: false } });
-    expect(mockLoadServiceKey).toHaveBeenCalledWith(expect.stringContaining('api/data/auth.json'));
+    expect(mockLoadServiceKey).toHaveBeenCalledWith(
+      expect.stringContaining(path.join('api', 'data', 'auth.json')),
+    );
   });
 
   it('loads an explicitly configured Google service key path without probing the default file', async () => {

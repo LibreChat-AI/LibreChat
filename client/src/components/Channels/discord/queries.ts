@@ -1,0 +1,49 @@
+import { useState } from 'react';
+import axios from 'axios';
+import { dataService, QueryKeys } from 'librechat-data-provider';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthContext } from '~/hooks/AuthContext';
+
+const isDenied = (error: unknown): boolean =>
+  axios.isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0);
+
+export function useDiscordApplicationsQuery(principal: string, enabled = true) {
+  const client = useQueryClient();
+  const key = [QueryKeys.discordApplications, principal];
+  const query = useInfiniteQuery(
+    key,
+    ({ pageParam }) => dataService.getDiscordApplications(pageParam),
+    {
+      enabled,
+      // One more try before a first lookup counts as failed; a list already shown says so at once.
+      retry: (failures, error) =>
+        failures < 1 && !isDenied(error) && client.getQueryData(key) === undefined,
+      cacheTime: 0,
+      getNextPageParam: (page) => page.next,
+    },
+  );
+  const denied = isDenied(query.error);
+  /** An unread page may still hold applications: the directory paginates before it filters. */
+  const hasApplications =
+    (query.data?.pages.some((page) => page.applications.length > 0) ?? false) ||
+    Boolean(query.hasNextPage);
+  /** A retry clears the error while it runs, so the last outcome is kept until the next one. */
+  const [unread, setUnread] = useState(false);
+  const failed = query.isError && !denied && query.data === undefined;
+  if (!query.isLoading && unread !== failed) {
+    setUnread(failed);
+  }
+  return {
+    query,
+    available: enabled && !denied,
+    hasApplications,
+    /** True too while the lookup failed: what is stored is unknown then, not absent. */
+    mayHaveApplications: hasApplications || unread,
+  };
+}
+
+export function useDiscordApplications(enabled = true) {
+  const { user } = useAuthContext();
+  const principal = JSON.stringify([user?.tenantId ?? null, user?.id]);
+  return { ...useDiscordApplicationsQuery(principal, enabled && !!user), principal };
+}

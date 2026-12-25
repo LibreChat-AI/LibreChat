@@ -223,6 +223,59 @@ describe('sse', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ message: 'Upload complete', file_id: 'abc' });
     });
+
+    it('returns a private-container image at the app image route', () => {
+      const env = { ...process.env };
+      process.env.AZURE_STORAGE_PUBLIC_ACCESS = 'false';
+      process.env.AZURE_STORAGE_CONNECTION_STRING =
+        'AccountName=account;SharedAccessSignature=sv=1&sig=x';
+      const res = createMockRes();
+      const owner = '65cfb246f7ecadb8b1e8036c';
+      try {
+        sendUploadSuccess(res, null, 'Upload complete', {
+          source: 'azure_blob',
+          filepath: `https://account.blob.core.windows.net/files/images/${owner}/a.webp`,
+        });
+      } finally {
+        process.env = env;
+      }
+
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Upload complete',
+        source: 'azure_blob',
+        filepath: `/images/${owner}/a.webp`,
+      });
+    });
+
+    it('includes warning on JSON and SSE payloads only when provided', () => {
+      const res = createMockRes();
+      sendUploadSuccess(
+        res,
+        null,
+        'Upload complete',
+        { file_id: 'abc' },
+        'com_ui_files_extraction_empty',
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Upload complete',
+        file_id: 'abc',
+        warning: 'com_ui_files_extraction_empty',
+      });
+
+      const sseStream = { sendData: jest.fn(), sendError: jest.fn(), close: jest.fn() };
+      sendUploadSuccess(
+        createMockRes(),
+        sseStream,
+        'Upload complete',
+        { file_id: 'abc' },
+        'com_ui_files_extraction_failed',
+      );
+      expect(sseStream.sendData).toHaveBeenCalledWith({
+        message: 'Upload complete',
+        file_id: 'abc',
+        warning: 'com_ui_files_extraction_failed',
+      });
+    });
   });
 
   describe('sendUploadPolicyError', () => {

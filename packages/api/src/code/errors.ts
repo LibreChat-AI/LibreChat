@@ -29,6 +29,11 @@ export class CodeWorkspaceSelectionError extends Error {
   }
 }
 
+/** The failure a chat shows as "this code environment is not available", without the address. */
+export function createRefusedCodeEnvironmentError(): Error {
+  return new Error(JSON.stringify({ type: ErrorTypes.CODE_ENVIRONMENT_REFUSED }));
+}
+
 interface CodeWorkspaceErrorLike {
   code?: string;
   reason?: string;
@@ -91,7 +96,7 @@ export function getSubagentCodeWorkspaceUnavailableReason(
 
 /** Tells the parent model up front that this subagent cannot run, and why. */
 export function describeCodeWorkspaceUnavailableSubagent(
-  description: string | undefined,
+  description: string | null | undefined,
   reason: CodeWorkspaceSelectionErrorReason,
 ): string {
   const notice = `Unavailable in this conversation: ${codeWorkspaceSelectionErrorMessage(reason)}`;

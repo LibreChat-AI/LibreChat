@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import childProcess from 'node:child_process';
 import type { HookInput, HookEvent } from '@librechat/agents';
 import type { PluginHookExecutionRequest } from './runtime';
 import type { PluginHookHandler } from './schema';
@@ -429,39 +430,86 @@ describe('createCommandExecutor', () => {
     expect(output).toEqual({});
   });
 
-  test.each<HookEvent>(['PreToolUse', 'UserPromptSubmit', 'SubagentStart', 'Stop', 'StopFinalize'])(
-    'fails closed on %s when the shell is missing',
-    async (event) => {
-      const output = await execute(
-        { type: 'command', command: 'exit 2' },
+  describe('shell launch failures', () => {
+    const handler = {
+      type: 'command',
+      command: 'exit 0',
+      commandWindows: 'exit 0',
+    } satisfies PluginHookHandler;
+
+    async function executeWithoutShell(event: HookEvent) {
+      const { spawn } = childProcess;
+      const failed = jest.fn();
+      // An empty PATH alone does not control executable lookup on every host.
+      const launch = jest
+        .spyOn(childProcess, 'spawn')
+        .mockImplementation((file, args, options) =>
+          spawn(path.join(pluginData, file), args, options).once('error', failed),
+        );
+
+      const result = await execute(
+        handler,
         { sourceEvent: event, targetEvent: event },
         { PATH: pluginData },
       );
-      expect(output).toEqual({
+
+      const windows = process.platform === 'win32';
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledWith(
+        windows ? 'powershell.exe' : 'bash',
+        windows
+          ? [
+              '-NoLogo',
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              expect.stringContaining(handler.commandWindows),
+            ]
+          : ['-c', handler.command, 'bash'],
+        expect.objectContaining({ cwd: pluginRoot }),
+      );
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'ENOENT' }));
+      return result;
+    }
+
+    test.each<HookEvent>([
+      'PreToolUse',
+      'UserPromptSubmit',
+      'SubagentStart',
+      'Stop',
+      'StopFinalize',
+    ])('fails closed on %s when the shell is missing', async (event) => {
+      await expect(executeWithoutShell(event)).resolves.toEqual({
         decision: event === 'Stop' || event === 'StopFinalize' ? 'block' : 'deny',
         reason: 'Plugin hook command could not start',
       });
-    },
-  );
+    });
 
-  test.each<HookEvent>([
-    'RunStart',
-    'PostToolUse',
-    'PostToolUseFailure',
-    'PostToolBatch',
-    'PreemptBoundary',
-    'PermissionDenied',
-    'SubagentStop',
-    'StopFailure',
-    'PreCompact',
-    'PostCompact',
-  ])('keeps %s nonblocking when the shell is missing', async (event) => {
-    const output = await execute(
-      { type: 'command', command: 'exit 2' },
-      { sourceEvent: event, targetEvent: event },
-      { PATH: pluginData },
-    );
-    expect(output).toEqual({});
+    test.each<HookEvent>([
+      'RunStart',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'PostToolBatch',
+      'PreemptBoundary',
+      'PermissionDenied',
+      'SubagentStop',
+      'StopFailure',
+      'PreCompact',
+      'PostCompact',
+    ])('keeps %s nonblocking when the shell is missing', async (event) => {
+      await expect(executeWithoutShell(event)).resolves.toEqual({});
+    });
+
+    test('does not spawn a valid shell for an already-aborted command', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const launch = jest.spyOn(childProcess, 'spawn');
+      const executor = createCommandExecutor({ pluginRoot, pluginData, env: { PATH: pluginData } });
+
+      expect(getShellHandlerIssue(handler)).toBeUndefined();
+      await expect(executor.execute(request(handler), controller.signal)).resolves.toEqual({});
+      expect(launch).not.toHaveBeenCalled();
+    });
   });
 
   test('fails closed when the shell is not executable', async () => {
@@ -479,19 +527,6 @@ describe('createCommandExecutor', () => {
       decision: 'deny',
       reason: 'Plugin hook command could not start',
     });
-  });
-
-  test('keeps an already-aborted command nonblocking when the shell is missing', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const executor = createCommandExecutor({
-      pluginRoot,
-      pluginData,
-      env: { PATH: pluginData },
-    });
-    await expect(
-      executor.execute(request({ type: 'command', command: 'exit 2' }), controller.signal),
-    ).resolves.toEqual({});
   });
 
   test('reports a missing shell without disabling command capabilities', () => {
@@ -551,108 +586,216 @@ describe('createCommandExecutor', () => {
   const isGone = (pid: number): boolean => {
     try {
       process.kill(pid, 0);
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EPERM') {
+        return false;
+      }
       return true;
+    }
+    if (process.platform === 'win32') {
+      return false;
+    }
+    if (process.platform !== 'linux') {
+      try {
+        return childProcess
+          .execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+          .trim()
+          .startsWith('Z');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          throw err;
+        }
+        return true;
+      }
     }
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-    } catch {
-      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ESRCH') {
+        return true;
+      }
+      throw err;
     }
   };
-  const waitFor = async (condition: () => boolean): Promise<void> => {
+  const waitFor = async (condition: () => boolean, label: string): Promise<void> => {
     const deadline = Date.now() + 5_000;
     while (!condition() && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    if (!condition()) {
+      throw new Error(`Timed out waiting for: ${label}`);
+    }
   };
+  const posixDescribe = process.platform === 'win32' ? describe.skip : describe;
 
-  test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
-    const pidFile = path.join(pluginData, 'survivor.pid');
-    const controller = new AbortController();
-    const executor = createCommandExecutor({
-      pluginRoot,
-      pluginData,
-      env: { PATH: process.env.PATH },
-      killGraceMs: 500,
+  if (process.platform === 'win32') {
+    test.each([
+      ['pipeline input', 'param()', '$input'],
+      ['raw stdin', '1,2 | & { [void]$input } # Read stdin directly', '[Console]::In.ReadToEnd()'],
+    ])('PowerShell receives JSON through %s', async (_mode, preamble, reader) => {
+      const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+      // Resolve the inbox JSON cmdlets directly in the minimal hook environment.
+      const commandWindows = `${preamble}
+$json = ${reader}
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
+$payload = $json | ConvertFrom-Json
+@{ reason = $payload.session_id } | ConvertTo-Json -Compress`;
+      const result = await executor.execute(
+        request({ type: 'command', command: 'exit 1', commandWindows }),
+        AbortSignal.timeout(10000),
+      );
+      expect(result).toEqual({ reason: 'conversation-1' });
     });
-    /**
-     * The descendant redirects its stdio away from the captured pipes so the
-     * wrapper's exit emits `close` while the descendant is still alive —
-     * exercising the window where a close-time cancellation would skip the
-     * group SIGKILL and leak the survivor.
-     */
-    const pending = executor.execute(
-      request({
-        type: 'command',
-        command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/survivor.pid"; exec >/dev/null 2>&1; while true; do sleep 0.1; done' & wait`,
-      }),
-      controller.signal,
-    );
-    await waitFor(() => fs.existsSync(pidFile));
-    const survivorPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
-    expect(survivorPid).toBeGreaterThan(0);
-    controller.abort();
-    /** The wrapper exits on SIGTERM while the trap-protected descendant survives. */
-    await expect(pending).resolves.toEqual({});
-    expect(isGone(survivorPid)).toBe(false);
-    await waitFor(() => isGone(survivorPid));
-    expect(isGone(survivorPid)).toBe(true);
-  });
 
-  test('reaps a pipe-holding worker at root exit instead of stalling until close', async () => {
-    const pidFile = path.join(pluginData, 'holder.pid');
-    const executor = createCommandExecutor({
-      pluginRoot,
-      pluginData,
-      env: { PATH: process.env.PATH },
-      killGraceMs: 250,
-    });
-    /**
-     * The worker keeps the captured pipes open, so `close` cannot fire until
-     * it dies — without the exit-time sweep this execution would stall for
-     * the worker's full 30s lifetime.
-     */
-    const output = await executor.execute(
-      request({
-        type: 'command',
-        command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/holder.pid"; sleep 30' & while [ ! -f "$PLUGIN_DATA/holder.pid" ]; do sleep 0.01; done; printf '%s' '{"reason":"scheduled"}'`,
-      }),
-      new AbortController().signal,
+    test.each(['abort', 'exit'])(
+      'PowerShell terminates the active hook descendant on %s',
+      async (action) => {
+        const pidFile = path.join(pluginData, 'active.pid');
+        const controller = new AbortController();
+        const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+        const node = process.execPath.replace(/'/g, "''");
+        // Bound the worker lifetime even if cleanup fails. PowerShell waits for it explicitly.
+        const launch = jest.spyOn(childProcess, 'spawn');
+        const commandWindows = `param()
+$ErrorActionPreference = 'Stop'
+try {
+  $info = [Diagnostics.ProcessStartInfo]::new('${node}', '-e "setTimeout(() => {}, 30000)"')
+  $info.UseShellExecute = $false
+  $worker = [Diagnostics.Process]::Start($info)
+  [IO.File]::WriteAllText([IO.Path]::Combine($env:PLUGIN_DATA, 'active.pid'), [string]$worker.Id)
+  $worker.WaitForExit()
+  [Console]::Error.WriteLine('Worker exited with code ' + $worker.ExitCode)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+}
+exit 2`;
+        const pending = executor.execute(
+          request({ type: 'command', command: 'exit 1', commandWindows }),
+          controller.signal,
+        );
+        try {
+          let finished = false;
+          void Promise.resolve(pending).then(() => {
+            finished = true;
+          });
+          await waitFor(
+            () => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0),
+            `active pid file ${pidFile}`,
+          );
+          if (finished) {
+            throw new Error(
+              `Hook exited before releasing the worker: ${JSON.stringify(await pending)}`,
+            );
+          }
+          const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
+          expect(pid).toBeGreaterThan(0);
+          expect(process.kill(pid, 0)).toBe(true);
+          if (action === 'abort') {
+            controller.abort();
+          } else {
+            // Skip the abort handler so taskkill cannot account for this cleanup.
+            const shell: childProcess.ChildProcess = launch.mock.results[0].value;
+            expect(shell.kill('SIGKILL')).toBe(true);
+          }
+          await pending;
+          await waitFor(() => isGone(pid), `worker process ${pid} to exit`);
+          expect(isGone(pid)).toBe(true);
+        } finally {
+          controller.abort();
+        }
+      },
     );
-    expect(output).toEqual({ reason: 'scheduled' });
-    const holderPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
-    expect(holderPid).toBeGreaterThan(0);
-    await waitFor(() => isGone(holderPid));
-    expect(isGone(holderPid)).toBe(true);
-  });
+  }
 
-  test('reaps a backgrounded worker that outlives a successful hook', async () => {
-    const pidFile = path.join(pluginData, 'worker.pid');
-    const executor = createCommandExecutor({
-      pluginRoot,
-      pluginData,
-      env: { PATH: process.env.PATH },
-      killGraceMs: 250,
+  posixDescribe('POSIX process-group cleanup', () => {
+    test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
+      const pidFile = path.join(pluginData, 'survivor.pid');
+      const controller = new AbortController();
+      const executor = createCommandExecutor({
+        pluginRoot,
+        pluginData,
+        env: { PATH: process.env.PATH },
+        killGraceMs: 500,
+      });
+      /**
+       * The descendant redirects its stdio away from the captured pipes so the
+       * wrapper's exit emits `close` while the descendant is still alive,
+       * exercising the window where a close-time cancellation would skip the
+       * group SIGKILL and leak the survivor.
+       */
+      const pending = executor.execute(
+        request({
+          type: 'command',
+          command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/survivor.pid"; exec >/dev/null 2>&1; while true; do sleep 0.1; done' & wait`,
+        }),
+        controller.signal,
+      );
+      await waitFor(() => fs.existsSync(pidFile), `pid file ${pidFile}`);
+      const survivorPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
+      expect(survivorPid).toBeGreaterThan(0);
+      controller.abort();
+      /** The wrapper exits on SIGTERM while the trap-protected descendant survives. */
+      await expect(pending).resolves.toEqual({});
+      expect(isGone(survivorPid)).toBe(false);
+      await waitFor(() => isGone(survivorPid), `survivor process ${survivorPid} to exit`);
+      expect(isGone(survivorPid)).toBe(true);
     });
-    /**
-     * The wrapper waits for the pid file so the worker's trap is set before
-     * the exit-time sweep can deliver its SIGTERM.
-     */
-    const output = await executor.execute(
-      request({
-        type: 'command',
-        command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/worker.pid"; exec >/dev/null 2>&1; while true; do sleep 0.1; done' & while [ ! -f "$PLUGIN_DATA/worker.pid" ]; do sleep 0.01; done; printf '%s' '{"reason":"scheduled"}'`,
-      }),
-      new AbortController().signal,
-    );
-    expect(output).toEqual({ reason: 'scheduled' });
-    await waitFor(() => fs.existsSync(pidFile));
-    const workerPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
-    expect(workerPid).toBeGreaterThan(0);
-    await waitFor(() => isGone(workerPid));
-    expect(isGone(workerPid)).toBe(true);
+
+    test('reaps a pipe-holding worker at root exit instead of stalling until close', async () => {
+      const pidFile = path.join(pluginData, 'holder.pid');
+      const executor = createCommandExecutor({
+        pluginRoot,
+        pluginData,
+        env: { PATH: process.env.PATH },
+        killGraceMs: 250,
+      });
+      /**
+       * The worker keeps the captured pipes open, so `close` cannot fire until
+       * it dies; without the exit-time sweep this execution would stall for
+       * the worker's full 30s lifetime.
+       */
+      const output = await executor.execute(
+        request({
+          type: 'command',
+          command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/holder.pid"; sleep 30' & while [ ! -f "$PLUGIN_DATA/holder.pid" ]; do sleep 0.01; done; printf '%s' '{"reason":"scheduled"}'`,
+        }),
+        new AbortController().signal,
+      );
+      expect(output).toEqual({ reason: 'scheduled' });
+      const holderPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
+      expect(holderPid).toBeGreaterThan(0);
+      await waitFor(() => isGone(holderPid), `holder process ${holderPid} to exit`);
+      expect(isGone(holderPid)).toBe(true);
+    });
+
+    test('reaps a backgrounded worker that outlives a successful hook', async () => {
+      const pidFile = path.join(pluginData, 'worker.pid');
+      const executor = createCommandExecutor({
+        pluginRoot,
+        pluginData,
+        env: { PATH: process.env.PATH },
+        killGraceMs: 250,
+      });
+      /**
+       * The wrapper waits for the pid file so the worker's trap is set before
+       * the exit-time sweep can deliver its SIGTERM.
+       */
+      const output = await executor.execute(
+        request({
+          type: 'command',
+          command: `bash -c 'trap "" TERM; echo $$ > "$PLUGIN_DATA/worker.pid"; exec >/dev/null 2>&1; while true; do sleep 0.1; done' & while [ ! -f "$PLUGIN_DATA/worker.pid" ]; do sleep 0.01; done; printf '%s' '{"reason":"scheduled"}'`,
+        }),
+        new AbortController().signal,
+      );
+      expect(output).toEqual({ reason: 'scheduled' });
+      await waitFor(() => fs.existsSync(pidFile), `pid file ${pidFile}`);
+      const workerPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
+      expect(workerPid).toBeGreaterThan(0);
+      await waitFor(() => isGone(workerPid), `worker process ${workerPid} to exit`);
+      expect(isGone(workerPid)).toBe(true);
+    });
   });
 
   test('returns an empty output when the signal aborts a running command', async () => {

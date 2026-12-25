@@ -4,6 +4,7 @@ import { Input, Label, SecretInput, DropdownPopup } from '@librechat/client';
 import type { UseFormRegister } from 'react-hook-form';
 import type { SearchApiKeyFormData } from '~/hooks/Plugins/useAuthSearchTool';
 import type { MenuItemProps } from '~/common';
+import { useLocalize } from '~/hooks';
 
 interface InputConfig {
   placeholder: string;
@@ -43,6 +44,7 @@ export default function InputSection({
   setDropdownOpen,
   dropdownKey,
 }: InputSectionProps) {
+  const localize = useLocalize();
   const selectedOption = dropdownOptions.find((opt) => opt.key === selectedKey);
   const dropdownItems: MenuItemProps[] = dropdownOptions.map((option) => ({
     label: option.label,
@@ -62,7 +64,7 @@ export default function InputSection({
             trigger={
               <Menu.MenuButton
                 onClick={() => setDropdownOpen(!dropdownOpen)}
-                className="border-border-light text-text-secondary flex items-center rounded-md border px-3 py-1 text-sm"
+                className="border-border-light text-text-secondary hover:bg-surface-hover popup-open:bg-surface-hover flex items-center rounded-md border px-3 py-1 text-sm"
               >
                 {selectedOption?.label}
                 <ChevronDown className="ms-1 h-4 w-4" />
@@ -106,6 +108,7 @@ export default function InputSection({
                   className="text-link hover:text-link-hover underline"
                 >
                   {config.link.text}
+                  <span className="sr-only">{localize('com_ui_opens_in_new_tab')}</span>
                 </a>
               </div>
             )}

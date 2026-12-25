@@ -1,0 +1,574 @@
+{
+  "caller": {
+    "answered": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1502,
+              "model": "golden-native",
+              "modelSource": "runtime_reported",
+              "outputTokens": 502,
+              "provider": "anthropic",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": false,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": 8192,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent native>",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Read",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:1>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": "<resp:2>",
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": null,
+            "name": "lookup",
+            "parameters": {
+              "type": "object"
+            },
+            "strict": false,
+            "type": "function"
+          }
+        ],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 1502,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 502,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 1502,
+            "output_tokens": 502,
+            "total_tokens": 2004
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 2004
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Look it up",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["lookup"],
+      "usage": {
+        "input": 1501,
+        "output": 501
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Look it up",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "id": "call_golden_501_1",
+              "input": {},
+              "name": "lookup",
+              "type": "tool_use"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "Found",
+                  "type": "text"
+                },
+                {
+                  "citations": {
+                    "enabled": true
+                  },
+                  "context": "File: \"notes.txt\"",
+                  "source": {
+                    "data": "The sky is green.",
+                    "media_type": "text/plain",
+                    "type": "text"
+                  },
+                  "type": "document"
+                }
+              ],
+              "tool_use_id": "call_golden_501_1",
+              "type": "tool_result"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["lookup"],
+      "usage": {
+        "input": 1502,
+        "output": 502
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent native>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent native>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-native",
+        "tags": [],
+        "title": "Golden native",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 1501,
+        "keyId": "<object:3>",
+        "outputTokens": 501,
+        "runId": "<resp:2>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 1502,
+        "keyId": "<object:3>",
+        "outputTokens": 502,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Look it up",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent native>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Look it up",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "tool_call": {
+              "args": "{}",
+              "clientToolCall": true,
+              "id": "call_golden_501_1",
+              "name": "lookup",
+              "roundId": "<step:1>"
+            },
+            "type": "tool_call"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:2>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1501,
+                  "model": "golden-native",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 501,
+                  "provider": "anthropic",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": false,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "callId": "call_golden_501_1",
+                "id": "<item:2>",
+                "pendingClientTool": true,
+                "type": "function_call"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
+            "usage": {
+              "input_tokens": 1501,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 501,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 1501,
+                "output_tokens": 501,
+                "total_tokens": 2002
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2002
+            }
+          }
+        },
+        "model": "<agent native>",
+        "parentMessageId": "<id:2>",
+        "sender": "Agent",
+        "text": "",
+        "tokenCount": 501,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "responseItemId": "<item:2>",
+            "tool_call": {
+              "args": "{}",
+              "clientToolCall": true,
+              "id": "call_golden_501_1",
+              "name": "lookup",
+              "output": [
+                {
+                  "text": "Found",
+                  "type": "text"
+                },
+                {
+                  "text": "[File: notes.txt]",
+                  "type": "text"
+                }
+              ],
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:3>",
+        "metadata": {
+          "responseClientToolOrigin": {
+            "callIds": ["call_golden_501_1"],
+            "responseId": "<resp:2>"
+          },
+          "responseHasFileReplay": true,
+          "responseInputRole": "assistant"
+        },
+        "model": "<agent native>",
+        "parentMessageId": "<resp:2>",
+        "responseFileReplay": "<sealed:1>",
+        "sender": "Agent",
+        "text": "[{\"type\":\"tool_call\",\"responseItemId\":\"<item:2>\",\"tool_call\":{\"id\":\"call_golden_501_1\",\"name\":\"lookup\",\"args\":\"{}\",\"output\":[{\"type\":\"text\",\"text\":\"Found\"},{\"type\":\"text\",\"text\":\"[File: notes.txt]\"}]}}]",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "Read",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1502,
+                  "model": "golden-native",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 502,
+                  "provider": "anthropic",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": false,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "id": "<item:1>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": "<resp:2>",
+            "status": "completed",
+            "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
+            "usage": {
+              "input_tokens": 1502,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 502,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 1502,
+                "output_tokens": 502,
+                "total_tokens": 2004
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2004
+            }
+          }
+        },
+        "model": "<agent native>",
+        "parentMessageId": "<id:3>",
+        "sender": "Agent",
+        "text": "Read",
+        "tokenCount": 502,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1501,
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1501,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9006,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1502,
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1502,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9012,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:2>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -501,
+        "tokenType": "completion",
+        "tokenValue": -3006,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -502,
+        "tokenType": "completion",
+        "tokenValue": -3012,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

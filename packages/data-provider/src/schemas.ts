@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { TMessageContentParts } from './types/content';
-import type { AgentSubagentGraph } from './types/agents';
+import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
+import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
@@ -9,14 +9,101 @@ import {
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
-import { isGeminiHydrogen, GEMINI_HYDROGEN_OUTPUT_TOKENS } from './gemini';
+import {
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
+  GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS,
+} from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
+import { imageEditSchema } from './imageEdit';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
+
+export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
+export type LocalizedString = z.infer<typeof localizedStringSchema>;
+export type LocalizedStringInput = string | Partial<Record<string, string>>;
+export type LocalizedLocaleInput = string | ReadonlyArray<string | null | undefined>;
+
+const ownNonEmpty = (
+  record: Partial<Record<string, string>>,
+  key: string | undefined,
+): string | undefined => {
+  if (!key || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const entry = record[key];
+  return typeof entry === 'string' && entry.length > 0 ? entry : undefined;
+};
+
+const findCaseInsensitive = (
+  record: Partial<Record<string, string>>,
+  target: string | undefined,
+): string | undefined => {
+  if (!target) {
+    return undefined;
+  }
+  const lower = target.toLowerCase();
+  for (const [key, entry] of Object.entries(record)) {
+    if (key.toLowerCase() === lower && typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Resolves a localized config value (plain string or locale-keyed record) to a display string.
+ * For records: checks exact candidate locales in order, then their base languages (e.g. `de` from
+ * `de-DE`), then `'en'`, then the first non-empty own value, and finally `fallback`.
+ */
+export function resolveLocalizedString(
+  value: LocalizedStringInput | null | undefined,
+  lang?: LocalizedLocaleInput,
+  fallback = '',
+): string {
+  if (value == null) {
+    return fallback;
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  const candidates = Array.isArray(lang) ? lang : [lang];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const exact = ownNonEmpty(value, candidate) ?? findCaseInsensitive(value, candidate);
+    if (exact !== undefined) {
+      return exact;
+    }
+  }
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const baseLang = candidate.split(/[-_]/)[0];
+    const base = ownNonEmpty(value, baseLang) ?? findCaseInsensitive(value, baseLang);
+    if (base !== undefined) {
+      return base;
+    }
+  }
+  const english = ownNonEmpty(value, 'en') ?? findCaseInsensitive(value, 'en');
+  if (english !== undefined) {
+    return english;
+  }
+  for (const entry of Object.values(value)) {
+    if (typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return fallback;
+}
 
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
@@ -31,8 +118,6 @@ export enum EModelEndpoint {
   openAI = 'openAI',
   google = 'google',
   anthropic = 'anthropic',
-  assistants = 'assistants',
-  azureAssistants = 'azureAssistants',
   agents = 'agents',
   custom = 'custom',
   bedrock = 'bedrock',
@@ -201,16 +286,6 @@ export const getSettingsKeys = (endpoint: EModelEndpoint | string, model: string
   const modelKey = getModelKey(endpointKey, model);
   const combinedKey = `${endpointKey}-${modelKey}`;
   return [combinedKey, endpointKey];
-};
-
-export type AssistantsEndpoint = EModelEndpoint.assistants | EModelEndpoint.azureAssistants;
-
-export const isAssistantsEndpoint = (_endpoint?: AssistantsEndpoint | null | string): boolean => {
-  const endpoint = _endpoint ?? '';
-  if (!endpoint) {
-    return false;
-  }
-  return endpoint.toLowerCase().endsWith(EModelEndpoint.assistants);
 };
 
 export type AgentProvider = Exclude<keyof typeof EModelEndpoint, EModelEndpoint.agents> | string;
@@ -400,21 +475,6 @@ export const reasoningOverrideSchema = z.discriminatedUnion('key', [
 
 export type TReasoningOverride = z.infer<typeof reasoningOverrideSchema>;
 
-export const defaultAssistantFormValues = {
-  assistant: '',
-  id: '',
-  name: '',
-  description: '',
-  instructions: '',
-  conversation_starters: [],
-  model: '',
-  functions: [],
-  code_interpreter: false,
-  image_vision: false,
-  retrieval: false,
-  append_current_datetime: false,
-};
-
 export const defaultAgentFormValues = {
   agent: {},
   id: '',
@@ -423,11 +483,13 @@ export const defaultAgentFormValues = {
   instructions: '',
   model: '',
   model_parameters: {},
+  /** A remote agent or SDK runtime to run on. `null` runs the model above. */
+  sdk_runtime: null as SdkRuntimeBinding | null,
   tools: [],
   tool_options: {},
   provider: {},
   edges: [],
-  artifacts: '',
+  artifacts: '' as const,
   recursion_limit: undefined,
   [Tools.execute_code]: false,
   [Tools.file_search]: false,
@@ -437,6 +499,7 @@ export const defaultAgentFormValues = {
   code_environment_id: undefined as string | null | undefined,
   code_environment_ids: [] as string[],
   code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
   repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
@@ -452,6 +515,9 @@ export const defaultAgentFormValues = {
   skills_enabled: undefined as boolean | undefined,
   /** Enables runtime skill creation without exposing an existing skill catalog. */
   skill_authoring_enabled: undefined as boolean | undefined,
+  text_only: undefined as boolean | undefined,
+  allow_parameter_overrides: undefined as boolean | null | undefined,
+  allow_caller_instructions: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
@@ -465,6 +531,7 @@ export const defaultAgentFormValues = {
     | undefined,
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope: undefined as MemoryScope | undefined,
+  memory_access: undefined as MemoryAccess | null | undefined,
 };
 
 export const ImageVisionTool: FunctionTool = {
@@ -480,8 +547,7 @@ export const ImageVisionTool: FunctionTool = {
   },
 };
 
-/** Structural on purpose: accepts assistants tools/tool calls and agents function tool
- *  calls alike — the check only ever reads `type` and `function.name`. */
+/** Matches the image vision tool in both saved tool calls and tool definitions. */
 export const isImageVisionTool = (tool: { type?: string; function?: { name?: string } }) =>
   tool.type === 'function' && tool.function?.name === ImageVisionTool.function?.name;
 
@@ -530,33 +596,32 @@ export const openAISettings = {
   },
 };
 
-/**
- * `65535` (not 65536) is the value valid on both Google AI Studio and Vertex AI:
- * Vertex caps current Gemini text models at 65,535 output tokens, so defaulting to
- * 65,536 would make otherwise-default Vertex requests fail validation.
- */
-const GOOGLE_MAX_OUTPUT = 65535 as const;
 const GOOGLE_IMAGE_MAX_OUTPUT = 32768 as const;
 const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
 
 /**
- * Resolves the documented max output-token limit for a Google/Gemini model.
- * Current Gemini text models (2.5 and 3+) support 64K output tokens; their image
- * variants (e.g. `gemini-2.5-flash-image`) cap at 32K; legacy/deprecated models
- * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
+ * Resolves the current default output-token count for a Google/Gemini model. Helium, Hydrogen,
+ * and Neon default to one foreground segment.
  */
-const getGoogleMaxOutputTokens = (modelName: string): number => {
-  if (isGeminiHydrogen(modelName)) {
-    return GEMINI_HYDROGEN_OUTPUT_TOKENS;
+const getGoogleDefaultOutputTokens = (modelName: string): number => {
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
       return GOOGLE_IMAGE_MAX_OUTPUT;
     }
-    return GOOGLE_MAX_OUTPUT;
+    return GEMINI_STANDARD_MAX_OUTPUT_TOKENS;
   }
   return GOOGLE_LEGACY_MAX_OUTPUT;
 };
+
+/** Resolves the request limit independently from the default output budget. */
+const getGoogleMaxOutputTokens = (modelName: string): number =>
+  isGeminiLongDecodeModel(modelName)
+    ? GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS
+    : getGoogleDefaultOutputTokens(modelName);
 
 /**
  * Per-model thinking budget bounds, documented in
@@ -606,10 +671,11 @@ export const googleSettings = {
   },
   maxOutputTokens: {
     min: 1 as const,
-    max: GOOGLE_MAX_OUTPUT,
+    max: GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
     step: 1 as const,
     default: GOOGLE_LEGACY_MAX_OUTPUT,
-    reset: (modelName: string): number => getGoogleMaxOutputTokens(modelName),
+    reset: (modelName: string): number => getGoogleDefaultOutputTokens(modelName),
+    limit: (modelName: string): number => getGoogleMaxOutputTokens(modelName),
     set: (value: number, modelName: string): number => {
       const max = getGoogleMaxOutputTokens(modelName);
       return value > max ? max : value;
@@ -892,6 +958,31 @@ const google = endpointSettings[EModelEndpoint.google];
 
 export const eModelEndpointSchema = z.nativeEnum(EModelEndpoint);
 
+/** Stored conversations can name retired endpoints, but generation cannot. */
+const retiredEndpoints = z.enum(['assistants', 'azureAssistants']);
+const conversationEndpointSchema = z.union([eModelEndpointSchema, retiredEndpoints]);
+
+export function isRetiredEndpoint(endpoint?: string | null): boolean {
+  const name = endpoint?.trim().toLowerCase();
+  return name === 'assistants' || name === 'azureassistants';
+}
+
+/** Strip only retired endpoint names from a configuration map. */
+export function omitRetiredEndpointKeys<T>(value: T): T {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const keys = Object.keys(value).filter(isRetiredEndpoint);
+  if (keys.length === 0) {
+    return value;
+  }
+  const result = { ...value };
+  for (const key of keys) {
+    delete (result as Record<string, unknown>)[key];
+  }
+  return result;
+}
+
 export const extendedModelEndpointSchema = z.union([eModelEndpointSchema, z.string()]);
 
 export const tPluginAuthConfigSchema = z.object({
@@ -944,7 +1035,120 @@ const agentFadingTierSchema = z.object({
   masked: z.boolean(),
 });
 
+const tTriggerEventSchema = z.object({
+  type: z.string(),
+  /** ISO 8601. */
+  occurredAt: z.string(),
+});
+
+/**
+ * What an outside event was about, on the first message of the turn an event subscription
+ * started: the pull request it concerns and what was said about it. Copied from the verified
+ * event, field by field and bounded. Its text was written by people outside the deployment,
+ * so a model is given it only as labelled data, never as part of the prompt.
+ */
+const triggerDetailFields = {
+  /** The account that caused the event. */
+  actor: z.string(),
+  /** True when that account is a bot, such as an app's own. */
+  bot: z.boolean().optional(),
+  /** The page of the review, the comment or the pull request. */
+  url: z.string().optional(),
+  /** The pull request's title. */
+  title: z.string().optional(),
+  /** A review's verdict, a check suite's conclusion, or `merged` or `closed`. */
+  state: z.string().optional(),
+  /** An excerpt of the review's or comment's text. */
+  text: z.string().optional(),
+  /** The commit the event applies to. */
+  sha: z.string().optional(),
+  /** The branch the pull request merges into. */
+  branch: z.string().optional(),
+  /** The pull request's labels. */
+  labels: z.array(z.string()).optional(),
+};
+
+const triggerItemFields = {
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
+   */
+  repo: z.string().optional(),
+  /** The pull request's or issue's number in that repository. */
+  number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
+});
+
+export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What a sender posted, on the first message of the turn an event about no item started, such
+ * as a delivery from a webhook source. Copied from the verified delivery and bounded. Its text
+ * was written outside the deployment, so a model is given it only as labelled data.
+ */
+export const tTriggerNoticeSchema = z.object({
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind: z.string().optional(),
+  /** An excerpt of the body, when it is text short enough to keep. */
+  text: z.string().optional(),
+  /** The body's size in bytes as it arrived. */
+  bytes: z.number().optional(),
+});
+
+export type TTriggerNotice = z.infer<typeof tTriggerNoticeSchema>;
+
+/**
+ * What started a turn no person sent, on the turn's first message. The server writes it from
+ * the run it verified and returns it to the conversation's owner alone: no request sets it,
+ * and it is left out of shared links and exports. A model reads none of it but `detail`,
+ * which it is given as labelled data. Later servers may add fields; none is renamed or removed.
+ */
+export const tMessageTriggerSchema = z.object({
+  /** The event whose delivery started the turn. */
+  event: tTriggerEventSchema,
+  /** The schedule or API key the run acts for. Absent on a turn the server began for a chat. */
+  subject: z.object({ kind: z.string(), id: z.string() }).optional(),
+  /** On a turn that reports background work: the event that began the run the work belongs to. */
+  origin: z.object({ event: tTriggerEventSchema }).optional(),
+  /** On a turn an event subscription started: what the event was about. */
+  detail: tTriggerDetailSchema.optional(),
+  /** On a turn an event subscription started from an event about no item: what was posted. */
+  notice: tTriggerNoticeSchema.optional(),
+});
+
+export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
+
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),
@@ -964,7 +1168,9 @@ export const tMessageSchema = z.object({
   privacyRevision: z.string().optional(),
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted: z.boolean().optional(),
+  trigger: tMessageTriggerSchema.optional(),
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
   userSubmittedPaths: z.array(z.string().startsWith('/')).optional(),
   /** Exact HITL message-field identity for caller-authored values stored in mixed responses. */
   userSubmittedMessageFieldPaths: z.array(userSubmittedMessageFieldPathSchema).optional(),
@@ -984,8 +1190,6 @@ export const tMessageSchema = z.object({
   unfinished: z.boolean().optional(),
   searchResult: z.boolean().optional(),
   finish_reason: z.string().optional(),
-  /* assistant */
-  thread_id: z.string().optional(),
   /* frontend components */
   iconURL: z.string().nullable().optional(),
   feedback: feedbackSchema.optional(),
@@ -1016,6 +1220,10 @@ export const tMessageSchema = z.object({
         .array(agentFadingTierSchema.extend({ agentId: z.string().min(1) }))
         .optional()
         .describe('Latched context-fading tiers keyed by agent ID, stored as entries'),
+      a2a: z
+        .object({ runtimeId: z.string(), contextId: z.string() })
+        .optional()
+        .describe("Ties the conversation to a remote A2A agent's memory of it; server-side only"),
     })
     .optional(),
   /**
@@ -1043,9 +1251,18 @@ export const tMessageSchema = z.object({
    * request time and counted in the user message token count.
    */
   quotes: z.array(z.string()).optional(),
+  /** The area of an image this turn asks to change; kept so a retry edits the same area. */
+  imageEdit: imageEditSchema.optional(),
   /** Request-scoped reasoning selection that produced this user turn. */
   reasoningOverride: reasoningOverrideSchema.optional(),
 });
+
+/** What an agent does with a person's memories when it has no memory tool. Without a value, the
+ *  entry point of the run decides. */
+export enum MemoryAccess {
+  read = 'read',
+  none = 'none',
+}
 
 /**
  * Which memory partition an agent reads/writes.
@@ -1149,8 +1366,9 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  hasCheckpointSummary?: boolean;
   children?: TMessage[];
-  content?: TMessageContentParts[];
+  content?: StoredContentPart[];
   files?: Partial<TFile>[];
   depth?: number;
   siblingIndex?: number;
@@ -1203,10 +1421,24 @@ export const subagentThreadLineageSchema = z.object({
 
 export type TSubagentThreadLineage = z.infer<typeof subagentThreadLineageSchema>;
 
+/** Where a channel run started a conversation. Written once by the server, never by a client. */
+export const conversationChannelSchema = z.object({
+  provider: z.literal('slack'),
+  teamId: z.string(),
+  channelId: z.string(),
+  threadTs: z.string().optional(),
+  name: z.string().optional(),
+  /** The thread's Slack permalink, from `chat.getPermalink`; opens the thread, not just the channel. */
+  url: z.string().optional(),
+});
+
+export type TConversationChannel = z.infer<typeof conversationChannelSchema>;
+
 export const tConversationSchema = z.object({
+  channel: conversationChannelSchema.optional(),
   conversationId: z.string().nullable(),
-  endpoint: eModelEndpointSchema.nullable(),
-  endpointType: eModelEndpointSchema.nullable().optional(),
+  endpoint: conversationEndpointSchema.nullable(),
+  endpointType: conversationEndpointSchema.nullable().optional(),
   isArchived: z.boolean().optional(),
   /** When the chat was archived; absent on chats archived before this was recorded. */
   archivedAt: z.string().nullable().optional(),
@@ -1224,6 +1456,11 @@ export const tConversationSchema = z.object({
           environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
           agentIds: z
             .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
             .min(1)
@@ -1307,20 +1544,17 @@ export const tConversationSchema = z.object({
   url_context: z.boolean().optional(),
   /* disable streaming */
   disableStreaming: z.boolean().optional(),
-  /* assistant */
-  assistant_id: z.string().optional(),
   /* agents */
   agent_id: z.string().optional(),
   /** Durable parent/child navigation for a subagent thread. */
   subagentThread: subagentThreadLineageSchema.optional(),
+  messageDeletionLocked: z.boolean().optional(),
   /* AWS Bedrock */
   region: z.string().optional(),
   maxTokens: coerceNumber.optional(),
   additionalModelRequestFields: DocumentType.optional(),
-  /* assistants */
   instructions: z.string().optional(),
   additional_instructions: z.string().optional(),
-  append_current_datetime: z.boolean().optional(),
   /** Used to overwrite active conversation settings when saving a Preset */
   presetOverride: z.record(z.string(), z.unknown()).optional(),
   stop: z.array(z.string()).optional(),
@@ -1396,13 +1630,11 @@ export const tQueryParamsSchema = tConversationSchema
     /**
      * AKA Custom Instructions, dynamically added to chat history as a system message;
      * for `bedrock` endpoint, this is used as the `system` model param if the provider uses it;
-     * for `assistants` endpoint, this is used as the `additional_instructions` model param:
-     * https://platform.openai.com/docs/api-reference/runs/createRun#runs-createrun-additional_instructions
-     * ; otherwise, a message with `system` role is added to the chat history
+     * otherwise, a message with `system` role is added to the chat history.
      */
     promptPrefix: true,
     // Model parameters
-    /** @endpoints openAI, custom, azureOpenAI, google, anthropic, assistants, azureAssistants, bedrock */
+    /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock */
     model: true,
     /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock */
     temperature: true,
@@ -1454,23 +1686,14 @@ export const tQueryParamsSchema = tConversationSchema
     maxTokens: true,
     /** @endpoints agents */
     agent_id: true,
-    /** @endpoints assistants, azureAssistants */
-    assistant_id: true,
-    /** @endpoints assistants, azureAssistants */
-    append_current_datetime: true,
-    /**
-     * @endpoints assistants, azureAssistants
-     *
-     * Overrides existing assistant instructions, only used for the current run:
-     * https://platform.openai.com/docs/api-reference/runs/createRun#runs-createrun-instructions
-     * */
+    /** @endpoints agents */
     instructions: true,
     /** @endpoints openAI, google, anthropic */
     fileTokenLimit: true,
   })
   .merge(
     z.object({
-      /** @endpoints openAI, custom, azureOpenAI, google, anthropic, assistants, azureAssistants, bedrock, agents */
+      /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock, agents */
       endpoint: extendedModelEndpointSchema.nullable(),
     }),
   );
@@ -1534,6 +1757,11 @@ export type TModelSpecPreset = z.infer<typeof tModelSpecPresetSchema>;
 
 export type TPreset = z.infer<typeof tPresetSchema>;
 
+/** Preset update payload; `null` explicitly unsets a cleared optional field on the server. */
+export type TPresetUpdate = {
+  [K in keyof TPreset]?: TPreset[K] | null;
+} & Pick<TPreset, 'endpoint'>;
+
 export type TSetOption = (
   param: number | string,
 ) => (newValue: number | string | boolean | string[] | Partial<TPreset>) => void;
@@ -1541,6 +1769,11 @@ export type TSetOption = (
 export type TConversation = z.infer<typeof tConversationSchema> & {
   presetOverride?: Partial<TPreset>;
   disableParams?: boolean;
+};
+
+export type TConversationDetail = TConversation & {
+  /** The stored conversation was returned because target resolution threw. */
+  targetResolutionFailed?: true;
 };
 
 export const tSharedLinkSchema = z.object({
@@ -1613,58 +1846,6 @@ export function removeNullishValues<T extends Record<string, unknown>>(
 
   return newObj;
 }
-
-const assistantBaseSchema = tConversationSchema.pick({
-  chatProjectId: true,
-  model: true,
-  assistant_id: true,
-  instructions: true,
-  artifacts: true,
-  promptPrefix: true,
-  iconURL: true,
-  greeting: true,
-  spec: true,
-  append_current_datetime: true,
-});
-
-export const assistantSchema = assistantBaseSchema
-  .transform((obj) => ({
-    ...obj,
-    model: obj.model ?? openAISettings.model.default,
-    assistant_id: obj.assistant_id ?? undefined,
-    instructions: obj.instructions ?? undefined,
-    promptPrefix: obj.promptPrefix ?? null,
-    iconURL: obj.iconURL ?? undefined,
-    greeting: obj.greeting ?? undefined,
-    spec: obj.spec ?? undefined,
-    append_current_datetime: obj.append_current_datetime ?? false,
-  }))
-  .catch(() => ({
-    model: openAISettings.model.default,
-    assistant_id: undefined,
-    instructions: undefined,
-    promptPrefix: null,
-    iconURL: undefined,
-    greeting: undefined,
-    spec: undefined,
-    append_current_datetime: false,
-  }));
-
-const compactAssistantBaseSchema = tConversationSchema.pick({
-  chatProjectId: true,
-  model: true,
-  assistant_id: true,
-  instructions: true,
-  promptPrefix: true,
-  artifacts: true,
-  iconURL: true,
-  greeting: true,
-  spec: true,
-});
-
-export const compactAssistantSchema = compactAssistantBaseSchema
-  .transform((obj) => removeNullishValues(obj))
-  .catch(() => ({}));
 
 export const agentsBaseSchema = tConversationSchema.pick({
   chatProjectId: true,

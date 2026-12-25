@@ -1,26 +1,33 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Trans } from 'react-i18next';
-import { ExternalLink, Info, Plus } from 'lucide-react';
+import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Button,
   Input,
   InfoHoverCard,
   Label,
-  OGDialog,
-  OGDialogTemplate,
   OGDialogFooter,
   Radio,
-  Separator,
+  Spinner,
   Tag,
 } from '@librechat/client';
 import type { AgentChannel, SlackWorkspaceRouteTarget } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { ThreadContextSetting } from './ThreadContext';
 import { useLocalize, useDebounce } from '~/hooks';
+import { ErrorCard } from '~/components/ui';
 import ChannelStatus from './ChannelStatus';
 
 type Action =
@@ -134,12 +141,13 @@ export default function WorkspaceChannel({
       channel.channelId,
     ],
     mutationFn: async (action: Action) => {
-      if (!mounted.current || !enabled || channel.createdBy !== userId)
+      if (!mounted.current || channel.createdBy !== userId)
         throw new Error('Connection unavailable');
-      if (action.kind === 'disable')
-        return dataService.disableAgentChannel(agentId, channel.channelId);
       if (action.kind === 'delete')
         return dataService.deleteAgentChannel(agentId, channel.channelId);
+      if (!enabled) throw new Error('Connection unavailable');
+      if (action.kind === 'disable')
+        return dataService.disableAgentChannel(agentId, channel.channelId);
       if (action.kind === 'remove')
         return dataService.removeAgentChannelWorkspaceRoute(agentId, channel.channelId, {
           externalChannelId: action.target.externalChannelId,
@@ -188,6 +196,7 @@ export default function WorkspaceChannel({
     },
   });
   const busy = !enabled || mutation.isLoading || channel.status === 'deleting';
+  const deleteDisabled = mutation.isLoading || channel.status === 'deleting' || !ownsChannel;
   const entries = routes.data?.pages.flatMap((page) => page.routes) ?? [];
   const replacesOther = settledInput && target.data?.occupied && !target.data.assignedToThisChannel;
   const blocked = replacesOther && target.data?.canReplace !== true;
@@ -222,7 +231,7 @@ export default function WorkspaceChannel({
   }
   return (
     <>
-      <div className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 text-sm">
+      <div className="min-h-0 space-y-4 overflow-y-auto text-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="min-w-0 font-medium break-words">
@@ -231,9 +240,7 @@ export default function WorkspaceChannel({
                 localize('com_ui_channels_slack_connection')}
             </span>
             {unavailable && (
-              <InfoHoverCard text={localize('com_ui_channels_workspace_reconnect_help')}>
-                <Info className="text-text-tertiary size-4" aria-hidden="true" />
-              </InfoHoverCard>
+              <InfoHoverCard text={localize('com_ui_channels_workspace_reconnect_help')} />
             )}
           </div>
           {unavailable && (
@@ -269,12 +276,10 @@ export default function WorkspaceChannel({
 
         {workspace.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
         {workspace.isError && !unavailable && !accessDenied && (
-          <Alert variant="error">
-            <p>{localize('com_ui_channels_workspace_load_error')}</p>
-            <Button type="button" variant="outline" onClick={() => void workspace.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </Alert>
+          <ErrorCard
+            message={localize('com_ui_channels_workspace_load_error')}
+            action={{ label: localize('com_ui_retry'), onClick: () => void workspace.refetch() }}
+          />
         )}
         {unavailable && (
           <Alert variant="warning">{localize('com_ui_channels_workspace_unavailable')}</Alert>
@@ -308,35 +313,37 @@ export default function WorkspaceChannel({
             )}
             {routes.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
             {routes.isError && (
-              <div className="flex flex-col items-start gap-2">
-                <Alert variant="error">{localize('com_ui_channels_workspace_route_error')}</Alert>
-                <Button type="button" variant="outline" onClick={() => void routes.refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_channels_workspace_route_error')}
+                action={{ label: localize('com_ui_retry'), onClick: () => void routes.refetch() }}
+              />
             )}
-            {entries.map((entry) => (
-              <div
-                key={entry.externalChannelId ?? 'default'}
-                className="border-border-light flex items-center justify-between gap-2 rounded-lg border p-3"
-              >
-                <span className="min-w-0 flex-1 break-all">
-                  {entry.externalChannelId ?? localize('com_ui_channels_workspace_default')}
-                </span>
-                <Button
-                  type="button"
-                  variant="section-action"
-                  size="compact"
-                  disabled={busy}
-                  onClick={(event) => {
-                    actionRef.current = event.currentTarget;
-                    setConfirm({ kind: 'remove', target: entry });
-                  }}
-                >
-                  {localize('com_ui_channels_workspace_remove_route')}
-                </Button>
-              </div>
-            ))}
+            {entries.length > 0 && (
+              <ul className="flex flex-col gap-3">
+                {entries.map((entry) => (
+                  <li
+                    key={entry.externalChannelId ?? 'default'}
+                    className="flex items-center justify-between gap-2 py-1"
+                  >
+                    <span className="min-w-0 flex-1 break-all">
+                      {entry.externalChannelId ?? localize('com_ui_channels_workspace_default')}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="section-action"
+                      size="compact"
+                      disabled={busy}
+                      onClick={(event) => {
+                        actionRef.current = event.currentTarget;
+                        setConfirm({ kind: 'remove', target: entry });
+                      }}
+                    >
+                      {localize('com_ui_channels_workspace_remove_route')}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {routes.hasNextPage && (
               <Button
                 type="button"
@@ -366,7 +373,7 @@ export default function WorkspaceChannel({
                     setEditing(true);
                   }}
                 >
-                  <Plus className="size-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon" aria-hidden="true" />
                   {localize(
                     channel.status === 'disabled' && entries.length > 0
                       ? 'com_ui_channels_activate'
@@ -375,6 +382,14 @@ export default function WorkspaceChannel({
                 </Button>
               )}
           </section>
+        )}
+        {!editing && ownsChannel && available && (
+          <ThreadContextSetting
+            channel={channel}
+            userId={userId}
+            tenantId={tenantId}
+            disabled={busy}
+          />
         )}
         {editing && mayRoute && (
           <section className="space-y-3" aria-labelledby={`${id}-target`}>
@@ -420,7 +435,7 @@ export default function WorkspaceChannel({
             </p>
             {specific && (
               <div className="space-y-1">
-                <Label htmlFor={`${id}-channel`}>
+                <Label variant="field" htmlFor={`${id}-channel`}>
                   {localize('com_ui_channels_workspace_channel_id')}
                 </Label>
                 <Input
@@ -444,12 +459,10 @@ export default function WorkspaceChannel({
               <p role="status">{localize('com_ui_channels_loading')}</p>
             )}
             {settledInput && target.isError && (
-              <div className="flex flex-col items-start gap-2">
-                <Alert variant="error">{localize('com_ui_channels_workspace_route_error')}</Alert>
-                <Button type="button" variant="outline" onClick={() => void target.refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_channels_workspace_route_error')}
+                action={{ label: localize('com_ui_retry'), onClick: () => void target.refetch() }}
+              />
             )}
             {blocked && (
               <Alert variant="warning">{localize('com_ui_channels_bot_access_required')}</Alert>
@@ -466,8 +479,7 @@ export default function WorkspaceChannel({
           </section>
         )}
       </div>
-      <Separator />
-      <OGDialogFooter className="flex-wrap gap-2 px-6 py-4 sm:justify-between">
+      <OGDialogFooter>
         {editing && mayRoute ? (
           <>
             <Button
@@ -485,6 +497,7 @@ export default function WorkspaceChannel({
             {!alreadyAssigned && (
               <Button
                 type="button"
+                variant="submit"
                 disabled={assignmentDisabled}
                 aria-busy={mutation.isLoading}
                 onClick={(event) => {
@@ -494,6 +507,7 @@ export default function WorkspaceChannel({
                   } else mutation.mutate({ kind: 'assign' });
                 }}
               >
+                {mutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
                 {localize(
                   replacesOther ? replaceAssignmentLabel : 'com_ui_channels_workspace_assign',
                 )}
@@ -504,8 +518,9 @@ export default function WorkspaceChannel({
           <>
             <Button
               type="button"
-              variant="destructive-soft"
-              disabled={busy || !ownsChannel}
+              variant="destructive"
+              className="me-auto"
+              disabled={deleteDisabled}
               onClick={(event) => {
                 actionRef.current = event.currentTarget;
                 setConfirm({ kind: 'delete' });
@@ -513,77 +528,74 @@ export default function WorkspaceChannel({
             >
               {localize('com_ui_channels_workspace_delete_connection')}
             </Button>
-            <div className="flex items-center gap-2">
-              {available && channel.status === 'active' && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => mutation.mutate({ kind: 'disable' })}
-                >
-                  {localize('com_ui_channels_disable')}
-                </Button>
-              )}
+            {available && channel.status === 'active' && (
               <Button
                 type="button"
                 variant="outline"
-                disabled={mutation.isLoading}
-                onClick={onClose}
+                disabled={busy}
+                onClick={() => mutation.mutate({ kind: 'disable' })}
               >
-                {localize('com_ui_close')}
+                {localize('com_ui_channels_disable')}
               </Button>
-            </div>
+            )}
           </>
         )}
       </OGDialogFooter>
-      <OGDialog
+      <AlertDialog
         open={confirm !== null}
         onOpenChange={(open) => {
           if (!open && !mutation.isLoading) setConfirm(null);
         }}
       >
-        <OGDialogTemplate
-          className="max-w-md"
-          footerClassName="sm:justify-between"
-          title={
-            confirm?.kind === 'assign' && target.data?.assignedAgentName
-              ? localize('com_ui_channels_workspace_replace_named', {
-                  0: target.data.assignedAgentName,
-                })
-              : localize(confirmationTitle)
-          }
-          description={workspace.data?.workspace.teamName}
-          cancelDisabled={mutation.isLoading}
+        <AlertDialogContent
+          className="w-11/12 max-w-md"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (actionRef.current?.isConnected) actionRef.current.focus();
             else addRef.current?.focus();
           }}
-          main={
-            <div className="space-y-3 text-sm">
-              <p className="text-text-secondary">{localize(confirmationHelp)}</p>
-              {confirm?.kind === 'assign' &&
-                target.data?.revision !== confirm.replacementRevision && (
-                  <Alert variant="warning">
-                    {localize('com_ui_channels_workspace_replacement_changed')}
-                  </Alert>
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirm?.kind === 'assign' && target.data?.assignedAgentName
+                ? localize('com_ui_channels_workspace_replace_named', {
+                    0: target.data.assignedAgentName,
+                  })
+                : localize(confirmationTitle)}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-1 text-sm">
+                {workspace.data?.workspace.teamName && (
+                  <p className="text-text-primary font-medium">
+                    {workspace.data.workspace.teamName}
+                  </p>
                 )}
-              {mutation.isError && (
-                <Alert variant="error">
-                  {localize(
-                    channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'),
-                  )}
-                </Alert>
-              )}
-            </div>
-          }
-          selection={
+                <p className="text-text-secondary">{localize(confirmationHelp)}</p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirm?.kind === 'assign' && target.data?.revision !== confirm.replacementRevision && (
+            <Alert variant="warning">
+              {localize('com_ui_channels_workspace_replacement_changed')}
+            </Alert>
+          )}
+          {mutation.isError && (
+            <Alert variant="error">
+              {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild className="mt-0">
+              <Button type="button" variant="outline" disabled={mutation.isLoading}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </AlertDialogCancel>
             <Button
               type="button"
-              variant={confirm?.kind === 'assign' ? 'default' : 'destructive'}
+              variant={confirm?.kind === 'assign' ? 'submit' : 'destructive'}
               disabled={
-                busy ||
                 !confirm ||
+                (confirm.kind === 'delete' ? deleteDisabled : busy) ||
                 (confirm.kind === 'assign' &&
                   (assignmentDisabled || target.data?.revision !== confirm.replacementRevision))
               }
@@ -592,11 +604,12 @@ export default function WorkspaceChannel({
                 if (confirm) mutation.mutate(confirm);
               }}
             >
+              {mutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
               {localize(confirmationTitle)}
             </Button>
-          }
-        />
-      </OGDialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

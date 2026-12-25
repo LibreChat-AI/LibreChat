@@ -1,19 +1,36 @@
 import { z } from 'zod';
-import { scheduledMCPFailureReasonSchema } from './scheduleConsent';
+import type { CodeWorkspaceSelection } from '../code/workspace';
+import type { Agents } from './agents';
+import {
+  scheduleAuthorizationSchema,
+  runGrantFailureReasonSchema,
+  scheduleReauthorizationSchema,
+} from './runGrant';
+import { codeWorkspaceDefaultsSchema } from '../code/workspace';
 import { partialWithoutDefaults } from '../zod';
+
+/** The tools behind the `schedule` capability. */
+export const CREATE_SCHEDULE = 'create_schedule';
+export const LIST_SCHEDULES = 'list_schedules';
+export const CANCEL_SCHEDULE = 'cancel_schedule';
+/** Starts the description of a `create_schedule` approval, before the name of the agent. The
+ *  agent reads it too, as the answer to a call that the person refused. */
+export const SCHEDULE_AGENT_LABEL = 'Created only with approval. Agent: ';
 
 /** Cadences the dialog builds from structured pickers (hour, minute, weekday). */
 export const scheduleStructuredFrequencies = ['hourly', 'daily', 'weekdays', 'weekly'] as const;
 export type ScheduleStructuredFrequency = (typeof scheduleStructuredFrequencies)[number];
 
-export const scheduleFrequencies = [...scheduleStructuredFrequencies, 'cron'] as const;
+export const scheduleFrequencies = [...scheduleStructuredFrequencies, 'cron', 'once'] as const;
 export type ScheduleFrequency = (typeof scheduleFrequencies)[number];
 
 /** Bounds a stored expression. Generous for five fields, because each one can hold a
  *  list: an every-minute-of-the-hour cadence spelled out runs past two hundred chars. */
 export const SCHEDULE_CRON_MAX_LENGTH = 256;
 
-export const scheduleTargets = ['new'] as const;
+export const SCHEDULE_PROMPT_MAX = 32_000;
+
+export const scheduleTargets = ['new', 'fixed'] as const;
 export type ScheduleTarget = (typeof scheduleTargets)[number];
 
 export type ScheduleDisabledReason =
@@ -26,7 +43,10 @@ export type ScheduleDisabledReason =
   | 'permission_revoked'
   | 'insufficient_balance'
   | 'project_deleted'
-  | 'project_required';
+  | 'project_required'
+  | 'sign_in_required'
+  /** A one-time schedule whose moment passed without a run. */
+  | 'missed';
 
 export type ScheduleRunStatus =
   | 'started'
@@ -35,7 +55,13 @@ export type ScheduleRunStatus =
   | 'error'
   | 'interrupted'
   | 'skipped_overlap'
-  | 'skipped_balance';
+  | 'skipped_balance'
+  /** An event subscription's delivery its hourly cap left out. */
+  | 'skipped_cap'
+  /** An event subscription's delivery refused before its run started; the row keeps why. */
+  | 'refused'
+  /** An occurrence given up because it could not start in time: nothing ran. */
+  | 'missed';
 
 export const structuredCadenceSchema = z.object({
   frequency: z.enum(scheduleStructuredFrequencies),
@@ -62,22 +88,71 @@ export const cronCadenceSchema = z.object({
 });
 export type TCronCadence = z.infer<typeof cronCadenceSchema>;
 
+const MINUTE_MS = 60_000;
+
+/**
+ * How far ahead one run may be. It is stored as a yearly expression, which a server from
+ * before one-time schedules follows, so an earlier match of that expression would run it too
+ * soon. A year less a day leaves room for the clock changes and jitter around that match.
+ */
+export const ONCE_MAX_DAYS = 364;
+
+/** A run that starts this long after it was due is told so, and shown as late. */
+const LATE_AFTER_MS = 5 * MINUTE_MS;
+
+/** How late a run started, or 0 for the delay any run may have. */
+export function lateMs(due: string | Date, started: string | Date): number {
+  const late = new Date(started).getTime() - new Date(due).getTime();
+  return late >= LATE_AFTER_MS ? late : 0;
+}
+
+/** The engine works in whole minutes, so an instant inside one runs at the end of it. */
+export const toWholeMinute = (at: Date): Date =>
+  new Date(Math.ceil(at.getTime() / MINUTE_MS) * MINUTE_MS);
+
+/**
+ * One run at one moment. `at` is an instant, not a wall-clock time, so a clock change or a
+ * later edit of the schedule's zone never moves it; the zone only decides how it is shown.
+ *
+ * `hour` and `minute` are that moment in the schedule's zone. The server adds them for a
+ * browser tab from before one-time schedules, which formats them for every cadence it does
+ * not know, and ignores them when they are sent back.
+ */
+export const onceCadenceSchema = z.object({
+  frequency: z.literal('once'),
+  at: z
+    .string()
+    .datetime({ offset: true })
+    .transform((at) => toWholeMinute(new Date(at)).toISOString()),
+  hour: z.number().int().min(0).max(23).optional(),
+  minute: z.number().int().min(0).max(59).optional(),
+});
+export type TOnceCadence = z.infer<typeof onceCadenceSchema>;
+
 export const scheduleCadenceSchema = z.discriminatedUnion('frequency', [
   structuredCadenceSchema,
   cronCadenceSchema,
+  onceCadenceSchema,
 ]);
 export type TScheduleCadence = z.infer<typeof scheduleCadenceSchema>;
 
 export const isCronCadence = (cadence: TScheduleCadence): cadence is TCronCadence =>
   cadence.frequency === 'cron';
 
-export const createSchedulePayloadSchema = z.object({
+export const isOnceCadence = (cadence: TScheduleCadence): cadence is TOnceCadence =>
+  cadence.frequency === 'once';
+
+/** A cadence that repeats, which is every one but a single run. */
+export type TRepeatingCadence = Exclude<TScheduleCadence, TOnceCadence>;
+
+const schedulePayload = z.object({
   name: z.string().trim().min(1).max(256),
-  prompt: z.string().trim().min(1).max(32000),
+  prompt: z.string().trim().min(1).max(SCHEDULE_PROMPT_MAX),
   agent_id: z.string().trim().min(1),
   cadence: scheduleCadenceSchema,
   timezone: z.string().min(1),
   target: z.enum(scheduleTargets).default('new'),
+  targetConversationId: z.string().uuid().optional(),
   file_ids: z
     .array(z.string())
     .max(10)
@@ -89,7 +164,14 @@ export const createSchedulePayloadSchema = z.object({
    * deleted project disables the schedule instead of silently filing runs loose.
    */
   chatProjectId: z.string().trim().min(1).nullable().optional(),
+  codeWorkspaces: codeWorkspaceDefaultsSchema.nullable().optional(),
   enabled: z.boolean().default(true),
+  /**
+   * Run only while every MCP server the agent uses is ready. Unset, a server that needs
+   * sign-in, is unavailable or is not configured is left out of the run, and the rest of the
+   * agent runs.
+   */
+  mcpStrict: z.boolean().optional(),
   /**
    * Client-generated key making creation idempotent across retries. Creation commits
    * the row and arms it in two writes, so a failure between them leaves the client
@@ -99,13 +181,31 @@ export const createSchedulePayloadSchema = z.object({
    * that omits it, which is exactly the failure the key exists to close.
    */
   clientRequestId: z.string().trim().min(1).max(128),
+  /**
+   * What the owner allows the schedule to use while they are away, chosen from the offer for
+   * its agent. Read only where schedule consent is on. Left out there, the schedule is created
+   * needing authorization and none of its tools runs until the owner confirms.
+   */
+  authorization: scheduleAuthorizationSchema.optional(),
 });
+export const createSchedulePayloadSchema = schedulePayload.refine(
+  ({ target, targetConversationId }) => (target === 'fixed') === (targetConversationId != null),
+  { path: ['targetConversationId'], message: 'Invalid schedule destination' },
+);
 export type TCreateSchedule = z.infer<typeof createSchedulePayloadSchema>;
 
 /** Idempotency is a property of the CREATE attempt, not of the schedule's config. */
 export const updateSchedulePayloadSchema = partialWithoutDefaults(
-  createSchedulePayloadSchema.omit({ clientRequestId: true }),
+  schedulePayload.omit({ clientRequestId: true, authorization: true }),
 ).extend({
+  target: z.literal('new').optional(),
+  targetConversationId: z.never().optional(),
+  /**
+   * What the owner allows the schedule to use from this edit on. An edit ends the grant the
+   * schedule had; with this, the grant is made again in the same write. Read only where
+   * schedule consent is on. It is not an edit by itself.
+   */
+  authorization: scheduleReauthorizationSchema.optional(),
   /**
    * The configRevision the client's edit was computed from (captured when the
    * dialog opened). The server fences the update on it, so a concurrent edit
@@ -117,13 +217,30 @@ export const updateSchedulePayloadSchema = partialWithoutDefaults(
 });
 export type TUpdateSchedule = z.infer<typeof updateSchedulePayloadSchema>;
 
+/** Why an occurrence was missed. `no_capacity` is said only when a full deployment was
+ *  observed; everything else, a stopped server included, is `not_started`. */
+export const runMissedReasons = ['no_capacity', 'not_started'] as const;
+export type RunMissedReason = (typeof runMissedReasons)[number];
+
+/** Why an occurrence did not run: missed, or skipped because the one before it still waited. */
+export type RunPassedReason = RunMissedReason | 'previous_waiting';
+
 export type TScheduleLastRun = {
+  /** Set on a missed run. */
+  reason?: RunMissedReason;
+  /** Set on an interrupted run that a person stopped. */
+  stopped?: true;
   conversationId?: string;
   status: ScheduleRunStatus;
   error?: string;
   mcp?: ScheduleMCPOutcome[];
+  /** When the run was due. */
+  scheduledFor?: string;
   firedAt: string;
 };
+
+/** The chat an agent made a schedule from, for its owner. */
+export type TScheduleOrigin = { conversationId: string };
 
 export type TSchedule = {
   hasMCPConsent?: boolean;
@@ -135,11 +252,21 @@ export type TSchedule = {
   cadence: TScheduleCadence;
   timezone: string;
   target: ScheduleTarget;
+  targetConversationId?: string;
   file_ids?: string[];
   chatProjectId?: string | null;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   enabled: boolean;
+  /** Runs only while every MCP server its agent uses is ready. Unset, it runs without one that is not. */
+  mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
+  /** Set once a one-time schedule ran or was missed. */
+  finishedAt?: string;
+  /** Where the schedule was made, when an agent made it from a chat. */
+  origin?: TScheduleOrigin;
   nextRunAt?: string;
+  /** Set while the run due at `nextRunAt` has not started, by the server's clock. */
+  waiting?: true;
   lastRun?: TScheduleLastRun;
   /**
    * The occurrences generating right now. Read from their own run rows, not from
@@ -155,6 +282,37 @@ export type TSchedule = {
   configRevision?: number;
   createdAt: string;
   updatedAt: string;
+};
+
+/** One fired run in an owner's history across their schedules. */
+export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
+  id: string;
+  /** Set on a missed run, and on one skipped because the one before it still waited. */
+  reason?: RunPassedReason;
+  /** Set on an interrupted run that a person stopped. */
+  stopped?: true;
+};
+
+/** A page of run history, newest first; `next` asks for the page after it. */
+export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };
+
+export type TFixedScheduleStop = {
+  conversationId: string;
+  stopRef: string;
+  expiresAt: number;
+  paused: boolean;
+};
+
+export type TFixedSchedulePause = {
+  conversationId: string;
+  scheduledFor: string;
+  agentId: string;
+  generationCreatedAt: number;
+  actionId: string;
+  expiresAt: number;
+  payload: Agents.HumanInterruptPayload;
+  approvalRef: string;
+  streamRef: string;
 };
 
 export type TScheduleRun = {
@@ -174,6 +332,8 @@ export type TScheduleRun = {
  *  path enforce, so the form can never offer a choice the server would refuse. */
 export type TScheduleLimits = {
   mcpConsent?: boolean;
+  codeWorkspaces?: boolean;
+  fixed?: boolean;
   maxPerUser: number;
   /** Served with the list so the dialog can refuse a cadence the floor would reject
    *  rather than surfacing it as a 400 after submit. */
@@ -183,7 +343,21 @@ export type TScheduleLimits = {
   /** Operator-pinned destination project; when set it is the ONLY destination and
    *  the client must not offer a picker. */
   projectId?: string;
+  /** The server fills `{{field}}` placeholders in a schedule's prompt when it runs. Absent,
+   *  an older server sends the braces as written, so the dialog offers no fields. */
+  placeholders?: boolean;
+  /** The server runs one-time schedules. An older one refuses them, so the dialog does not
+   *  offer them. */
+  once?: boolean;
 };
+
+/**
+ * What a schedule's prompt may place, filled in when the occurrence runs, in the schedule's
+ * timezone: `{{date}}` (2026-12-01), `{{time}}` (09:00), `{{weekday}}` (Monday) and
+ * `{{schedule}}`, the schedule's name. Any other name stays as written.
+ */
+export const SCHEDULE_PLACEHOLDERS = ['date', 'time', 'weekday', 'schedule'] as const;
+export type SchedulePlaceholder = (typeof SCHEDULE_PLACEHOLDERS)[number];
 
 export type TSchedulesResponse = {
   schedules: TSchedule[];
@@ -198,6 +372,7 @@ export type TScheduleRunNowResponse = {
 
 /** A durable invocation receipt, not a readiness snapshot or an arbitrary tool error. */
 export function isScheduleMCPAuthorizationFailure(outcome: ScheduleMCPOutcome): boolean {
+  if (outcome.skipped === true) return false;
   return (
     outcome.detail === 'unattended_auth_required' ||
     (outcome.status !== 'ready' && outcome.reason != null && outcome.automaticReplay === false)
@@ -208,7 +383,10 @@ export function isScheduleMCPAuthorizationFailure(outcome: ScheduleMCPOutcome): 
 export function getScheduleMCPDisabledReason(
   outcomes?: ScheduleMCPOutcome[],
 ): 'mcp_reauth_required' | 'mcp_configuration_missing' | 'mcp_permission_denied' | undefined {
-  const statuses = new Set(outcomes?.map((outcome) => outcome.status));
+  // A server the run was started without is not a failure of the run.
+  const statuses = new Set(
+    outcomes?.filter((outcome) => outcome.skipped !== true).map((outcome) => outcome.status),
+  );
   if (statuses.has('mcp_permission_denied')) return 'mcp_permission_denied';
   if (statuses.has('mcp_configuration_missing')) return 'mcp_configuration_missing';
   if (statuses.has('mcp_reauth_required')) return 'mcp_reauth_required';
@@ -222,9 +400,15 @@ export const scheduleMCPOutcomeSchema = z.object({
   agentId: z.string().optional(),
   /** Additional diagnosis; older clients ignore unknown keys and retain the known status. */
   detail: z.enum(['unattended_auth_required']).optional(),
-  reason: scheduledMCPFailureReasonSchema.optional(),
+  reason: runGrantFailureReasonSchema.optional(),
   recovery: z.enum(['authorize', 'configure', 'restore_permission', 'retry_later']).optional(),
   automaticReplay: z.literal(false).optional(),
+  /**
+   * The server was not ready and the run was started without it, as its schedule allows
+   * (`mcpStrict` unset). The status says why. It is a note for the owner, not a denial:
+   * it neither fails the run nor suspends the schedule.
+   */
+  skipped: z.literal(true).optional(),
   status: z.enum([
     'ready',
     'mcp_reauth_required',
@@ -270,6 +454,7 @@ export function mergeScheduleMCPReceipts(
         outcome.recovery,
         outcome.detail,
         outcome.automaticReplay,
+        outcome.skipped,
       ]);
       merged.set(key, outcome);
     }

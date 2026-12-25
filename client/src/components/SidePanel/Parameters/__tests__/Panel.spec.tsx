@@ -15,9 +15,11 @@ function setup(
   model: string,
   startupConfig: Partial<TStartupConfig> = {},
   restored?: TConversation,
+  config: TEndpointsConfig = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const endpoints: TEndpointsConfig = {
+    ...config,
     'custom-anthropic': {
       order: 0,
       type: EModelEndpoint.custom,
@@ -125,3 +127,117 @@ describe.each([
     });
   });
 });
+
+it('recomputes Responses routing when the conversation web-search switch changes', () => {
+  const endpoint = EModelEndpoint.openAI;
+  const model = 'gpt-6-sol';
+  setup(
+    endpoint,
+    model,
+    {},
+    {
+      conversationId: 'saved-conversation',
+      endpoint,
+      model,
+      useResponsesApi: true,
+    } as TConversation,
+    {
+      [endpoint]: {
+        order: 0,
+        responsesApiRouting: {
+          [model]: {
+            default: true,
+            on: true,
+            off: false,
+            withWebSearch: { default: false, on: false, off: false },
+          },
+        },
+      },
+    },
+  );
+  const responses = screen.getByRole('switch', { name: 'Use Responses API' });
+  const search = screen.getByRole('switch', { name: 'Web Search' });
+  expect(responses).toBeChecked();
+  expect(responses).toBeEnabled();
+  fireEvent.click(search);
+  expect(responses).not.toBeChecked();
+  expect(responses).toBeDisabled();
+  expect(readConversation()).toMatchObject({ web_search: true, useResponsesApi: true });
+  fireEvent.click(search);
+  expect(responses).toBeChecked();
+  expect(responses).toBeEnabled();
+});
+
+const RESPONSES_NOTICE =
+  'Web Search switches this endpoint to the Responses API instead of Chat Completions.';
+
+it('shows the Responses API note when web search is enabled on an OpenAI-compatible custom endpoint', () => {
+  setup(
+    'OVHcloud',
+    'qwen3.5-397b',
+    {},
+    {
+      conversationId: 'custom-convo',
+      endpoint: 'OVHcloud',
+      endpointType: EModelEndpoint.custom,
+      model: 'qwen3.5-397b',
+    } as unknown as TConversation,
+    {
+      OVHcloud: { order: 0, type: EModelEndpoint.custom },
+    },
+  );
+
+  expect(screen.queryByText(RESPONSES_NOTICE)).not.toBeInTheDocument();
+
+  const search = screen.getByRole('switch', { name: 'Web Search' });
+  fireEvent.click(search);
+  expect(screen.getByText(RESPONSES_NOTICE).closest('[role="status"]')).toBeInTheDocument();
+
+  const responses = screen.getByRole('switch', { name: 'Use Responses API' });
+  fireEvent.click(responses);
+  expect(screen.queryByText(RESPONSES_NOTICE)).not.toBeInTheDocument();
+
+  fireEvent.click(responses);
+  expect(screen.queryByText(RESPONSES_NOTICE)).not.toBeInTheDocument();
+});
+
+it.each([
+  ['openAI', EModelEndpoint.openAI, undefined, {}, undefined],
+  ['OpenRouter', EModelEndpoint.custom, { defaultParamsEndpoint: 'openrouter' }, {}, undefined],
+  [
+    'OVHcloud-dropped',
+    EModelEndpoint.custom,
+    undefined,
+    { endpointsDropParamsMap: { 'OVHcloud-dropped': ['useResponsesApi'] } },
+    undefined,
+  ],
+  ['OVHcloud-server-opt-out', EModelEndpoint.custom, undefined, {}, false],
+])(
+  'does not show the custom Responses API note for %s',
+  (endpoint, endpointType, customParams, startupConfig, webSearchResponsesApi) => {
+    setup(
+      endpoint,
+      'test-model',
+      startupConfig,
+      {
+        conversationId: 'other-convo',
+        endpoint,
+        endpointType,
+        model: 'test-model',
+        web_search: true,
+      } as TConversation,
+      endpointType === EModelEndpoint.custom
+        ? {
+            [endpoint]: {
+              order: 0,
+              type: EModelEndpoint.custom,
+              customParams,
+              ...(webSearchResponsesApi != null ? { webSearchResponsesApi } : {}),
+            },
+          }
+        : {},
+    );
+
+    expect(screen.queryByText(RESPONSES_NOTICE)).not.toBeInTheDocument();
+  },
+);

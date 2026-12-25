@@ -1,5 +1,5 @@
 const sharp = require('sharp');
-const { resolveImageMimeType } = require('@librechat/api');
+const { encodeResizedImageBuffer } = require('@librechat/api');
 const { EModelEndpoint } = require('librechat-data-provider');
 
 /**
@@ -16,7 +16,7 @@ const { EModelEndpoint } = require('librechat-data-provider');
  *          `type` is `undefined` when sharp reports a format with no media type of its own.
  * @throws Will throw an error if the resolution parameter is invalid.
  */
-async function resizeImageBuffer(inputBuffer, resolution, endpoint) {
+async function resizeImageBuffer(inputBuffer, resolution, endpoint, options) {
   const maxLowRes = 512;
   const maxShortSideHighRes = 768;
   const maxLongSideHighRes = endpoint === EModelEndpoint.anthropic ? 1568 : 2000;
@@ -81,16 +81,7 @@ async function resizeImageBuffer(inputBuffer, resolution, endpoint) {
     throw new Error('Invalid resolution parameter');
   }
 
-  const resizedBuffer = await sharp(inputBuffer).rotate().resize(resizeOptions).toBuffer();
-
-  const resizedMetadata = await sharp(resizedBuffer).metadata();
-  return {
-    buffer: resizedBuffer,
-    bytes: resizedMetadata.size,
-    width: resizedMetadata.width,
-    height: resizedMetadata.height,
-    type: resolveImageMimeType(resizedMetadata),
-  };
+  return encodeResizedImageBuffer(inputBuffer, resizeOptions, options);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { RE2JS } from 're2js';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -7,14 +8,47 @@ import {
   normalizeMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { AgentToolOptions, MCPOptions } from 'librechat-data-provider';
+import type {
+  AgentToolOptions,
+  MCPOptions,
+  ToolFilter,
+  ToolFilterPattern,
+} from 'librechat-data-provider';
+import type { TokenPreference } from '~/auth/openid/types';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
+import {
+  filterUserApiKeyHeaders,
+  getAdminApiKeyHeader,
+  isApiKeyHeaderOverridden,
+  isGeneratedUserApiKeyVariable,
+} from './headers';
+import {
+  isDirectOpenIDBearerRecoveryEnabled,
+  removeShadowedOpenIDAuthorization,
+} from '~/mcp/openid';
+import { describeUserVars, getOptionalUserVars, isUserVarSet, replacesAdminKey } from './optional';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { isApiKeyHeaderOverridden, isGeneratedUserApiKeyVariable } from './headers';
-import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
+import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
+
+/** The system prompt section of MCP server instructions, in the given server order. */
+export function formatMCPServerInstructions(instructions: Record<string, string>): string {
+  const sections = Object.entries(instructions).map(
+    ([serverName, text]) => `## ${serverName} MCP Server Instructions\n\n${text}`,
+  );
+  if (sections.length === 0) {
+    return '';
+  }
+  return `# MCP Server Instructions
+
+The following MCP servers are available with their specific instructions:
+
+${sections.join('\n\n')}
+
+Please follow these instructions when using tools from the respective MCP servers.`;
+}
 
 export const mcpToolPattern: RegExp = new RegExp(`^.+${Constants.mcp_delimiter}.+$`);
 
@@ -188,6 +222,7 @@ export function normalizeAgentToolKeys(params: {
 }
 
 const RUNTIME_CONTEXT_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:USER|OPENID|GRAPH)_[^}]+\}\}/;
+const SESSION_TOKEN_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:OPENID|GRAPH)_[^}]+\}\}/;
 const BODY_PLACEHOLDER_FIELDS = Object.fromEntries(
   ALLOWED_BODY_FIELDS.map((field) => [field.toUpperCase(), field]),
 ) as Record<string, keyof RequestBody>;
@@ -227,7 +262,7 @@ type UserScopedConnectionConfig = Pick<
   obo?: { scopes?: string } | null;
   customUserVars?: Record<
     string,
-    { description?: string; title?: string; sensitive?: boolean } | undefined
+    { description?: string; title?: string; sensitive?: boolean; optional?: boolean } | undefined
   >;
   env?: Record<string, string | undefined>;
   headers?: Record<string, string | undefined>;
@@ -294,8 +329,8 @@ export function requiresOAuthMachinery(config: ParsedServerConfig): boolean {
   return isOAuthServer(config) || config.obo != null;
 }
 
-/** Required chat credentials, retaining explicit variables and any still-used generated key. */
-function requiredCustomUserVars(config: UserScopedConnectionConfig): string[] {
+/** Variables a chat uses: every explicit one, optional or not, and any still-used generated key. */
+function activeCustomUserVars(config: UserScopedConnectionConfig): string[] {
   const keys = Object.keys(config.customUserVars ?? {});
   if (
     config.apiKey?.source !== 'user' ||
@@ -315,7 +350,7 @@ function requiredCustomUserVars(config: UserScopedConnectionConfig): string[] {
 
 /** Checks the effective chat requirements, without weakening catalog-only credentials. */
 export function hasCustomUserVars(config: UserScopedConnectionConfig): boolean {
-  return requiredCustomUserVars(config).length > 0;
+  return activeCustomUserVars(config).length > 0;
 }
 
 function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
@@ -325,7 +360,7 @@ function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
   );
 }
 
-function hasPlaceholder(value: PlaceholderValue, pattern: RegExp): boolean {
+function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
   if (typeof value === 'string') {
     return pattern.test(value) || pattern.test(extractEnvVariable(value));
   }
@@ -381,6 +416,24 @@ function canResolveRuntimePlaceholders(config: UserScopedConnectionConfig): bool
   return !isUserSourced(config) && !isPluginSourced(config);
 }
 
+/** Match the fields and trust boundary used by processMCPEnv, including request headers. */
+export function getOpenIDCredential(config: ParsedServerConfig): TokenPreference | undefined {
+  if (!canResolveRuntimePlaceholders(config)) return;
+  const effective = removeShadowedOpenIDAuthorization(applyRequestHeaders(config));
+  const admin = getAdminApiKeyHeader(effective.apiKey);
+  const fields = placeholderBearingFields(
+    admin && 'headers' in effective
+      ? { ...effective, headers: { ...effective.headers, [admin.name]: admin.value } }
+      : effective,
+  );
+  if (fields.some((value) => hasPlaceholder(value, /\{\{LIBRECHAT_OPENID_ID_TOKEN\}\}/))) {
+    return 'id_token';
+  }
+  if (fields.some((value) => hasPlaceholder(value, { test: hasUserCredentialPlaceholder }))) {
+    return 'access_token';
+  }
+}
+
 /**
  * Trusted YAML/config servers may use per-user/request placeholders that can
  * only be resolved once a real request context exists. User-sourced DB servers
@@ -393,6 +446,36 @@ export function hasRuntimeContextPlaceholders(config: UserScopedConnectionConfig
   }
 
   return placeholderBearingFields(config).some(hasRuntimeContextPlaceholder);
+}
+
+/**
+ * Whether the values a user saved are the only credentials LibreChat knows a connection to carry.
+ * A server that may sign the user in, or that also takes the operator's key or a token of the
+ * user's own session, can refuse for that instead. So can one whose variables are all optional
+ * while the user saved none.
+ */
+export function connectsWithSavedValues(
+  config: ParsedServerConfig,
+  saved?: Record<string, string> | null,
+): boolean {
+  if (config.requiresOAuth !== false || config.obo != null) {
+    return false;
+  }
+  if (config.apiKey?.source === 'admin' && !replacesAdminKey(config, saved)) {
+    return false;
+  }
+  const carriesSession =
+    canResolveRuntimePlaceholders(config) &&
+    placeholderBearingFields(config).some((value) =>
+      hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
+    );
+  if (carriesSession) {
+    return false;
+  }
+  const optional = getOptionalUserVars(config);
+  return activeCustomUserVars(config).some(
+    (name) => !optional.includes(name) || isUserVarSet(saved?.[name]),
+  );
 }
 
 export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): boolean {
@@ -446,21 +529,27 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
   const carrier = config as T & {
     headers?: Record<string, string>;
     requestHeaders?: Record<string, string>;
+    dbId?: string;
+    source?: ParsedServerConfig['source'];
   };
   if (carrier.requestHeaders == null) {
     return config;
   }
 
+  const requestHeaders =
+    carrier.dbId || carrier.source === 'user'
+      ? filterUserApiKeyHeaders(carrier.requestHeaders)
+      : carrier.requestHeaders;
   const merged = {
     ...carrier,
-    headers: mergeHeaderMaps(carrier.headers, carrier.requestHeaders),
+    headers: mergeHeaderMaps(carrier.headers, requestHeaders),
   };
-  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, carrier.requestHeaders)) {
+  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, requestHeaders)) {
     /** Keep the explicit auth mode, but disarm its lower-priority header injection. */
     merged.apiKey = { ...carrier.apiKey, key: undefined };
   }
   if (carrier.customUserVars) {
-    const required = new Set(requiredCustomUserVars(carrier));
+    const required = new Set(activeCustomUserVars({ ...carrier, requestHeaders }));
     merged.customUserVars = Object.fromEntries(
       Object.entries(carrier.customUserVars).filter(([key]) => required.has(key)),
     );
@@ -575,14 +664,31 @@ export interface ChatSelectableLookup {
  */
 export async function filterChatSelectableMCPServers(
   selectedServers: string[] | null | undefined,
-  { userId, role, getAccessibleMCPServers }: ChatSelectableLookup,
+  lookup: ChatSelectableLookup,
 ): Promise<string[]> {
   if (!Array.isArray(selectedServers) || selectedServers.length === 0) {
     return [];
   }
   const uniqueServers = [...new Set(selectedServers)];
-  if (getAccessibleMCPServers == null) {
-    return uniqueServers;
+  const selectable = await classifyChatSelectableMCPServers(uniqueServers, lookup);
+  return selectable == null
+    ? uniqueServers
+    : uniqueServers.filter((serverName) => selectable.has(serverName));
+}
+
+/**
+ * The subset of `serverNames` the chat picker may offer, by the rules
+ * `filterChatSelectableMCPServers` documents. Returns null when the accessible
+ * catalog could not be resolved (no lookup, a failed lookup, or an empty
+ * catalog), so a caller can tell a classification apart from the fail-open
+ * fallback and choose its own conservative behavior.
+ */
+export async function classifyChatSelectableMCPServers(
+  serverNames: string[],
+  { userId, role, getAccessibleMCPServers }: ChatSelectableLookup,
+): Promise<Set<string> | null> {
+  if (serverNames.length === 0 || getAccessibleMCPServers == null) {
+    return null;
   }
 
   let accessible: Record<string, Pick<ParsedServerConfig, 'chatMenu' | 'consumeOnly'>>;
@@ -590,20 +696,22 @@ export async function filterChatSelectableMCPServers(
     accessible = await getAccessibleMCPServers(userId, role);
   } catch (error) {
     logger.warn('[MCP] Could not resolve accessible servers; keeping the chat selection', error);
-    return uniqueServers;
+    return null;
   }
 
   const accessibleNames = Object.keys(accessible ?? {});
   if (accessibleNames.length === 0) {
-    return uniqueServers;
+    return null;
   }
   const aliases = buildServerNameAliases(accessibleNames);
 
-  return uniqueServers.filter((serverName) => {
-    const resolved =
-      accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
-    return isChatSelectableMCPServer(resolved);
-  });
+  return new Set(
+    serverNames.filter((serverName) => {
+      const resolved =
+        accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
+      return isChatSelectableMCPServer(resolved);
+    }),
+  );
 }
 
 /**
@@ -657,7 +765,8 @@ export function canUseAppConnection(config: UserScopedConnectionConfig): boolean
 export function canDeferOAuthSignIn(config: ParsedServerConfig): boolean {
   return (
     config.oauthPrompt === 'on_use' &&
-    (config.oauthToolCatalog?.length ?? 0) > 0 &&
+    (config.oauthToolCatalog?.some((tool) => isToolAllowed(tool.name, config.toolFilter)) ??
+      false) &&
     !isUserSourced(config) &&
     config.obo == null &&
     !hasCustomUserVars(config) &&
@@ -689,14 +798,15 @@ export function canBackfillSharedServerInstructions(config: UserScopedConnection
 }
 
 /**
- * Returns the names of `customUserVars` declared on the server config for which
+ * Returns the names of the required `customUserVars` declared on the server config for which
  * the user has not supplied a non-blank value (unset, empty, or whitespace-only
  * values count as missing, since they still fail auth). An empty array means
- * every declared variable is satisfied (or the server declares none).
+ * every required variable is satisfied (or the server declares none).
  *
  * Used to gate tool exposure: a server that requires user-provided credentials
  * should not surface its tools to the model until those values are set,
- * otherwise every tool call fails authentication. See issue #10969.
+ * otherwise every tool call fails authentication. See issue #10969. A variable
+ * that may stay unset (`getOptionalUserVars`) never takes the tools away.
  */
 export function getMissingCustomUserVars(
   config: UserScopedConnectionConfig,
@@ -705,10 +815,10 @@ export function getMissingCustomUserVars(
   if (!hasCustomUserVars(config)) {
     return [];
   }
-  return requiredCustomUserVars(config).filter((key) => {
-    const value = providedVars?.[key];
-    return value == null || (typeof value === 'string' && value.trim() === '');
-  });
+  const optional = getOptionalUserVars(config);
+  return activeCustomUserVars(config).filter(
+    (key) => !optional.includes(key) && !isUserVarSet(providedVars?.[key]),
+  );
 }
 
 /**
@@ -758,6 +868,7 @@ export function redactServerSecrets(
     url: config.url,
     title: config.title,
     description: config.description,
+    support_contact: config.support_contact,
     iconPath: config.iconPath,
     chatMenu: config.chatMenu,
     requiresOAuth: config.requiresOAuth,
@@ -771,7 +882,7 @@ export function redactServerSecrets(
     source: config.source,
     consumeOnly: config.consumeOnly,
     inspectionFailed: config.inspectionFailed,
-    customUserVars: config.customUserVars,
+    customUserVars: describeUserVars(config),
     serverInstructions: config.serverInstructions,
     /** Safe derived metadata: it exposes no placeholder-bearing value, but lets
      *  clients attach tools that can only be discovered during a chat turn. */
@@ -967,6 +1078,80 @@ export function generateServerNameFromTitle(title: string): string {
     .replace(/^-|-$/g, ''); // Trim leading/trailing hyphens
 
   return slug || 'mcp-server'; // Fallback if empty
+}
+
+const MAX_TOOL_FILTER_REGEX_CACHE_SIZE = 1000;
+
+/**
+ * Caches compiled tool-filter regexes so repeated checks (every tool against
+ * every pattern, on each `fetchTools`/`getToolCatalog` call) do not recompile.
+ * Patterns originate from admin config and the cache is capped to avoid unbounded
+ * growth across config reloads. A `null` entry marks a pattern that failed to
+ * compile; it is logged once and fails closed.
+ */
+const compiledToolFilterRegexes = new Map<string, RE2JS | null>();
+
+function getToolFilterRegex(pattern: string): RE2JS | null {
+  const cached = compiledToolFilterRegexes.get(pattern);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let regex: RE2JS | null;
+  try {
+    regex = RE2JS.compile(pattern);
+  } catch {
+    regex = null;
+    logger.warn('[MCP] Invalid or unsupported toolFilter regex; failing closed for this pattern.');
+  }
+  if (compiledToolFilterRegexes.size >= MAX_TOOL_FILTER_REGEX_CACHE_SIZE) {
+    const oldestKey = compiledToolFilterRegexes.keys().next().value;
+    if (oldestKey !== undefined) {
+      compiledToolFilterRegexes.delete(oldestKey);
+    }
+  }
+  compiledToolFilterRegexes.set(pattern, regex);
+  return regex;
+}
+
+/** Tests a single tool name against one filter pattern (exact match or regex). */
+function matchesToolPattern(
+  toolName: string,
+  pattern: ToolFilterPattern,
+  matchOnInvalidRegex: boolean,
+): boolean {
+  if (typeof pattern === 'string') {
+    return toolName === pattern;
+  }
+  const regex = getToolFilterRegex(pattern.regex);
+  if (regex == null) {
+    return matchOnInvalidRegex;
+  }
+  return regex.test(toolName);
+}
+
+/**
+ * Determines whether a tool should be exposed given an optional `toolFilter`.
+ * `include` (allowlist) is applied first: when present and non-empty, the tool
+ * must match at least one entry. `exclude` (blocklist) is applied after: a tool
+ * matching any entry is rejected. An absent or empty filter allows every tool.
+ * Invalid regexes fail closed in both lists (never match `include`, always match `exclude`).
+ */
+export function isToolAllowed(toolName: string, filter?: ToolFilter): boolean {
+  if (!filter) {
+    return true;
+  }
+  const { include, exclude } = filter;
+  if (
+    include &&
+    include.length > 0 &&
+    !include.some((p) => matchesToolPattern(toolName, p, false))
+  ) {
+    return false;
+  }
+  if (exclude && exclude.length > 0 && exclude.some((p) => matchesToolPattern(toolName, p, true))) {
+    return false;
+  }
+  return true;
 }
 
 export {

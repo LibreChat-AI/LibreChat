@@ -34,7 +34,7 @@ const read = () => File.findOne({ file_id: data.file_id }).lean();
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(mongo.getUri());
-  File = mongoose.model('File', fileSchema);
+  File = mongoose.model<IMongoFile>('File', fileSchema);
   await File.init();
   methods = createFileMethods(mongoose);
   storage = createFileStorageMethods(mongoose);

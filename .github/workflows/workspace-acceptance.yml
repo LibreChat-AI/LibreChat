@@ -40,7 +40,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       - name: Install native prerequisites
@@ -83,6 +83,12 @@ jobs:
       - name: Exercise saved-chat workspace transitions
         env:
           BYOM_WORKSPACE_TRANSITIONS: 'true'
+          BYOM_CODE_REPO: ${{ github.workspace }}/.native-code
+        run: node e2e/byom/run.mjs
+
+      - name: Exercise two workspaces on one native worker
+        env:
+          BYOM_WORKSPACE_ATTACHMENTS: 'true'
           BYOM_CODE_REPO: ${{ github.workspace }}/.native-code
         run: node e2e/byom/run.mjs
 

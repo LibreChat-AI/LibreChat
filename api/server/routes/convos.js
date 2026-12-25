@@ -9,11 +9,15 @@ const {
   resolveConversationListFilters,
   CONVERSATION_SORT_FIELDS,
   openCheckpointDeletion,
+  openChatFiles,
   waitForGenerationPersistence,
   createArchiveAllHandler,
   createArchiveHandler,
   createSubagentActivityStreamHandler,
   createSubagentTaskContentHandler,
+  createChildThreadMessagesHandler,
+  createChildThreadToolCallPartHandler,
+  prepareToolCallPreviews,
   createSubagentControlHandler,
   createSubagentControlReceiptHandler,
   isValidSubagentControlRequest,
@@ -30,6 +34,7 @@ const {
   keyvRedisClient,
   cacheConfig,
   createPullRequestUserTokenFromEnv,
+  createIntegrationPullRequestToken,
   createConversationPullRequestsHandler,
   backgroundTaskRegistry,
   createSubagentThreadViewHandler,
@@ -37,7 +42,11 @@ const {
   createRenameConversationHandler,
   createMarkConvoSeenHandler,
   createMarkConvoUnreadHandler,
+  createFileExclusionHandler,
+  createCodeApprovalModeHandler,
+  createFileExclusionReadHandler,
   createGetConversationHandler,
+  createSavedSpecTargetResolver,
   resolveImportMaxFileSize,
   restoreTenantContextFromReq,
   deleteAllSharedLinksWithCleanup,
@@ -52,6 +61,7 @@ const {
   withToolCallPreviews,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
+const integrations = require('~/server/services/Integrations');
 const { CacheKeys, EModelEndpoint } = require('librechat-data-provider');
 const {
   createImportLimiters,
@@ -66,19 +76,17 @@ const { forkConversation, duplicateConversation } = require('~/server/utils/impo
 const { storage, importFileFilter } = require('~/server/routes/files/multer');
 const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 const { importConversations } = require('~/server/utils/import');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
+const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
+const { titleTasks, titleStreamHandler } = require('~/server/services/Endpoints/agents/titles');
 const {
   pendingBackgroundToolCompletions,
 } = require('~/server/services/Endpoints/agents/backgroundCompletion');
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
-const assistantClients = {
-  [EModelEndpoint.azureAssistants]: require('~/server/services/Endpoints/azureAssistants'),
-  [EModelEndpoint.assistants]: require('~/server/services/Endpoints/assistants'),
-};
-
+const imports = require('./imports');
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 const archiveHandler = createArchiveHandler({
@@ -89,6 +97,17 @@ const subagentThreadViewHandler = createSubagentThreadViewHandler({
   getConvoOwnership: db.getConvoOwnership,
   getSubagentThreadForParent: db.getSubagentThreadForParent,
   getMessagesForSubagentThreadView: db.getMessagesForSubagentThreadView,
+});
+const childThreadMessagesHandler = createChildThreadMessagesHandler({
+  getConvoOwnership: db.getConvoOwnership,
+  getSubagentThreadForParent: db.getSubagentThreadForParent,
+  getMessagesByCursor: db.getMessagesByCursor,
+  previewToolCalls: (req) => prepareToolCallPreviews(req, { getAppConfig }),
+});
+const childThreadToolCallPartHandler = createChildThreadToolCallPartHandler({
+  getConvoOwnership: db.getConvoOwnership,
+  getSubagentThreadForParent: db.getSubagentThreadForParent,
+  getMessages: db.getMessages,
 });
 const parentSubagentIndexHandler = createParentSubagentIndexHandler({
   getConvoOwnership: db.getConvoOwnership,
@@ -192,6 +211,15 @@ const markConvoSeenHandler = createMarkConvoSeenHandler({ markConvoSeen: db.mark
 const markConvoUnreadHandler = createMarkConvoUnreadHandler({
   markConvoUnread: db.markConvoUnread,
 });
+const fileExclusionHandler = createFileExclusionHandler({
+  setConvoFileExclusion: db.setConvoFileExclusion,
+});
+const fileExclusionReadHandler = createFileExclusionReadHandler({
+  getConvoExcludedFiles: db.getConvoExcludedFiles,
+});
+const codeApprovalModeHandler = createCodeApprovalModeHandler({
+  changeConvoCodeApprovalMode: db.changeConvoCodeApprovalMode,
+});
 const backgroundTaskPolicy = createBackgroundTaskPolicyMiddleware({ getAppConfig });
 const backgroundTaskIndexHandler = createBackgroundTaskIndexHandler({
   registry: backgroundTaskRegistry,
@@ -205,10 +233,16 @@ const pullRequestLookup = createPullRequestLookup({
   source: createPullRequestSource({ fetchFn: createProxyAwareFetch() }),
   store: createPullRequestLookupStore({ client: keyvRedisClient, config: cacheConfig }),
 });
-const pullRequestUserToken = createPullRequestUserTokenFromEnv({
+const pullRequestGrant = createPullRequestUserTokenFromEnv({
   store: db,
   fetchFn: createProxyAwareFetch(),
   env: process.env,
+});
+/** The user's default GitHub integration account first, then the pull request sign-in grant. */
+const pullRequestUserToken = createIntegrationPullRequestToken({
+  service: integrations.service,
+  env: process.env,
+  fallback: pullRequestGrant,
 });
 const conversationPullRequestHandler = createConversationPullRequestHandler({
   getConvoLaneGit: db.getConvoLaneGit,
@@ -306,18 +340,37 @@ router.post(
 router.get('/:parentConversationId/subagents', parentSubagentIndexHandler);
 router.post('/pull-requests', conversationPullRequestsHandler);
 router.get('/:conversationId/pull-request', conversationPullRequestHandler);
+router.get('/:conversationId/files/exclusion', fileExclusionReadHandler);
+router.post('/:conversationId/files/exclusion', fileExclusionHandler);
+router.post('/:conversationId/code-approval-mode', codeApprovalModeHandler);
 router.get('/:conversationId/background-tasks', backgroundTaskPolicy, backgroundTaskIndexHandler);
 router.post(
   '/:conversationId/background-tasks/cancel',
   backgroundTaskPolicy,
   backgroundTaskCancelHandler,
 );
+router.get('/:parentConversationId/subagents/:threadId/messages', childThreadMessagesHandler);
+router.get(
+  '/:parentConversationId/subagents/:threadId/messages/:messageId/parts/:partIndex',
+  childThreadToolCallPartHandler,
+);
 router.get('/:parentConversationId/subagents/:threadId', subagentThreadViewHandler);
 
 router.get(
   '/:conversationId',
-  createGetConversationHandler({ getConvo: db.getConvo, jobs: GenerationJobManager, logger }),
+  createGetConversationHandler({
+    getConvo: db.getConvoForDisplay,
+    jobs: GenerationJobManager,
+    logger,
+    resolveTarget: createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig,
+      getEndpointModelsConfig,
+    }),
+  }),
 );
+
+router.get('/:conversationId/title/stream', titleStreamHandler);
 
 router.get(
   '/gen_title/:conversationId',
@@ -442,12 +495,13 @@ async function confirmAgentGenerationsDrained(
 async function drainDeletedAgentGenerations(
   userId,
   conversationIds,
-  leaseTaskIds = [],
+  leaseTaskIds,
   tenantId,
   deletion,
+  files,
 ) {
   await confirmAgentGenerationsDrained(userId, conversationIds, leaseTaskIds, tenantId);
-  await db.deleteConvos(
+  await files.deleteConvos(
     userId,
     { conversationId: { $in: conversationIds } },
     {
@@ -486,9 +540,9 @@ async function withAgentOwnerDeletionFence(userId, tenantId, deletion, recoverPe
   return { result, recoveryConversationIds };
 }
 
-async function deleteOwnerConversationPersistence(userId, filter, tenantId, checkpointer) {
+async function deleteOwnerConversationPersistence(userId, filter, tenantId, checkpointer, files) {
   const deletion = await openCheckpointDeletion(userId, tenantId, undefined, checkpointer);
-  const result = await db.deleteConvos(userId, filter, {
+  const result = await files.deleteConvos(userId, filter, {
     allowEmpty: true,
     beforeDelete: async (conversationIds) => {
       await deletion.remember(conversationIds);
@@ -498,7 +552,7 @@ async function deleteOwnerConversationPersistence(userId, filter, tenantId, chec
   });
   const targets = [...new Set([...deletion.conversationIds(), ...(result.conversationIds ?? [])])];
   if (targets.length > 0) {
-    await drainDeletedAgentGenerations(userId, targets, [], tenantId, deletion);
+    await drainDeletedAgentGenerations(userId, targets, [], tenantId, deletion, files);
   }
   await deletion.cleanup();
   await db.deleteMessages({ user: userId });
@@ -508,14 +562,14 @@ async function deleteOwnerConversationPersistence(userId, filter, tenantId, chec
 
 router.delete('/', configMiddleware, async (req, res) => {
   let filter = {};
-  const { conversationId, source, thread_id, endpoint } = req.body?.arg ?? {};
+  const { conversationId, source } = req.body?.arg ?? {};
 
   if (conversationId != null && typeof conversationId !== 'string') {
     return res.status(400).json({ error: 'Invalid conversationId' });
   }
 
-  // Prevent deletion of all conversations
-  if (!conversationId && !source && !thread_id && !endpoint) {
+  // Retired provider thread IDs and endpoint names are not local delete targets.
+  if (!conversationId && !source) {
     return res.status(400).json({
       error: 'no parameters provided',
     });
@@ -527,26 +581,13 @@ router.delete('/', configMiddleware, async (req, res) => {
     return res.status(200).send('No conversationId provided');
   }
 
-  if (
-    typeof endpoint !== 'undefined' &&
-    Object.prototype.propertyIsEnumerable.call(assistantClients, endpoint)
-  ) {
-    /** @type {{ openai: OpenAI }} */
-    const { openai } = await assistantClients[endpoint].initializeClient({ req, res });
-    try {
-      const response = await openai.beta.threads.delete(thread_id);
-      logger.debug('Deleted OpenAI thread:', response);
-    } catch (error) {
-      logger.error('Error deleting OpenAI thread:', error);
-    }
-  }
-
   try {
     const tenantId =
       typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
         ? req.user.tenantId
         : undefined;
     const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
+    const files = openChatFiles(req, db);
     let cancellationPlan;
     let checkpointDeletion;
     let dbResponse;
@@ -564,7 +605,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         tenantId,
       );
       await subagentThreadTaskStore.cancelPlan(cancellationPlan);
-      dbResponse = await db.deleteConvos(req.user.id, filter, {
+      dbResponse = await files.deleteConvos(req.user.id, filter, {
         allowEmpty: true,
         beforeDelete: async (conversationIds) => {
           await checkpointDeletion.remember(conversationIds);
@@ -572,16 +613,22 @@ router.delete('/', configMiddleware, async (req, res) => {
           await checkpointDeletion.remember(conversationIds);
         },
       });
+      /** A late title can never recreate the row; this stops the attempt and its listeners. */
+      await titleTasks
+        .cancel({ userId: req.user.id, tenantId, conversationId: filter.conversationId })
+        .catch((error) => logger.warn('[DELETE /convos] Failed to cancel pending title', error));
     } else {
       /** An empty filter deletes every conversation this owner has, so it runs behind
        * the same admission fence as `DELETE /all` rather than a bare drain. */
       const fencedDeletion = await withAgentOwnerDeletionFence(
         req.user.id,
         tenantId,
-        () => deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer),
-        () => deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer),
+        () =>
+          deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer, files),
+        () =>
+          deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer, files),
       );
-      return res.status(201).json(fencedDeletion.result);
+      return res.status(201).json(await files.settle(fencedDeletion.result));
     }
     let deletedConversationIds = [
       ...new Set([
@@ -608,6 +655,7 @@ router.delete('/', configMiddleware, async (req, res) => {
           .map((lease) => lease.taskId),
         tenantId,
         checkpointDeletion,
+        files,
       );
     } else if (deletedConversationIds.length > 0) {
       /** Owner-wide deletion drains lease-backed tasks before the cascade, but a
@@ -620,6 +668,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         [],
         tenantId,
         checkpointDeletion,
+        files,
       );
     }
     deletedConversationIds = [
@@ -635,7 +684,7 @@ router.delete('/', configMiddleware, async (req, res) => {
       );
     }
     await checkpointDeletion?.acknowledge();
-    res.status(201).json(dbResponse);
+    res.status(201).json(await files.settle(dbResponse));
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');
@@ -649,19 +698,20 @@ router.delete('/all', configMiddleware, async (req, res) => {
         ? req.user.tenantId
         : undefined;
     const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
+    const files = openChatFiles(req, db);
     /** Fences new child admission for this owner, drains the live ones, and deletes
      * inside that fence: a child admitted on another replica mid-deletion would
      * otherwise keep running against conversations that no longer exist. */
     const fencedDeletion = await withAgentOwnerDeletionFence(
       req.user.id,
       tenantId,
-      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer),
-      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer),
+      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer, files),
+      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer, files),
     );
     const dbResponse = fencedDeletion.result;
     await db.deleteToolCalls(req.user.id);
     await deleteAllSharedLinksWithCleanup(req.user.id);
-    res.status(201).json(dbResponse);
+    res.status(201).json(await files.settle(dbResponse));
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');
@@ -681,10 +731,12 @@ router.post('/archive', configMiddleware, validateConvoAccess, archiveHandler);
 
 /**
  * Archives every conversation currently visible to the user.
+ * The config loads first because the sweep applies the request's retention mode to each
+ * chat it archives, as `/archive` does for one.
  * @route POST /archive/all
  * @returns {object} 200 - The number of conversations archived.
  */
-router.post('/archive/all', archiveAllHandler);
+router.post('/archive/all', configMiddleware, archiveAllHandler);
 
 router.post('/pin', validateConvoAccess, async (req, res) => {
   const { conversationId, pinned } = req.body?.arg ?? {};
@@ -733,6 +785,18 @@ router.post(
 );
 
 const { importIpLimiter, importUserLimiter } = createImportLimiters();
+router.get('/import/jobs', imports.status);
+router.post(
+  '/import/jobs',
+  importIpLimiter,
+  importUserLimiter,
+  configMiddleware,
+  imports.upload,
+  restoreTenantContextFromReq,
+  imports.inspect,
+);
+router.post('/import/jobs/:id', imports.update);
+
 /** Fork and duplicate share one rate-limit budget (same "clone" operation class) */
 const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
 const importMaxFileSize = resolveImportMaxFileSize();
@@ -771,17 +835,18 @@ router.post(
   async (req, res) => {
     try {
       /* TODO: optimize to return imported conversations and add manually */
-      await importConversations({
+      const summary = await importConversations({
         filepath: req.file.path,
         requestUserId: req.user.id,
         userRole: req.user.role,
         interfaceConfig: req.config?.interfaceConfig,
         filters: req.config?.filters,
+        limits: req.config?.config?.conversationImports,
         ...(req.config?.messageFilter?.pii == null
           ? {}
           : { legacyPii: req.config.messageFilter.pii }),
       });
-      res.status(201).json({ message: 'Conversation(s) imported successfully' });
+      res.status(201).json({ message: 'Conversation(s) imported successfully', ...summary });
     } catch (error) {
       if (isContentFilterError(error)) {
         return res.status(error.statusCode).json(error.body);

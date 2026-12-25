@@ -1,7 +1,7 @@
 import { SystemCapabilities } from '@librechat/data-schemas';
 import { channelConfigSchema } from 'librechat-data-provider';
+import type { ChannelConfig, SlackWorkspaceManifest } from 'librechat-data-provider';
 import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
-import type { ChannelConfig } from 'librechat-data-provider';
 import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces';
 import type { SlackWorkspaceHandlers } from './workspaceHttp';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -15,6 +15,7 @@ import {
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createSlackWorkspaceHandlers } from './workspaceHttp';
 import { capabilityStore } from '~/middleware/capabilities';
+import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
@@ -102,6 +103,7 @@ export function createSlackWorkspaceRuntime(
     publicBaseUrl: string;
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
+    gatewaySeen?: () => Promise<boolean>;
     logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
   },
 ): SlackWorkspaceHandlers {
@@ -120,21 +122,41 @@ export function createSlackWorkspaceRuntime(
     canManage,
     settings: async () => {
       const { channels } = await readSettings();
+      const configured =
+        channels.enabled && channels.transport === 'webhook' && channels.slackApp?.enabled === true;
+      const redirectUri = getOAuthCallbackUrl(deps.publicBaseUrl, SLACK_WORKSPACE_CALLBACK_PATH);
+      const eventsBaseUrl = getOAuthCallbackUrl(
+        channels.gatewayUrl || deps.publicBaseUrl,
+        '/slack/events',
+      );
+      const interactionsBaseUrl = getOAuthCallbackUrl(
+        channels.gatewayUrl || deps.publicBaseUrl,
+        '/slack/interactions',
+      );
+      const commandsBaseUrl = getOAuthCallbackUrl(
+        channels.gatewayUrl || deps.publicBaseUrl,
+        '/slack/commands',
+      );
+      let manifest: SlackWorkspaceManifest | undefined;
+      if (configured) {
+        try {
+          manifest = buildSlackWorkspaceManifest({
+            redirectUri,
+            nativeSessions: channels.nativeSessions,
+          });
+        } catch {
+          /* Keep setup URLs readable even when the deployment URL is not public yet. */
+        }
+      }
       return {
-        configured:
-          channels.enabled &&
-          channels.transport === 'webhook' &&
-          channels.slackApp?.enabled === true,
+        configured,
+        nativeSessions: channels.nativeSessions,
         setup: {
-          redirectUri: getOAuthCallbackUrl(deps.publicBaseUrl, SLACK_WORKSPACE_CALLBACK_PATH),
-          eventsBaseUrl: getOAuthCallbackUrl(
-            channels.gatewayUrl || deps.publicBaseUrl,
-            '/slack/events',
-          ),
-          interactionsBaseUrl: getOAuthCallbackUrl(
-            channels.gatewayUrl || deps.publicBaseUrl,
-            '/slack/interactions',
-          ),
+          redirectUri,
+          eventsBaseUrl,
+          interactionsBaseUrl,
+          commandsBaseUrl,
+          ...(manifest ? { manifest } : {}),
         },
         pageSize: channels.maxMetadataPageSize,
         maxBotManagers: channels.maxBotManagers,

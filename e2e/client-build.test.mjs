@@ -170,9 +170,9 @@ test(
   },
 );
 
-// Optional diagnostics catch their own failures. Only an explicitly required import heals the page.
+// Optional diagnostics and non-app scripts catch or ignore their own failures. Only a required app asset heals the page.
 test(
-  'optional preload failures do not reload or consume recovery for a required chunk',
+  'optional preload and third-party script failures do not reload or consume recovery for a required chunk',
   { timeout: 60000 },
   async () => {
     const temporary = await mkdtemp(path.join(tmpdir(), 'librechat-import-policy-'));
@@ -191,6 +191,9 @@ test(
         }
         const content = await readFile(path.join(temporary, 'dist', file));
         res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : 'text/html');
+        if (file === 'index.html') {
+          res.setHeader('Content-Security-Policy', "script-src 'self' 'unsafe-inline'");
+        }
         res.end(content);
       } catch {
         res.writeHead(404).end();
@@ -232,6 +235,26 @@ test(
       assert.equal(await page.evaluate(() => window.optionalFailed), true);
       assert.equal(await page.getByLabel('Draft').inputValue(), 'Keep my unsent text');
       assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const script = document.createElement('script');
+            script.src = 'https://example.com/not-allowed.js';
+            script.addEventListener('error', () => resolve(), { once: true });
+            document.head.appendChild(script);
+          }),
+      );
+      assert.equal(await page.getByLabel('Draft').inputValue(), 'Keep my unsent text');
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
+      assert.ok(
+        await page.evaluate(() =>
+          window.__lcRumQueue.some(
+            (event) =>
+              event.type === 'asset-load-error' &&
+              event.attributes?.assetUrl === 'https://example.com/not-allowed.js',
+          ),
+        ),
+      );
       const reloaded = page.waitForEvent('load');
       await page.evaluate(() => {
         window.required();

@@ -1,5 +1,21 @@
 # Upgrading LibreChat
 
+## Amazon DocumentDB and secondary reads
+
+As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing
+collection can abort the entire save with error 303, even for an update that
+matches no documents. With `readPreference=secondaryPreferred`, Mongoose skips
+automatic collection and index creation. LibreChat now creates registered
+collections before startup completes unless you set `MONGO_AUTO_CREATE=false`.
+
+Before upgrading, verify the schema indexes on the primary, especially unique
+indexes. If you manage collections yourself, create missing collections before
+starting the API. To use Mongoose's automatic setup, remove the secondary read
+preference and leave `MONGO_AUTO_CREATE` and `MONGO_AUTO_INDEX` unset. Check
+the startup logs for failed index builds and resolve duplicate data before
+retrying unique indexes. Setting either option to `true` with
+`secondaryPreferred` prevents Mongoose from connecting.
+
 ## Native-only web search after v0.8.8-rc2
 
 Since v0.8.8-rc3 (#15875), `WEB_SEARCH.USE` authorizes both LibreChat's
@@ -65,6 +81,68 @@ promise compatibility across unrelated generation-protocol changes. If an
 existing producer already emits `chunk_batch` frames through explicit opt-in,
 keep those producers away from subscribers that predate batch-frame support,
 or disable coalescing on those producers before introducing older subscribers.
+
+## Several Slack workspaces on one Slack app (databases from v0.8.9)
+
+Skip this unless Slack was used on v0.8.9 **and** you want to connect a second
+workspace to the same Slack app. Everything else, including the workspace you
+already have, works without it.
+
+v0.8.9 allowed one active workspace per Slack app and enforced it with a unique
+index, `slack_active_app`. Newer versions allow several within one tenant, but an
+upgraded database keeps the index. Until it is removed, connecting a second
+workspace is refused as already in use.
+
+Upgrade every server first and make sure none still runs v0.8.9 or older: those
+rely on the index. The upgraded servers can keep running. Back up the database,
+then run from the project root (`/app` in the Docker image), with the deployment's
+`MONGO_URI`:
+
+```sh
+npm run migrate:slack-workspaces:dry-run
+npm run migrate:slack-workspaces -- --writers-upgraded
+```
+
+The dry run changes nothing and shows `legacyIndex: true` if the index is still
+there. The second command refuses to run without `--writers-upgraded`, which
+confirms that no older server is left; it cannot check that itself. It records
+which tenant owns each Slack app, then removes only `slack_active_app`. Running it
+again is harmless. Do not start an older server on this database afterwards.
+
+## Shared agents with MCP servers created in the UI (agents from v0.8.9 and earlier)
+
+You need this if a shared agent uses an MCP server created in the UI. Servers from
+`librechat.yaml` keep working without it. The server logs a warning at startup
+until the migration has run, also when agents only use servers from that file.
+
+An agent now passes a server on only while its owner can use that server. To check
+this, the agent has to record exactly which server it means and not only its name.
+Agents saved by earlier versions hold only the name. The migration looks up the
+server, checks the owner's access and adds the record, called a grant.
+
+Without a grant, LibreChat cannot tell that the owner may share the server, so it
+does not pass it on. People who reach such a server only through a shared agent,
+admins included, cannot use it until you run this migration. An agent with no
+other MCP tools stops with "configured to use MCP tools, but none are available".
+Saving the agent again does not fix it.
+
+Upgrade every server first, then back up the database. The servers can keep
+running. From the project root (`/app` in the Docker image), with the
+deployment's `MONGO_URI`:
+
+```sh
+npm run migrate:agent-mcp-grants:dry-run
+npm run migrate:agent-mcp-grants
+```
+
+The dry run changes nothing. It shows how many agents get a grant and how many
+are left with a server their owner cannot use, with up to 20 agent ids for each
+(add `-- --max-ids=200` for more). For the agents that are left, give the owner
+access to the server and run the migration again. Running it again is harmless.
+
+The script does not read `librechat.yaml`. It lists agents that name a server it
+cannot find separately: a server defined in that file needs nothing, and a deleted
+one stays unavailable.
 
 ## Tenant index migration (v0.8.7 and earlier databases)
 
@@ -180,3 +258,89 @@ possible latency spike. Do not use the broad migration on a live database.
 
 The original offline procedure remains available when all writers can be stopped:
 `npm run migrate:tenant-indexes`. It also covers collections beyond `mcpnames`.
+
+### Repairing duplicate roles, system grants, and agent categories
+
+A failed unique-index build can leave legacy duplicate authorization/configuration
+records. Updating the application does not remove those records or repair the
+missing constraint. The corrected grant revocation removes every matching grant
+in the exact requested tenant/platform scope, even before the index is repaired.
+It does not revoke grants for a different tenant or remove platform grants when
+revoking a tenant grant. Deploy the correction to every API replica first.
+
+Use the targeted repair below for `systemgrants`, `roles`, and `agentcategories`.
+It does **not** repair files, messages, MCP names, or all tenant indexes. It runs
+only when invoked explicitly, never at startup.
+
+1. Take a database snapshot and rehearse on a restored copy using the deployment's
+   actual DocumentDB engine/version. Local regression tests use real MongoDB;
+   they do not establish DocumentDB compatibility. Check archive, CRUD, aggregate,
+   and index-build privileges before the production window. Inspect which regional
+   deployments share a database; run once per independent writer database, not
+   once per API region connected to the same database.
+2. From one maintenance container with the corrected image, the writer `MONGO_URI`
+   and the deployment's TLS settings, run from `/app`:
+
+   ```sh
+   node config/repair-authorization-duplicates.js --dry-run
+   ```
+
+   Preview is also the default for `node config/repair-authorization-duplicates.js`. Output contains
+   aggregate counts and index status only. Conflicting settings produce exit code
+   2 in preview; operational failures produce exit code 1. A live preview is not
+   a consistent snapshot and is not permission or index-build validation.
+
+3. Gate and drain **all writes to these three collections**, including admin grant
+   changes, role creation/edit/rename/deletion and their grant cascades, category
+   changes, tenant onboarding/seeding, account/group erasure and maintenance
+   scripts. Audit fork-specific writers. Freeze rollouts, restarts and automatic
+   scale-up that could run `initializeRoles`, `seedSystemGrants` or
+   `ensureDefaultCategories`. Role reads can create a missing built-in role:
+   existing chat can continue only when its role records already exist. Gate new
+   tenant provisioning and requests that would create missing roles as well.
+   This is a deployment-controlled gate; there is no built-in maintenance toggle.
+   Blocking only `/api/admin/grants` is insufficient. If the deployment cannot
+   isolate these writers, stop writers for the repair instead of assuming a safe
+   online migration. Reads and unrelated message/chat writes need not be stopped.
+4. Run one migrator, keeping the gate closed until every index is verified:
+
+   ```sh
+   node config/repair-authorization-duplicates.js --apply --writers-paused
+   ```
+
+   `--writers-paused` acknowledges the operational gate; it does not enforce it.
+   The command inspects all three collections before cleanup and refuses conflicting
+   records. It retains the lowest `_id` in each equivalent group without modifying
+   it, archives every complete removed record in `authorization_duplicate_archive`,
+   then deletes the duplicate. Role/category settings and unknown fields must agree;
+   only `_id`, `__v`, `createdAt`, and `updatedAt` are ignored for comparison. Grants
+   also ignore `grantedAt` and `grantedBy` provenance, which the archive preserves;
+   different `expiresAt` values or tenant-field representations are conflicts.
+   No permissions are unioned and no tenant is reassigned. Conflict resolution
+   requires a separate reviewed decision; do not simply keep the most permissive
+   role or restore every archived grant.
+
+5. Require exit zero and all three `uniqueIndex` values to be true. Verify full,
+   non-sparse, non-partial unique indexes on `(principalType, principalId,
+capability, tenantId)`, `(name, tenantId)`, and `(value, tenantId)` respectively.
+   The repair requests background index builds serially and drops no existing/custom
+   indexes. Amazon DocumentDB defaults to foreground builds; background builds
+   allow reads to continue ([AWS index creation guidance](https://docs.aws.amazon.com/documentdb/latest/devguide/index-creation.html)).
+   Rehearse and watch database load/latency; background does not mean zero impact.
+   Re-run preview, verify zero duplicate groups, smoke-test grant/revoke plus role
+   and category operations in staging, then reopen the affected writes.
+
+Every removal is archived with majority acknowledgement and read back before
+source deletion. Keep that collection access-restricted with the source data;
+there is no TTL or automatic restore. A database snapshot is still required.
+A failed/interrupted run may have archived/deleted some records or built some
+indexes. Keep the gate closed and rerun preview before resuming apply. The archive
+is idempotent; an existing archive that differs from its source blocks deletion.
+
+Apply takes a single-migrator lock in `authorization_repair_locks`. A hard-killed
+process leaves the `authorization` lock in place intentionally. Before removing
+that lock manually, verify the previous process and its database operations have
+finished; do not expire or steal it while an index build may still be running.
+Duplicate scans use no disk spill, a 60-second server timeout, and a 1,000-record
+per-group bound. Oversized/slow scans fail rather than performing an unbounded
+repair. These bounds are maintenance-library options, not request-path settings.

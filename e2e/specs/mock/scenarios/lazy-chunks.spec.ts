@@ -12,7 +12,7 @@ import { expect, test } from '../fixtures';
 
 /** Chunks that only math, code highlighting, the query devtools or an opened side panel need. */
 const LAZY_CHUNK =
-  /\/assets\/(math-katex|markdown_highlight|query-devtools|AgentPanelSwitch|MemoryPanel|SchedulePanel|MCPBuilderPanel|BookmarkPanel|PanelSwitch)\.[^/]+\.(?:js|css)$/;
+  /\/assets\/(math-katex|markdown_highlight|query-devtools|AgentPanelSwitch|SchedulePanel|MCPBuilderPanel|BookmarkPanel|PanelSwitch)\.[^/]+\.(?:js|css)$/;
 
 function recordLazyChunks(page: Page): string[] {
   const seen: string[] = [];

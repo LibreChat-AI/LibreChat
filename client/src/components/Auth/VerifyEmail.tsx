@@ -1,7 +1,10 @@
 import { useState, useMemo, useCallback } from 'react';
+import { Button, Spinner } from '@librechat/client';
+import { Check, Clock, Mail, MailX } from 'lucide-react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { Button, Spinner, ThemeSelector } from '@librechat/client';
 import type { EmailChangeErrorCode } from 'librechat-data-provider';
+import type { LucideIcon } from 'lucide-react';
+import type { TranslationKeys } from '~/hooks';
 import {
   useVerifyEmailMutation,
   useResendVerificationEmail,
@@ -9,17 +12,28 @@ import {
 } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils';
 import { useLocalize } from '~/hooks';
+import AuthStatus from './Status';
+import AuthShell from './Shell';
 
-function RequestPasswordReset() {
+/** Where a verification landed: the mark, title and optional line its status screen shows. */
+type Outcome = {
+  icon: LucideIcon;
+  tone?: 'success';
+  title: TranslationKeys;
+  description?: TranslationKeys;
+};
+
+function VerifyEmail() {
   const navigate = useNavigate();
   const localize = useLocalize();
   const [params] = useSearchParams();
 
   const [countdown, setCountdown] = useState<number>(0);
-  const [headerText, setHeaderText] = useState<string>('');
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [showResendLink, setShowResendLink] = useState<boolean>(false);
   const [verificationStatus, setVerificationStatus] = useState<boolean>(false);
   const [submitted, setSubmitted] = useState<boolean>(false);
+  const [retryable, setRetryable] = useState<boolean>(false);
   const token = useMemo(() => params.get('token') || '', [params]);
   const email = useMemo(() => params.get('email') || '', [params]);
   const userId = useMemo(() => params.get('userId') || '', [params]);
@@ -41,30 +55,48 @@ function RequestPasswordReset() {
 
   const verifyEmailMutation = useVerifyEmailMutation({
     onSuccess: () => {
-      setHeaderText(localize('com_auth_email_verification_success') + ' 🎉');
+      setOutcome({ icon: Check, tone: 'success', title: 'com_auth_email_verification_success' });
       setVerificationStatus(true);
-      countdownRedirect();
     },
-    onError: (_error: unknown) => {
-      setHeaderText(localize('com_auth_email_verification_failed') + ' 😢');
-      setShowResendLink(true);
+    onError: (error: unknown) => {
       setVerificationStatus(true);
+      /** Only the server's refusal of the token means the link is spent; anything else can be retried. */
+      if ((error as { response?: { status?: number } })?.response?.status !== 400) {
+        setOutcome({ icon: MailX, title: 'com_auth_error_login_server' });
+        setRetryable(true);
+        return;
+      }
+      setOutcome({
+        icon: Clock,
+        title: 'com_auth_link_expired',
+        description: 'com_auth_link_expired_verify',
+      });
+      setShowResendLink(true);
     },
   });
 
+  const retryVerification = () => {
+    setRetryable(false);
+    setOutcome(null);
+    setVerificationStatus(false);
+    verifyEmailMutation.mutate({ email, token });
+  };
+
   const confirmEmailChangeMutation = useConfirmEmailChangeMutation({
     onSuccess: () => {
-      setHeaderText(localize('com_auth_email_change_success') + ' 🎉');
+      setOutcome({ icon: Check, tone: 'success', title: 'com_auth_email_change_success' });
       setVerificationStatus(true);
       countdownRedirect();
     },
     onError: (error) => {
       const code = getResponseErrorCode<EmailChangeErrorCode>(error);
-      const messageKey =
-        code === 'email_in_use'
-          ? 'com_ui_email_change_error_in_use'
-          : 'com_auth_email_change_failed';
-      setHeaderText(localize(messageKey) + ' 😢');
+      setOutcome({
+        icon: MailX,
+        title:
+          code === 'email_in_use'
+            ? 'com_ui_email_change_error_in_use'
+            : 'com_auth_email_change_failed',
+      });
       setShowResendLink(false);
       setVerificationStatus(true);
     },
@@ -72,11 +104,11 @@ function RequestPasswordReset() {
 
   const resendEmailMutation = useResendVerificationEmail({
     onSuccess: () => {
-      setHeaderText(localize('com_auth_email_resent_success') + ' 📧');
+      setOutcome({ icon: Mail, title: 'com_auth_email_resent_success' });
       countdownRedirect();
     },
     onError: () => {
-      setHeaderText(localize('com_auth_email_resent_failed') + ' 😢');
+      setOutcome({ icon: MailX, title: 'com_auth_email_resent_failed' });
     },
     onMutate: () => setShowResendLink(false),
   });
@@ -109,80 +141,86 @@ function RequestPasswordReset() {
   const awaitingConfirmation = !invalidLink && !submitted && !verificationStatus;
   const canResend = invalidLink ? !isEmailChange && resendEmailMutation.isIdle : showResendLink;
 
-  let statusText = headerText;
-  if (invalidLink && !headerText) {
-    statusText = email
-      ? localize('com_auth_email_verification_failed_token_missing') + ' 😢'
-      : localize('com_auth_email_verification_invalid') + ' 🤨';
-  } else if (awaitingConfirmation) {
-    statusText = localize(
-      isEmailChange
-        ? 'com_auth_email_change_confirm_title'
-        : 'com_auth_email_verification_confirm_title',
-    );
-  } else if (!resolved) {
-    statusText = localize(
-      isEmailChange
-        ? 'com_auth_email_change_verification_in_progress'
-        : 'com_auth_email_verification_in_progress',
-    );
-  }
-
-  return (
-    <div className="bg-surface-primary flex min-h-screen flex-col items-center justify-center pt-6 sm:pt-0">
-      <div className="absolute inset-s-0 bottom-0 m-4">
-        <ThemeSelector />
-      </div>
-      <div className="flex flex-col items-center justify-center">
-        <h1
-          aria-live="polite"
-          aria-atomic="true"
-          className="text-text-primary mb-4 text-center text-3xl font-semibold"
-        >
-          {statusText}
-        </h1>
-        {awaitingConfirmation && (
-          <>
-            <p className="text-text-secondary mb-6 max-w-md px-4 text-center text-lg">
-              {localize('com_auth_email_verification_confirm_description', { 0: email })}
-            </p>
-            <Button type="button" onClick={handleConfirm}>
-              {localize(
-                isEmailChange
-                  ? 'com_auth_email_change_confirm'
-                  : 'com_auth_email_verification_confirm',
-              )}
-            </Button>
-          </>
-        )}
-        {!awaitingConfirmation && !resolved && (
-          <div className="text-accent-primary mt-4 flex justify-center">
-            <Spinner className="h-8 w-8" />
-          </div>
-        )}
-        {resolved && countdown > 0 && (
-          <p className="text-text-secondary text-center text-lg">
-            {localize('com_auth_email_verification_redirecting', { 0: countdown.toString() })}
-          </p>
-        )}
-        {resolved && canResend && countdown === 0 && (
-          <p className="text-text-secondary text-center text-lg">
-            {localize('com_auth_email_verification_resend_prompt')}
-            <Button
-              type="button"
-              variant="hyperlink"
-              size="bare"
-              className="ms-2 inline"
-              onClick={handleResendEmail}
-              disabled={resendEmailMutation.isLoading}
-            >
-              {localize('com_auth_email_resend_link')}
-            </Button>
-          </p>
-        )}
-      </div>
-    </div>
+  const actionButton = (label: TranslationKeys, onClick: () => void, disabled = false) => (
+    <Button
+      type="button"
+      variant="submit"
+      shape="soft"
+      size="auth"
+      className="w-full"
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {localize(label)}
+    </Button>
   );
+
+  const screen = () => {
+    if (awaitingConfirmation) {
+      return (
+        <AuthStatus
+          icon={Mail}
+          title={localize(
+            isEmailChange
+              ? 'com_auth_email_change_confirm_title'
+              : 'com_auth_email_verification_confirm_title',
+          )}
+          description={email}
+        >
+          {actionButton(
+            isEmailChange ? 'com_auth_email_change_confirm' : 'com_auth_email_verification_confirm',
+            handleConfirm,
+          )}
+        </AuthStatus>
+      );
+    }
+    if (!resolved) {
+      return (
+        <AuthStatus
+          mark={<Spinner className="size-6" />}
+          announce
+          title={localize(
+            isEmailChange
+              ? 'com_auth_email_change_verification_in_progress'
+              : 'com_auth_email_verification_in_progress',
+          )}
+        />
+      );
+    }
+    const shown: Outcome = outcome ?? {
+      icon: MailX,
+      title: email
+        ? 'com_auth_email_verification_failed_token_missing'
+        : 'com_auth_email_verification_invalid',
+    };
+    const redirecting = countdown > 0;
+    return (
+      <AuthStatus
+        icon={shown.icon}
+        tone={shown.tone}
+        live
+        title={localize(shown.title)}
+        description={
+          redirecting
+            ? localize('com_auth_email_verification_redirecting', { 0: countdown.toString() })
+            : shown.description && localize(shown.description)
+        }
+      >
+        {retryable && actionButton('com_auth_try_again', retryVerification)}
+        {verifyEmailMutation.isSuccess &&
+          actionButton('com_auth_continue', () => navigate('/c/new', { replace: true }))}
+        {canResend &&
+          !redirecting &&
+          actionButton(
+            'com_auth_email_resend_link',
+            handleResendEmail,
+            resendEmailMutation.isLoading,
+          )}
+      </AuthStatus>
+    );
+  };
+
+  return <AuthShell>{screen()}</AuthShell>;
 }
 
-export default RequestPasswordReset;
+export default VerifyEmail;

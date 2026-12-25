@@ -152,6 +152,31 @@ export async function prepareMCPAuthorizationMutation(
     });
 }
 
+/** Creates a connection-lifetime callback without retaining a tool invocation's graph config. */
+export function createMCPOAuthCredentialsChanging(
+  manager: {
+    clearCatalogRecoveryState?: (userId: string, serverName: string) => void;
+  },
+  {
+    invalidateRecoveryGeneration,
+    persistPublicationRetry,
+    clearPublicationRetry,
+    retryDelaysMs,
+    attemptTimeoutMs,
+  }: Omit<MCPAuthorizationPublicationDeps, 'clearLocalRecovery'>,
+): (scope: MCPRecoveryGenerationScope) => Promise<() => Promise<string | undefined>> {
+  return (scope) =>
+    prepareMCPAuthorizationMutation(scope, {
+      invalidateRecoveryGeneration,
+      persistPublicationRetry,
+      clearPublicationRetry,
+      clearLocalRecovery: (userId, serverName) =>
+        manager.clearCatalogRecoveryState?.(userId, serverName),
+      retryDelaysMs,
+      attemptTimeoutMs,
+    });
+}
+
 /**
  * Owns the OAuth authorization transaction while the token store's rollback journal is live. The
  * tokens released to the authorization flow, to pending token waiters, and to the caller carry the

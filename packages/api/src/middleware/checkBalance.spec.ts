@@ -10,7 +10,12 @@ import type { BalanceConfig, IBalance } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from './checkBalance';
 import type { ServerRequest } from '~/types/http';
-import { checkBalance, createBalanceReservations, withBalanceReservations } from './checkBalance';
+import {
+  checkBalance,
+  createBalanceReservations,
+  withBalanceReservations,
+  takeOverBalance,
+} from './checkBalance';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -187,6 +192,38 @@ describe('checkBalance', () => {
       expect(deps.renewBalanceReservation).toHaveBeenCalledTimes(2);
     });
 
+    it('leaves a reservation for another process unrenewed, and renews it there', async () => {
+      const deps = createMockDeps({ balanceConfig: { reservationTtlMs: 10_000 } });
+      const held = await checkBalance({ req, res, txData: baseTxData, handoverId: 'intent' }, deps);
+      expect(reserveRequest(deps).reservationId).toBe('intent');
+      await jest.advanceTimersByTimeAsync(9_000);
+      expect(deps.renewBalanceReservation).not.toHaveBeenCalled();
+
+      const takeBalanceReservation = jest.fn().mockResolvedValue(true);
+      const { credits } = held;
+      const taken = await takeOverBalance(
+        { user: 'user-1', handoverId: 'intent', credits },
+        { ...deps, takeBalanceReservation },
+      );
+      const { nextId } = takeBalanceReservation.mock.calls[0][0];
+      expect(takeBalanceReservation).toHaveBeenCalledWith({
+        user: 'user-1',
+        reservationId: 'intent',
+        nextId,
+        expiresAt: new Date(Date.now() + 10_000),
+      });
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(deps.renewBalanceReservation).toHaveBeenCalledWith(
+        expect.objectContaining({ reservationId: nextId }),
+      );
+      await taken?.release();
+      expect(deps.releaseBalanceReservation).toHaveBeenCalledWith({
+        user: 'user-1',
+        reservationId: nextId,
+        amount: credits,
+      });
+    });
+
     it('retries a failed renewal well before the reservation would expire', async () => {
       const deps = createMockDeps({
         balanceConfig: { reservationTtlMs: 10_000 },
@@ -329,6 +366,7 @@ describe('checkBalance', () => {
         refillIntervalValue: 1,
         refillIntervalUnit: 'days',
         refillAmount: 1000,
+        refillAnchor: null,
         lastRefill: expect.any(Date),
       });
     });
@@ -627,6 +665,34 @@ describe('checkBalance', () => {
         lastRefill,
       });
       expect(await methods.getTransactions({ user, context: 'balanceReset' })).toHaveLength(0);
+    });
+
+    it('clears a removed anchor during admission instead of retrying until it fails', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      const lastRefill = new Date();
+      const policy = {
+        autoRefillEnabled: true,
+        refillMode: 'reset' as const,
+        refillAmount: 1000,
+        refillIntervalValue: 1,
+        refillIntervalUnit: 'weeks' as const,
+      };
+      await Balance.create({
+        user,
+        ...policy,
+        tokenCredits: 500,
+        lastRefill,
+        refillAnchor: '2026-01-05T00:00:00Z',
+      });
+
+      const reservation = await checkBalance(
+        { req, res, txData: { ...baseTxData, user, amount: 100 } },
+        realDeps({ startBalance: 1000, ...policy }),
+      );
+      await reservation.release();
+
+      const record = await Balance.findOne({ user }).lean();
+      expect(record).toMatchObject({ tokenCredits: 500, refillAnchor: null, lastRefill });
     });
 
     it('lazily initializes a missing record and reserves against it', async () => {

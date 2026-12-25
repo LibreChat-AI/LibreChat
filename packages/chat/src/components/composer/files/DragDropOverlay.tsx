@@ -12,7 +12,7 @@ const DragDropOverlay: NamedExoticComponent<DragDropOverlayProps> = memo(({ isAc
     <>
       {/** Modal backdrop overlay: black at 40% in both modes, so the media role, not the page scrim */}
       <div
-        className={`bg-surface-media-overlay/40 fixed inset-0 z-[9998] transition-opacity duration-200 ease-in-out ${
+        className={`bg-surface-media-overlay/40 duration-theme-fast transition-overlay fixed inset-0 z-[9998] ease-out motion-reduce:transition-none ${
           isActive
             ? 'pointer-events-auto visible opacity-100'
             : 'pointer-events-none invisible opacity-0'
@@ -20,7 +20,7 @@ const DragDropOverlay: NamedExoticComponent<DragDropOverlayProps> = memo(({ isAc
       />
       {/** Main content overlay */}
       <div
-        className={`text-text-primary fixed inset-0 z-[9999] flex flex-col items-center justify-center gap-2 transition-all duration-200 ease-in-out ${
+        className={`text-text-primary duration-theme-fast transition-overlay fixed inset-0 z-[9999] flex flex-col items-center justify-center gap-2 ease-out motion-reduce:transition-none ${
           isActive
             ? 'pointer-events-auto visible opacity-100'
             : 'pointer-events-none invisible opacity-0'
@@ -37,7 +37,7 @@ const DragDropOverlay: NamedExoticComponent<DragDropOverlayProps> = memo(({ isAc
             fill="none"
             width="132"
             height="108"
-            className="transition-transform duration-200 ease-in-out"
+            className="duration-theme-fast transition-transform ease-out motion-reduce:transition-none"
             style={{
               transform: isActive ? 'translateY(0)' : 'translateY(-10px)',
             }}

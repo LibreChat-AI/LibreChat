@@ -11,30 +11,33 @@ import type {
   ReasoningParameterFormat,
 } from './schemas';
 import type {
+  CodeEnvironmentUserConfigSchema,
+  CodeEnvironmentUserSettings,
+  ResolvedSkillLearningConfig,
+  TAutomationLimits,
+  TAgentsEndpoint,
+} from './config';
+import type {
   CodeWorkspaceDescriptor,
   CodeEnvironmentMode,
   CodeWorkspaceOperation,
   CodeWorkspaceSelection,
 } from './code/workspace';
-import type {
-  CodeEnvironmentUserConfigSchema,
-  CodeEnvironmentUserSettings,
-  TAgentsEndpoint,
-} from './config';
 import type { BalanceRefillMode, RefillIntervalUnit } from './balance';
 import type { StatefulCodeEnvironment } from './stateful-code';
+import type { A2AAgentOption, Agent } from './types/agents';
 import type { CodeApprovalMode } from './code/approval';
 import type { EToolResources } from './types/tools';
 import type { SettingDefinition } from './generate';
 import type { TMinimalFeedback } from './feedback';
 import type { ContentTypes } from './types/runs';
 import type { ProviderId } from './providers';
-import type { Agent } from './types/agents';
 
 export * from './schemas';
 export * from './types/subagents';
 export * from './types/background';
 export * from './types/pullRequest';
+export * from './types/backgroundSignIn';
 
 export type TMessages = TMessage[];
 
@@ -64,7 +67,6 @@ export type TEndpointOption = Pick<
   | 'verbosity'
   | 'instructions'
   | 'additional_instructions'
-  | 'append_current_datetime'
   | 'tools'
   | 'stop'
   | 'region'
@@ -77,8 +79,7 @@ export type TEndpointOption = Pick<
   | 'thinkingLevel'
   | 'effort'
   | 'thinkingDisplay'
-  // Assistant/Agent fields
-  | 'assistant_id'
+  // Agent fields
   | 'agent_id'
   // UI/Display fields
   | 'iconURL'
@@ -99,8 +100,6 @@ export type TEndpointOption = Pick<
   // Fields specific to endpoint options that don't exist on TConversation
   modelDisplayLabel?: string;
   key?: string | null;
-  /** @deprecated Assistants API */
-  thread_id?: string;
   // Conversation identifiers for multi-response streams
   overrideConvoId?: string;
   overrideUserMessageId?: string;
@@ -144,7 +143,11 @@ export type TEphemeralAgent = {
 };
 
 export type TPayload = Partial<TMessage> &
-  Partial<TEndpointOption> & {
+  Partial<Omit<TEndpointOption, 'endpoint' | 'endpointType'>> & {
+    /** A built-in endpoint, or the name a deployment gave a custom one. */
+    endpoint?: string | null;
+    endpointType?: string | null;
+    isEdited?: boolean;
     isContinued: boolean;
     isRegenerate?: boolean;
     /** Manual context compaction: summarize the branch up to `parentMessageId`
@@ -304,6 +307,7 @@ export type TError = {
   response?: {
     data?: {
       message?: string;
+      code?: string;
     };
     status?: number;
   };
@@ -367,6 +371,10 @@ export type TUpdateUserKeyRequest = {
 export type TAgentApiKeyCreateRequest = {
   name: string;
   expiresAt?: string | null;
+  /** Refuse this key's runs when an MCP server does not load; unset follows the deployment. */
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyCreateResponse = {
@@ -376,19 +384,35 @@ export type TAgentApiKeyCreateResponse = {
   keyPrefix: string;
   createdAt: string;
   expiresAt?: string;
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyListItem = {
   id: string;
   name: string;
   keyPrefix: string;
+  /** Issued to an integration, not the owner's personal key. It holds no MCP grants. */
+  bound?: boolean;
   lastUsedAt?: string;
   expiresAt?: string;
   createdAt: string;
+  /** The key's own choice whether its runs need every MCP server; absent when unset. */
+  mcpStrict?: boolean;
+  /** The key reaches only chats in which it received an answer, up to that answer. */
+  ownChatsOnly?: boolean;
 };
 
 export type TAgentApiKeyListResponse = {
   keys: TAgentApiKeyListItem[];
+  /** Runs started with a key may use only the MCP tools its owner granted it. */
+  grants?: boolean;
+};
+
+/** The agents an API key can be granted for: the ones its owner may run remotely. */
+export type TApiKeyAgentsResponse = {
+  agents: { id: string; name: string | null }[];
 };
 
 export type TUpdateConversationRequest = {
@@ -405,14 +429,24 @@ export type TChatProject = {
   instructions?: string;
   contextRevision?: number;
   file_ids?: string[];
+  /** `PermissionBits` of the person asking; absent in lists. */
+  permissions?: number;
+  /** The owner's name, on a project somebody else shares with the person asking; empty when it
+   *  cannot be read. */
+  owner?: string;
+  /** How many it is shared with besides its owner; only for the owner, when they open it. */
+  sharedWith?: number;
+  instructionsEditor?: string;
+  instructionsAt?: string;
   hasInstructions?: boolean;
   fileCount?: number;
   user?: string;
-  conversationCount: number;
+  /** The owner's own chats; absent for everybody else. */
+  conversationCount?: number;
   lastConversationAt?: string | null;
   lastConversationId?: string | null;
   createdAt: string;
-  updatedAt: string;
+  updatedAt?: string;
 };
 
 export type TCreateChatProjectRequest = {
@@ -432,7 +466,10 @@ export type TChatProjectFile = {
   filename?: string;
   type?: string;
   bytes?: number;
+  createdAt?: string;
   availability: 'ready' | 'unavailable';
+  /** The name of whoever added it, when that is not the person asking. */
+  addedBy?: string;
 };
 
 export type TDeleteChatProjectResponse = {
@@ -453,10 +490,13 @@ export type TAssignConversationToProjectResponse = {
 
 export type TDeleteConversationRequest = {
   conversationId?: string;
-  thread_id?: string;
   endpoint?: string;
   source?: string;
+  /** Also moves the person's files that only this chat used to Trash. */
+  trashFiles?: boolean;
 };
+
+export type TClearConversationsRequest = Pick<TDeleteConversationRequest, 'trashFiles'>;
 
 export type TDeleteConversationResponse = {
   acknowledged: boolean;
@@ -465,6 +505,8 @@ export type TDeleteConversationResponse = {
     acknowledged: boolean;
     deletedCount: number;
   };
+  /** The files asked to move to Trash are still moving. */
+  filesPending?: boolean;
 };
 
 export type TArchiveConversationRequest = {
@@ -519,6 +561,62 @@ export type TSharedMessagesResponse = Omit<TSharedLink, 'messages'> & {
   hasConfiguredSender?: boolean;
 };
 
+/** A chat shared with its project, as its author sees it. */
+export type TProjectChat = {
+  chatId: string;
+  projectId: string;
+  title: string;
+  /** Whether its files went along. */
+  files: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** The chat left the project because its author can no longer open it. */
+  detached?: boolean;
+};
+
+export type TProjectChatStatus = {
+  projectId: string | null;
+  temporary: boolean;
+  /** What sharing now would include. */
+  messages: number;
+  files: number;
+  tools: string[];
+  /** The deployment lets files go along. */
+  canIncludeFiles: boolean;
+  /** `newer` counts the messages since then. */
+  shared: (TProjectChat & { newer: number }) | null;
+};
+
+export type TProjectChatListItem = Pick<
+  TProjectChat,
+  'chatId' | 'title' | 'createdAt' | 'updatedAt'
+> & {
+  /** The author's name, empty when it cannot be read. */
+  author: string;
+  mine: boolean;
+};
+
+export type TProjectChatListResponse = {
+  chats: TProjectChatListItem[];
+  nextCursor: string | null;
+};
+
+export type TProjectChatMessagesResponse = TSharedMessagesResponse &
+  Pick<TProjectChatListItem, 'author' | 'mine'>;
+
+export type TShareProjectChatRequest = {
+  projectId: string;
+  conversationId: string;
+  /** The end of the branch to share; without it the whole chat is. */
+  targetMessageId?: string;
+  files?: boolean;
+};
+
+export type TStopProjectChatRequest = Pick<TProjectChat, 'projectId' | 'chatId'>;
+
+export type TContinueProjectChatRequest = TStopProjectChatRequest &
+  Pick<TForkSharedConvoRequest, 'targetMessageIndex' | 'shareRevision'>;
+
 export type TCreateShareLinkRequest = Pick<TConversation, 'conversationId'>;
 
 export type TUpdateShareLinkRequest = Pick<TSharedLink, 'shareId' | 'targetMessageId'>;
@@ -534,7 +632,12 @@ export type TSharedLinkGetResponse = Omit<TSharedLinkResponse, 'shareId'> & {
   success: boolean;
   /** Per-link "share files" choice; absent on legacy links (treated as enabled). */
   snapshotFiles?: boolean;
+  /** Whether the link was to share the artifacts of the chat, too. */
+  includeArtifacts?: boolean;
 };
+
+/** What a person chooses to share along with a chat. */
+export type TSharedLinkChoices = { snapshotFiles?: boolean; includeArtifacts?: boolean };
 
 // type for getting conversation tags
 export type TConversationTagsResponse = TConversationTag[];
@@ -574,6 +677,27 @@ export type TForkConvoRequest = {
   excludeFiles?: boolean;
 };
 
+/** The files a conversation leaves out of later turns: not sent to the model or its tools. */
+export type TFileExclusion = {
+  excludedFiles: string[];
+};
+
+/** Leaves `fileIds` out (`excluded: true`) or takes them back in, one direction per request. */
+export type TFileExclusionRequest = {
+  fileIds: string[];
+  excluded: boolean;
+};
+
+/** The code approval mode the owner picks for a saved conversation, run in progress included. */
+export type TCodeApprovalModeRequest = {
+  mode: CodeApprovalMode;
+};
+
+export type TCodeApprovalModeResponse = {
+  conversationId: string;
+  codeApprovalMode: CodeApprovalMode;
+};
+
 export type TForkConvoResponse = {
   conversation: TConversation;
   messages: TMessage[];
@@ -581,6 +705,8 @@ export type TForkConvoResponse = {
 
 export type TForkSharedConvoRequest = {
   shareId: string;
+  /** Continues a chat shared with this project, where `shareId` is the shared chat's id. */
+  projectId?: string;
   /** Index of the viewer's active message within the shared payload; reduces the
    *  fork to that branch. An index is used because shared ids are re-anonymized
    *  per request and `createdAt` can collide, while the payload order is stable. */
@@ -621,6 +747,8 @@ export type TCodeControlPlane = {
 export type TCodeEnvironmentsResponse = {
   environments: TCodeEnvironmentSummary[];
   controlPlanes: TCodeControlPlane[];
+  /** The address `lc-code setup` takes, when this user may approve a computer in the browser. */
+  setupInstance?: string;
 };
 
 export type TCodeEnvironmentPairingResponse = {
@@ -666,6 +794,7 @@ export type TCodeEnvironmentMoveResponse = {
 
 /** Sanitized results of server request shaping for each saved toggle state. */
 export type ResponsesApiRoute = {
+  firstPartyEndpoint?: boolean;
   default: boolean;
   on: boolean;
   off: boolean;
@@ -675,14 +804,22 @@ export type ResponsesApiRouting = Record<string, ResponsesApiRoute>;
 
 export type TConfig = {
   responsesApiRouting?: ResponsesApiRouting;
+  /** Whether enabling `web_search` without an explicit `useResponsesApi` setting switches this custom endpoint to the Responses API. */
+  webSearchResponsesApi?: boolean;
   /** Azure model name -> the `reasoning_effort` values its deployment declares. */
   modelReasoningEfforts?: Record<string, string[]>;
+  /** Deployment `addParams.web_search` override (boolean for custom endpoints, or Azure model map). */
+  nativeWebSearch?: boolean | Record<string, boolean>;
   order: number;
   type?: EModelEndpoint;
   azure?: boolean;
   availableTools?: [];
   availableRegions?: string[];
   allowedProviders?: (string | EModelEndpoint)[];
+  /** The remote A2A agents that the user's role may pick. */
+  a2aAgents?: A2AAgentOption[];
+  /** Saved agents can be called over A2A, with an agent API key. */
+  a2aServing?: boolean;
   plugins?: Record<string, string>;
   name?: string;
   iconURL?: string;
@@ -690,6 +827,9 @@ export type TConfig = {
   providerId?: ProviderId;
   version?: string;
   modelDisplayLabel?: string;
+  modelLabels?: Record<string, string>;
+  /** The server refuses the address an administrator saved, so the endpoint cannot be used. */
+  addressBlocked?: boolean;
   userProvide?: boolean | null;
   userProvideURL?: boolean | null;
   userProvideAccessKeyId?: boolean;
@@ -699,6 +839,8 @@ export type TConfig = {
   disableBuilder?: boolean;
   retrievalModels?: string[];
   capabilities?: string[];
+  /** `endpoints.agents.defaultDeferLoading`: added MCP tools start deferred. */
+  defaultDeferLoading?: boolean;
   statefulCodeSessions?: {
     allowedEnvironments: StatefulCodeEnvironment[];
     environments?: TPublicCodeEnvironment[];
@@ -709,17 +851,31 @@ export type TConfig = {
     /** Approval modes the endpoint policy permits the client to offer. */
     approvalModes?: CodeApprovalMode[];
   };
+  /** `endpoints.agents.promptCache.stableContext`: the server resolves prompt date variables. */
+  stableContext?: boolean;
   /** Effective subagents-per-agent cap served from `endpoints.agents.maxSubagents`. */
   maxSubagents?: number;
   fileSharing?: TAgentsEndpoint['fileSharing'];
+  /** The operator's limits on schedules agents make, which the Builder shows. */
+  schedule?: TAutomationLimits;
+  /** The operator's limits on what agents follow from a chat, which the Builder shows. */
+  subscribe?: TAutomationLimits;
   /** Rollout switches served to the Builder from `endpoints.agents.linkedInstructions`. */
   linkedInstructions?: {
     langfuse?: { enabled?: boolean };
+  };
+  /** From `endpoints.agents.skills.learning`: only the switch and the ceiling reach the client. */
+  skills?: {
+    learning?: Pick<ResolvedSkillLearningConfig, 'enabled' | 'maxMode'>;
   };
   /** Concurrent Code API uploads allowed per route and authenticated principal. */
   codeApiUploadConcurrency?: number;
   /** Milliseconds one operation may spend waiting on Code API rate limits. */
   codeApiMaxRetryWaitMs?: number;
+  /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+  codeApiTooLargeCacheTtlMs?: number;
+  /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+  codeApiTooLargeCacheMaxEntries?: number;
   customParams?: {
     defaultParamsEndpoint?: string;
     reasoningFormat?: ReasoningParameterFormat;
@@ -1107,7 +1263,7 @@ export type TRefreshTokenResponse = {
 };
 
 export type TCheckUserKeyResponse = {
-  expiresAt: string;
+  expiresAt: string | null;
 };
 
 export type TRequestPasswordResetResponse = {
@@ -1123,7 +1279,17 @@ export type TImportResponse = {
    * The message associated with the response.
    */
   message: string;
+  /**
+   * Number of conversations written to the database.
+   */
+  imported?: number;
+  /**
+   * Number of conversations in the file that could not be read and were skipped.
+   */
+  failed?: number;
 };
+
+export type ConversationExportFormat = 'ChatGPT' | 'Claude' | 'Grok' | 'LibreChat' | 'Chatbot UI';
 
 /** Prompts */
 
@@ -1135,6 +1301,8 @@ export type TPrompt = {
   createdAt: string;
   updatedAt: string;
   _id?: string;
+  /** The current content policy blocked this prompt; `prompt` is then empty. */
+  contentFilterBlocked?: boolean;
 };
 
 export const PromptGroupSources = {
@@ -1151,7 +1319,7 @@ export type TPromptGroup = {
   oneliner?: string;
   category?: string;
   productionId?: string | null;
-  productionPrompt?: Pick<TPrompt, 'prompt'> | null;
+  productionPrompt?: Pick<TPrompt, 'prompt' | 'contentFilterBlocked'> | null;
   author: string;
   authorName: string;
   isPublic?: boolean;
@@ -1329,7 +1497,12 @@ export type TPromptResolveErrorCode =
   | 'upstream'
   | 'invalid_response';
 
-export type TCustomConfigSpeechResponse = { [key: string]: string };
+export type TCustomConfigSpeechResponse = {
+  [key: string]: string | number | boolean | undefined;
+  cacheMaxEntries?: number;
+  engineTTS?: string;
+  engineSTT?: string;
+};
 
 export type TUserTermsResponse = {
   termsAccepted: boolean;
@@ -1341,7 +1514,7 @@ export type TAcceptTermsResponse = {
   termsAcceptedAt: Date | string;
 };
 
-export type TBannerResponse = TBanner | null;
+export type TBannerResponse = Pick<TBanner, 'bannerId' | 'message' | 'persistable'> | null;
 
 export type TUpdateFeedbackRequest = {
   feedback?: TMinimalFeedback;
@@ -1362,6 +1535,8 @@ export type TBalanceResponse = {
   lastRefill?: Date | string;
   refillAmount?: number;
   refillMode?: BalanceRefillMode;
+  /** ISO timestamp with offset that periods are aligned to; null or absent for rolling periods. */
+  refillAnchor?: string | null;
   /** Credits granted at the start of the current period; absent on records not yet granted one. */
   allotment?: number;
   /** When `allotment` was granted; a later `lastRefill` means a writer replaced the period without it. */
@@ -1576,3 +1751,15 @@ export type TLangfusePromptSyncResult = {
    *  possible outcome. */
   complete?: boolean;
 };
+
+export type ConversationImportJob = {
+  id: string;
+  state: 'inspecting' | 'ready' | 'importing' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
+  format?: ConversationExportFormat;
+  total: number;
+  imported: number;
+  skipped: number;
+  error?: 'invalid' | 'limit' | 'blocked' | 'expired' | 'failed';
+};
+
+export type ConversationImportAction = 'confirm' | 'cancel' | 'dismiss';

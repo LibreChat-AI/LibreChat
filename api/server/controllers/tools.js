@@ -16,7 +16,11 @@ const {
   PermissionTypes,
 } = require('librechat-data-provider');
 const { getRoleByName, createToolCall, getToolCallsByConvo, getMessage } = require('~/models');
-const { processFileURL, uploadImageBuffer } = require('~/server/services/Files/process');
+const {
+  processFileURL,
+  uploadImageBuffer,
+  readRemoteFileBuffer,
+} = require('~/server/services/Files/process');
 const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { preflightCodeOutputBatch } = require('~/server/services/Files/Code/preflight');
@@ -52,7 +56,6 @@ const verifyWebSearchAuth = async (req, res) => {
       userId,
       loadAuthValues,
       webSearchConfig,
-      throwError: false,
     });
 
     return res.status(200).json({
@@ -166,6 +169,7 @@ const callTool = async (req, res) => {
         returnMetadata: true,
         processFileURL,
         uploadImageBuffer,
+        readRemoteFileBuffer,
       },
       webSearch: appConfig.webSearch,
       fileStrategy: appConfig.fileStrategy,
@@ -213,6 +217,7 @@ const callTool = async (req, res) => {
       try {
         const result = await processCodeOutput({
           req,
+          getExpiry: () => getRetentionExpiry(req),
           id,
           name,
           messageId,

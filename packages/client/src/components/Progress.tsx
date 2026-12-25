@@ -11,18 +11,21 @@ const progressIndicatorVariants: (
         variant?: 'default' | 'warning' | 'error' | null | undefined;
       } & ClassProp)
     | undefined,
-) => string = cva('h-full w-full flex-1 transition-all motion-reduce:transition-none', {
-  variants: {
-    variant: {
-      default: 'bg-surface-inverted',
-      warning: 'bg-status-warning',
-      error: 'bg-status-error',
+) => string = cva(
+  'h-full w-full flex-1 transition-[transform,background-color] duration-theme-normal ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+  {
+    variants: {
+      variant: {
+        default: 'bg-surface-inverted',
+        warning: 'bg-status-warning',
+        error: 'bg-status-error',
+      },
+    },
+    defaultVariants: {
+      variant: 'default',
     },
   },
-  defaultVariants: {
-    variant: 'default',
-  },
-});
+);
 
 export interface ProgressProps
   extends React.ComponentPropsWithoutRef<typeof ProgressPrimitive.Root>,

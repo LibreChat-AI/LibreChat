@@ -69,8 +69,9 @@ describe('Agent Management delete handler', () => {
   it('deletes the tenant-scoped Agent and returns a minimal tombstone', async () => {
     const deps = makeDeps();
     const response = makeResponse();
+    const request = makeRequest();
 
-    await createAgentManagementDeleteHandler(deps)(makeRequest(), response);
+    await createAgentManagementDeleteHandler(deps)(request, response);
 
     expect(deps.getAgentWithVersionCount).toHaveBeenCalledWith({
       id: existingAgent.id,
@@ -83,10 +84,10 @@ describe('Agent Management delete handler', () => {
       resourceId: objectId,
       requiredPermission: PermissionBits.DELETE,
     });
-    expect(deps.deleteAgent).toHaveBeenCalledWith({
-      id: existingAgent.id,
-      tenantId: user.tenantId,
-    });
+    expect(deps.deleteAgent).toHaveBeenCalledWith(
+      { id: existingAgent.id, tenantId: user.tenantId },
+      request,
+    );
     expect(response.status).toHaveBeenCalledWith(200);
     expect(response.json).toHaveBeenCalledWith({ id: existingAgent.id, deleted: true });
   });
@@ -132,6 +133,9 @@ describe('Agent Management delete handler', () => {
     await createAgentManagementDeleteHandler(deps)(makeRequest(), response);
 
     expect(response.status).toHaveBeenCalledWith(404);
+    expect(response.json).toHaveBeenCalledWith({
+      error: { code: 'not_found', message: 'Agent not found' },
+    });
     expect(deps.checkPermission).not.toHaveBeenCalled();
     expect(deps.deleteAgent).not.toHaveBeenCalled();
   });

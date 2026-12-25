@@ -74,6 +74,7 @@ jest.mock('~/Providers/EditorContext', () => {
         },
         [],
       );
+      const draftBases = ReactModule.useRef({});
       const codeSession = ReactModule.useRef(0);
       const savedContent = ReactModule.useRef({});
       const endCodeSession = ReactModule.useCallback(() => {
@@ -87,6 +88,7 @@ jest.mock('~/Providers/EditorContext', () => {
         setRejectedCode,
         clearCode: () => {},
         codeSession,
+        draftBases,
         endCodeSession,
         savedContent,
       };
@@ -342,11 +344,14 @@ describe('ArtifactCodeEditor', () => {
     expect(mockMutate).toHaveBeenCalledTimes(2);
 
     act(() => {
-      mockMutationHandlers.onSuccess?.(undefined, {
-        updated: 'DIFFERENT',
-        messageId: 'msg-1',
-        index: 0,
-      });
+      mockMutationHandlers.onSuccess?.(
+        {},
+        {
+          updated: 'DIFFERENT',
+          messageId: 'msg-1',
+          index: 0,
+        },
+      );
     });
     fireEdit('EDITED');
     expect(mockMutate).toHaveBeenCalledTimes(3);

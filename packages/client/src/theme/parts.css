@@ -33,6 +33,25 @@
   width: 2rem;
 }
 
+/* A hairline ring inside a round avatar, in the theme's stroke ink, so an image with a light edge
+   still reads as a circle. Drawn on a pseudo-element so the image itself is not resized. */
+.avatar-stroke {
+  position: relative;
+}
+.avatar-stroke::after {
+  border-radius: 9999px;
+  bottom: 0;
+  box-shadow:
+    var(--tw-ring-offset-shadow, 0 0 transparent),
+    var(--tw-ring-shadow, 0 0 transparent),
+    inset 0 0 0 1px rgb(var(--stroke-ink) / var(--stroke-ink-alpha));
+  content: '';
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
 .tool-status-text {
   font-size: calc(0.9 * var(--markdown-font-size, var(--font-size-base, 1rem)));
   line-height: calc(1.25 * 0.9 * var(--markdown-font-size, var(--font-size-base, 1rem)));
@@ -153,6 +172,36 @@
   }
 }
 
+/* Firefox does not keep the two transforms in step once the band carries a
+   mask: the copy's glyphs lurch away from the glyphs under them and snap back,
+   several pixels on a short label and tens on a long one. Chromium holds the
+   pair to a fraction of a pixel, and so does Firefox when the band has no mask.
+   Firefox therefore leaves the band still and unmasked, and slides the mask
+   over the copy itself with the same stops, speed and phase: one animation, and
+   no second transform to drift from. The mask is two labels wide and repeats,
+   so 200% to 0% moves it one image width, the period of the sweep. */
+@supports (-moz-appearance: none) {
+  @keyframes shimmer-mask {
+    from {
+      mask-position: 200% 0;
+    }
+    to {
+      mask-position: 0% 0;
+    }
+  }
+
+  .shimmer-band {
+    -webkit-mask: none;
+    mask: none;
+    animation: none;
+  }
+
+  .shimmer-copy {
+    mask: var(--shimmer-mask) 0 0 / 200% 100% repeat-x;
+    animation: shimmer-mask 2s linear infinite;
+  }
+}
+
 /**
  * Type scale of the tool and status rows `@librechat/chat` renders. The label
  * follows the chat font setting (`--markdown-font-size`) at nine tenths, the
@@ -171,28 +220,50 @@
 }
 
 /**
- * Entrance of a message attachment. `will-change` has no static utility that
- * names both opacity and transform, and an inline style for it is rejected
- * on package components.
+ * Entrance of a message attachment. Keeps the top-edge transform origin and
+ * transitions only opacity and transform during the transient settle phase,
+ * avoiding permanent `will-change` layer hints or `transition: all` on settled
+ * attachments.
  */
 .attachment-settle {
   transform-origin: center top;
-  will-change: opacity, transform;
+}
+
+.attachment-settle[data-settle='entering'] {
+  opacity: 0;
+  transform: translateY(0.5rem);
+}
+
+.attachment-settle[data-settle='settling'] {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachment-settle[data-settle='entering'],
+  .attachment-settle[data-settle='settling'] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
 }
 
 /**
- * Disclosure grid shared by message part rows. The open and closed sizes are
- * animated numbers, and `prefers-reduced-motion` has to shorten that
- * transition without dropping it: a closed panel waits on `transitionend`
- * before it unmounts, and `transition: none` never fires.
+ * Disclosure grid shared by message part rows. It moves with the time and curve
+ * of `EXPAND_TRANSITION` in `@librechat/chat`, so every panel of a message opens
+ * alike. Reduced motion shortens the transition to 0.01ms rather than dropping
+ * it: a closed panel waits on `transitionend` before its body unmounts.
  */
 .part-fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-fold[data-open='true'] {
@@ -225,15 +296,14 @@
   line-height: inherit;
 }
 
-/**
- * Message body typography for the package's message text, steers and queued turns. Following the
- * chat font setting, it ships here so a consumer with only `@librechat/client/style.css` gets it.
- */
-.message-content {
-  font-size: var(--markdown-font-size, var(--font-size-base, 1rem));
-  line-height: 1.6;
-  /* `.prose` sets max-width: 65ch; fill the message column instead. */
-  max-width: none;
+/** A scroll container that draws no scrollbar: the message rail, and the app's own side lists. */
+.hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /**
@@ -248,17 +318,11 @@
 }
 
 /**
- * The palette growing or shrinking as its list rearranges. Rows are moved by the palette itself,
- * which plays each one back to where it was after the list has been redrawn; a re-inserted node
- * drops any transition it was about to run. The panel's own height has no such problem.
+ * Composer palette row fade animations. Row repositioning is handled on the
+ * compositor via WAAPI `translateY` transforms in `Palette.tsx`, while the
+ * virtualized grid updates its height in one layout pass without animating
+ * `height` across frames.
  */
-.composer-palette-rows .ReactVirtualized__Grid {
-  transition: height 260ms cubic-bezier(0.32, 0.72, 0, 1);
-}
-/* Held for the frame a search redraws in, so the panel does not lag behind the typing. */
-.composer-palette-instant .ReactVirtualized__Grid {
-  transition-duration: 0s;
-}
 @keyframes composer-palette-row {
   from {
     opacity: 0;
@@ -278,16 +342,11 @@
     opacity: 0;
   }
 }
-/* Accelerating away: the shared decelerating curve would spend this beat almost entirely at
-   zero, leaving the rows gone well before the list starts closing over them. */
 .animate-composer-palette-row-out {
-  animation: composer-palette-row-out 110ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: composer-palette-row-out 110ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-palette-rows .ReactVirtualized__Grid {
-    transition-duration: 1ms;
-  }
   .animate-composer-palette-row,
   .animate-composer-palette-row-out {
     animation-duration: 1ms;
@@ -314,16 +373,27 @@
     transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
   will-change: transform, opacity;
 }
-/* Resizable anchored panels share the composer entrance and exit clock. */
-.animate-composer-popover-resize {
-  transition-property: opacity, transform, width, max-height;
-}
 .animate-composer-popover[data-enter] {
   opacity: 1;
   transform: scale(1);
 }
 .animate-composer-popover[data-leave] {
   transition-duration: 120ms, 140ms;
+}
+
+/**
+ * The passage a reply is being written to in the chat. The field takes the page's selection along
+ * with the focus, and no utility class reaches a range of text that is not an element.
+ * The fill has to show on the page and on a message bubble alike, which the surface steps do not; the
+ * primary text color keeps links and quieter text in the passage readable on it.
+ */
+::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--status-info-border));
+  color: rgb(var(--text-primary));
+}
+html.high-contrast ::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--text-primary));
+  color: rgb(var(--surface-primary));
 }
 
 /** Trigger glyphs that turn as their popover opens, on the same curve. */
@@ -362,17 +432,16 @@
 }
 
 /**
- * Disclosure body that opens and closes on grid rows. `data-expanded="true"`
- * opens it. Reduced motion keeps a 0.01ms transition so `transitionend` still
- * fires and a collapsed body can unmount.
+ * Disclosure body that opens and closes on grid rows, with the motion of
+ * `.part-fold` above. `data-expanded="true"` opens it.
  */
 .part-expand {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-expand[data-expanded='true'] {
@@ -589,4 +658,70 @@
   [data-lc-fade] {
     animation: none;
   }
+}
+
+/* Forced-colors overrides the `background-color: currentColor` a masked CustomIcon
+ * paints with. */
+@media (forced-colors: active) {
+  .custom-icon-tint {
+    background-color: CanvasText !important;
+  }
+}
+
+/* Ariakit owns presence and interrupts transitions on reopen. Animate the
+ * usage popover as one cohesive compositor surface without stacked inner
+ * blur/stagger or scaleX(0) meter distortion. */
+[data-usage-popover] {
+  --usage-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  transform-origin: var(--popover-transform-origin, bottom);
+  transform: scale(0.97);
+  opacity: 0;
+  transition:
+    transform 180ms var(--usage-ease),
+    opacity 180ms var(--usage-ease);
+}
+
+[data-usage-popover][data-enter] {
+  transform: scale(1);
+  opacity: 1;
+}
+
+[data-usage-popover][data-leave] {
+  transform: scale(0.97);
+  transition-duration: 130ms;
+  pointer-events: none;
+}
+
+[data-usage-gauge-fill] {
+  transition:
+    stroke-dashoffset 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    stroke 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-usage-popover],
+  [data-usage-popover]:is([data-enter], [data-leave]) {
+    transition: none;
+    transform: none;
+  }
+
+  [data-usage-gauge-fill] {
+    transition: none;
+  }
+}
+
+/* Concentric inset from a Chip's outer border edge to its nested xs IconButton,
+   used by `rounded-theme-control-inset` (`max(0px, outerRadius - inset)`). */
+[data-chip-size='sm'] {
+  --theme-control-inset: calc(0.125rem + 1px);
+}
+
+[data-chip-size='md'] {
+  --theme-control-inset: calc(0.25rem + 1px);
+}
+
+[data-chip-size='theme'] {
+  --theme-control-inset: calc(
+    (var(--theme-control-height, 2.25rem) - max(calc(var(--spacing, 0.25rem) * 6), 24px)) / 2
+  );
 }

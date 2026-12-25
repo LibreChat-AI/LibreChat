@@ -8,6 +8,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { getOpenAIEndpointParameters } from '../openai/parameters';
 import { getBuiltInBaseURL } from '../openai/initialize';
 import { getAzureCredentials } from '~/utils/azure';
+import { getSharedAzureBaseURL } from '../address';
 import { getOpenAIConfig } from '../openai/config';
 import { isUserProvided } from '~/utils/common';
 
@@ -37,7 +38,7 @@ export function getResponsesApiRouting(
           continue;
         }
         const mapped = mapModelToAzureConfig({ modelName: model, ...azureConfig });
-        baseURL = mapped.baseURL ?? baseURL;
+        baseURL = mapped.baseURL ?? getSharedAzureBaseURL();
         azure = mapped.serverless ? undefined : mapped.azureOptions;
       } else if (isAzure) {
         azure = getAzureCredentials();
@@ -46,11 +47,12 @@ export function getResponsesApiRouting(
       // noncanonical case: explicit/admin-forced routes still survive, whereas
       // automatic model inference is conservatively withheld.
       if (isUserProvided(baseURL)) baseURL = 'https://user-url.invalid/v1';
-      const route = (value?: boolean, webSearch?: boolean) =>
+      const request = (value?: boolean, webSearch?: boolean) =>
         getOpenAIConfig(
           'route-policy',
           {
             streaming: true,
+            silent: true,
             reverseProxyUrl: baseURL,
             azure,
             addParams,
@@ -62,9 +64,13 @@ export function getResponsesApiRouting(
             },
           },
           endpoint,
-        ).llmConfig.useResponsesApi === true;
+        ).llmConfig;
+      const defaults = request();
+      const route = (value?: boolean, webSearch?: boolean) =>
+        request(value, webSearch).useResponsesApi === true;
       result[model] = {
-        default: route(),
+        firstPartyEndpoint: defaults.firstPartyEndpoint === true,
+        default: defaults.useResponsesApi === true,
         on: route(true),
         off: route(false),
         withWebSearch: {

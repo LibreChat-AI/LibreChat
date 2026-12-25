@@ -1,4 +1,4 @@
-# v0.8.9
+# v0.9.0-rc1
 
 # ── Stage 1: download crypt_shared ──────────────────────────────────────────
 # mongo_crypt_v1.so is the Automatic Encryption Shared Library required for
@@ -31,12 +31,14 @@ RUN apk add --no-cache curl tar && \
 # ── Stage 2: application ─────────────────────────────────────────────────────
 # Debian Bookworm (glibc) is required: mongo_crypt_v1.so uses glibc symbols
 # (e.g. pthread_cond_clockwait) that Alpine's musl/gcompat layer does not provide.
-FROM docker.io/library/node:24.22.3-bookworm-slim AS node
+FROM docker.io/library/node:24.24.0-bookworm-slim AS node
 
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
+      fontconfig \
+      fonts-dejavu \
       libjemalloc2 \
       python3 \
+      python3-pip \
     && ln -s "$(find /usr/lib -name 'libjemalloc.so.2' -print -quit)" /usr/local/lib/libjemalloc.so.2 \
     && rm -rf /var/lib/apt/lists/*
 

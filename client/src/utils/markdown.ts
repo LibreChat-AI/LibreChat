@@ -1,30 +1,6 @@
 import { highContrastDarkTheme, highContrastLightTheme } from '@librechat/client';
 import type { IThemeRGB } from '@librechat/client';
 
-const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
-
-/**
- * Allowlist-based URL validator for markdown artifact rendering.
- * The logic body is duplicated verbatim into the generated static HTML
- * template (`EMBEDDED_IS_SAFE_URL` constant below). Any behavioral change
- * here MUST be applied to both copies. A sync-verification test in
- * `markdown.test.ts` enforces this.
- */
-export const isSafeUrl = (url: string): boolean => {
-  const trimmed = url.trim();
-  if (!trimmed) {
-    return false;
-  }
-  if (trimmed.startsWith('/') || trimmed.startsWith('#') || trimmed.startsWith('.')) {
-    return true;
-  }
-  try {
-    return SAFE_PROTOCOLS.has(new URL(trimmed).protocol);
-  } catch {
-    return false;
-  }
-};
-
 const markdownCSS = `
 /* GitHub Markdown CSS - Light theme base */
 .markdown-body {
@@ -335,6 +311,12 @@ ${EMBEDDED_IS_SAFE_URL}
 marked.use({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    del(src) {
+      if (!src.startsWith('~~')) return undefined;
+      return false;
+    }
+  },
   renderer: {
     html() { return ''; },
     link(token) {

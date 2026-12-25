@@ -509,6 +509,39 @@ describe('resolveCodeExecutionWorkspaceContext', () => {
     });
   });
 
+  it.each([
+    { allowed: true, additional: 'other', reason: null },
+    { allowed: true, additional: 'removed', reason: 'missing' },
+    { allowed: false, additional: 'other', reason: 'unsupported' },
+  ])(
+    'validates every requested source in unattended admission: $reason',
+    async ({ allowed, additional, reason }) => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(workspaceStatus([{ id: 'docs' }, { id: 'other' }]));
+      const result = resolveCodeExecutionWorkspaceContext({
+        context: {
+          ...context,
+          codeEnvironmentConfigSchema: {
+            workspaces: { allowCheckoutSelection: false, allowAdditionalWorkspaces: allowed },
+          },
+        },
+        requestedSelections: [
+          { environmentId: 'personal', workspaceId: 'docs', additionalWorkspaceIds: [additional] },
+        ],
+        environments,
+        getAppConfig,
+        verifyAllRoots: true,
+      });
+      if (reason) await expect(result).rejects.toMatchObject({ reason });
+      else
+        await expect(result).resolves.toMatchObject({
+          codeWorkspace: { workspaceId: 'docs' },
+          additionalCodeWorkspaces: [{ workspaceId: 'other' }],
+        });
+    },
+  );
+
   it('carries the worker edit features into the selected workspace', async () => {
     const response = workspaceStatus([{ id: 'docs' }]);
     const body = await response.json();
@@ -526,6 +559,54 @@ describe('resolveCodeExecutionWorkspaceContext', () => {
       'expected_base_sha256',
       'tolerant_match',
     ]);
+  });
+
+  it.each([
+    { commandFeatures: ['detached'], configured: undefined, detached: true },
+    { commandFeatures: ['detached'], configured: true, detached: true },
+    { commandFeatures: ['detached'], configured: false, detached: false },
+    { commandFeatures: ['future_feature'], configured: true, detached: false },
+    { commandFeatures: undefined, configured: undefined, detached: false },
+    { commandFeatures: undefined, configured: true, detached: false },
+  ])(
+    'allows detached commands only when advertised and not opted out: $commandFeatures, detachedCommands=$configured',
+    async ({ commandFeatures, configured, detached }) => {
+      const response = workspaceStatus([{ id: 'docs' }]);
+      const body = await response.json();
+      body.capabilities.workspaceTools.commandFeatures = commandFeatures;
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body)));
+
+      const resolved = await resolveCodeExecutionWorkspaceContext({
+        context: {
+          ...context,
+          codeEnvironmentConfigSchema: {
+            workspaces: { allowCheckoutSelection: false, detachedCommands: configured },
+          },
+        },
+        requestedSelections: [{ environmentId: 'personal', workspaceId: 'docs' }],
+        environments,
+        getAppConfig,
+      });
+
+      expect(resolved.codeWorkspace?.workspaceId).toBe('docs');
+      expect(resolved.codeWorkspace?.detachedCommands).toBe(detached ? true : undefined);
+    },
+  );
+
+  it('allows advertised detached commands when the environment sets no workspace policy', async () => {
+    const response = workspaceStatus([{ id: 'docs' }]);
+    const body = await response.json();
+    body.capabilities.workspaceTools.commandFeatures = ['detached'];
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body)));
+
+    const resolved = await resolveCodeExecutionWorkspaceContext({
+      context,
+      requestedSelections: [{ environmentId: 'personal', workspaceId: 'docs' }],
+      environments,
+      getAppConfig,
+    });
+
+    expect(resolved.codeWorkspace?.detachedCommands).toBe(true);
   });
 
   it.each([

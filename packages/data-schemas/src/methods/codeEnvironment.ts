@@ -10,7 +10,7 @@ import type {
 import type { CodeEnvironmentDocument } from '~/types';
 import type { IAclEntry } from '~/types';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const CODE_ENVIRONMENT_TOMBSTONES = 'code_environment_tombstones';
@@ -100,7 +100,7 @@ export async function reserveCodeEnvironmentReference(
       deletionStartedAt: { $exists: false },
     },
     { $push: { pendingAgentReferences: { reservationId, expiresAt } } },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean<CodeEnvironmentDocument>();
   if (reserved != null) return { environmentId, reservationId };
 
@@ -285,16 +285,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
   deleteUserCodeEnvironments: (userId: string | Types.ObjectId) => Promise<number>;
 } {
   const model = () => mongoose.models.CodeEnvironment as Model<CodeEnvironmentDocument>;
-  let setupIndexInitialization: Promise<void> | undefined;
-  async function ensureSetupEnvironmentIndexes(): Promise<void> {
-    const current = (setupIndexInitialization ??= createIndexesWithRetry(model()));
-    try {
-      await current;
-    } catch (error) {
-      if (setupIndexInitialization === current) setupIndexInitialization = undefined;
-      throw error;
-    }
-  }
+  const ensureSetupEnvironmentIndexes = createIndexGate(model);
 
   function setupFilter(binding: CodeEnvironmentSetupBinding) {
     return {
@@ -481,7 +472,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       .findOneAndUpdate(
         { _id: new Types.ObjectId(resourceId), ...setupLiveFilter(binding) },
         { $unset: { registrationPendingAt: 1, registrationReconcileAfter: 1 } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
     if (updated == null) throw new Error('Browser setup registration could not be committed');
@@ -495,7 +486,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       .findOneAndUpdate(
         setupFilter(binding),
         { $set: { setupDiscardedAt: new Date(), registrationPendingAt: new Date() } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
     if (updated != null) {
@@ -654,7 +645,11 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       return await model().findOne(lifecycleFilter).lean<CodeEnvironmentDocument>();
     }
     return await model()
-      .findOneAndUpdate(lifecycleFilter, { $set: updates }, { new: true, runValidators: true })
+      .findOneAndUpdate(
+        lifecycleFilter,
+        { $set: updates },
+        { returnDocument: 'after', runValidators: true },
+      )
       .lean<CodeEnvironmentDocument>();
   }
 
@@ -738,7 +733,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
           },
           $pull: { pendingAgentReferences: { expiresAt: { $lte: now } } },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
   }

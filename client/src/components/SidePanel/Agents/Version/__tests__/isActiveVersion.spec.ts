@@ -1,5 +1,5 @@
 import type { AgentState, VersionRecord } from '../types';
-import { isActiveVersion } from '../isActiveVersion';
+import { isActiveVersion, findActiveVersion } from '../isActiveVersion';
 
 describe('isActiveVersion', () => {
   const createVersion = (overrides = {}): VersionRecord => ({
@@ -438,5 +438,39 @@ describe('isActiveVersion', () => {
       expect(isActiveVersion(versions[0], null, versions)).toBe(false);
       expect(isActiveVersion(versions[1], null, versions)).toBe(false);
     });
+  });
+
+  test('marks the version holding the agent files, not a newer one with other files', () => {
+    const files = (...file_ids: string[]) => ({ file_search: { file_ids } });
+    const saved = createVersion({ tool_resources: files('one', 'two') });
+    const restored = createVersion({ tool_resources: files('one') });
+    const versions = [saved, restored];
+
+    expect(findActiveVersion(versions, createAgentState({ tool_resources: files('one') }))).toBe(
+      restored,
+    );
+  });
+
+  test('reads the files of a version that stored file objects instead of ids', () => {
+    const current = createAgentState({ tool_resources: { file_search: { file_ids: ['one'] } } });
+    const hydrated = createVersion({
+      tool_resources: { file_search: { files: [{ file_id: 'one' }] } },
+    });
+
+    expect(findActiveVersion([hydrated], current)).toBe(hydrated);
+  });
+
+  test('marks no version that would add or drop a file', () => {
+    const files = (...file_ids: string[]) => ({ file_search: { file_ids } });
+    const current = createAgentState({ tool_resources: files('one', 'two') });
+    const saved = createVersion({ tool_resources: files('one') });
+
+    expect(findActiveVersion([saved], current)).toBeNull();
+    const larger = createVersion({ tool_resources: files('one', 'two', 'three') });
+    expect(findActiveVersion([larger], current)).toBeNull();
+
+    /** A version that records no file lists leaves the current ones in place. */
+    const unlisted = createVersion();
+    expect(findActiveVersion([saved, unlisted], current)).toBe(unlisted);
   });
 });

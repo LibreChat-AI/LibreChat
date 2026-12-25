@@ -1,17 +1,24 @@
-import type { BedrockDocumentFormat } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
-import type { ServerRequest } from './http';
+import type { TurnCaller } from '~/agents/scope';
+import type { RequestUser } from './http';
+/** How a speech provider is reached. */
+export interface SpeechTransport {
+  allowedAddresses?: string[];
+  /** The provider's host is the one librechat.yaml sets, not one from a stored override. */
+  operatorHost?: boolean;
+}
+
 export interface STTService {
   getInstance(): Promise<STTService>;
-  getProviderSchema(req: ServerRequest): Promise<[string, object, string[] | undefined]>;
+  getProviderSchema(req: TurnCaller): Promise<[string, object, SpeechTransport]>;
   sttRequest(
     provider: string,
     schema: object,
-    params: { audioBuffer: Buffer; audioFile: AudioFileInfo },
-    allowedAddresses?: string[],
+    params: { audioBuffer: Buffer; audioFile: AudioFileInfo; user?: Partial<RequestUser> },
+    transport?: SpeechTransport,
   ): Promise<string>;
 }
 
@@ -101,19 +108,41 @@ export interface OpenAITextDocumentBlock {
 /** OpenAI Responses API file format */
 export interface OpenAIInputFileBlock {
   type: 'input_file';
+  detail?: 'auto' | 'low' | 'high';
   filename: string;
   file_data: string;
 }
 
-/** Bedrock Converse API document block (passthrough via @langchain/aws) */
+/**
+ * Bedrock document as LangChain's standard base64 file block. The agents SDK decodes it into a
+ * Converse `document` at request time; until then it serializes as a string, not a byte array.
+ */
 export interface BedrockDocumentBlock {
-  type: 'document';
-  document: {
+  type: 'file';
+  source_type: 'base64';
+  mime_type: string;
+  data: string;
+  metadata: { name: string };
+}
+
+/**
+ * A document in a history that agents on different providers read, as LangChain's standard
+ * base64 file block. The agents SDK converts it into each agent's own document format, and
+ * leaves it out for a provider that cannot read its type.
+ */
+export interface SharedDocumentBlock {
+  type: 'file';
+  source_type: 'base64';
+  mime_type: string;
+  data: string;
+  metadata: {
+    /** The name Bedrock reads, in the characters it accepts. */
     name: string;
-    format: BedrockDocumentFormat;
-    source: {
-      bytes: Buffer;
-    };
+    /** The name OpenAI's file parts carry. */
+    filename: string;
+    /** Anthropic's document context and citations. */
+    context?: string;
+    citations: { enabled: boolean };
   };
 }
 
@@ -123,7 +152,8 @@ export type DocumentBlock =
   | OpenAIFileBlock
   | OpenAITextDocumentBlock
   | OpenAIInputFileBlock
-  | BedrockDocumentBlock;
+  | BedrockDocumentBlock
+  | SharedDocumentBlock;
 
 export interface DocumentResult {
   documents: DocumentBlock[];
@@ -182,14 +212,16 @@ export interface ProcessedFile<T = IMongoFile> {
 
 /** Subset of storage strategy functions needed by download and delete access flows. */
 export interface StrategyFunctions {
+  /** Canonical object identity independent of renewable delivery URLs. */
+  getStorageKey?: (file: { filepath: string; storageKey?: string | null }) => string;
   getDownloadStream: (
-    req: ServerRequest,
+    req: TurnCaller,
     filepath: string,
     options?: { signal?: AbortSignal },
   ) => Promise<Readable>;
   getDownloadURL?: (params: DownloadURLParams) => Promise<string>;
   deleteFile?: (
-    req: ServerRequest,
+    req: TurnCaller,
     file: {
       filepath: string;
       storageKey?: string | null;

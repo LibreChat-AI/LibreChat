@@ -1,30 +1,13 @@
 import {
   QueryKeys,
-  EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
-  defaultAssistantsVersion,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
-import type { TConversation, TEndpointsConfig, Agent, Assistant } from 'librechat-data-provider';
+import type { TConversation, TEndpointsConfig, Agent } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
 
 export { isHistoryRevalidating } from '@librechat/chat/react';
-
-export function assistantKey(
-  endpoint: string,
-  id: string | null | undefined,
-  version: string | number,
-  model: string | null | undefined,
-) {
-  return [
-    QueryKeys.assistant,
-    endpoint,
-    id,
-    version,
-    endpoint === EModelEndpoint.azureAssistants ? model : undefined,
-  ] as const;
-}
 
 /** Catalog membership is not required to send to an explicit, authorized target. */
 export function isTargetReady(
@@ -32,7 +15,8 @@ export function isTargetReady(
   conversation: TConversation | null,
 ): boolean {
   const endpoint = conversation?.endpoint;
-  if (!endpoint) return false;
+  if (!endpoint || isRetiredEndpoint(endpoint) || isRetiredEndpoint(conversation?.endpointType))
+    return false;
   const endpoints = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
   if (!endpoints?.[endpoint]) return false;
   if (isAgentsEndpoint(endpoint)) {
@@ -41,14 +25,6 @@ export function isTargetReady(
     if (isEphemeralAgentId(id)) return !!conversation?.model;
     const agent = queryClient.getQueryState<Agent>([QueryKeys.agent, id]);
     return agent?.status === 'success' && agent.data?.id === id;
-  }
-  if (isAssistantsEndpoint(endpoint)) {
-    const id = conversation?.assistant_id;
-    const version = endpoints[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-    const assistant = queryClient.getQueryState<Assistant>(
-      assistantKey(endpoint, id, version, conversation?.model),
-    );
-    return assistant?.status === 'success' && !assistant.isInvalidated && assistant.data?.id === id;
   }
   return !!conversation?.model;
 }

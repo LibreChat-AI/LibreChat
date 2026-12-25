@@ -1,11 +1,7 @@
 import { useSetAtom } from 'jotai';
+import { ConversationListResponse } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { dataService, MutationKeys, QueryKeys, defaultOrderQuery } from 'librechat-data-provider';
-import {
-  Constants,
-  defaultAssistantsVersion,
-  ConversationListResponse,
-} from 'librechat-data-provider';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient, QueryKey, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import {
@@ -24,16 +20,17 @@ import {
   updateConvoInAllQueries,
   removeConvoFromAllQueries,
   CONVERSATION_LIST_KEYS,
-  clearArchivedConversationMessagesCache,
+  clearNewConversationAlias,
   clearDeletedConversationMessagesCache,
 } from '~/utils';
 import useUpdateTagsInConvo from '~/hooks/Conversations/useUpdateTagsInConvo';
 import { chatFilterTagsAtom } from '~/components/Conversations/chatFilters';
 import { updateConversationTag } from '~/utils/conversationTags';
-import { invalidateAssistantDetails } from './Assistants/cache';
 import { isTemporaryConversation } from '~/utils/conversation';
 import { markTitleGenerationProcessed } from './SSE/queries';
+import { mergeDraftApproval } from '~/utils/draftApproval';
 import { useConversationTagsQuery } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 export const useUpdateConversationMutation = (
   id: string,
@@ -77,7 +74,14 @@ export const useUpdateConversationMutation = (
             updatedAt: updatedConvo.updatedAt,
           };
         };
-        queryClient.setQueryData<t.TConversation>([QueryKeys.conversation, targetId], applyRename);
+        queryClient.setQueryData<t.TConversation>([QueryKeys.conversation, targetId], (previous) =>
+          applyRename(
+            previous ??
+              (updatedConvo.conversationId === targetId
+                ? mergeDraftApproval(queryClient, updatedConvo)
+                : updatedConvo),
+          ),
+        );
         updateConvoInAllQueries(queryClient, targetId, applyRename);
         /* A title-keyset cursor encodes the old ordering; patching loaded rows
          * cannot repair boundaries that have not been fetched yet. */
@@ -163,12 +167,16 @@ export const useArchiveConvoMutation = (
           }
         }
 
+        const restored =
+          !isArchived && _data.conversationId === vars.conversationId
+            ? mergeDraftApproval(queryClient, _data)
+            : _data;
         queryClient.setQueryData(
           [QueryKeys.conversation, vars.conversationId],
-          isArchived ? null : _data,
+          isArchived ? null : restored,
         );
         if (isArchived) {
-          clearArchivedConversationMessagesCache(queryClient, vars.conversationId);
+          clearNewConversationAlias(queryClient, vars.conversationId);
         }
         if (_data.chatProjectId) {
           queryClient.invalidateQueries([QueryKeys.project, _data.chatProjectId]);
@@ -977,17 +985,18 @@ const setConversationSharedFlag = (
 const syncSharedLinkQueries = (
   queryClient: QueryClient,
   data: t.TSharedLinkResponse,
-  requestedSnapshotFiles?: boolean,
+  { snapshotFiles, includeArtifacts }: t.TSharedLinkChoices,
 ): void => {
   queryClient.setQueryData<t.TSharedLinkGetResponse>(
     [QueryKeys.sharedLinks, data.conversationId],
     (previous) => ({
       ...previous,
       ...data,
-      // The response never echoes the file choice, and the dialog reads a resolved
-      // entry with no choice as the enabled default, so an opt-out would flip back on
-      // between here and the refetch.
-      ...(requestedSnapshotFiles !== undefined && { snapshotFiles: requestedSnapshotFiles }),
+      // The response never echoes the choices, and the dialog reads a resolved
+      // entry with no file choice as the enabled default, so an opt-out would flip back on
+      // between here and the refetch. A link saved without artifacts has none.
+      ...(snapshotFiles !== undefined && { snapshotFiles }),
+      includeArtifacts: includeArtifacts === true,
       success: true,
     }),
   );
@@ -1000,36 +1009,28 @@ const syncSharedLinkQueries = (
 export const useCreateSharedLinkMutation = (
   options?: t.MutationOptions<
     t.TCreateShareLinkRequest,
-    { conversationId: string; targetMessageId?: string; snapshotFiles?: boolean }
+    { conversationId: string; targetMessageId?: string } & t.TSharedLinkChoices
   >,
 ): UseMutationResult<
   t.TSharedLinkResponse,
   unknown,
-  { conversationId: string; targetMessageId?: string; snapshotFiles?: boolean },
+  { conversationId: string; targetMessageId?: string } & t.TSharedLinkChoices,
   unknown
 > => {
   const queryClient = useQueryClient();
 
   const { onSuccess, ..._options } = options || {};
   return useMutation(
-    ({
-      conversationId,
-      targetMessageId,
-      snapshotFiles,
-    }: {
-      conversationId: string;
-      targetMessageId?: string;
-      snapshotFiles?: boolean;
-    }) => {
+    ({ conversationId, targetMessageId, ...choices }) => {
       if (!conversationId) {
         throw new Error('Conversation ID is required');
       }
 
-      return dataService.createSharedLink(conversationId, targetMessageId, snapshotFiles);
+      return dataService.createSharedLink(conversationId, targetMessageId, choices);
     },
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
-        syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        syncSharedLinkQueries(queryClient, _data, vars);
 
         onSuccess?.(_data, vars, context);
       },
@@ -1041,27 +1042,27 @@ export const useCreateSharedLinkMutation = (
 export const useUpdateSharedLinkMutation = (
   options?: t.MutationOptions<
     t.TUpdateShareLinkRequest,
-    t.TUpdateShareLinkRequest & { snapshotFiles?: boolean }
+    t.TUpdateShareLinkRequest & t.TSharedLinkChoices
   >,
 ): UseMutationResult<
   t.TSharedLinkResponse,
   unknown,
-  t.TUpdateShareLinkRequest & { snapshotFiles?: boolean },
+  t.TUpdateShareLinkRequest & t.TSharedLinkChoices,
   unknown
 > => {
   const queryClient = useQueryClient();
 
   const { onSuccess, ..._options } = options || {};
   return useMutation(
-    ({ shareId, targetMessageId, snapshotFiles }) => {
+    ({ shareId, targetMessageId, ...choices }) => {
       if (!shareId) {
         throw new Error('Share ID is required');
       }
-      return dataService.updateSharedLink(shareId, targetMessageId, snapshotFiles);
+      return dataService.updateSharedLink(shareId, targetMessageId, choices);
     },
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
-        syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        syncSharedLinkQueries(queryClient, _data, vars);
 
         onSuccess?.(_data, vars, context);
       },
@@ -1192,17 +1193,15 @@ export const useConversationTagMutation = ({
   const { onSuccess, ..._options } = options || {};
   const setChatFilterTags = useSetAtom(chatFilterTagsAtom);
   const onMutationSuccess: typeof onSuccess = (_data, vars) => {
+    /** Without a loaded list there is nothing to add to, so read it from the server. */
+    if (!queryClient.getQueryData([QueryKeys.conversationTags])) {
+      queryClient
+        .cancelQueries([QueryKeys.conversationTags])
+        .then(() => queryClient.invalidateQueries([QueryKeys.conversationTags]));
+    }
     queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (queryData) => {
       if (!queryData) {
-        return [
-          {
-            count: 1,
-            position: 0,
-            tag: Constants.SAVED_TAG,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ] as t.TConversationTag[];
+        return queryData;
       }
       if (tag === undefined || !tag.length) {
         // Check if the tag already exists
@@ -1494,6 +1493,9 @@ export const useDeleteConversationMutation = (
         if (deletedProjectId) {
           queryClient.invalidateQueries([QueryKeys.project, deletedProjectId]);
         }
+        if (vars.trashFiles) {
+          refreshFileLists(queryClient, data?.filesPending);
+        }
 
         options?.onSuccess?.(data, vars, context);
       },
@@ -1634,11 +1636,18 @@ export const useForkSharedConvoMutation = (
 
   return useMutation(
     (payload: t.TForkSharedConvoRequest) =>
-      dataService.forkSharedConversation(
-        payload.shareId,
-        payload.targetMessageIndex,
-        payload.shareRevision,
-      ),
+      payload.projectId
+        ? dataService.continueProjectChat({
+            projectId: payload.projectId,
+            chatId: payload.shareId,
+            targetMessageIndex: payload.targetMessageIndex,
+            shareRevision: payload.shareRevision,
+          })
+        : dataService.forkSharedConversation(
+            payload.shareId,
+            payload.targetMessageIndex,
+            payload.shareRevision,
+          ),
     {
       onSuccess: (data, vars, context) => {
         const forkedConversation = data.conversation;
@@ -1672,44 +1681,16 @@ export const useForkSharedConvoMutation = (
   );
 };
 
-export const useUploadConversationsMutation = (
-  _options?: t.MutationOptions<t.TImportResponse, FormData>,
-) => {
-  const queryClient = useQueryClient();
-  const { onSuccess, onError, onMutate } = _options || {};
-
-  return useMutation<t.TImportResponse, unknown, FormData>({
-    mutationFn: (formData: FormData) => dataService.importConversationsFile(formData),
-    onSuccess: (data, variables, context) => {
-      /* TODO: optimize to return imported conversations and add manually */
-      queryClient.invalidateQueries([QueryKeys.allConversations]);
-      /** An import can carry already-archived chats. */
-      queryClient.invalidateQueries([QueryKeys.archivedConversations]);
-      /** An imported chat can carry `pinned: true`. */
-      queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
-      if (onSuccess) {
-        onSuccess(data, variables, context);
-      }
-    },
-    onError: (err, variables, context) => {
-      if (onError) {
-        onError(err, variables, context);
-      }
-    },
-    onMutate,
-  });
-};
-
 export const useUpdatePresetMutation = (
   options?: t.UpdatePresetOptions,
 ): UseMutationResult<
   t.TPreset, // response data
   unknown,
-  t.TPreset,
+  t.TPresetUpdate,
   unknown
 > => {
   return useMutation([MutationKeys.updatePreset], {
-    mutationFn: (preset: t.TPreset) => dataService.updatePreset(preset),
+    mutationFn: (preset: t.TPresetUpdate) => dataService.updatePreset(preset),
     ...(options || {}),
   });
 };
@@ -1770,328 +1751,6 @@ export const useTextToSpeechMutation = (
   return useMutation([MutationKeys.textToSpeech], {
     mutationFn: (variables: FormData) => dataService.textToSpeech(variables),
     ...(options || {}),
-  });
-};
-
-/**
- * ASSISTANTS
- */
-
-/**
- * Create a new assistant
- */
-export const useCreateAssistantMutation = (
-  options?: t.CreateAssistantMutationOptions,
-): UseMutationResult<t.Assistant, Error, t.AssistantCreateParams> => {
-  const queryClient = useQueryClient();
-  return useMutation<t.Assistant, Error, t.AssistantCreateParams>(
-    (newAssistantData: t.AssistantCreateParams) => dataService.createAssistant(newAssistantData),
-    {
-      onMutate: (variables) => options?.onMutate?.(variables),
-      onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSettled: options?.onSettled,
-      onSuccess: (newAssistant, variables, context) => {
-        invalidateAssistantDetails(queryClient, variables.endpoint, newAssistant.id);
-        const listRes = queryClient.getQueryData<t.AssistantListResponse>([
-          QueryKeys.assistants,
-          variables.endpoint,
-          defaultOrderQuery,
-        ]);
-
-        if (!listRes) {
-          return options?.onSuccess?.(newAssistant, variables, context);
-        }
-
-        const currentAssistants = [newAssistant, ...JSON.parse(JSON.stringify(listRes.data))];
-
-        queryClient.setQueryData<t.AssistantListResponse>(
-          [QueryKeys.assistants, variables.endpoint, defaultOrderQuery],
-          {
-            ...listRes,
-            data: currentAssistants,
-          },
-        );
-        return options?.onSuccess?.(newAssistant, variables, context);
-      },
-    },
-  );
-};
-
-/**
- * Hook for updating an assistant
- */
-export const useUpdateAssistantMutation = (
-  options?: t.UpdateAssistantMutationOptions,
-): UseMutationResult<
-  t.Assistant,
-  Error,
-  { assistant_id: string; data: t.AssistantUpdateParams }
-> => {
-  const queryClient = useQueryClient();
-  return useMutation<t.Assistant, Error, t.UpdateAssistantVariables>(
-    ({ assistant_id, data }: { assistant_id: string; data: t.AssistantUpdateParams }) => {
-      const { endpoint } = data;
-      const endpointsConfig = queryClient.getQueryData<t.TEndpointsConfig>([QueryKeys.endpoints]);
-      const endpointConfig = endpointsConfig?.[endpoint];
-      const version = endpointConfig?.version ?? defaultAssistantsVersion[endpoint];
-      return dataService.updateAssistant({
-        data,
-        version,
-        assistant_id,
-      });
-    },
-    {
-      onMutate: (variables) => options?.onMutate?.(variables),
-      onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSettled: options?.onSettled,
-      onSuccess: (updatedAssistant, variables, context) => {
-        invalidateAssistantDetails(queryClient, variables.data.endpoint, variables.assistant_id);
-        const listRes = queryClient.getQueryData<t.AssistantListResponse>([
-          QueryKeys.assistants,
-          variables.data.endpoint,
-          defaultOrderQuery,
-        ]);
-
-        if (!listRes) {
-          return options?.onSuccess?.(updatedAssistant, variables, context);
-        }
-
-        queryClient.setQueryData<t.AssistantDocument[]>(
-          [QueryKeys.assistantDocs, variables.data.endpoint],
-          (prev) => {
-            if (!prev) {
-              return prev;
-            }
-            return prev.map((doc) => {
-              if (doc.assistant_id === variables.assistant_id) {
-                return {
-                  ...doc,
-                  conversation_starters: updatedAssistant.conversation_starters,
-                  append_current_datetime: variables.data.append_current_datetime,
-                };
-              }
-              return doc;
-            });
-          },
-        );
-
-        queryClient.setQueryData<t.AssistantListResponse>(
-          [QueryKeys.assistants, variables.data.endpoint, defaultOrderQuery],
-          {
-            ...listRes,
-            data: listRes.data.map((assistant) => {
-              if (assistant.id === variables.assistant_id) {
-                return updatedAssistant;
-              }
-              return assistant;
-            }),
-          },
-        );
-        return options?.onSuccess?.(updatedAssistant, variables, context);
-      },
-    },
-  );
-};
-
-/**
- * Hook for deleting an assistant
- */
-export const useDeleteAssistantMutation = (
-  options?: t.DeleteAssistantMutationOptions,
-): UseMutationResult<void, Error, t.DeleteAssistantBody> => {
-  const queryClient = useQueryClient();
-  return useMutation<void, Error, t.DeleteAssistantBody>(
-    ({ assistant_id, model, endpoint }: t.DeleteAssistantBody) => {
-      const endpointsConfig = queryClient.getQueryData<t.TEndpointsConfig>([QueryKeys.endpoints]);
-      const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-      return dataService.deleteAssistant({ assistant_id, model, version, endpoint });
-    },
-    {
-      onMutate: (variables) => options?.onMutate?.(variables),
-      onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSettled: options?.onSettled,
-      onSuccess: (_data, variables, context) => {
-        invalidateAssistantDetails(queryClient, variables.endpoint, variables.assistant_id);
-        const listRes = queryClient.getQueryData<t.AssistantListResponse>([
-          QueryKeys.assistants,
-          variables.endpoint,
-          defaultOrderQuery,
-        ]);
-
-        if (!listRes) {
-          return options?.onSuccess?.(_data, variables, context);
-        }
-
-        const data = listRes.data.filter((assistant) => assistant.id !== variables.assistant_id);
-
-        queryClient.setQueryData<t.AssistantListResponse>(
-          [QueryKeys.assistants, variables.endpoint, defaultOrderQuery],
-          {
-            ...listRes,
-            data,
-          },
-        );
-
-        return options?.onSuccess?.(_data, variables, context);
-      },
-    },
-  );
-};
-
-/**
- * Hook for uploading an assistant avatar
- */
-export const useUploadAssistantAvatarMutation = (
-  options?: t.UploadAssistantAvatarOptions,
-): UseMutationResult<
-  t.Assistant, // response data
-  unknown, // error
-  t.AssistantAvatarVariables, // request
-  unknown // context
-> => {
-  const queryClient = useQueryClient();
-  return useMutation<t.Assistant, unknown, t.AssistantAvatarVariables>(
-    [MutationKeys.assistantAvatarUpload],
-    {
-      mutationFn: ({ postCreation: _postCreation, ...variables }: t.AssistantAvatarVariables) =>
-        dataService.uploadAssistantAvatar(variables),
-      ...(options || {}),
-      onSuccess: (assistant, variables, context) => {
-        invalidateAssistantDetails(queryClient, variables.endpoint, variables.assistant_id);
-        return options?.onSuccess?.(assistant, variables, context);
-      },
-    },
-  );
-};
-
-/**
- * Hook for updating Assistant Actions
- */
-export const useUpdateAction = (
-  options?: t.UpdateActionOptions,
-): UseMutationResult<
-  t.UpdateActionResponse, // response data
-  unknown, // error
-  t.UpdateActionVariables, // request
-  unknown // context
-> => {
-  const queryClient = useQueryClient();
-  return useMutation<t.UpdateActionResponse, unknown, t.UpdateActionVariables>(
-    [MutationKeys.updateAction],
-    {
-      mutationFn: (variables: t.UpdateActionVariables) => dataService.updateAction(variables),
-
-      onMutate: (variables) => options?.onMutate?.(variables),
-      onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSettled: options?.onSettled,
-      onSuccess: (updateActionResponse, variables, context) => {
-        invalidateAssistantDetails(queryClient, variables.endpoint, variables.assistant_id);
-        const listRes = queryClient.getQueryData<t.AssistantListResponse>([
-          QueryKeys.assistants,
-          variables.endpoint,
-          defaultOrderQuery,
-        ]);
-
-        if (!listRes) {
-          return options?.onSuccess?.(updateActionResponse, variables, context);
-        }
-
-        const updatedAssistant = updateActionResponse[1];
-
-        queryClient.setQueryData<t.AssistantListResponse>(
-          [QueryKeys.assistants, variables.endpoint, defaultOrderQuery],
-          {
-            ...listRes,
-            data: listRes.data.map((assistant) => {
-              if (assistant.id === variables.assistant_id) {
-                return updatedAssistant;
-              }
-              return assistant;
-            }),
-          },
-        );
-
-        queryClient.setQueryData<t.Action[]>([QueryKeys.actions], (prev) => {
-          return prev
-            ?.map((action) => {
-              if (action.action_id === variables.action_id) {
-                return updateActionResponse[2];
-              }
-              return action;
-            })
-            .concat(
-              variables.action_id != null && variables.action_id ? [] : [updateActionResponse[2]],
-            );
-        });
-
-        return options?.onSuccess?.(updateActionResponse, variables, context);
-      },
-    },
-  );
-};
-
-/**
- * Hook for deleting an Assistant Action
- */
-export const useDeleteAction = (
-  options?: t.DeleteActionOptions,
-): UseMutationResult<
-  void, // response data for a delete operation is typically void
-  Error, // error type
-  t.DeleteActionVariables, // request variables
-  unknown // context
-> => {
-  const queryClient = useQueryClient();
-  return useMutation<void, Error, t.DeleteActionVariables>([MutationKeys.deleteAction], {
-    mutationFn: (variables: t.DeleteActionVariables) => {
-      const { endpoint } = variables;
-      const endpointsConfig = queryClient.getQueryData<t.TEndpointsConfig>([QueryKeys.endpoints]);
-      const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-      return dataService.deleteAction({
-        ...variables,
-        version,
-      });
-    },
-
-    onMutate: (variables) => options?.onMutate?.(variables),
-    onError: (error, variables, context) => options?.onError?.(error, variables, context),
-    onSettled: options?.onSettled,
-    onSuccess: (_data, variables, context) => {
-      invalidateAssistantDetails(queryClient, variables.endpoint, variables.assistant_id);
-      let domain: string | undefined = '';
-      queryClient.setQueryData<t.Action[]>([QueryKeys.actions], (prev) => {
-        return prev?.filter((action) => {
-          domain = action.metadata.domain;
-          return action.action_id !== variables.action_id;
-        });
-      });
-
-      queryClient.setQueryData<t.AssistantListResponse>(
-        [QueryKeys.assistants, variables.endpoint, defaultOrderQuery],
-        (prev) => {
-          if (!prev) {
-            return prev;
-          }
-
-          return {
-            ...prev,
-            data: prev.data.map((assistant) => {
-              if (assistant.id === variables.assistant_id) {
-                return {
-                  ...assistant,
-                  tools: (assistant.tools ?? []).filter(
-                    (tool) => !(tool.function?.name.includes(domain ?? '') ?? false),
-                  ),
-                };
-              }
-              return assistant;
-            }),
-          };
-        },
-      );
-
-      return options?.onSuccess?.(_data, variables, context);
-    },
   });
 };
 

@@ -1,4 +1,5 @@
 import type { MCPOptions, MCPServerUserInput } from '../mcp';
+import type { SupportContact } from './agents';
 
 /**
  * Base MCP Server interface
@@ -36,14 +37,23 @@ export type MCPServerUpdateParams = {
   config?: MCPServerUserInput; // UI fields only (title, description, url, oauth, iconPath)
 };
 
+export type MCPServerOwnerContact = {
+  name?: string;
+};
+
 /**
  * Response for MCP server list endpoint
  */
 export type MCPServerDBObjectResponse = {
   dbId?: string;
   serverName: string;
+  /** Inspection/configuration revision of this server definition. */
+  updatedAt?: number;
   /** True if access is only via agent (not directly shared with user) */
   consumeOnly?: boolean;
+  support_contact?: SupportContact;
+  /** Response-only fallback resolved from the server's first owner. */
+  owner_contact?: MCPServerOwnerContact;
   /** True when chat request fields are required before the server can connect. */
   requestScoped?: boolean;
 } & MCPOptions;
@@ -54,9 +64,15 @@ export type MCPReinitializeFailureReason =
   | 'unreachable'
   | 'missing_custom_user_vars'
   | 'oauth_required'
+  /** The server answered 401 or 403 to a connection made with the user's saved values. */
+  | 'credentials_rejected'
   | 'initialization_failed';
 
 export interface MCPReinitializeResponse {
+  /** Revision of the resolved configuration used by this Connect operation. */
+  configurationUpdatedAt?: number;
+  /** Credential/catalog generation invalidated by this Connect request. */
+  authorizationGeneration?: string;
   success: boolean;
   message: string;
   serverName: string;

@@ -1,0 +1,363 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "pendingEvents": [],
+          "resumeState": {
+            "aggregatedContent": [
+              {
+                "text": "Half an answer",
+                "type": "text"
+              }
+            ],
+            "contextUsage": {
+              "agentId": "<agent main>",
+              "breakdown": {
+                "availableForMessages": "<estimate>",
+                "dynamicInstructionTokens": 0,
+                "instructionTokens": 0,
+                "maxContextTokens": 30400,
+                "messageCount": 1,
+                "messageTokens": "<estimate>",
+                "summaryTokens": 0,
+                "systemMessageTokens": 0,
+                "toolCount": 0,
+                "toolMessageTokens": 0,
+                "toolSchemaTokens": 0,
+                "toolTokenCounts": {}
+              },
+              "calibrationRatio": "<estimate>",
+              "contextBudget": 28880,
+              "effectiveInstructionTokens": 0,
+              "prePruneContextTokens": "<estimate>",
+              "remainingContextTokens": "<estimate>",
+              "runId": "<id:1>"
+            },
+            "conversationId": "<id:2>",
+            "model": "<agent main>",
+            "responseMessageId": "<id:1>",
+            "runSteps": [
+              {
+                "created_at": "<time>",
+                "id": "<step:1>",
+                "index": 0,
+                "runId": "<id:1>",
+                "status": "in_progress",
+                "stepDetails": {
+                  "message_creation": {
+                    "content_type": "text",
+                    "message_id": "chatcmpl-golden-101"
+                  },
+                  "type": "message_creation"
+                },
+                "stepIndex": 0,
+                "type": "message_creation",
+                "usage": null
+              }
+            ],
+            "sender": "Golden main",
+            "userMessage": {
+              "conversationId": "<id:2>",
+              "messageId": "<id:3>",
+              "parentMessageId": "00000000-0000-0000-0000-000000000000",
+              "text": "Hi"
+            }
+          },
+          "sync": true
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "input_tokens": 1101,
+            "model": "golden-main",
+            "output_tokens": 101,
+            "provider": "openAI",
+            "runId": "<id:1>",
+            "seq": 1,
+            "total_tokens": 1202
+          },
+          "event": "on_token_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "closed_at": "<time>",
+            "created_at": "<time>",
+            "id": "<step:1>",
+            "index": 0,
+            "runId": "<id:1>",
+            "status": "completed",
+            "stepIndex": 0,
+            "type": "message_creation"
+          },
+          "event": "on_run_step_closed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "conversation": {
+            "agent_id": "<agent main>",
+            "chatProjectId": null,
+            "codeEnvironmentMode": "without_attached",
+            "conversationId": "<id:2>",
+            "createdAt": "<time>",
+            "endpoint": "agents",
+            "expiredAt": null,
+            "files": [],
+            "isArchived": false,
+            "isMarkedUnread": false,
+            "isTemporary": false,
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:1>",
+            "lastSeenAt": "<time>",
+            "messages": ["<object:1>", "<object:2>"],
+            "resendFiles": true,
+            "tags": [],
+            "title": "New Chat",
+            "updatedAt": "<time>",
+            "user": "<user>"
+          },
+          "final": true,
+          "generationProtocolVersion": 2,
+          "requestMessage": {
+            "conversationId": "<id:2>",
+            "isCreatedByUser": true,
+            "messageId": "<id:3>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "Hi",
+            "tokenCount": "<estimate>"
+          },
+          "responseMessage": {
+            "attachments": [],
+            "content": [
+              {
+                "text": "Half an answer",
+                "type": "text"
+              }
+            ],
+            "conversationId": "<id:2>",
+            "endpoint": "agents",
+            "isCreatedByUser": false,
+            "isEdited": false,
+            "langfuseCentralTraceExportEnabled": true,
+            "langfuseDestinationIds": [],
+            "langfuseSampled": true,
+            "messageId": "<id:1>",
+            "metadata": {
+              "contextUsage": {
+                "agentId": "<agent main>",
+                "breakdown": {
+                  "availableForMessages": "<estimate>",
+                  "dynamicInstructionTokens": 0,
+                  "instructionTokens": 0,
+                  "maxContextTokens": 30400,
+                  "messageCount": 1,
+                  "messageTokens": "<estimate>",
+                  "summaryTokens": 0,
+                  "systemMessageTokens": 0,
+                  "toolCount": 0,
+                  "toolMessageTokens": 0,
+                  "toolSchemaTokens": 0
+                },
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "calibrationRatio": "<estimate>",
+                "completedOutputTokens": 101,
+                "contextBudget": 28880,
+                "effectiveInstructionTokens": 0,
+                "model": "golden-main",
+                "prePruneContextTokens": "<estimate>",
+                "provider": "openAI",
+                "remainingContextTokens": "<estimate>",
+                "runId": "<id:1>"
+              },
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "input": 1101,
+                "output": 101
+              }
+            },
+            "model": "<agent main>",
+            "parentMessageId": "<id:3>",
+            "promptTokens": "<estimate>",
+            "sender": "Golden main",
+            "text": "",
+            "tokenCount": 101
+          },
+          "title": "New Chat"
+        },
+        "event": "message"
+      }
+    ],
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:3>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Hi",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "text": "Half an answer",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:1>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 30400,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 101,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:1>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1101,
+            "output": 101
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:3>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 101,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "messageId": "<id:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "messageId": "<id:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

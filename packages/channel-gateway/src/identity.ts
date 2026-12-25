@@ -1,10 +1,22 @@
 import { z } from 'zod';
-import { channelLinkMessage, isSlackReplyURL } from 'librechat-data-provider';
-import type { ChannelLinkView, ChannelLinkTicket } from 'librechat-data-provider';
+import {
+  channelLinkMessage,
+  isSlackConversationId,
+  isSlackReplyURL,
+  sanitizeSlackActorHandle,
+  workspaceIdentityChannelId,
+} from 'librechat-data-provider';
+import type {
+  ChannelLinkView,
+  ChannelLinkTicket,
+  ChannelRunAdmission,
+} from 'librechat-data-provider';
 import type { SlackClient, SlackBlocks } from './slack';
+import type { ChannelBundle, Logger } from './types';
 import type { ChannelClient } from './client';
-import type { ChannelBundle } from './types';
+import { UNDELIVERED, sendNotice, sendPrivate, told } from './notice';
 import { expectedServiceFailure } from './transport';
+import { logger } from './types';
 
 const confirmationSchema = z
   .object({ linkId: z.string().min(1), revision: z.string().min(1) })
@@ -55,17 +67,54 @@ export function validActorView(
 ): view is ChannelLinkView {
   if (!view) return false;
   const identity = view.identity;
+  if (
+    identity?.tenantId !== tenantId ||
+    identity.teamId !== bundle.channel.slack.teamId ||
+    identity.externalUserId !== actorId ||
+    !view.linkId ||
+    !view.revision ||
+    view.expiresAtMs <= now
+  )
+    return false;
+  if (view.scope === 'workspace') {
+    return (
+      identity.appId === bundle.channel.slack.appId &&
+      identity.channelId ===
+        workspaceIdentityChannelId(bundle.channel.slack.teamId, bundle.channel.slack.appId)
+    );
+  }
+  if (view.state === 'active') {
+    return !identity.appId || identity.appId === bundle.channel.slack.appId;
+  }
   return (
-    identity?.tenantId === tenantId &&
     identity.channelId === bundle.channel.channelId &&
-    identity.teamId === bundle.channel.slack.teamId &&
-    identity.externalUserId === actorId &&
     identity.agentId === bundle.agent.id &&
-    identity.channelRevision === bundle.channel.revision &&
-    !!view.linkId &&
-    !!view.revision &&
-    view.expiresAtMs > now
+    identity.channelRevision === bundle.channel.revision
   );
+}
+
+type Button = { label: string; action: string; value?: string; url?: string };
+
+function escaped(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function noticeBlocks(text: string, button?: Button): SlackBlocks {
+  const blocks: SlackBlocks = [{ type: 'section', text: { type: 'plain_text', text } }];
+  if (button)
+    blocks.push({
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: button.label },
+          action_id: button.action,
+          ...(button.value ? { value: button.value } : {}),
+          ...(button.url ? { url: button.url } : {}),
+        },
+      ],
+    });
+  return blocks;
 }
 
 function safeAccountLabel(label: string | undefined): label is string {
@@ -76,6 +125,7 @@ export class IdentityFlow {
   constructor(
     private readonly client: ChannelClient,
     private readonly slack: SlackClient,
+    private readonly log: Logger = logger,
   ) {}
 
   async open(
@@ -83,6 +133,7 @@ export class IdentityFlow {
     value: string,
     responseUrl: string | undefined,
     signal?: AbortSignal,
+    fallbackHandle?: string,
   ): Promise<void> {
     if (!responseUrl) return;
     if (!isSlackReplyURL(responseUrl)) throw new TypeError('Invalid Slack reply');
@@ -90,7 +141,13 @@ export class IdentityFlow {
       .object({ linkId: z.string().min(1).max(256), attempt: z.string().regex(/^[a-f0-9]{64}$/) })
       .strict()
       .parse(JSON.parse(value));
-    await this.client.identity(actorId, '/reply', { ...reference, responseUrl }, signal);
+    const actorHandle = sanitizeSlackActorHandle(fallbackHandle);
+    await this.client.identity(
+      actorId,
+      '/reply',
+      { ...reference, responseUrl, ...(actorHandle ? { actorHandle } : {}) },
+      signal,
+    );
   }
 
   private async replace(
@@ -101,6 +158,7 @@ export class IdentityFlow {
     actorId: string,
     signal?: AbortSignal,
     blocks?: SlackBlocks,
+    thread?: string,
   ) {
     if (url && isSlackReplyURL(url)) {
       try {
@@ -114,40 +172,123 @@ export class IdentityFlow {
         /* Consent is authoritative; use a fresh private notice when replacement fails. */
       }
     }
-    await this.notify(channelId, actorId, text, bundle, undefined, signal);
+    await this.answer(channelId, actorId, text, bundle, undefined, signal, thread);
   }
 
+  /** Answers the person: see `sendNotice` for where the answer goes. */
+  private answer(
+    channelId: string,
+    actorId: string,
+    text: string,
+    bundle: ChannelBundle,
+    button?: Button,
+    signal?: AbortSignal,
+    thread?: string,
+  ): Promise<boolean> {
+    return sendNotice(
+      this.slack,
+      bundle.credentials.botToken,
+      {
+        channel: channelId,
+        user: actorId,
+        text: escaped(text),
+        blocks: noticeBlocks(text, button),
+        thread,
+      },
+      this.log,
+      signal,
+    );
+  }
+
+  /** Feedback on a button the person pressed: a private reply beside it. */
   async notify(
     channelId: string,
     actorId: string,
     text: string,
     bundle: ChannelBundle,
-    button?: { label: string; action: string; value?: string; url?: string },
+    button?: Button,
     signal?: AbortSignal,
+    /** The thread the note belongs to; without one it appears in the main conversation. */
+    threadTs?: string,
   ): Promise<void> {
-    const blocks: SlackBlocks = [{ type: 'section', text: { type: 'plain_text', text } }];
-    if (button)
-      blocks.push({
-        type: 'actions',
-        elements: [
-          {
-            type: 'button',
-            text: { type: 'plain_text', text: button.label },
-            action_id: button.action,
-            ...(button.value ? { value: button.value } : {}),
-            ...(button.url ? { url: button.url } : {}),
-          },
-        ],
-      });
     await this.slack.ephemeral(
       bundle.credentials.botToken,
-      {
-        channel: channelId,
-        user: actorId,
-        text: text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
-        blocks,
-      },
+      this.reply(channelId, actorId, text, button, threadTs),
       signal,
+    );
+  }
+
+  /** Like `notify`, for what the person acts on or looks up again: see `sendPrivate`. */
+  async keep(
+    channelId: string,
+    actorId: string,
+    text: string,
+    bundle: ChannelBundle,
+    button?: Button,
+    signal?: AbortSignal,
+    threadTs?: string,
+  ): Promise<void> {
+    await sendPrivate(
+      this.slack,
+      bundle.credentials.botToken,
+      this.reply(channelId, actorId, text, button, threadTs),
+      signal,
+    );
+  }
+
+  private reply(
+    channel: string,
+    user: string,
+    text: string,
+    button?: Button,
+    threadTs?: string,
+  ): Parameters<SlackClient['ephemeral']>[1] {
+    return {
+      channel,
+      user,
+      ...(threadTs ? { thread_ts: threadTs } : {}),
+      text: escaped(text),
+      blocks: noticeBlocks(text, button),
+    };
+  }
+
+  /** Only this user sees it. Their message was not run and is not kept, so they send it again. */
+  async promptSignIn(
+    channelId: string,
+    actorId: string,
+    url: string,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+    thread?: string,
+  ): Promise<boolean> {
+    if (!safePrivateURL(url)) throw new Error('Invalid sign-in address');
+    return this.answer(
+      channelId,
+      actorId,
+      `This bot needs its own sign-in to act as you while you are not in ${this.client.config.APP_TITLE}. Yours is missing or has ended. Sign in, then send your message again.`,
+      bundle,
+      { label: 'Sign in', action: 'channel_sign_in_open', url },
+      signal,
+      thread,
+    );
+  }
+
+  /** The person's message was not run, and no later try of it would be. */
+  refused(
+    channelId: string,
+    actorId: string,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+    thread?: string,
+  ): Promise<boolean> {
+    return this.answer(
+      channelId,
+      actorId,
+      `${this.client.config.APP_TITLE} could not accept this message, so it was not run. Ask your ${this.client.config.APP_TITLE} administrator to check this Slack connection.`,
+      bundle,
+      undefined,
+      signal,
+      thread,
     );
   }
 
@@ -156,29 +297,33 @@ export class IdentityFlow {
     actorId: string,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    thread?: string,
   ) {
-    return this.notify(
+    return this.answer(
       channelId,
       actorId,
       'This account-link action is stale or unavailable. Retry your mention to check your own account link. The original request was not run.',
       bundle,
       undefined,
       signal,
+      thread,
     );
   }
 
-  private async withAvailability(
+  private async withAvailability<T>(
     channelId: string,
     actorId: string,
     bundle: ChannelBundle,
     signal: AbortSignal | undefined,
-    work: () => Promise<void>,
-  ): Promise<void> {
+    work: () => Promise<T>,
+    thread?: string,
+  ): Promise<T | 'link_unavailable' | typeof UNDELIVERED> {
     try {
-      await work();
+      return await work();
     } catch (error) {
       if (!expectedServiceFailure(error)) throw error;
-      await this.unavailable(channelId, actorId, bundle, signal);
+      const sent = await this.unavailable(channelId, actorId, bundle, signal, thread);
+      return sent ? 'link_unavailable' : UNDELIVERED;
     }
   }
 
@@ -187,15 +332,31 @@ export class IdentityFlow {
     actorId: string,
     bundle: ChannelBundle,
     signal?: AbortSignal,
-  ): Promise<void> {
-    return this.withAvailability(channelId, actorId, bundle, signal, async () => {
+    options?: {
+      pendingPrompt?: ChannelRunAdmission;
+      attachments?: true;
+      fallbackHandle?: string;
+      /** Thread of the person's message. */
+      thread?: string;
+    },
+  ): Promise<
+    | 'asked_to_link'
+    | 'asked_to_confirm'
+    | 'not_authorized'
+    | 'link_unavailable'
+    | typeof UNDELIVERED
+  > {
+    const thread = options?.thread;
+    const unavailable = () =>
+      told(this.unavailable(channelId, actorId, bundle, signal, thread), 'link_unavailable');
+    const work = async () => {
       const current = await this.client.identity<ChannelLinkView | null>(
         actorId,
         '',
         undefined,
         signal,
       );
-      if (!current.ok) return this.unavailable(channelId, actorId, bundle, signal);
+      if (!current.ok) return unavailable();
       const view = current.value;
       if (view?.state === 'accepted') {
         if (
@@ -204,33 +365,73 @@ export class IdentityFlow {
         )
           throw new Error('Accepted account identity cannot be safely confirmed');
         const message = channelLinkMessage(view);
-        await this.slack.ephemeral(
+        const sent = sendNotice(
+          this.slack,
           bundle.credentials.botToken,
-          { channel: channelId, user: actorId, ...message },
+          { channel: channelId, user: actorId, thread, ...message },
+          this.log,
           signal,
         );
-        return;
+        return told(sent, 'asked_to_confirm');
       }
       if (view?.state === 'active') {
         if (!validActorView(view, this.client.config.CHANNEL_TENANT_ID, actorId, bundle))
           throw new Error('Channel account link changed');
-        return this.notify(
+        const sent = this.answer(
           channelId,
           actorId,
           'Your account is linked, but this channel has not authorized this request. Check your channel access with its owner, then retry your mention.',
           bundle,
           undefined,
           signal,
+          thread,
         );
+        return told(sent, 'not_authorized');
       }
-      const issued = await this.client.identity<ChannelLinkTicket>(actorId, '/ticket', {}, signal);
-      if (!issued.ok) return this.unavailable(channelId, actorId, bundle, signal);
+      const userInfo = await this.slack.getUserInfo(bundle.credentials.botToken, actorId, signal);
+      const actorHandle =
+        (userInfo.ok
+          ? (sanitizeSlackActorHandle(userInfo.user.handle) ??
+            sanitizeSlackActorHandle(userInfo.user.displayName))
+          : undefined) ?? sanitizeSlackActorHandle(options?.fallbackHandle);
+      const originExternalChannelId = isSlackConversationId(channelId) ? channelId : undefined;
+      const ticketPayload: Record<string, unknown> = {
+        ...(actorHandle ? { actorHandle } : {}),
+        ...(originExternalChannelId ? { originExternalChannelId } : {}),
+        ...(options?.pendingPrompt
+          ? {
+              pendingPrompt: {
+                eventId: options.pendingPrompt.eventId,
+                externalChannelId: options.pendingPrompt.externalChannelId,
+                externalThreadKey: options.pendingPrompt.externalThreadKey,
+                externalMessageKey: options.pendingPrompt.externalMessageKey,
+                actor: options.pendingPrompt.actor,
+                input: options.pendingPrompt.input,
+                ...(options.attachments ? { attachments: true as const } : {}),
+              },
+            }
+          : {}),
+      };
+      const issued = await this.client.identity<ChannelLinkTicket>(
+        actorId,
+        '/ticket',
+        ticketPayload,
+        signal,
+      );
+      if (!issued.ok) return unavailable();
       const ticket = issued.value;
       if (!safeIdentityTicket(ticket)) throw new Error('Invalid private account-link ticket');
-      await this.notify(
+      const connect = `Connect your ${this.client.config.APP_TITLE} account to use this bot.`;
+      let promptText = connect;
+      if (options?.pendingPrompt && options.attachments) {
+        promptText = `${connect} Your message text will run automatically once you confirm (attached Slack files are not read).`;
+      } else if (options?.pendingPrompt) {
+        promptText = `${connect} Your message will run automatically once you confirm.`;
+      }
+      const sent = this.answer(
         channelId,
         actorId,
-        'Connect your LibreChat account to use this bot.',
+        promptText,
         bundle,
         {
           label: 'Link account',
@@ -239,8 +440,11 @@ export class IdentityFlow {
           value: JSON.stringify({ linkId: ticket.linkId, attempt: ticket.attempt }),
         },
         signal,
+        thread,
       );
-    });
+      return told(sent, 'asked_to_link');
+    };
+    return this.withAvailability(channelId, actorId, bundle, signal, work, thread);
   }
 
   async confirm(
@@ -250,17 +454,20 @@ export class IdentityFlow {
     bundle: ChannelBundle,
     signal?: AbortSignal,
     responseUrl?: string,
+    fallbackHandle?: string,
+    thread?: string,
   ): Promise<void> {
     if (value.length > 1024) throw new Error('Invalid account confirmation reference');
     const confirmation = confirmationSchema.parse(JSON.parse(value));
-    return this.withAvailability(channelId, actorId, bundle, signal, async () => {
+    const actorHandle = sanitizeSlackActorHandle(fallbackHandle);
+    const work = async () => {
       const current = await this.client.identity<ChannelLinkView | null>(
         actorId,
         '',
         undefined,
         signal,
       );
-      if (!current.ok) return this.unavailable(channelId, actorId, bundle, signal);
+      if (!current.ok) return this.unavailable(channelId, actorId, bundle, signal, thread);
       const view = current.value;
       if (
         view?.state === 'active' &&
@@ -276,6 +483,7 @@ export class IdentityFlow {
           actorId,
           signal,
           message.blocks,
+          thread,
         );
         return;
       }
@@ -292,15 +500,17 @@ export class IdentityFlow {
           channelId,
           actorId,
           signal,
+          undefined,
+          thread,
         );
       }
       const result = await this.client.identity<ChannelLinkView>(
         actorId,
         '/confirm',
-        confirmation,
+        { ...confirmation, ...(actorHandle ? { actorHandle } : {}) },
         signal,
       );
-      if (!result.ok) return this.unavailable(channelId, actorId, bundle, signal);
+      if (!result.ok) return this.unavailable(channelId, actorId, bundle, signal, thread);
       const confirmed = result.value;
       if (
         !validActorView(confirmed, this.client.config.CHANNEL_TENANT_ID, actorId, bundle) ||
@@ -317,7 +527,9 @@ export class IdentityFlow {
         actorId,
         signal,
         message.blocks,
+        thread,
       );
-    });
+    };
+    await this.withAvailability(channelId, actorId, bundle, signal, work, thread);
   }
 }

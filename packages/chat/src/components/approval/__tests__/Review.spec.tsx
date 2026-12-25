@@ -3,7 +3,12 @@
  */
 import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  SCHEDULE_AGENT_LABEL,
+  SUBSCRIBE_AGENT_LABEL,
+  SCHEDULE_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalRequestRenderProps, ApprovalReviewCopy } from '../Review';
 import type { ApprovalResumeHost } from '../../../react/approval';
@@ -20,12 +25,16 @@ const localize: ApprovalReviewCopy = (key, values) => {
     com_ui_review_create_file: `Create ${values?.[0]}`,
     com_ui_review_create_file_generic: 'Create file',
     com_ui_review_edit_file: `Edit ${values?.[0]}`,
+    com_ui_review_improve_skill: `Improve skill ${values?.[0]}`,
     com_ui_review_edit_file_generic: 'Edit file',
     com_ui_proposed_command: 'Proposed command',
     com_ui_proposed_contents: 'Proposed contents',
     com_ui_proposed_replacements: 'Proposed replacements',
     com_ui_proposed_arguments: 'Proposed arguments',
+    com_ui_diff_stats: `${values?.[0]} additions, ${values?.[1]} deletions`,
     com_ui_decisions_selected: `${values?.[0]} of ${values?.[1]} decisions selected`,
+    com_ui_approval_schedule_owner:
+      'You asked to approve each use of this tool when this schedule runs.',
     com_ui_approve: 'Approve',
     com_ui_reject: 'Reject',
     com_ui_continue: 'Continue',
@@ -61,6 +70,7 @@ function renderRequest(props: ApprovalRequestRenderProps) {
 }
 
 jest.mock('@librechat/client', () => ({
+  cn: (...names: unknown[]) => names.filter(Boolean).join(' '),
   Button: jest
     .requireActual('react')
     .forwardRef(
@@ -76,6 +86,7 @@ jest.mock('@librechat/client', () => ({
   TextareaAutosize: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
     <textarea {...props} />
   ),
+  MorphIcon: () => null,
   TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
 }));
 
@@ -135,7 +146,7 @@ describe('PendingToolApproval', () => {
     expect(await screen.findByRole('region', { name: 'Review 2 actions' })).toBeInTheDocument();
     expect(jotaiStore.get(composerOverlayCountFamily('conversation-1'))).toBe(1);
     expect(screen.getByText(/Create src\/new\.ts/)).toBeInTheDocument();
-    expect(screen.getByText('npm test -- new')).toBeInTheDocument();
+    expect(screen.getByText('npm test -- new')).toHaveAttribute('dir', 'ltr');
     expect(screen.getByText('0 of 2 decisions selected')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
 
@@ -235,6 +246,23 @@ describe('PendingToolApproval', () => {
       expect(submitToolApproval).toHaveBeenCalledTimes(2);
     });
 
+    test('an empty balance is named as the reason and Continue can be used again', async () => {
+      const { host, submitToolApproval } = createHost({ conversationId: 'conversation-1' });
+      renderWithHost(host);
+      await approveBoth();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      act(() =>
+        submitToolApproval.mock.calls[0][1].onError({
+          response: { status: 429, data: { code: 'token_balance' } },
+        }),
+      );
+      expect(screen.getByRole('alert')).toHaveTextContent('com_error_token_balance_hidden');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      expect(submitToolApproval).toHaveBeenCalledTimes(2);
+    });
+
     test('Continue does nothing while the host has no live conversation', async () => {
       const { host, submitToolApproval } = createHost(null);
       renderWithHost(host);
@@ -307,5 +335,277 @@ describe('PendingToolApproval', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
       expect(screen.getByTestId('pending-tool-approval-button')).toHaveFocus();
     });
+  });
+
+  describe('reviewing a skill edit', () => {
+    const request = (id: string, args: Record<string, unknown>): Agents.ToolApprovalRequest => ({
+      name: 'edit_file',
+      source: 'librechat_code',
+      tool_call_id: id,
+      arguments: args,
+    });
+    const skillEditAction: Agents.PendingAction = {
+      ...pendingAction,
+      actionId: 'action-2',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            ...request('call-1', {
+              path: 'skills/notes/SKILL.md',
+              title: 'Switch to numbered steps',
+              edits: [
+                { old_text: 'Use bullets.', new_text: 'Use numbered steps.' },
+                { old_text: '-- note', new_text: '' },
+              ],
+            }),
+            description: 'The assistant wants to change the skill "notes"',
+          },
+          request('call-2', { path: 'src/index.ts', old_text: 'one', new_text: 'two' }),
+        ],
+        review_configs: ['call-1', 'call-2'].map((id) => ({
+          action_name: 'edit_file',
+          tool_call_id: id,
+          allowed_decisions: ['approve', 'reject'],
+        })),
+      },
+    };
+
+    test('shows the skill and its change as a diff, and any other edit as arguments', async () => {
+      const jotaiStore = createStore();
+      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), skillEditAction);
+      render(
+        <JotaiProvider store={jotaiStore}>
+          <ApprovalProvider pendingAction={skillEditAction}>
+            <PendingToolApprovalPanel
+              conversationId="conversation-1"
+              localize={localize}
+              renderRequest={renderRequest}
+            />
+          </ApprovalProvider>
+        </JotaiProvider>,
+      );
+
+      const skill = within(
+        (await screen.findByRole('heading', { name: '1. Improve skill notes' })).closest(
+          'section',
+        ) as HTMLElement,
+      );
+      /* The title names the skill, so the caption drops its folder and the generic ask is not repeated. */
+      expect(skill.getByText('SKILL.md')).toBeInTheDocument();
+      expect(skill.queryByText('skills/notes/SKILL.md')).not.toBeInTheDocument();
+      expect(skill.queryByText(/wants to change the skill/)).not.toBeInTheDocument();
+      /* The counts are drawn as signed figures and said in words. */
+      expect(skill.getByText('+1')).toBeInTheDocument();
+      expect(skill.getByText('-2')).toBeInTheDocument();
+      expect(skill.getByText('1 additions, 2 deletions')).toBeInTheDocument();
+      expect(skill.getByText('Switch to numbered steps')).toBeInTheDocument();
+      expect(skill.getByText('Use bullets.')).toBeInTheDocument();
+      expect(skill.getByText('Use numbered steps.')).toBeInTheDocument();
+      /* A removed line that begins like a file header is still a removed line. */
+      expect(skill.getByText('-- note')).toBeInTheDocument();
+      expect(skill.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+
+      const other = within(
+        screen
+          .getByRole('heading', { name: '2. Edit src/index.ts' })
+          .closest('section') as HTMLElement,
+      );
+      expect(other.getByText(/"old_text": "one"/)).toBeInTheDocument();
+      expect(other.queryByTestId('diff-view')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('what a card says above its preview', () => {
+    const describedAction = (description: string): Agents.PendingAction => ({
+      ...pendingAction,
+      actionId: 'action-3',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'send_email',
+            tool_call_id: 'call-1',
+            description,
+            arguments: { to: 'someone@example.com' },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'send_email',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    });
+
+    const renderAction = (action: Agents.PendingAction) => {
+      const jotaiStore = createStore();
+      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), action);
+      render(
+        <JotaiProvider store={jotaiStore}>
+          <ApprovalProvider pendingAction={action}>
+            <PendingToolApprovalPanel
+              conversationId="conversation-1"
+              localize={localize}
+              renderRequest={renderRequest}
+            />
+          </ApprovalProvider>
+        </JotaiProvider>,
+      );
+    };
+
+    test("puts the call's description with its title, a coded one in the reader's language", async () => {
+      renderAction(describedAction('Sends an email on your behalf'));
+      /* A single call carries no number. */
+      const card = within(
+        (await screen.findByRole('heading', { name: 'send_email' })).closest(
+          'section',
+        ) as HTMLElement,
+      );
+      expect(card.getByText('Sends an email on your behalf')).toBeInTheDocument();
+      expect(card.getByText('Proposed arguments')).toBeInTheDocument();
+
+      cleanup();
+      renderAction(describedAction(SCHEDULE_APPROVAL_REASON));
+      expect(
+        await screen.findByText(
+          'You asked to approve each use of this tool when this schedule runs.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(SCHEDULE_APPROVAL_REASON)).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe('reviewing a schedule', () => {
+  const review = async (args: Record<string, unknown>) => {
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'create_schedule',
+            tool_call_id: 'call-1',
+            description: `${SCHEDULE_AGENT_LABEL}Release helper`,
+            arguments: { name: 'Release check', prompt: 'Is it out?', ...args },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'create_schedule',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel
+            conversationId="conversation-1"
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+            renderRequest={renderRequest}
+          />
+        </ApprovalProvider>
+      </JotaiProvider>,
+    );
+    return within(await screen.findByTestId('approval-schedule')).getAllByRole('definition');
+  };
+
+  test('says what runs, when, and where', async () => {
+    const [agent, when, where] = await review({ in_minutes: 120 });
+    expect(agent).toHaveTextContent('Release helper');
+    expect(when).toHaveTextContent('com_ui_approval_schedule_in in 2 hours');
+    expect(where).toHaveTextContent(/^com_ui_approval_schedule_new_chat$/);
+    expect(screen.getByText(/com_ui_review_create_schedule Release check/)).toBeInTheDocument();
+    const prompt = screen.getByRole('region', { name: 'com_ui_prompt' });
+    expect(prompt).toHaveTextContent('Is it out?');
+    expect(prompt).toHaveAttribute('tabindex', '0');
+  });
+
+  test('says how often a repeating one runs, in words, and when next', async () => {
+    const [, when, where] = await review({
+      cron: '0 9 * * *',
+      timezone: 'Asia/Tokyo',
+      where: 'this_chat',
+    });
+    expect(when).toHaveTextContent(
+      /com_ui_approval_schedule_repeats com_ui_schedule_runs_daily 9:00.*\|.*9:00.*\|Asia\/Tokyo/,
+    );
+    expect(where).toHaveTextContent('com_ui_approval_schedule_here');
+  });
+
+  test('gives the shortest time between runs for any other expression', async () => {
+    const [, when, where] = await review({ cron: '*/20 9-17 * * *' });
+    expect(where).toHaveTextContent('com_ui_approval_schedule_new_chats');
+    expect(when).toHaveTextContent('com_ui_approval_schedule_cron */20 9-17 * * *|20 minutes');
+  });
+});
+
+describe('reviewing a subscription', () => {
+  const review = async (args: Record<string, unknown>) => {
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'subscribe',
+            tool_call_id: 'call-1',
+            description: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+            arguments: { item: 'acme/widget#42', ...args },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'subscribe',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel
+            conversationId="conversation-1"
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+            renderRequest={renderRequest}
+          />
+        </ApprovalProvider>
+      </JotaiProvider>,
+    );
+    return within(await screen.findByTestId('approval-subscribe')).getAllByRole('definition');
+  };
+
+  test('says what the chat follows, for how long, and what the agent may do', async () => {
+    const [agent, events, until, where, may] = await review({ instructions: 'Tell me why' });
+    expect(agent).toHaveTextContent('Release helper');
+    expect(events).toHaveTextContent('com_ui_approval_subscribe_events_all');
+    expect(until).toHaveTextContent('com_ui_approval_subscribe_longest');
+    expect(where).toHaveTextContent('com_ui_approval_schedule_here');
+    expect(may).toHaveTextContent('com_ui_approval_subscribe_no_tools');
+    expect(screen.getByText('com_ui_review_subscribe acme/widget#42')).toBeInTheDocument();
+    const body = screen.getByRole('region', { name: 'com_ui_approval_subscribe_instructions' });
+    expect(body).toHaveTextContent('Tell me why');
+  });
+
+  test('names the events it is held to, and says when there are no instructions', async () => {
+    const [, events, until] = await review({
+      events: ['github.pull_request.closed', 'some.other'],
+      days: 3,
+    });
+    expect(events).toHaveTextContent('com_ui_events_origin_closed · some.other');
+    expect(until).toHaveTextContent('com_ui_approval_subscribe_days 3');
+    expect(screen.getByText('com_ui_approval_subscribe_no_instructions')).toBeInTheDocument();
   });
 });

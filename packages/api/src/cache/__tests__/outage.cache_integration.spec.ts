@@ -5,6 +5,8 @@ import { startRedis, sleep, waitUntil } from './outage.helper';
 import { isRedisReady } from '~/app/readiness';
 
 jest.mock('@librechat/data-schemas', () => ({
+  getProtectedTelemetryScope:
+    jest.requireActual('@librechat/data-schemas').getProtectedTelemetryScope,
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('~/utils', () => ({
@@ -191,6 +193,52 @@ describe.each([false, true])('Redis outage recovery (cluster=%s)', (cluster) => 
     attachment.unsubscribe();
   }, 15_000);
 
+  it('replaces a subscription connection that goes silent while every other connection answers', async () => {
+    process.env.REDIS_SUBSCRIBER_PING_INTERVAL = '1';
+    process.env.REDIS_PING_TIMEOUT = '500';
+    await connect();
+    const { createIoRedisSubscriber } = await import('../redisUtils');
+    const { RedisEventTransport } = await import('~/stream/implementations/RedisEventTransport');
+    const io = clients!.ioredisClient!;
+    subscriber = createIoRedisSubscriber(io, 'silent-subscriber');
+    await waitUntil(() => subscriber?.status === 'ready');
+    let recoveries = 0;
+    subscriber.on('ready', () => recoveries++);
+    const transport = new RedisEventTransport(io, subscriber);
+    transports.push(transport);
+    const running: unknown[] = [];
+    await transport.subscribe('running', { onChunk: (event) => running.push(event) }).ready;
+    await transport.emitChunk('running', { value: 'before' });
+    await waitUntil(() => running.length === 1);
+
+    for (let round = 1; round <= 3; round++) {
+      expect(server!.muteSubscribers()).toBe(1);
+      const held = transport.subscribe(`held-${round}`, { onChunk: () => undefined });
+      await held.ready?.catch(() => undefined);
+      await waitUntil(() => recoveries === round && subscriber?.status === 'ready');
+
+      const next: unknown[] = [];
+      await transport.subscribe(`next-${round}`, { onChunk: (event) => next.push(event) }).ready;
+      await transport.emitChunk(`next-${round}`, { round });
+      await transport.emitChunk('running', { round });
+      await waitUntil(() => next.length > 0 && running.length > round);
+    }
+    expect(running).toEqual([{ value: 'before' }, { round: 1 }, { round: 2 }, { round: 3 }]);
+  }, 30_000);
+
+  const keyvExhausted = (): boolean => {
+    const keyv = clients?.keyvRedisClient;
+    if (!keyv) {
+      return false;
+    }
+    if ('isReady' in keyv) {
+      return !keyv.isOpen;
+    }
+    return (
+      keyv.masters.length > 0 && keyv.masters.every((master) => master.client?.isOpen === false)
+    );
+  };
+
   it('honors an explicit finite reconnect budget and remains not ready', async () => {
     process.env.REDIS_RETRY_MAX_ATTEMPTS = '2';
     await connect();
@@ -200,12 +248,16 @@ describe.each([false, true])('Redis outage recovery (cluster=%s)', (cluster) => 
     await subscriber.subscribe('finite-events');
     server!.block();
     await waitUntil(() => !ready());
-    await sleep(2000);
+    await waitUntil(
+      () =>
+        clients!.ioredisClient!.status === 'end' && subscriber?.status === 'end' && keyvExhausted(),
+    );
     server!.restore();
     await sleep(500);
     expect(ready()).toBe(false);
-    expect(clients!.ioredisClient!.status).not.toBe('ready');
-    expect(subscriber.status).not.toBe('ready');
+    expect(clients!.ioredisClient!.status).toBe('end');
+    expect(subscriber.status).toBe('end');
+    expect(keyvExhausted()).toBe(true);
     expect(
       isRedisReady({
         useRedis: true,

@@ -1,12 +1,3 @@
-/**
- * `loadTools` is the shared boundary every runtime crosses to equip
- * `file_search` and `execute_code` — agents, and the Assistants required-action
- * flow through `processRequiredActions`, which never passes the agent capability
- * filter. Before this gate, a role with `FILE_SEARCH.USE` or `RUN_CODE.USE` set
- * to false still got the tool: the permission was stored and served, never
- * checked.
- */
-
 const mockGetRoleByName = jest.fn();
 const mockPrimeSearchFiles = jest.fn(async () => ({ files: [], toolContext: undefined }));
 const mockPrimeCodeFiles = jest.fn(async () => ({ files: [], toolContext: undefined }));
@@ -100,8 +91,6 @@ describe('loadTools — tool role permission gate', () => {
     expect(await loadedNames([Tools.execute_code])).toContain(Tools.execute_code);
   });
 
-  /** The Assistants required-action flow reaches this loader directly, so
-   *  `RUN_CODE` has to be enforced here and not only on the tool-call route. */
   it('does not equip execute_code when the role denies it', async () => {
     deny(PermissionTypes.RUN_CODE);
 
@@ -164,5 +153,16 @@ describe('loadTools — GitHub comparison execution eligibility', () => {
     expect(loadedTools).toHaveLength(1);
     expect(loadedTools[0]).toBeInstanceOf(GitHubCompareTool);
     expect(mockPrimeCodeFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadTools — names inherited from Object', () => {
+  it('loads no tool for them and keeps the real ones', async () => {
+    mockGetRoleByName.mockResolvedValue(buildRole());
+    const names = ['constructor', 'toString', '__proto__'];
+
+    expect(await loadedNames([...names, Tools.file_search])).toEqual([Tools.file_search]);
+    const map = await loadTools({ user: 'user-1', tools: names, options: {}, returnMap: true });
+    expect(Object.keys(map)).toEqual([]);
   });
 });

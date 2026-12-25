@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import debounce from 'lodash/debounce';
 import { useSetRecoilState } from 'recoil';
 import { Constants } from 'librechat-data-provider';
@@ -46,6 +46,7 @@ export const useAutoSave = ({
   isSubmitting,
   conversationId: _conversationId,
   draftId,
+  hasField = true,
   textAreaRef,
   setFiles,
   files,
@@ -60,13 +61,18 @@ export const useAutoSave = ({
    *  conversation draft is stashed on entry and restored when the question
    *  resolves. */
   draftId?: string | null;
+  /** Whether the composer has drawn its text field. A cold load shows a placeholder until the
+   *  chat's endpoint is known, and the field that replaces it still has to be listened to. */
+  hasField?: boolean;
   textAreaRef?: React.RefObject<HTMLTextAreaElement>;
   files: Map<string, ExtendedFile>;
   setFiles: SetterOrUpdater<Map<string, ExtendedFile>>;
 }) => {
   // setting for auto-save
   const { setValue } = useChatFormContext();
-  const { saveDrafts } = useChatSettings();
+  const { saveDrafts, isTemporary } = useChatSettings();
+  /** The setting describes main chat alone; a side chat may be saved while main chat is not. */
+  const temporary = index === 0 && isTemporary;
   const setEphemeralAgent = useSetRecoilState(
     ephemeralAgentByConvoId(_conversationId ?? Constants.NEW_CONVO),
   );
@@ -87,10 +93,8 @@ export const useAutoSave = ({
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
   const readTextToSave = useCallback(
-    (id: string) =>
-      preservedTextRef.current?.id === id
-        ? preservedTextRef.current.text
-        : (textAreaRef?.current?.value ?? ''),
+    (id: string, field = textAreaRef?.current) =>
+      preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
     [textAreaRef],
   );
 
@@ -288,7 +292,10 @@ export const useAutoSave = ({
     currentConversationId === pendingDraftId ? pendingDraftId : conversationId;
   const composerHostRef = useRef({});
   const composerRoute = window.location.pathname + window.location.search;
-  useEffect(() => {
+  /** Re-registering releases the scope and claims it again. Doing both during layout means no
+   * passive effect of the same commit reads the released scope: the upload hooks' ownership check
+   * would take it for a departed composer and remove an attachment that is still uploading. */
+  useLayoutEffect(() => {
     if (!activeStorageId) return;
     return registerComposerDraft(
       index,
@@ -342,16 +349,26 @@ export const useAutoSave = ({
     // for the text area input. It saves the text to localStorage with a debounce to prevent
     // excessive writes.
     const draftStorageId = activeStorageId;
-    if (!saveDrafts || draftStorageId == null || draftStorageId === '') {
+    if (!saveDrafts || !hasField || draftStorageId == null || draftStorageId === '') {
       return;
     }
+
+    const textArea = textAreaRef?.current;
 
     /** Saves the composer's value AT FLUSH TIME rather than the value captured
      * when the event fired. A during-run steer/queue consumes the text and
      * clears the composer programmatically, so a write still in flight would
-     * otherwise land after the submit and restore the just-sent text. */
-    const saveLatest = () =>
-      setDraft({ id: draftStorageId, value: readTextToSave(draftStorageId) });
+     * otherwise land after the submit and restore the just-sent text. A temporary
+     * chat's words are not kept, but emptying one still clears an earlier record. */
+    const saveLatest = () => {
+      /** A composer going away has its ref detached before this flushes: the field it listened
+       * to still holds the words, and reading none would remove the draft. */
+      const value = readTextToSave(draftStorageId, textAreaRef?.current ?? textArea);
+      if (temporary && value !== '') {
+        return;
+      }
+      setDraft({ id: draftStorageId, value });
+    };
 
     /** Use shorter debounce for saving text (25ms) to capture rapid typing */
     const handleInputFast = debounce(saveLatest, 25);
@@ -379,12 +396,19 @@ export const useAutoSave = ({
       }
     };
 
-    const textArea = textAreaRef?.current;
     if (textArea) {
       textArea.addEventListener('input', eventListener);
     }
 
+    const flush = () => {
+      handleInputFast.flush();
+      handleInputSlow.flush();
+    };
+    /** A reload discards the page without unmounting it, so the cleanup below never runs. */
+    window.addEventListener('pagehide', flush);
+
     return () => {
+      window.removeEventListener('pagehide', flush);
       if (textArea) {
         textArea.removeEventListener('input', eventListener);
       }
@@ -395,10 +419,9 @@ export const useAutoSave = ({
        * record left behind was one flush old. Flushing is safe for the case the cancel was
        * protecting — `saveLatest` reads the composer at flush time, so a steer that consumed the
        * text and emptied the composer flushes the emptiness, not the message it just sent. */
-      handleInputFast.flush();
-      handleInputSlow.flush();
+      flush();
     };
-  }, [activeStorageId, saveDrafts, textAreaRef, readTextToSave]);
+  }, [activeStorageId, saveDrafts, temporary, hasField, textAreaRef, readTextToSave]);
 
   const prevConversationIdRef = useRef<string | null>(null);
   const pendingDestinationRef = useRef<string | null>(null);
@@ -450,11 +473,21 @@ export const useAutoSave = ({
       return;
     }
 
+    const startsRun =
+      currentConversationId === conversationDraftId && conversationId === pendingDraftId;
+    const endsRun =
+      currentConversationId === pendingDraftId && conversationId === conversationDraftId;
+    /**
+     * A send empties the composer before its run starts, so words still in it when a run starts
+     * were not sent: a draft written before a rerun, or before a run started elsewhere reached
+     * this conversation. They stay in the field, as staged files do. Restoring the pending
+     * record over them took them out of it, and the end of the run then cleared the
+     * conversation's record, which by then was their only copy.
+     */
+    const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
     const sameComposerPhase =
-      filesRef.current.size > 0 &&
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&
-      ((currentConversationId === conversationDraftId && conversationId === pendingDraftId) ||
-        (currentConversationId === pendingDraftId && conversationId === conversationDraftId));
+      (keepsWords || (filesRef.current.size > 0 && (startsRun || endsRun)));
     // A rerun changes the storage phase, not the owner of an unrelated live draft.
     if (!sameComposerPhase) {
       setFiles((current) => (current.size === 0 ? current : new Map()));
@@ -586,7 +619,21 @@ export const useAutoSave = ({
         saveText(textDraftId);
       } else if (isFilesDraftOwnedByThisTab(getFilesDraft(filesDraftId))) {
         const pendingPastes = restoreFiles(filesDraftId);
-        restoreText(textDraftId, pendingPastes);
+        /**
+         * A composer drawn with words already in it (handed to it by whatever drew it) and no
+         * record to restore keeps them: an empty record is no draft to put in their place. Only
+         * on its first pass, where there is no earlier conversation whose words these could be.
+         */
+        const startsWithWords =
+          currentConversationId == null &&
+          pendingPastes.length === 0 &&
+          (textAreaRef?.current?.value ?? '') !== '' &&
+          (getDraft(textDraftId) ?? '') === '';
+        if (startsWithWords) {
+          saveText(textDraftId);
+        } else {
+          restoreText(textDraftId, pendingPastes);
+        }
       }
     } catch (e) {
       console.error(e);

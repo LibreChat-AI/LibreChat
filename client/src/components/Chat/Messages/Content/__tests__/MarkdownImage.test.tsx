@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import { img as MarkdownImage } from '../MarkdownComponents';
 import { MediaContext } from '~/Providers/MediaContext';
@@ -7,7 +7,7 @@ import { buildAttachmentsByName } from '~/utils/media';
 
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
-  apiBaseUrl: () => 'https://chat.example.com',
+  apiBaseUrl: () => globalThis.location.origin,
 }));
 
 const chart: TAttachment = {
@@ -26,7 +26,7 @@ const renderImage = (src: string, attachments?: TAttachment[]) => {
 };
 
 describe('markdown img', () => {
-  const served = `https://chat.example.com${chart.filepath}`;
+  const served = `${window.location.origin}${chart.filepath}`;
 
   it('resolves a filename the run produced to the real file', () => {
     expect(renderImage('5_dti.png', [chart])).toHaveAttribute('src', served);
@@ -52,7 +52,7 @@ describe('markdown img', () => {
     const other = { ...chart, filepath: '/api/files/other/5_dti.png' } as TAttachment;
     expect(renderImage('/api/files/explicit/5_dti.png', [other])).toHaveAttribute(
       'src',
-      'https://chat.example.com/api/files/explicit/5_dti.png',
+      `${window.location.origin}/api/files/explicit/5_dti.png`,
     );
   });
 
@@ -60,15 +60,17 @@ describe('markdown img', () => {
     expect(renderImage('missing.png', [chart])).toHaveAttribute('src', 'missing.png');
   });
 
-  it('leaves an absolute URL alone', () => {
+  it('waits for consent before loading an absolute external URL', () => {
     const src = 'https://example.com/5_dti.png';
-    expect(renderImage(src, [chart])).toHaveAttribute('src', src);
+    expect(renderImage(src, [chart])).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /DTI/ }));
+    expect(screen.getByRole('img', { name: 'DTI' })).toHaveAttribute('src', src);
   });
 
   it('still prefixes the API base onto a bare /images/ path', () => {
     expect(renderImage('/images/user/pic.png')).toHaveAttribute(
       'src',
-      'https://chat.example.com/images/user/pic.png',
+      `${window.location.origin}/images/user/pic.png`,
     );
   });
 
@@ -77,7 +79,7 @@ describe('markdown img', () => {
     // prefix this 404s on any subpath deployment.
     expect(renderImage('5_dti.png', [chart])).toHaveAttribute(
       'src',
-      `https://chat.example.com${chart.filepath}`,
+      `${window.location.origin}${chart.filepath}`,
     );
   });
 
@@ -85,7 +87,7 @@ describe('markdown img', () => {
     const upload = { ...chart, filepath: '/images/user/5_dti.png' } as TAttachment;
     expect(renderImage('5_dti.png', [upload])).toHaveAttribute(
       'src',
-      'https://chat.example.com/images/user/5_dti.png',
+      `${window.location.origin}/images/user/5_dti.png`,
     );
   });
 

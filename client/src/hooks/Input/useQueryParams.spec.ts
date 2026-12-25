@@ -1,3 +1,4 @@
+import { registerQueuedPrompt } from './queuedPrompt';
 // useQueryParams.spec.ts
 jest.mock('recoil', () => {
   const originalModule = jest.requireActual('recoil');
@@ -17,7 +18,7 @@ jest.mock('~/store', () => ({
   availableTools: { key: 'availableTools', default: [] },
 }));
 
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue } from 'recoil';
@@ -57,7 +58,13 @@ jest.mock('~/hooks/Conversations/useDefaultConvo', () => ({
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: { _currentValue: undefined },
   useAuthContext: jest.fn(),
+}));
+
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: jest.fn(() => false),
 }));
 
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
@@ -89,6 +96,11 @@ jest.mock('~/data-provider', () => {
       data: null,
       isLoading: false,
       error: null,
+    })),
+    useMCPServersQuery: jest.fn(() => ({
+      data: undefined,
+      isLoading: false,
+      isError: false,
     })),
     useListAgentsQuery: jest.fn(() => ({
       data: null,
@@ -137,7 +149,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -202,12 +214,14 @@ describe('useQueryParams', () => {
     startupConfig: {
       modelSpecs?: Partial<NonNullable<TStartupConfig['modelSpecs']>>;
       interface?: Partial<NonNullable<TStartupConfig['interface']>>;
-    } | null = { modelSpecs: { list: [] } },
+      autoSubmitFromUrlOptIn?: boolean;
+    } | null = { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
     options: {
       conversation?: Partial<TConversation>;
       queryClient?: Record<string, unknown>;
       routePending?: boolean;
       targetReady?: boolean;
+      routed?: boolean;
     } = {},
   ) => {
     const textAreaRef = { current: document.createElement('textarea') };
@@ -253,6 +267,7 @@ describe('useQueryParams', () => {
     const hook = renderHook(() =>
       useQueryParams({
         textAreaRef,
+        routed: options.routed,
         routePending: readiness.pending,
         targetReady: readiness.targetReady,
       }),
@@ -281,6 +296,20 @@ describe('useQueryParams', () => {
       },
     };
   };
+
+  it("leaves the route's query to the composer it addresses", () => {
+    /** A composer beside the routed one: the prompt in the URL is not for its conversation. */
+    const hook = mountQuery({ q: 'hi', submit: 'true' }, undefined, { routed: false });
+    act(() => jest.advanceTimersByTime(6000));
+    hook.rerender();
+
+    expect(hook.mockSetValue).not.toHaveBeenCalled();
+    expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+    expect(hook.mockNewConversation).not.toHaveBeenCalled();
+    expect(hook.result.current).toEqual(expect.objectContaining({ isPreparing: false }));
+    /** And it keeps no timer running to watch for one. */
+    expect(jest.getTimerCount()).toBe(0);
+  });
 
   it('shows the URL prompt and pending state before the requested agent is ready', () => {
     const hook = mountQuery({ agent_id: 'agent_test', q: 'hi', submit: 'true' });
@@ -330,7 +359,7 @@ describe('useQueryParams', () => {
     (useLocation as jest.Mock).mockReturnValue({ pathname: '/c/saved-chat', key: 'origin' });
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'recover this chat', submit: 'true' },
-      { modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       {
         conversation: {
           conversationId: 'saved-chat',
@@ -370,7 +399,7 @@ describe('useQueryParams', () => {
   it('stages a non-auto-submit prompt even when the selected target cannot load', () => {
     const hook = mountQuery(
       { q: 'keep this prompt' },
-      { modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       { targetReady: false },
     );
     expect(hook.textAreaRef.current.value).toBe('keep this prompt');
@@ -381,7 +410,7 @@ describe('useQueryParams', () => {
   it('does not apply URL settings until route hydration finishes', () => {
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'after hydration', submit: 'true' },
-      { modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       { routePending: true, targetReady: false },
     );
     expect(hook.mockNewConversation).not.toHaveBeenCalled();
@@ -454,6 +483,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
       {
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: {
           list: [
             {
@@ -489,25 +519,84 @@ describe('useQueryParams', () => {
     expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
   });
 
-  it('honors the server policy disabling auto-submit while still staging the prompt', () => {
-    const hook = mountQuery(
-      { agent_id: 'agent_test', q: 'hi', submit: 'true' },
-      { interface: { autoSubmitFromUrl: false } },
-    );
-    hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
-    hook.rerender();
-    expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'hi', { shouldValidate: true });
-    expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
-    expect(hook.result.current).toEqual(
-      expect.objectContaining({ isPreparing: false, settingsError: false }),
-    );
-  });
+  it.each([{}, { autoSubmitFromUrl: false }, { autoSubmitFromUrl: true }])(
+    'stages a prompt without explicit auto-submit opt-in (%j)',
+    (policy) => {
+      const hook = mountQuery(
+        { agent_id: 'agent_test', q: 'hi', submit: 'true' },
+        { interface: policy },
+      );
+      hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
+      hook.rerender();
+      expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'hi', { shouldValidate: true });
+      expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+      expect(hook.result.current).toEqual(
+        expect.objectContaining({ isPreparing: false, settingsError: false }),
+      );
+    },
+  );
+
+  it.each(['same prompt', 'different prompt'])(
+    'honors the queue send only for the prompt carried by navigation (%s)',
+    (queuedPrompt) => {
+      (useLocation as jest.Mock).mockReturnValue({
+        pathname: '/c/new',
+        key: 'queue-launch',
+        state: { queuedPromptId: registerQueuedPrompt(queuedPrompt) },
+      });
+      const hook = mountQuery({ prompt: 'same prompt', submit: 'true' }, { interface: {} });
+      expect(hook.mockSubmitMessage).toHaveBeenCalledTimes(queuedPrompt === 'same prompt' ? 1 : 0);
+    },
+  );
+
+  it.each([false, true])(
+    'stages a queued prompt when history restores it (with prior POP: %s)',
+    async (withPriorPop) => {
+      jest.useRealTimers();
+      const { createBrowserRouter } =
+        jest.requireActual<typeof import('react-router-dom')>('react-router-dom');
+      const originalURL = window.location.href;
+      const originalState = window.history.state;
+      window.history.replaceState({ idx: 0 }, '', '/c/history-test');
+      const router = createBrowserRouter([{ path: '*' }]);
+      try {
+        const queuedPromptId = registerQueuedPrompt('same prompt');
+        await router.navigate('/c/new?prompt=same+prompt&submit=true', {
+          state: { queuedPromptId },
+        });
+        if (withPriorPop) {
+          await router.navigate(-1);
+          await waitFor(() => expect(router.state.location.pathname).toBe('/c/history-test'));
+          await router.navigate(1);
+        } else {
+          await router.navigate('/c/another');
+          await router.navigate(-1);
+        }
+        await waitFor(() => expect(router.state.location.pathname).toBe('/c/new'));
+        jest.useFakeTimers();
+        (useLocation as jest.Mock).mockReturnValue(router.state.location);
+        const query = Object.fromEntries(new URLSearchParams(router.state.location.search));
+        const hook = mountQuery(query, { interface: { autoSubmitFromUrl: false } });
+        expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'same prompt', {
+          shouldValidate: true,
+        });
+        expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+      } finally {
+        router.dispose();
+        window.history.replaceState(originalState, '', originalURL);
+        jest.useFakeTimers();
+      }
+    },
+  );
 
   it('matches nullable spec settings after the endpoint schema removes them', () => {
     const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', temperature: null };
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
-      { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+      {
+        autoSubmitFromUrlOptIn: true,
+        modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+      },
     );
     const conversation = parseConvo({
       endpoint: EModelEndpoint.openAI,
@@ -527,7 +616,10 @@ describe('useQueryParams', () => {
     const preset = { endpoint, endpointType: null, model: 'gpt-4o' };
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
-      { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+      {
+        autoSubmitFromUrlOptIn: true,
+        modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+      },
     );
     const conversation = buildDefaultConvo({
       models: ['gpt-4o'],
@@ -548,7 +640,10 @@ describe('useQueryParams', () => {
       const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', tools };
       const hook = mountQuery(
         { spec: 'helper', q: 'hi', submit: 'true' },
-        { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+        {
+          autoSubmitFromUrlOptIn: true,
+          modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+        },
       );
       const conversation = buildDefaultConvo({
         models: ['gpt-4o'],
@@ -568,6 +663,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', temperature: '0.1', q: 'hi', submit: 'true' },
       {
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: {
           list: [
             {
@@ -788,7 +884,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -843,7 +939,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -886,7 +982,7 @@ describe('useQueryParams', () => {
     const mockGetQueryData = jest.fn().mockImplementation((key) => {
       const k = Array.isArray(key) ? key[0] : key;
       if (k === 'startupConfig') {
-        return { modelSpecs: { list: [] } };
+        return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
       }
       if (k === 'endpoints') {
         return {};
@@ -981,7 +1077,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -1039,7 +1135,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -1090,7 +1186,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),

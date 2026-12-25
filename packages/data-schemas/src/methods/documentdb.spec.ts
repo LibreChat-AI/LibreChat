@@ -59,6 +59,7 @@ const UPDATE_METHODS = new Set([
  * they have their own detectors below.
  */
 const FORBIDDEN_TOKENS = [
+  '$$NOW',
   '$$REMOVE',
   '$$CURRENT',
   // stages
@@ -531,6 +532,30 @@ function isUnjudgedDottedWhere(node: ts.Node): boolean {
   return !assignsCode;
 }
 
+/** AWS supports this option on aggregate, but not find. Judge only direct option
+ * properties in the aggregate call's second argument; nested pipeline fields and
+ * unproven aliases retain the conservative token verdict.
+ * https://docs.aws.amazon.com/documentdb/latest/devguide/functional-differences.html#functional-differences.lookup
+ */
+function isAggregateDiskOption(node: ts.Node): boolean {
+  const property = node.parent;
+  if (!ts.isPropertyAssignment(property) || property.name !== node) {
+    return false;
+  }
+  const options = property.parent;
+  if (!ts.isObjectLiteralExpression(options)) {
+    return false;
+  }
+  const use = outermostWrapper(options).parent;
+  return (
+    ts.isCallExpression(use) &&
+    ts.isPropertyAccessExpression(use.expression) &&
+    calleeName(use) === 'aggregate' &&
+    use.arguments.length >= 2 &&
+    unwrapExpression(use.arguments[1]) === options
+  );
+}
+
 function findForbiddenTokens(sourceFile: ts.SourceFile): string[] {
   if (OPERATOR_GUARDS.has(sourceFile.fileName)) {
     return [];
@@ -543,6 +568,9 @@ function findForbiddenTokens(sourceFile: ts.SourceFile): string[] {
         (ts.isIdentifier(node) && !ts.isPropertySignature(node.parent)))
     ) {
       for (const token of FORBIDDEN_TOKENS) {
+        if (token === 'allowDiskUse' && node.text === token && isAggregateDiskOption(node)) {
+          continue;
+        }
         if (node.text === token || node.text.startsWith(`${token}.`)) {
           offenses.push(offenseAt(sourceFile, node, token));
         }
@@ -554,33 +582,46 @@ function findForbiddenTokens(sourceFile: ts.SourceFile): string[] {
   return offenses;
 }
 
-/** Reports `.select('...')` string arguments that mix a bare inclusion token
- * with a `+` token where the bare tokens are ONLY `_id`. `_id` alone does not
- * make a Mongoose projection inclusive and a `+` token only un-hides its
- * field, so this exact shape compiles to `{ _id: 1 }` plus a `: 0` exclusion
- * for every OTHER `select: false` sibling — a mixed projection MongoDB
- * tolerates via the `_id` exception but Amazon DocumentDB rejects:
+/** Reports `.select('...')` and `getMessages(..., '...')` string arguments that
+ * mix a bare `_id`-only inclusion with a `+` un-hide or non-`_id` `-` exclusion
+ * token. `_id` alone does not make a Mongoose projection inclusive, so
+ * `'_id +field'` compiles to `{ _id: 1 }` plus a `: 0` exclusion for every
+ * OTHER `select: false` sibling and `'_id -field'` compiles to `{ _id: 1,
+ * field: 0, ... }` — mixed projections MongoDB tolerates via the `_id`
+ * exception but Amazon DocumentDB rejects:
  * `Projections cannot have a mix of inclusion and exclusion`. Every related
- * shape stays legal and is deliberately not flagged (verified empirically): a
- * bare non-`_id` token makes the projection inclusive, turning `+` tokens
- * into plain `field: 1` inclusions; pure-`+` strings compile to
- * all-exclusion; object-form selects are sent verbatim. */
+ * shape stays legal and is deliberately not flagged (verified empirically):
+ * bare `'_id'` compiles to `{ _id: 1 }`; a bare non-`_id` token makes the
+ * projection inclusive, turning `+` tokens into plain `field: 1` inclusions;
+ * pure-`+` strings compile to all-exclusion; object-form selects are sent
+ * verbatim. */
+function isMixedSelectString(value: string): boolean {
+  const tokens = value.split(/\s+/).filter((token) => token.length > 0);
+  const bare = tokens.filter((token) => !token.startsWith('+') && !token.startsWith('-'));
+  const hasUnhide = tokens.some((token) => token.startsWith('+'));
+  const hasNonIdExclude = tokens.some((token) => token.startsWith('-') && token !== '-_id');
+  return (
+    (hasUnhide || hasNonIdExclude) && bare.length > 0 && bare.every((token) => token === '_id')
+  );
+}
+
 function findMixedSelectStrings(sourceFile: ts.SourceFile): string[] {
   const offenses: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === 'select' &&
-      node.arguments.length === 1
-    ) {
-      const argument = unwrapExpression(node.arguments[0]);
-      if (ts.isStringLiteralLike(argument)) {
-        const tokens = argument.text.split(/\s+/).filter((token) => token.length > 0);
-        const bare = tokens.filter((token) => !token.startsWith('+') && !token.startsWith('-'));
-        const hasUnhide = tokens.some((token) => token.startsWith('+'));
-        if (hasUnhide && bare.length > 0 && bare.every((token) => token === '_id')) {
+    if (ts.isCallExpression(node)) {
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'select' &&
+        node.arguments.length === 1
+      ) {
+        const argument = unwrapExpression(node.arguments[0]);
+        if (ts.isStringLiteralLike(argument) && isMixedSelectString(argument.text)) {
           offenses.push(offenseAt(sourceFile, node, `select('${argument.text}')`));
+        }
+      } else if (calleeName(node) === 'getMessages' && node.arguments.length >= 2) {
+        const argument = unwrapExpression(node.arguments[1]);
+        if (ts.isStringLiteralLike(argument) && isMixedSelectString(argument.text)) {
+          offenses.push(offenseAt(sourceFile, node, `getMessages(..., '${argument.text}')`));
         }
       }
     }
@@ -853,9 +894,14 @@ describe('Amazon DocumentDB compatibility', () => {
 
   it('scans the backend workspaces', () => {
     expect(parsedSources.length).toBeGreaterThan(0);
+    expect(
+      parsedSources.some((source) =>
+        source.fileName.startsWith('packages/data-schemas/src/methods/discord/'),
+      ),
+    ).toBe(true);
   });
 
-  it('uses no aggregation-pipeline updates', () => {
+  it('uses no aggregation-pipeline updates, which Mongoose 9 rejects by default', () => {
     expect(parsedSources.flatMap(findPipelineUpdates)).toEqual([]);
   });
 
@@ -889,6 +935,14 @@ describe('Amazon DocumentDB compatibility', () => {
     );
     expect(agentSource).toBeDefined();
     expect(agentSource ? findCorrelatedLookups(agentSource) : []).toEqual([]);
+  });
+
+  it('keeps response artifact catalog reads in the DocumentDB-compatible form', () => {
+    const artifactSource = parsedSources.find(
+      (source) => source.fileName === 'packages/data-schemas/src/methods/artifacts.ts',
+    );
+    expect(artifactSource).toBeDefined();
+    expect(artifactSource ? findCorrelatedLookups(artifactSource) : []).toEqual([]);
   });
 
   it('flags a correlated $lookup let/pipeline form', () => {
@@ -1042,12 +1096,17 @@ describe('Amazon DocumentDB compatibility', () => {
     it.each([
       ['_id with an un-hide token', `Model.find({}).select('_id +hiddenField');`],
       ['regardless of token order', `Model.find({}).select('+hiddenField _id');`],
+      ['_id with a minus exclusion', `Model.find({}).select('_id -internal');`],
+      ['getMessages with _id and un-hide token', `getMessages(filter, '_id +privateText');`],
+      ['getMessages with _id and minus exclusion', `deps.getMessages(filter, '_id -summary');`],
     ])('flags a mixed select string: %s', (_shape, source) => {
       expect(findMixedSelectStrings(parse('fixture.ts', source))).not.toEqual([]);
     });
 
     it.each([
       ['pure un-hide tokens', `Model.find({}).select('+hiddenA +hiddenB');`],
+      ['bare _id inclusion', `Model.find({}).select('_id');`],
+      ['getMessages bare _id inclusion', `getMessages(filter, '_id');`],
       ['pure inclusion string', `Model.find({}).select('_id title user');`],
       ['bare non-_id token makes it inclusive', `Model.find({}).select('title +hiddenField');`],
       ['object-form inclusion', `Model.find({}).select({ _id: 1, hiddenField: 1 });`],
@@ -1056,7 +1115,30 @@ describe('Amazon DocumentDB compatibility', () => {
       expect(findMixedSelectStrings(parse('fixture.ts', source))).toEqual([]);
     });
 
+    it.each([
+      `collection.aggregate([], { allowDiskUse: false });`,
+      `collection.aggregate([], { 'allowDiskUse': true });`,
+      `collection.aggregate([], ({ allowDiskUse: false } as AggregateOptions));`,
+    ])('accepts the supported aggregation disk option: %s', (source) => {
+      expect(findForbiddenTokens(parse('fixture.ts', source))).toEqual([]);
+    });
+
+    it.each([
+      `collection.find({}, { allowDiskUse: false });`,
+      `collection.find({}).allowDiskUse(false);`,
+      `collection.aggregate([{ $project: { allowDiskUse: false } }]);`,
+      `collection.aggregate([], { nested: { allowDiskUse: false } });`,
+      `const options = { allowDiskUse: false }; collection.find({}, options);`,
+    ])('retains the disk-option guard outside proven aggregate options: %s', (source) => {
+      expect(findForbiddenTokens(parse('fixture.ts', source))).not.toEqual([]);
+    });
+
     it('flags forbidden operators in code but not in prose or type members', () => {
+      expect(
+        findForbiddenTokens(
+          parse('fixture.ts', `const filter = { $expr: { $gt: ['$expiresAt', '$$NOW'] } };`),
+        ),
+      ).not.toEqual([]);
       expect(
         findForbiddenTokens(parse('fixture.ts', `const projection = { x: '$$REMOVE' };`)),
       ).not.toEqual([]);

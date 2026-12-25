@@ -1,6 +1,6 @@
 import type { QueryOptions } from 'mongoose';
 import { IToken, TokenCreateData, TokenQuery, TokenUpdateData, TokenDeleteResult } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -24,17 +24,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
   updateToken: (query: TokenQuery, updateData: TokenUpdateData) => Promise<IToken | null>;
   deleteTokens: (query: TokenQuery) => Promise<TokenDeleteResult>;
 } {
-  let indexPromise: Promise<unknown> | null = null;
-
-  function ensureIndexes(): Promise<unknown> {
-    if (!indexPromise) {
-      indexPromise = createIndexesWithRetry(mongoose.models.Token).catch((error: unknown) => {
-        indexPromise = null;
-        throw error;
-      });
-    }
-    return indexPromise;
-  }
+  const ensureIndexes = createIndexGate(() => mongoose.models.Token);
 
   /**
    * Creates a new Token instance.
@@ -90,7 +80,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
           query,
           expectedToken === null ? { $setOnInsert: replacement } : { $set: replacement },
           {
-            new: true,
+            returnDocument: 'after',
             upsert: expectedToken === null,
             runValidators: true,
             setDefaultsOnInsert: true,
@@ -131,7 +121,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
         dataToUpdate.expiresAt = new Date(Date.now() + updateData.expiresIn * 1000);
       }
 
-      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { new: true });
+      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { returnDocument: 'after' });
     } catch (error) {
       logger.debug('An error occurred while updating token', {
         type: error instanceof Error ? error.name : typeof error,

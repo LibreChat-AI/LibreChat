@@ -88,7 +88,10 @@ test.describe('sidebar chat list', () => {
     expect(widened.grid).toBeGreaterThan(initial.grid);
 
     await page.locator('aside').getByTestId('close-sidebar-button').click();
-    await page.locator('aside').getByTestId('open-sidebar-button').click();
+    const aside = page.locator('aside[data-sidebar-shell]');
+    await expect(aside.locator('nav').first()).toHaveAttribute('inert', '');
+    expect((await widths(page)).wrap).toBe(widened.wrap);
+    await aside.getByTestId('open-sidebar-button').click();
 
     const reopened = await settledWidths(page);
     expect(reopened.grid).toBeGreaterThan(initial.grid);
@@ -98,6 +101,45 @@ test.describe('sidebar chat list', () => {
     await page.setViewportSize({ width: 1280, height: 540 });
     const shrunken = await settledWidths(page);
     expect(Math.abs(shrunken.grid - reopened.grid)).toBeLessThanOrEqual(1);
+
+    const grab = async () => {
+      const box = await separator.boundingBox();
+      if (!box) {
+        throw new Error('Missing desktop resize handle');
+      }
+      await page.mouse.move(box.x + box.width / 2, 250);
+      await page.mouse.down();
+    };
+    const drag = async (x: number, width: number) => {
+      await page.mouse.move(x, 250, { steps: 5 });
+      await expect(aside).toHaveCSS('width', `${width}px`);
+      await expect(separator).toHaveAttribute('aria-valuemin', '52');
+      await expect(separator).toHaveAttribute('aria-valuemax', '512');
+      await expect(separator).toHaveAttribute('aria-valuenow', String(width));
+    };
+    const saved = await aside.evaluate((el) => el.clientWidth);
+    await grab();
+    await drag(130, 52);
+    await drag(300, 362);
+    await drag(120, 52);
+    await page.mouse.up();
+    await aside.getByTestId('open-sidebar-button').click();
+    await expect(aside).toHaveCSS('width', `${saved}px`);
+
+    await aside.getByTestId('close-sidebar-button').click();
+    // The separator moves with the shell. Read its hit target once collapse settles.
+    await expect(aside).toHaveCSS('width', '52px');
+    await grab();
+    await drag(410, 410);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(aside).toHaveCSS('width', '52px');
+    await grab();
+    await drag(410, 410);
+    await page.mouse.up();
+    await expect(aside).toHaveCSS('width', '410px');
+    await separator.dblclick();
+    await expect(aside).toHaveCSS('width', '362px');
   });
 });
 
@@ -200,5 +242,33 @@ test.describe('sidebar conversation grouping', () => {
         `header "${label}" row (${rowBox!.height}px) should hug its text (${textBox!.height}px)`,
       ).toBeLessThan(MAX_HEADER_PADDING);
     }
+  });
+});
+
+test.describe('sidebar rail', () => {
+  test('draws the whole focus ring around a rail button reached by keyboard', async ({ page }) => {
+    await page.goto('/c/new', { timeout: 10000 });
+    await expect(page.getByTestId('nav-panel-conversations')).toBeVisible();
+    await page.getByTestId('new-chat-button').focus();
+    /* The next stop is the first button of the rail's scrolling list. */
+    await page.keyboard.press('Tab');
+    await expect(page.locator('[data-testid^="nav-"]:focus-visible')).toHaveCount(1);
+
+    /* The ring is painted 4px outside the button, so every clipping box around it needs that room. */
+    const clipped = await page.locator(':focus-visible').evaluate((element) => {
+      const ring = 4;
+      const box = element.getBoundingClientRect();
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        if (getComputedStyle(node).overflowX === 'visible') {
+          continue;
+        }
+        const clip = node.getBoundingClientRect();
+        if (box.left - ring < clip.left || box.right + ring > clip.right) {
+          return true;
+        }
+      }
+      return false;
+    });
+    expect(clipped).toBe(false);
   });
 });

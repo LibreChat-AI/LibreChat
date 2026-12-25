@@ -4,13 +4,13 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const { MongoClient } = require('mongodb');
 
 /**
- * Mock buildAutoEncryptionOptions to return an empty object so the driver
- * uses a plain MongoClient — no real CSFLE setup required.  The manager
+ * Mock buildAutoEncryptionOptions to return undefined so the driver
+ * uses a plain MongoClient — no real CSFLE setup required. The manager
  * logic under test is state tracking, idempotency, and failure handling;
  * field-level encryption is tested separately by the integration validation.
  */
 jest.mock('../index', () => ({
-  buildAutoEncryptionOptions: jest.fn().mockResolvedValue({}),
+  buildAutoEncryptionOptions: jest.fn().mockResolvedValue(undefined),
 }));
 
 const {

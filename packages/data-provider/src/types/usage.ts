@@ -1,0 +1,46 @@
+export const usageKinds = ['skill', 'prompt', 'mcp', 'agent'] as const;
+export type UsageKind = (typeof usageKinds)[number];
+export type UsageDays = 7 | 30 | 90;
+
+export type UsageTotals = {
+  uses: number;
+  users: number;
+  failed: number;
+  lastUsed: string | null;
+};
+
+export type ItemUsage = UsageTotals & {
+  daily: { date: string; uses: number; failed: number }[];
+};
+
+export type UsageItem = { kind: UsageKind; itemId: string; name: string };
+export type UsageRow = UsageItem & UsageTotals;
+export type UsageDetail = UsageItem &
+  (
+    | (ItemUsage & { limited: false; partial: boolean })
+    | (Pick<UsageTotals, 'uses' | 'users'> & { limited: true })
+  );
+
+export type UsagePeriod = { days: UsageDays } | { fromTimestamp: string; toTimestamp: string };
+export type UsageComparison = UsagePeriod & {
+  kind?: UsageKind;
+  page?: number;
+  order?: 'asc' | 'desc';
+};
+export type UsagePage = { items: UsageRow[]; page: number; hasMore: boolean };
+/** Why a tool call gave no result. `exit` stands apart: a command often ends that way on purpose. */
+export const toolCauses = ['failed', 'timeout', 'empty', 'unstarted', 'exit'] as const;
+export type ToolCause = (typeof toolCauses)[number];
+/** Stands for every tool name the agent does not have. No real tool can have this name. */
+export const UNKNOWN_TOOL = '?';
+
+export type ToolResults = Record<ToolCause, number> &
+  Pick<UsageTotals, 'uses' | 'users'> & { name: string };
+export type ToolResultsParams = UsagePeriod & { page?: number; order?: 'count' | 'share' };
+export type ToolResultsPage = {
+  items: ToolResults[];
+  page: number;
+  hasMore: boolean;
+  partial: boolean;
+};
+export type UsageSection = ItemUsage & { kind: UsageKind; items: UsageRow[] };

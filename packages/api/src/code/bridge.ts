@@ -13,6 +13,8 @@ import type { WorkspaceEditFileFeature } from './edits';
 import { WORKSPACE_EDIT_FILE_FEATURES } from './edits';
 
 const CODE_BRIDGE_REQUEST_TIMEOUT_MS = 10_000;
+/** A bridge host whose clock steps back reports a just-renewed lease as longer than it is. */
+const CODE_BRIDGE_MAX_LEASE_MS = 60_000;
 // Covers 32 roots with 32 bounded action names and escaped metadata per root.
 const CODE_BRIDGE_STATUS_RESPONSE_MAX_BYTES = 256 * 1024;
 
@@ -33,6 +35,11 @@ export type CodeBridgePairing = {
   expiresAt: string;
 };
 
+/** Command features a worker may negotiate; LibreChat only sends a feature's fields once advertised. */
+export type WorkspaceCommandFeature = 'detached';
+
+export const WORKSPACE_COMMAND_FEATURES: readonly WorkspaceCommandFeature[] = ['detached'];
+
 export type CodeBridgeWorkerStatus = {
   status: 'offline' | 'starting' | 'ready';
   leaseExpiresInMs?: number;
@@ -44,6 +51,8 @@ export type CodeBridgeWorkerStatus = {
   programmaticLanguages?: ['bash'];
   /** Negotiated edit features; unknown names are dropped. */
   editFileFeatures?: WorkspaceEditFileFeature[];
+  /** Negotiated command features; unknown names are dropped. */
+  commandFeatures?: WorkspaceCommandFeature[];
   maxCommandTimeoutMs?: number;
 };
 
@@ -64,7 +73,7 @@ export class CodeBridgePairingError extends Error {
 
 export class CodeBridgeLifecycleError extends Error {
   constructor(
-    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed',
+    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed' | 'unconfigured',
     public readonly upstreamStatus?: number,
   ) {
     super(`Code bridge lifecycle request ${reason}`);
@@ -276,11 +285,11 @@ function validWorkspaceOperations(value: unknown): boolean {
   return (knownWorkspaceOperations(value)?.length ?? 0) > 0;
 }
 
-function knownEditFileFeatures(value: unknown): WorkspaceEditFileFeature[] {
+function knownFeatures<T extends string>(known: readonly T[], value: unknown): T[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  return WORKSPACE_EDIT_FILE_FEATURES.filter((feature) => value.includes(feature));
+  return known.filter((feature) => value.includes(feature));
 }
 
 function validWorkspaceCapabilities(value: unknown): value is {
@@ -290,6 +299,7 @@ function validWorkspaceCapabilities(value: unknown): value is {
   workspaces: Array<Omit<CodeWorkspaceDescriptor, 'operations'> & { operations?: string[] }>;
   programmaticLanguages?: unknown;
   editFileFeatures?: unknown;
+  commandFeatures?: unknown;
 } {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
   const capabilities = value as Record<string, unknown>;
@@ -457,8 +467,7 @@ export async function getCodeBridgeWorkerStatus({
       status.leaseExpiresInMs == null ||
       (typeof status.leaseExpiresInMs === 'number' &&
         Number.isSafeInteger(status.leaseExpiresInMs) &&
-        status.leaseExpiresInMs > 0 &&
-        status.leaseExpiresInMs <= 60_000);
+        status.leaseExpiresInMs > 0);
     const validCommandTimeout =
       status.maxCommandTimeoutMs == null ||
       (typeof status.maxCommandTimeoutMs === 'number' &&
@@ -497,7 +506,7 @@ export async function getCodeBridgeWorkerStatus({
     }
     let workspaceStatus: Pick<
       CodeBridgeWorkerStatus,
-      'operations' | 'workspaces' | 'programmaticLanguages' | 'editFileFeatures'
+      'operations' | 'workspaces' | 'programmaticLanguages' | 'editFileFeatures' | 'commandFeatures'
     > = {};
     if (validWorkspaceCapabilities(capabilities?.workspaceTools)) {
       workspaceStatus = {
@@ -518,9 +527,19 @@ export async function getCodeBridgeWorkerStatus({
       ) {
         workspaceStatus.programmaticLanguages = ['bash'];
       }
-      const editFileFeatures = knownEditFileFeatures(capabilities.workspaceTools.editFileFeatures);
+      const editFileFeatures = knownFeatures(
+        WORKSPACE_EDIT_FILE_FEATURES,
+        capabilities.workspaceTools.editFileFeatures,
+      );
       if (editFileFeatures.length > 0) {
         workspaceStatus.editFileFeatures = editFileFeatures;
+      }
+      const commandFeatures = knownFeatures(
+        WORKSPACE_COMMAND_FEATURES,
+        capabilities.workspaceTools.commandFeatures,
+      );
+      if (commandFeatures.length > 0) {
+        workspaceStatus.commandFeatures = commandFeatures;
       }
     } else if (validLegacyWorkspaceCapabilities(capabilities?.workspaceTools)) {
       workspaceStatus = {
@@ -534,7 +553,7 @@ export async function getCodeBridgeWorkerStatus({
         : {}),
       ...(typeof status.leaseExpiresInMs !== 'number'
         ? {}
-        : { leaseExpiresInMs: status.leaseExpiresInMs }),
+        : { leaseExpiresInMs: Math.min(status.leaseExpiresInMs, CODE_BRIDGE_MAX_LEASE_MS) }),
       ...(typeof status.maxCommandTimeoutMs !== 'number'
         ? {}
         : { maxCommandTimeoutMs: status.maxCommandTimeoutMs }),

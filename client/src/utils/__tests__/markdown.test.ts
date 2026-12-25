@@ -1,4 +1,5 @@
-import { isSafeUrl, getMarkdownFiles, EMBEDDED_IS_SAFE_URL } from '../markdown';
+import { isSafeUrl } from '@librechat/chat';
+import { getMarkdownFiles, EMBEDDED_IS_SAFE_URL } from '../markdown';
 
 describe('isSafeUrl', () => {
   it('allows https URLs', () => {
@@ -376,6 +377,19 @@ describe('markdown artifacts', () => {
       expect(html).toContain('renderer:');
       expect(html).toContain('link(token)');
       expect(html).toContain('image(token)');
+    });
+
+    it('should restrict marked strikethrough to double tildes', () => {
+      const html = getMarkdownFiles('# Test')['index.html'];
+      const match = html.match(/marked\.use\((\{[\s\S]*?\})\);\s*document\.getElementById/);
+      expect(match).not.toBeNull();
+      const config = new Function(`${EMBEDDED_IS_SAFE_URL}\nreturn (${match![1]});`)() as {
+        tokenizer: { del: (src: string) => unknown };
+      };
+
+      expect(config.tokenizer.del('~single~')).toBeUndefined();
+      expect(config.tokenizer.del('~5 km to ~10 km')).toBeUndefined();
+      expect(config.tokenizer.del('~~double~~')).toBe(false);
     });
 
     it('should embed the markdown content in the HTML', () => {

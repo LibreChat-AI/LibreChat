@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react';
 import { useAtom, useStore } from 'jotai';
+import { ViolationTypes } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../react/approval';
@@ -15,6 +16,7 @@ import type { AskAnswerStatus } from '../../react/parts/ask';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
+import { markApproval } from '../../core/pending';
 
 export interface ResumeSubmitTransport {
   submitToolApproval: (
@@ -136,9 +138,17 @@ const FALLBACK: ApprovalContextValue = {
   setAskAnswerDraft: () => undefined,
 };
 
-const isExpiredError = (error: unknown): boolean => {
-  const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
-  return status === 409;
+/** Where a failed submission leaves its action. The review of a background response names its
+ *  code `error`, the chat's resume route `code`. */
+const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'error' => {
+  const response = (
+    error as
+      | { response?: { status?: number; data?: { code?: string; error?: string } } }
+      | undefined
+  )?.response;
+  if (response?.status === 409) return 'expired';
+  const code = response?.data?.code ?? response?.data?.error;
+  return code === ViolationTypes.TOKEN_BALANCE ? 'balance' : 'error';
 };
 
 /**
@@ -441,6 +451,8 @@ function submitHost(
  * outside this provider can still resume). A provider host wins when one is present.
  */
 export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
+  /** Whether this view has any way to resume the run: a resume transport or a resume host. */
+  available: boolean;
   submitToolApproval: (actionId: string) => void;
   submitAskAnswer: (
     actionId: string,
@@ -469,13 +481,18 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         onSuccess: () => {
           setStatus(actionId, 'submitted');
           if (!fields) return;
+          if (resumeHost?.readFields()?.conversationId === fields.conversationId) {
+            const thread = resumeHost.readMessages();
+            const next = thread && markApproval(thread.messages, actionId, decisions);
+            if (next) thread.setMessages(next);
+          }
           const pendingAtom = pendingApprovalActionFamily(fields.conversationId);
           if (jotaiStore.get(pendingAtom)?.actionId === actionId) jotaiStore.set(pendingAtom, null);
         },
         onError: (error: unknown) => {
-          const expired = isExpiredError(error);
-          if (!expired) endToolSubmission(actionId);
-          setStatus(actionId, expired ? 'expired' : 'error');
+          const failed = getFailedStatus(error);
+          if (failed !== 'expired') endToolSubmission(actionId);
+          setStatus(actionId, failed);
         },
       };
       if (transport) {
@@ -531,7 +548,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           opts?.onSuccess?.();
         },
         onError: (error: unknown) => {
-          setAskStatus(actionId, isExpiredError(error) ? 'expired' : 'error');
+          setAskStatus(actionId, getFailedStatus(error));
         },
       };
       if (transport) {
@@ -546,5 +563,9 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
     [jotaiStore, resumeHost, setAskStatus, transport],
   );
 
-  return { submitToolApproval, submitAskAnswer };
+  return {
+    available: transport != null || resumeHost != null,
+    submitToolApproval,
+    submitAskAnswer,
+  };
 }

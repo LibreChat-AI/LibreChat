@@ -11,6 +11,9 @@ export interface MenuItemProps {
   onClick?: (e: React.MouseEvent<HTMLButtonElement | HTMLDivElement>) => void;
   icon?: React.ReactNode;
   kbd?: string;
+  /** Keys that do the same without the menu, as they should read, such as `Alt+↑`. Shown at the
+   *  end of the item, except where no pointer can hover and a keyboard is unlikely. */
+  shortcut?: string;
   show?: boolean;
   disabled?: boolean;
   separate?: boolean;
@@ -37,5 +40,9 @@ export interface MenuItemProps {
     | RenderProp<React.HTMLAttributes<any> & { ref?: React.Ref<any> | undefined }>
     | React.ReactElement<any, string | React.JSXElementConstructor<any>>
     | undefined;
+  /** Options rendered together under a non-interactive, accessible section label. */
+  groupItems?: MenuItemProps[];
   subItems?: MenuItemProps[];
+  /** Submenu gutter in pixels at the default UI scale. */
+  subMenuGutter?: number;
 }

@@ -29,6 +29,9 @@ import {
   WORKSPACE_QUEUE_MAX_WAIT_MS,
 } from './workspace';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
+import { unknownArguments, unknownArgumentsMessage } from './arguments';
+import { formatDuration, formatMemory } from './resources';
+import { toWorkspaceRelativePath } from './paths';
 
 const DEFAULT_OUTPUT_BYTES = 256 * 1024;
 
@@ -80,8 +83,12 @@ Session behavior:
 const ATTACHED_WORKSPACE_NATIVE_SANDBOX_SCRATCH =
   '- / and /tmp are read-only; write scratch files to $TMPDIR or the workspace. Programs that hardcode /tmp fail.';
 
-const ATTACHED_WORKSPACE_BASH_RULES = `- Results show the starting directory, not the final one; scripts are not rewritten.
-- Use cwd for directory-scoped commands; keep cd for shell state or root access.
+/** Shown only when background calls are sent detached, so they stop holding their worktree. */
+const ATTACHED_WORKSPACE_DETACHED_BACKGROUND =
+  '- A run_in_background command runs alongside later commands in the same worktree; do not background one that later commands depend on finishing first (installs, git operations).';
+
+const ATTACHED_WORKSPACE_BASH_RULES = `- Set cwd to the folder a command belongs to instead of starting with cd; it takes the "workspace/..." paths tools print.
+- Results show the starting directory, not the final one.
 - Network and file access follow the sandbox policy; network may be unavailable.
 - Input code is already displayed; do not repeat unless asked.
 - Explicitly print every result the user should see.
@@ -115,7 +122,7 @@ const attachedWorkingDirectorySchema: BoundedWorkingDirectorySchema = {
   type: 'string',
   maxLength: 4096,
   description:
-    'Optional working directory relative to the selected workspace root, such as "packages/api". The command starts there; do not also cd into it. Absolute paths and parent traversal are rejected.',
+    'Optional folder to run in, such as "workspace/packages/api". Defaults to the workspace root. The command starts there; do not also cd into it. Absolute paths and ".." are rejected.',
 };
 
 /** Numeric bounds are valid JSON Schema, but the SDK's schema type omits them. */
@@ -270,7 +277,7 @@ export function resolveAttachedWorkspaceRequestTimeoutMs(
  */
 const linkedWorktreeWorkingDirectorySchema: BoundedWorkingDirectorySchema = {
   ...attachedWorkingDirectorySchema,
-  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.`,
+  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Use create_worktree and remove_worktree when available so siblings can keep running. Git maintenance and shell-based worktree lifecycle calls still require checkout-wide admission.`,
 };
 
 export function buildAttachedWorkspaceBashSchema(
@@ -305,6 +312,36 @@ export function buildAttachedWorkspaceBashSchema(
   };
 }
 
+export function workspaceTargetParameter(ids: string[]): {
+  type: 'string';
+  enum: string[];
+  description: string;
+} {
+  return {
+    type: 'string' as const,
+    enum: ids,
+    description:
+      'Attached workspace ID for this call. Omit to use the default workspace. Paths and cwd are relative to the selected workspace.',
+  };
+}
+
+export function resolveBashWorkspaceCapabilities(context: CodeExecutionContext): {
+  available: boolean;
+  defaultCanExecute: boolean;
+} {
+  const defaultCanExecute =
+    context.environmentType !== 'attached' ||
+    context.codeWorkspace?.operations.includes('execute_command') === true;
+  return {
+    defaultCanExecute,
+    available:
+      defaultCanExecute ||
+      context.additionalCodeWorkspaces?.some(({ operations }) =>
+        operations.includes('execute_command'),
+      ) === true,
+  };
+}
+
 /**
  * This definition is shared with agent metadata. LangChain's JSON Schema
  * dereferencer annotates schemas during validation, so each tool receives an
@@ -318,10 +355,14 @@ export function buildAttachedWorkspaceBashDescription(
   enableToolOutputReferences: boolean,
   environment?: CodeWorkspaceDescriptor['environment'],
   nativeSandbox = false,
+  detachedCommands = false,
 ): string {
-  const base = nativeSandbox
-    ? ATTACHED_WORKSPACE_NATIVE_SANDBOX_BASH_DESCRIPTION
-    : ATTACHED_WORKSPACE_BASH_DESCRIPTION;
+  const base = [
+    ATTACHED_WORKSPACE_BASH_INTRO,
+    ...(nativeSandbox ? [ATTACHED_WORKSPACE_NATIVE_SANDBOX_SCRATCH] : []),
+    ...(detachedCommands ? [ATTACHED_WORKSPACE_DETACHED_BACKGROUND] : []),
+    ATTACHED_WORKSPACE_BASH_RULES,
+  ].join('\n');
   const description = enableToolOutputReferences
     ? `${base}\n\n${BashToolOutputReferencesGuide}`
     : base;
@@ -445,10 +486,22 @@ function formatCommandResult(
   if (result.stdout.length > 0) output += `stdout:\n${result.stdout}\n`;
   if (result.stderr.length > 0) output += `stderr:\n${result.stderr}\n`;
   if (output.length === 0) output = 'Command completed with no output.\n';
+  const { durationMs, peakMemoryBytes, oomKilled } = result.resources ?? {};
   if (result.exitCode != null) output += `[exit code: ${result.exitCode}]`;
-  if (result.signal != null) output += `[terminated by ${result.signal}]`;
-  if (result.timedOut) output += '[timed out]';
+  if (oomKilled === true) {
+    output += `[killed: out of memory${peakMemoryBytes == null ? '' : `, peak memory about ${formatMemory(peakMemoryBytes)}`}]`;
+  } else if (result.signal != null) {
+    output += `[terminated by ${result.signal}]`;
+  }
+  if (result.timedOut) {
+    output +=
+      durationMs == null ? '[timed out]' : `[timed out after ${formatDuration(durationMs)}]`;
+  }
   if (result.truncated) output += '[output truncated]';
+  if (oomKilled === true) {
+    output +=
+      '\nThe machine ran out of memory and stopped this command. Before retrying, reduce its memory use, for example with fewer parallel jobs, and check for partial side effects.';
+  }
   if (result.timedOut) {
     output += `\nCommand reached timeoutMs: ${timeoutMs}. Before retrying, check for partial side effects. Set timeoutMs explicitly up to ${maxTimeoutMs} milliseconds, or use run_in_background: true if available. Background execution uses the same timeout ceiling.`;
   }
@@ -472,7 +525,10 @@ export function createAttachedWorkspaceBashTool({
   minCommandAdmissionMs,
   linkedWorktrees = false,
   nativeSandbox = false,
+  detachedCommands = false,
   onLaneGit,
+  defaultCanExecute = true,
+  additionalWorkspaces = [],
   fetchImpl,
 }: {
   baseUrl: string;
@@ -481,11 +537,15 @@ export function createAttachedWorkspaceBashTool({
   /** Receives the lane's branch and head when a finished command reports them, with the command's
    *  output. It is not awaited and must not throw: a failure here never changes the result. */
   onLaneGit?: (laneGit: WorkspaceLaneGit, output: string) => void;
+  additionalWorkspaces?: readonly NonNullable<CodeExecutionContext['codeWorkspace']>[];
+  defaultCanExecute?: boolean;
   workspaceInstanceId?: string;
   /** The worker runs each `.worktrees/<name>` in its own lane; a matching `cwd` is routed there. */
   linkedWorktrees?: boolean;
   /** The worker advertises its native SRT sandbox profile; describe its read-only filesystem. */
   nativeSandbox?: boolean;
+  /** The worker negotiated detached commands; a background invocation is sent `detached`. */
+  detachedCommands?: boolean;
   environment?: CodeWorkspaceDescriptor['environment'];
   gitIdentity?: AgentGitIdentity | null;
   /** Effective admin/upstream ceiling already intersected with the protocol hard cap. */
@@ -516,17 +576,35 @@ export function createAttachedWorkspaceBashTool({
   const schema = structuredClone(
     buildAttachedWorkspaceBashSchema(
       effectiveMaxTimeoutMs,
-      environment,
+      defaultCanExecute ? environment : undefined,
       linkedWorktrees,
       effectiveDefaultTimeoutMs,
     ),
   );
-  const actions = environment?.actions ?? [];
+  const targets = additionalWorkspaces.filter((workspace) =>
+    workspace.operations.includes('execute_command'),
+  );
+  if (targets.length) {
+    Object.assign(schema.properties ?? {}, {
+      workspace: workspaceTargetParameter([
+        ...(defaultCanExecute ? [workspaceId] : []),
+        ...targets.map((target) => target.workspaceId),
+      ]),
+    });
+  }
+  const actions = defaultCanExecute ? (environment?.actions ?? []) : [];
+  /** The selectors this tool checks itself stay accepted even where the schema omits them. */
+  const parameters = new Set([
+    ...Object.keys(schema.properties ?? {}),
+    'workspace',
+    'environmentAction',
+  ]);
   const bashTool = tool(
     async (
       rawInput: {
         command?: string;
         environmentAction?: string;
+        workspace?: string;
         args?: string[];
         cwd?: string;
         timeoutMs?: number;
@@ -534,7 +612,28 @@ export function createAttachedWorkspaceBashTool({
       },
       config,
     ): Promise<[string, Record<string, never>]> => {
+      const unknown = unknownArguments(rawInput, parameters);
+      if (unknown.length > 0) {
+        throw new Error(unknownArgumentsMessage(BashExecutionToolDefinition.name, unknown));
+      }
+      const target =
+        rawInput.workspace == null || rawInput.workspace === workspaceId
+          ? undefined
+          : targets.find((workspace) => workspace.workspaceId === rawInput.workspace);
+      if (rawInput.workspace != null && rawInput.workspace !== workspaceId && !target) {
+        throw new Error('The requested workspace is no longer attached or cannot run commands.');
+      }
+      if (!target && !defaultCanExecute) {
+        throw new Error('Choose an attached workspace that can run commands.');
+      }
       const action = rawInput.environmentAction;
+      if (target && action !== undefined) {
+        throw new Error('Environment actions require the default workspace.');
+      }
+      const targetId = target?.workspaceId ?? workspaceId;
+      const instance = target ? target.workspaceInstanceId : workspaceInstanceId;
+      const lanes = target ? target.linkedWorktrees === true : linkedWorktrees;
+      const detached = target ? target.detachedCommands === true : detachedCommands;
       if (action !== undefined) {
         if (
           !environment ||
@@ -556,17 +655,16 @@ export function createAttachedWorkspaceBashTool({
       const command =
         action ??
         commandWithGitIdentity(commandWithArguments(rawInput.command!, rawInput.args), gitIdentity);
+      const cwd = rawInput.cwd == null ? undefined : toWorkspaceRelativePath(rawInput.cwd);
+      const background = config?.configurable?.[BACKGROUND_TOOL_INVOCATION_CONFIG_KEY] === true;
       const timeoutMs =
-        rawInput.timeoutMs ??
-        (config?.configurable?.[BACKGROUND_TOOL_INVOCATION_CONFIG_KEY] === true
-          ? effectiveMaxTimeoutMs
-          : effectiveDefaultTimeoutMs);
+        rawInput.timeoutMs ?? (background ? effectiveMaxTimeoutMs : effectiveDefaultTimeoutMs);
       let selectedTimeoutMs = timeoutMs;
       let selectedMaxTimeoutMs = effectiveMaxTimeoutMs;
       const signal = config?.signal;
       const trace = {
         runId: config?.metadata?.run_id,
-        workspaceId,
+        workspaceId: targetId,
         signalPresent: signal != null,
       };
       const onAbort = (): void => {
@@ -579,19 +677,20 @@ export function createAttachedWorkspaceBashTool({
           baseURL: baseUrl,
           /** Passed as a supplier: a queued call outlives its minted token. */
           authHeaders,
-          linkedWorktrees,
+          linkedWorktrees: lanes,
           request: {
             protocolVersion: 1,
             operation: 'execute_command',
-            workspaceId,
-            ...(workspaceInstanceId ? { workspaceInstanceId } : {}),
+            workspaceId: targetId,
+            ...(instance ? { workspaceInstanceId: instance } : {}),
             command,
             ...(action && environment
               ? { environmentAction: { name: action, fingerprint: environment.fingerprint } }
               : {}),
-            ...(rawInput.cwd ? { cwd: rawInput.cwd } : {}),
+            ...(cwd ? { cwd } : {}),
             timeoutMs,
             maxOutputBytes: DEFAULT_OUTPUT_BYTES,
+            ...(detached && background && action === undefined ? { detached: true } : {}),
           },
           ...(admission?.durableRequests === true && rawInput.timeoutMs == null
             ? {
@@ -617,19 +716,14 @@ export function createAttachedWorkspaceBashTool({
           throw new Error('Attached workspace returned an unexpected command result.');
         }
         logger.debug('[BYOMCommand] transport completed', trace);
-        if (result.laneGit != null) {
+        if (target == null && result.laneGit != null) {
           onLaneGit?.(result.laneGit, `${result.stdout}\n${result.stderr}`);
         }
-        let content = formatCommandResult(
-          result,
-          selectedTimeoutMs,
-          selectedMaxTimeoutMs,
-          rawInput.cwd,
-        );
+        let content = formatCommandResult(result, selectedTimeoutMs, selectedMaxTimeoutMs, cwd);
         if (action === undefined && /^\s*cd(?:\s|$)/.test(rawInput.command!)) {
           content +=
             '\n[directory hint: For future commands scoped to a workspace subdirectory, pass cwd instead of a leading cd.' +
-            (linkedWorktrees
+            (lanes
               ? ' A cd inside the script does not select a linked-worktree lane, so this call ran checkout-wide.'
               : '') +
             ' Keep cd for scripts that depend on shell state or need root access. This command was not rewritten; do not rerun it just to change cwd.]';
@@ -646,7 +740,7 @@ export function createAttachedWorkspaceBashTool({
     {
       name: BashExecutionToolDefinition.name,
       description:
-        buildAttachedWorkspaceBashDescription(false, environment, nativeSandbox) +
+        buildAttachedWorkspaceBashDescription(false, environment, nativeSandbox, detachedCommands) +
         (admission?.durableRequests === true
           ? '\nOlder servers may lower omitted timeouts to fit their synchronous transport budget. Explicit timeoutMs is never lowered.'
           : ''),

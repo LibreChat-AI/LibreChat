@@ -26,7 +26,7 @@ export default function CreateKeyDialog({ open, onOpenChange }: CreateKeyDialogP
     <OGDialog open={open} onOpenChange={onOpenChange}>
       <OGDialogContent
         showCloseButton={false}
-        className="w-11/12 max-w-lg"
+        className="w-11/12 max-w-lg grid-cols-1"
         aria-describedby={undefined}
       >
         <OGDialogHeader>

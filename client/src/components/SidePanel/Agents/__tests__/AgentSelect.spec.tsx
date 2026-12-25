@@ -1,6 +1,7 @@
 import React from 'react';
-import { useForm, FormProvider } from 'react-hook-form';
+import { MemoryAccess } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useForm, useWatch, Controller, FormProvider } from 'react-hook-form';
 import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-query';
 import type { Agent, AgentCreateParams } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
@@ -21,26 +22,34 @@ jest.mock('~/hooks', () => ({
   useAgentDefaultPermissionLevel: () => 1,
 }));
 
-jest.mock('@librechat/client', () => ({
-  ControlCombobox: ({
-    searchActions,
-    items,
-  }: {
-    searchActions?: React.ReactNode;
-    items: { label: string; value: string }[];
-  }) => (
-    <div data-testid="agent-select-combobox">
-      {searchActions}
-      {items.map((item) => (
-        <span key={item.value}>{item.label}</span>
-      ))}
-    </div>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
+jest.mock('@librechat/client', () => {
+  const { createMorphIconMock } = jest.requireActual('~/../test/mockMorphIcon');
+  const { UserRound, UserRoundCheck } = jest.requireActual('lucide');
+  return {
+    ControlCombobox: ({
+      searchActions,
+      items,
+    }: {
+      searchActions?: React.ReactNode;
+      items: { label: string; value: string }[];
+    }) => (
+      <div data-testid="agent-select-combobox">
+        {searchActions}
+        {items.map((item) => (
+          <span key={item.value}>{item.label}</span>
+        ))}
+      </div>
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    MorphIcon: createMorphIconMock([
+      [UserRound, 'user-round'],
+      [UserRoundCheck, 'user-round-check'],
+    ]),
+    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  };
+});
 
 /**
  * Renders `AgentSelect` with an already-successful `agentQuery`, which drives its
@@ -51,17 +60,20 @@ jest.mock('@librechat/client', () => ({
 function Harness({
   agent,
   onMethods,
-  instructionsPromptReady,
+  formReady,
   defaultValues,
   selectedAgentId = null,
+  showInstructions = false,
 }: {
   selectedAgentId?: string | null;
   agent: Agent;
   onMethods: (methods: UseFormReturn<AgentForm>) => void;
-  instructionsPromptReady?: boolean;
+  formReady?: boolean;
   defaultValues?: Partial<AgentForm>;
+  showInstructions?: boolean;
 }) {
   const methods = useForm<AgentForm>({ defaultValues });
+  const id = useWatch({ control: methods.control, name: 'id' });
   onMethods(methods);
 
   return (
@@ -75,8 +87,17 @@ function Harness({
           { reset: jest.fn() } as unknown as UseMutationResult<Agent, Error, AgentCreateParams>
         }
         defaultStatefulCodeEnvironment="user"
-        instructionsPromptReady={instructionsPromptReady}
+        formReady={formReady}
       />
+      {showInstructions && id === agent.id && (
+        <Controller
+          name="instructions"
+          control={methods.control}
+          render={({ field }) => (
+            <textarea {...field} value={field.value ?? ''} aria-label="Instructions" />
+          )}
+        />
+      )}
     </FormProvider>
   );
 }
@@ -125,6 +146,57 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('instructionsPrompt')).toEqual(stub);
   });
 
+  it.each([true, undefined])("loads the agent's text-only switch as %s", async (textOnly) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+
+    render(
+      <Harness
+        agent={createAgent({ text_only: textOnly })}
+        defaultValues={{ text_only: true }}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('text_only')).toBe(textOnly);
+  });
+
+  it.each([false, undefined])('loads what callers may change as %s', async (allowed) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+    const other = { allow_parameter_overrides: true, allow_caller_instructions: true };
+    const switches = { allow_parameter_overrides: allowed, allow_caller_instructions: allowed };
+
+    render(
+      <Harness
+        agent={createAgent(switches)}
+        defaultValues={other}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('allow_parameter_overrides')).toBe(allowed);
+    expect(methods?.getValues('allow_caller_instructions')).toBe(allowed);
+  });
+
+  it.each([undefined, null, MemoryAccess.read])(
+    'does not carry "never" over to an agent with the memory choice %s',
+    async (access) => {
+      let methods: UseFormReturn<AgentForm> | undefined;
+
+      render(
+        <Harness
+          agent={createAgent({ memory_access: access })}
+          defaultValues={{ memory_access: MemoryAccess.none }}
+          onMethods={(m) => (methods = m)}
+        />,
+      );
+
+      await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+      expect(methods?.getValues('memory_access') ?? undefined).toBe(access ?? undefined);
+    },
+  );
+
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
 
@@ -139,33 +211,43 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('instructionsPrompt')).toBeNull();
   });
 
-  it('keeps the form instructions-source/prompt untouched when the data is the basic projection', async () => {
+  it('hydrates the editor only after the expanded response arrives', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
+    const onMethods = (value: UseFormReturn<AgentForm>) => (methods = value);
+    const { rerender } = render(
+      <Harness agent={createAgent()} formReady={false} onMethods={onMethods} showInstructions />,
+    );
 
-    render(
+    expect(methods?.getValues('name')).toBeUndefined();
+    expect(screen.queryByRole('textbox', { name: 'Instructions' })).toBeNull();
+
+    rerender(
       <Harness
-        /** No `instructionsPrompt` key at all, as the basic agent projection sends it. */
-        agent={createAgent()}
-        instructionsPromptReady={false}
-        defaultValues={{
-          instructionsSource: 'prompt',
-          instructionsPrompt: {
-            source: 'native',
-            groupId: 'group_1',
-            selection: { type: 'production' },
-          },
-        }}
-        onMethods={(m) => (methods = m)}
+        agent={createAgent({ instructions: 'Saved instructions', tools: ['mock_tool'] })}
+        onMethods={onMethods}
+        showInstructions
       />,
     );
 
-    await waitFor(() => expect(methods?.getValues('name')).toBe('Agent'));
-    expect(methods?.getValues('instructionsSource')).toBe('prompt');
-    expect(methods?.getValues('instructionsPrompt')).toEqual({
-      source: 'native',
-      groupId: 'group_1',
-      selection: { type: 'production' },
-    });
+    expect(await screen.findByRole('textbox', { name: 'Instructions' })).toHaveValue(
+      'Saved instructions',
+    );
+    expect(methods?.getValues('tools')).toEqual(['mock_tool']);
+  });
+
+  it('hydrates watched fields when the editor remounts with cached expanded data', async () => {
+    render(
+      <Harness
+        agent={createAgent({ instructions: 'Restored instructions' })}
+        defaultValues={{ id: '', instructions: '' }}
+        onMethods={() => undefined}
+        showInstructions
+      />,
+    );
+
+    expect(await screen.findByRole('textbox', { name: 'Instructions' })).toHaveValue(
+      'Restored instructions',
+    );
   });
 });
 
@@ -181,7 +263,7 @@ describe('AgentSelect ownership filter', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });
     fireEvent.click(toggle);
-    expect(toggle.querySelector('.lucide-user-round-check')).toBeInTheDocument();
+    expect(toggle.querySelector('[data-icon="user-round-check"]')).toBeInTheDocument();
   });
 
   it('defaults to the original query and an unpressed filter', () => {
@@ -220,5 +302,50 @@ describe('AgentSelect ownership filter', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_my_agents' }));
     expect(screen.getByText('Shared agent')).toBeInTheDocument();
+  });
+});
+
+describe('AgentSelect routed selection', () => {
+  /** One stable query, as the real one is, so the form resets once. */
+  const routedQuery = {
+    data: createAgent({ id: 'agent_1' }),
+    isSuccess: true,
+  } as unknown as QueryObserverResult<Agent>;
+
+  function Routed({
+    routed,
+    setCurrentAgentId,
+  }: {
+    routed: boolean;
+    setCurrentAgentId: jest.Mock;
+  }) {
+    const methods = useForm<AgentForm>();
+    return (
+      <FormProvider {...methods}>
+        <AgentSelect
+          agentQuery={routedQuery}
+          selectedAgentId="agent_view_only"
+          setCurrentAgentId={setCurrentAgentId}
+          createMutation={
+            { reset: jest.fn() } as unknown as UseMutationResult<Agent, Error, AgentCreateParams>
+          }
+          defaultStatefulCodeEnvironment="user"
+          routed={routed}
+        />
+      </FormProvider>
+    );
+  }
+
+  it('keeps a routed agent the viewer can only see instead of falling back to a new one', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={true} setCurrentAgentId={setCurrentAgentId} />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setCurrentAgentId).not.toHaveBeenCalled();
+  });
+
+  it('still drops an agent it cannot find when the switcher itself picks', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={false} setCurrentAgentId={setCurrentAgentId} />);
+    await waitFor(() => expect(setCurrentAgentId).toHaveBeenCalledWith(undefined));
   });
 });

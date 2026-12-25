@@ -1,9 +1,18 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Tools } from 'librechat-data-provider';
-import { Button, useLocalize, useRemScale } from '@librechat/client';
 import { Loader2, AlertCircle, Download, ChevronDown, Files as FilesIcon } from 'lucide-react';
+import { TooltipAnchor, Button, useLocalize, useMediaQuery, useRemScale } from '@librechat/client';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ReactNode, MemoExoticComponent, TransitionEvent } from 'react';
 import type { AttachmentArtifact } from '../../react/files';
 import {
   bySalience,
@@ -14,16 +23,94 @@ import {
   isTextAttachment,
   renderAttachmentKey,
 } from './attachmentTypes';
-import { ARTIFACT_ROW_NAV_SPACING, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
+import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
+import { renderImage as defaultRenderImage } from '../renderers';
 import FileContainer from '../composer/files/FileContainer';
+import { attachmentFileKey } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useExpandCollapse from './useExpandCollapse';
 import { useFilesHost } from '../../react/files';
+import { useVisibleAttachments } from './media';
+import { classes } from './classes';
 
 const PLACEHOLDER_ROW_CLASS = `${TOOL_ROW_CLASSES} ${ARTIFACT_ROW_NAV_SPACING} text-text-secondary text-sm`;
 
 const COLLAPSED_MAX_HEIGHT = 320;
 const OVERFLOW_TOLERANCE = 1;
+/** Bounded fallback when CSS `transitionend` cannot fire (collapsed group, background tab, jsdom). */
+const SETTLE_FALLBACK_MS = 280;
+
+type SettlePhase = 'entering' | 'settling' | 'settled';
+
+function useAttachmentSettle(enabled = true, settleNow = false) {
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const [phase, setPhase] = useState<SettlePhase>(() =>
+    reducedMotion || !enabled || settleNow ? 'settled' : 'entering',
+  );
+
+  if (phase !== 'settled' && (reducedMotion || !enabled || settleNow)) {
+    setPhase('settled');
+  }
+
+  useEffect(() => {
+    if (reducedMotion || !enabled || settleNow || phase === 'settled') {
+      return;
+    }
+    const element = wrapperRef.current;
+    const handleCancel = (event: Event) => {
+      const prop = (event as { propertyName?: string }).propertyName;
+      if (
+        event.target === element &&
+        (prop == null || prop === 'opacity' || prop === 'transform')
+      ) {
+        setPhase('settled');
+      }
+    };
+    element?.addEventListener('transitioncancel', handleCancel);
+    const timer = setTimeout(() => setPhase('settled'), SETTLE_FALLBACK_MS);
+
+    if (phase === 'entering') {
+      let innerFrame = 0;
+      const outerFrame = requestAnimationFrame(() => {
+        innerFrame = requestAnimationFrame(() => setPhase('settling'));
+      });
+      return () => {
+        clearTimeout(timer);
+        element?.removeEventListener('transitioncancel', handleCancel);
+        cancelAnimationFrame(outerFrame);
+        if (innerFrame !== 0) {
+          cancelAnimationFrame(innerFrame);
+        }
+      };
+    }
+
+    return () => {
+      clearTimeout(timer);
+      element?.removeEventListener('transitioncancel', handleCancel);
+    };
+  }, [enabled, phase, reducedMotion, settleNow]);
+
+  const handleTransitionEnd = useCallback((event: TransitionEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
+    if (event.propertyName !== 'opacity' && event.propertyName !== 'transform') {
+      return;
+    }
+    setPhase('settled');
+  }, []);
+
+  if (phase === 'settled') {
+    return undefined;
+  }
+
+  return {
+    ref: wrapperRef,
+    'data-settle': phase,
+    onTransitionEnd: handleTransitionEnd,
+  };
+}
 
 /**
  * Row placeholder for a code-execution office file whose inline preview
@@ -65,7 +152,7 @@ const PreviewPlaceholderRow = memo(
       <div className={PLACEHOLDER_ROW_CLASS}>
         <span className={ROW_GLYPH_SLOT} aria-hidden="true">
           {status === 'pending' ? (
-            <Loader2 className="size-4 shrink-0 animate-spin" />
+            <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
           ) : (
             <AlertCircle className="size-4 shrink-0" />
           )}
@@ -95,7 +182,6 @@ const PreviewPlaceholderRow = memo(
 PreviewPlaceholderRow.displayName = 'PreviewPlaceholderRow';
 
 const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> }) => {
-  const [isVisible, setIsVisible] = useState(false);
   const file = attachment as TFile & TAttachmentMetadata;
   const { useAttachmentDownload, useAttachmentPreview } = useFilesHost();
   const handleDownload = useAttachmentDownload({
@@ -111,11 +197,11 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
    * no-op for terminal states (legacy records, ready, failed
    * already-known) so calling it unconditionally is cheap. */
   const { status: previewStatus, previewError } = useAttachmentPreview(attachment as TAttachment);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setIsVisible(true), 50);
-    return () => clearTimeout(timer);
-  }, []);
+  const [initialStatus] = useState(previewStatus);
+  const settleProps = useAttachmentSettle(
+    Boolean(attachment.filepath),
+    previewStatus !== initialStatus,
+  );
 
   if (!attachment.filepath) {
     return null;
@@ -127,13 +213,7 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
    * instead of a jump from "file download" to "artifact card". */
   if (previewStatus === 'pending' || previewStatus === 'failed') {
     return (
-      <div
-        className={
-          isVisible
-            ? 'attachment-settle w-full min-w-0 translate-y-0 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-            : 'attachment-settle w-full min-w-0 translate-y-2 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-        }
-      >
+      <div className="attachment-settle w-full min-w-0 subpixel-antialiased" {...settleProps}>
         <PreviewPlaceholderRow
           attachment={attachment}
           status={previewStatus}
@@ -143,13 +223,7 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
     );
   }
   return (
-    <div
-      className={
-        isVisible
-          ? 'attachment-settle translate-y-0 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-          : 'attachment-settle translate-y-2 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-      }
-    >
+    <div className="attachment-settle subpixel-antialiased" {...settleProps}>
       <FileContainer
         file={attachment}
         onClick={handleDownload}
@@ -167,10 +241,22 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
   const panelId = useId();
   const [isExpanded, setIsExpanded] = useState(false);
   const { ref: expandRef } = useExpandCollapse(isExpanded);
-  const visibleAttachments = useMemo(
-    () => attachments.filter((attachment) => Boolean(attachment.filepath)),
-    [attachments],
-  );
+  const visibleAttachments = useMemo(() => {
+    // Same file identity can arrive twice (e.g. two tool calls touching one
+    // file in a message); keep the last occurrence so the folded row lists it
+    // once instead of repeating the same filename.
+    const byIdentity = new Map<string, TAttachment>();
+    let unidentifiedCount = 0;
+    for (const attachment of attachments) {
+      if (!attachment.filepath) {
+        continue;
+      }
+      const key = attachmentFileKey(attachment) || `__unidentified-${unidentifiedCount++}`;
+      byIdentity.delete(key);
+      byIdentity.set(key, attachment);
+    }
+    return Array.from(byIdentity.values());
+  }, [attachments]);
   const count = visibleAttachments.length;
   const summary = useMemo(() => {
     const names = visibleAttachments.map((attachment) => displayFilename(attachment.filename));
@@ -223,7 +309,10 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
         aria-controls={panelId}
         aria-label={buttonLabel}
         onClick={() => setIsExpanded((prev) => !prev)}
-        className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle inline-flex w-full max-w-full items-center gap-2 rounded-lg py-1 pe-2 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+        className={classes(
+          'text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle inline-flex w-full max-w-full items-center gap-2 rounded-lg py-1 pe-2 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden',
+          NAV_CLEARANCE.pad,
+        )}
       >
         <FilesIcon className="size-4 shrink-0" aria-hidden="true" />
         <span className="shrink-0 font-medium">{fileCount}</span>
@@ -236,8 +325,8 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
         <ChevronDown
           className={
             isExpanded
-              ? 'ms-auto size-4 shrink-0 rotate-180 transition-transform duration-200 ease-out'
-              : 'ms-auto size-4 shrink-0 transition-transform duration-200 ease-out'
+              ? 'ms-auto size-4 shrink-0 rotate-180 transition-transform duration-200 ease-out motion-reduce:transition-none'
+              : 'ms-auto size-4 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none'
           }
           aria-hidden="true"
         />
@@ -284,7 +373,7 @@ const TextAttachment = memo(
     const overflowTolerance = OVERFLOW_TOLERANCE * remScale;
     const preId = useId();
     const preRef = useRef<HTMLPreElement>(null);
-    const [isVisible, setIsVisible] = useState(false);
+    const settleProps = useAttachmentSettle();
     const [expanded, setExpanded] = useState(false);
     const [overflowed, setOverflowed] = useState(false);
     const file = attachment as TFile & TAttachmentMetadata;
@@ -299,11 +388,6 @@ const TextAttachment = memo(
     const text = file.text ?? '';
     const visibleFilename = displayFilename(attachment.filename);
 
-    useEffect(() => {
-      const timer = setTimeout(() => setIsVisible(true), 50);
-      return () => clearTimeout(timer);
-    }, []);
-
     useLayoutEffect(() => {
       const el = preRef.current;
       if (!el) {
@@ -316,11 +400,8 @@ const TextAttachment = memo(
 
     return (
       <div
-        className={
-          isVisible
-            ? 'attachment-settle flex w-full translate-y-0 flex-col gap-1.5 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-            : 'attachment-settle flex w-full translate-y-2 flex-col gap-1.5 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-        }
+        className="attachment-settle flex w-full flex-col gap-1.5 subpixel-antialiased"
+        {...settleProps}
       >
         {attachment.filepath && showFileChip && (
           <FileContainer
@@ -334,20 +415,29 @@ const TextAttachment = memo(
         )}
         <div className="bg-surface-secondary overflow-hidden rounded-lg">
           {!showFileChip && (
-            <div className="border-border-inset flex items-center justify-between gap-2 border-b px-3 py-2">
+            <div
+              className={classes(
+                'border-border-inset flex items-center justify-between gap-2 border-b px-3 py-2',
+                NAV_CLEARANCE.pad,
+              )}
+            >
               <span className="min-w-0 truncate text-sm font-medium" title={visibleFilename}>
                 {visibleFilename}
               </span>
               {attachment.filepath && (
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
-                  title={localize('com_ui_download')}
-                  className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-focus-subtle flex size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
-                >
-                  <Download className="size-4" aria-hidden="true" />
-                </button>
+                <TooltipAnchor
+                  description={localize('com_ui_download')}
+                  render={
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
+                      className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-focus-subtle flex size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+                    >
+                      <Download className="size-4" aria-hidden="true" />
+                    </button>
+                  }
+                />
               )}
             </div>
           )}
@@ -357,7 +447,7 @@ const TextAttachment = memo(
               ref={preRef}
               className={
                 isClamped
-                  ? 'text-text-primary overflow-hidden font-mono text-sm leading-6 break-words whitespace-pre-wrap'
+                  ? 'text-text-primary overflow-hidden font-mono text-sm leading-6 break-words whitespace-pre-wrap print:max-h-none! print:overflow-visible'
                   : 'text-text-primary overflow-auto font-mono text-sm leading-6 break-words whitespace-pre-wrap'
               }
               style={isClamped ? { maxHeight: collapsedMaxHeight } : undefined}
@@ -370,7 +460,7 @@ const TextAttachment = memo(
                 onClick={() => setExpanded((prev) => !prev)}
                 aria-expanded={expanded}
                 aria-controls={preId}
-                className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle mt-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+                className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle mt-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden print:hidden"
               >
                 {expanded ? localize('com_ui_collapse') : localize('com_ui_show_all')}
               </button>
@@ -383,24 +473,11 @@ const TextAttachment = memo(
 );
 
 const ImageAttachment = memo(({ attachment }: { attachment: TAttachment }) => {
-  const [isLoaded, setIsLoaded] = useState(false);
-  const renderImage = useMessagePartsHost().renderImage;
+  const { renderImage = defaultRenderImage } = useMessagePartsHost();
   const { width, height, filepath = null } = attachment as TFile & TAttachmentMetadata;
 
-  useEffect(() => {
-    setIsLoaded(false);
-    const timer = setTimeout(() => setIsLoaded(true), 100);
-    return () => clearTimeout(timer);
-  }, [attachment]);
-
   return (
-    <div
-      className={
-        isLoaded
-          ? 'attachment-settle scale-100 subpixel-antialiased opacity-100 transition-all duration-500 ease-out'
-          : 'attachment-settle scale-[0.98] subpixel-antialiased opacity-0 transition-all duration-500 ease-out'
-      }
-    >
+    <div>
       {renderImage({
         altText: attachment.filename ?? '',
         imagePath: filepath ?? '',
@@ -424,7 +501,8 @@ function HostArtifact({
 
 export default function Attachment({ attachment }: { attachment?: TAttachment }): ReactNode {
   const { classifyAttachment } = useFilesHost();
-  if (!attachment) {
+  const visible = useVisibleAttachments(attachment ? [attachment] : undefined);
+  if (!attachment || visible?.length === 0) {
     return null;
   }
   if (attachment.type === Tools.web_search) {
@@ -453,8 +531,9 @@ export default function Attachment({ attachment }: { attachment?: TAttachment })
   return <FileAttachment attachment={attachment} />;
 }
 
-export function AttachmentGroup({ attachments }: { attachments?: TAttachment[] }): ReactNode {
+function AttachmentGroupBody({ attachments: source }: { attachments?: TAttachment[] }): ReactNode {
   const { classifyAttachment } = useFilesHost();
+  const attachments = useVisibleAttachments(source);
   if (!attachments || attachments.length === 0) {
     return null;
   }
@@ -590,3 +669,18 @@ export function AttachmentGroup({ attachments }: { attachments?: TAttachment[] }
     </>
   );
 }
+
+export const AttachmentGroup: MemoExoticComponent<typeof AttachmentGroupBody> = memo(
+  AttachmentGroupBody,
+  (previous, next) => {
+    const left = previous.attachments;
+    const right = next.attachments;
+    return (
+      left === right ||
+      (left != null &&
+        right != null &&
+        left.length === right.length &&
+        left.every((file, index) => file === right[index]))
+    );
+  },
+);

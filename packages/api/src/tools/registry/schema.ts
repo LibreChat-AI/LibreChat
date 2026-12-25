@@ -1,3 +1,11 @@
+/**
+ * Largest `maxLength` a tool parameter schema may declare. Bedrock rejects the whole request for
+ * most model families when a tool schema exceeds it (`'maxLength' must not exceed 10000`), so a
+ * built-in tool leaves a longer limit out of its schema and enforces it in its handler, and
+ * third-party schemas are clamped for those models (see `capsToolSchemaStringLength`).
+ */
+export const MAX_TOOL_SCHEMA_STRING_LENGTH = 10_000;
+
 /** Extended JSON Schema type that includes standard validation keywords */
 export type ExtendedJsonSchema = {
   type?: 'string' | 'number' | 'integer' | 'float' | 'boolean' | 'array' | 'object' | 'null';

@@ -1,0 +1,245 @@
+import { executeHooks } from '@librechat/agents';
+import {
+  LIST_SCHEDULES,
+  CREATE_SCHEDULE,
+  CANCEL_SCHEDULE,
+  SCHEDULE_AGENT_LABEL,
+  SUBSCRIBE,
+  UNSUBSCRIBE,
+  SUBSCRIBE_AGENT_LABEL,
+  CREATE_AGENT_TOOL_NAME,
+} from 'librechat-data-provider';
+import type { TToolApprovalPolicy } from 'librechat-data-provider';
+import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import { resolveRunApproval, createAutomationReview, removeRunTools } from './approval';
+import { registerSubscribeTools } from '~/agents/events/subscribe';
+import { buildHITLRunWiring } from '~/agents/hitl/runtime';
+import { registerScheduleTools } from '~/schedules/tools';
+
+/** An agent as initialization leaves it for a person in a chat. */
+async function holder(toolApproval?: TToolApprovalPolicy) {
+  const toolRegistry: LCToolRegistry = new Map();
+  const { toolDefinitions } = await registerScheduleTools({
+    config: { endpoints: { agents: { toolApproval } } } as never,
+    toolRegistry,
+    user: { id: 'user-1', role: 'USER' } as never,
+    getRoleByName: async () =>
+      ({ permissions: { SCHEDULES: { USE: true, CREATE: true } } }) as never,
+  });
+  return { id: 'agent_1', toolRegistry, toolDefinitions };
+}
+
+const names = (agent: { toolDefinitions: LCTool[] }) =>
+  agent.toolDefinitions.map(({ name }) => name);
+
+describe('resolveRunApproval', () => {
+  const resolve = async (
+    toolApproval: TToolApprovalPolicy | undefined,
+    input: Partial<Parameters<typeof resolveRunApproval>[0]> = {},
+  ) => {
+    const { asks, removed } = resolveRunApproval({
+      config: { toolApproval } as never,
+      agents: [await holder(toolApproval)],
+      approvalCard: true,
+      ...input,
+    });
+    return { asks, removed: removed.filter((name) => name.endsWith('_schedule')) };
+  };
+  const ASKS = { asks: [CREATE_SCHEDULE], removed: [] };
+  const FREE = { asks: [], removed: [] };
+  const GONE = { asks: [], removed: [CREATE_SCHEDULE] };
+
+  it.each<[string, TToolApprovalPolicy | undefined]>([
+    ['no policy', undefined],
+    ['approvals that allow everything else', { enabled: true, allow: ['*'] }],
+    ['a bypass', { enabled: true, mode: 'bypass' }],
+  ])('asks under %s', async (_name, policy) => {
+    expect(await resolve(policy)).toEqual(ASKS);
+  });
+
+  it.each<[string, TToolApprovalPolicy]>([
+    ['approvals switched off', { enabled: false }],
+    ['approvals switched off in a bypass', { enabled: false, mode: 'bypass' }],
+    ['a mode that denies what is not listed', { enabled: true, mode: 'dontAsk' }],
+    ['a denial of the tool', { deny: [CREATE_SCHEDULE] }],
+  ])('holds no tool under %s', async (_name, policy) => {
+    expect(names(await holder(policy))).toEqual([LIST_SCHEDULES, CANCEL_SCHEDULE]);
+    expect(await resolve(policy)).toEqual(GONE);
+  });
+
+  it('asks no more once the operator names the tool', async () => {
+    const policy = { allow: [CREATE_SCHEDULE] };
+    expect(await resolve(policy)).toEqual(FREE);
+    expect(await resolve(policy, { approvalCard: false })).toEqual(FREE);
+  });
+
+  it('takes the tool away where nobody sees the question', async () => {
+    expect(await resolve(undefined, { approvalCard: false })).toEqual(GONE);
+  });
+
+  it("respects a person's own answer for the chat only where the operator offers it", async () => {
+    const allows = [CREATE_SCHEDULE];
+    expect(await resolve({ enabled: true, allowAlways: true }, { allows })).toEqual(FREE);
+    expect(await resolve({ enabled: true, allowAlways: false }, { allows })).toEqual(ASKS);
+  });
+
+  it("counts a person's own answer only where they could give one", async () => {
+    const policy = { enabled: true, allowAlways: true };
+    const allows = [CREATE_SCHEDULE];
+    expect(await resolve(policy, { allows, approvalCard: false })).toEqual(GONE);
+    const config = { toolApproval: policy, schedule: { unattended: true } } as never;
+    const run = { allows, grant: true, approvalCard: false, config };
+    expect(await resolve(policy, run)).toEqual(GONE);
+  });
+
+  it('writes nothing under a grant unless the operator turned that on', async () => {
+    const allow = { allow: [CREATE_SCHEDULE] };
+    const none = { asks: [], removed: [CREATE_SCHEDULE, CANCEL_SCHEDULE] };
+    expect(await resolve(allow, { grant: true, approvalCard: false })).toEqual(none);
+    const config = { toolApproval: allow, schedule: { unattended: true } } as never;
+    expect(await resolve(allow, { grant: true, approvalCard: false, config })).toEqual(FREE);
+  });
+
+  it('keeps the rule of the Agent Builder tools beside it', async () => {
+    const { removed } = resolveRunApproval({
+      config: { builder: { create: { fields: ['name'] } } } as never,
+      agents: [await holder()],
+      approvalCard: false,
+    });
+    expect(removed).toEqual(expect.arrayContaining([CREATE_AGENT_TOOL_NAME, CREATE_SCHEDULE]));
+  });
+});
+
+describe('subscribe beside schedule', () => {
+  const SUB_WRITES = [SUBSCRIBE, UNSUBSCRIBE];
+  async function both(toolApproval?: TToolApprovalPolicy) {
+    const agent = await holder(toolApproval);
+    const { toolDefinitions } = await registerSubscribeTools({
+      ...agent,
+      config: { endpoints: { agents: { toolApproval } } } as never,
+      user: { id: 'user-1', role: 'USER' } as never,
+      getRoleByName: async () =>
+        ({ permissions: { AGENT_EVENTS: { USE: true, CREATE: true } } }) as never,
+    });
+    return { ...agent, toolDefinitions };
+  }
+
+  it('asks about each, and for one that is allowed only about the other', async () => {
+    const decide = async (toolApproval?: TToolApprovalPolicy) =>
+      resolveRunApproval({
+        config: { toolApproval } as never,
+        agents: [await both(toolApproval)],
+        approvalCard: true,
+      });
+    expect((await decide()).asks).toEqual([CREATE_SCHEDULE, SUBSCRIBE]);
+    const allowed = await decide({ allow: [SUBSCRIBE] });
+    expect(allowed.asks).toEqual([CREATE_SCHEDULE]);
+    expect(allowed.removed).not.toContain(SUBSCRIBE);
+  });
+
+  it('holds nothing that writes under a grant unless the operator allows that family', async () => {
+    const decide = async (config: object) =>
+      resolveRunApproval({
+        config: config as never,
+        agents: [await both()],
+        approvalCard: false,
+        grant: true,
+      }).removed;
+    expect(await decide({ schedule: { unattended: true } })).toEqual(
+      expect.arrayContaining(SUB_WRITES),
+    );
+    const open = await decide({
+      subscribe: { unattended: true },
+      toolApproval: { allow: [SUBSCRIBE] },
+    });
+    expect(open).toEqual(expect.arrayContaining([CREATE_SCHEDULE, CANCEL_SCHEDULE]));
+    for (const name of SUB_WRITES) expect(open).not.toContain(name);
+  });
+
+  it('is taken away by name without the tools of the other', async () => {
+    const agent = await both();
+    removeRunTools([agent], [SUBSCRIBE]);
+    expect(names(agent)).not.toContain(SUBSCRIBE);
+    expect(names(agent)).toEqual(expect.arrayContaining([CREATE_SCHEDULE, UNSUBSCRIBE]));
+  });
+
+  it('words its own question', () => {
+    const review = createAutomationReview([SUBSCRIBE], () => 'Release helper');
+    const ask = (toolName: string) => review?.({ toolName } as never, new AbortController().signal);
+    expect(ask(SUBSCRIBE)).toMatchObject({
+      decision: 'ask',
+      reason: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+    });
+    expect(ask(CREATE_SCHEDULE)).toEqual({});
+    expect(createAutomationReview([CREATE_AGENT_TOOL_NAME], () => undefined)).toBeUndefined();
+  });
+});
+
+describe('removeRunTools', () => {
+  it('takes the named tools from every agent of the run, and no tool that shares a name', async () => {
+    const root = await holder();
+    const child = await holder();
+    const other = { name: CREATE_SCHEDULE, description: 'From elsewhere' };
+    const stranger = { id: 'agent_3', toolRegistry: new Map(), toolDefinitions: [other] };
+    removeRunTools(
+      [{ ...root, subagentAgentConfigs: [child] } as never, stranger],
+      [CREATE_SCHEDULE],
+    );
+    expect(names(child)).toEqual([LIST_SCHEDULES, CANCEL_SCHEDULE]);
+    expect(child.toolRegistry.has(CREATE_SCHEDULE)).toBe(false);
+    expect(root.toolRegistry.has(CREATE_SCHEDULE)).toBe(false);
+    expect(names(stranger)).toEqual([CREATE_SCHEDULE]);
+  });
+});
+
+describe('createAutomationReview', () => {
+  const ask = (toolName: string, executingAgentId?: string) =>
+    createAutomationReview([CREATE_SCHEDULE], (id) =>
+      id === 'agent_1' ? 'Release helper' : undefined,
+    )?.({ toolName, executingAgentId } as never, new AbortController().signal);
+
+  it('names the agent that will run, and offers no edited call', () => {
+    expect(ask(CREATE_SCHEDULE, 'agent_1')).toEqual({
+      decision: 'ask',
+      allowedDecisions: ['approve', 'reject', 'respond'],
+      reason: `${SCHEDULE_AGENT_LABEL}Release helper`,
+    });
+    expect(ask(CREATE_SCHEDULE, 'agent_2')).toMatchObject({
+      reason: `${SCHEDULE_AGENT_LABEL}agent_2`,
+    });
+  });
+
+  it('asks about every call, and no layer after it offers an edited one', async () => {
+    const policy = { enabled: true, mode: 'bypass' as const, ask: [CREATE_SCHEDULE] };
+    const wiring = buildHITLRunWiring(
+      policy,
+      {},
+      [],
+      [],
+      undefined,
+      createAutomationReview([CREATE_SCHEDULE], () => 'Release helper'),
+    );
+    const decide = (toolInput: Record<string, unknown>) =>
+      executeHooks({
+        registry: wiring!.hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-1',
+          toolName: CREATE_SCHEDULE,
+          toolUseId: 'call-1',
+          toolInput,
+        },
+      });
+    for (const in_minutes of [5, 500]) {
+      expect(await decide({ in_minutes })).toMatchObject({
+        decision: 'ask',
+        reason: `${SCHEDULE_AGENT_LABEL}Release helper`,
+        allowedDecisions: ['approve', 'reject', 'respond'],
+      });
+    }
+  });
+
+  it('says nothing about other tools', () => {
+    expect(ask(CANCEL_SCHEDULE, 'agent_1')).toEqual({});
+  });
+});

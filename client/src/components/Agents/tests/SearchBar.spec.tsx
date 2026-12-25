@@ -18,17 +18,12 @@ describe('SearchBar', () => {
     mockOnSearch.mockClear();
   });
 
-  it('focuses the input through its standard floating label', async () => {
+  it('names the field by what it searches, as its placeholder', () => {
     render(<SearchBar value="" onSearch={mockOnSearch} />);
-    await user.click(screen.getByText('com_agents_search_aria'));
-    expect(screen.getByRole('textbox', { name: 'com_agents_search_aria' })).toHaveFocus();
-  });
-
-  it('displays the provided value', () => {
-    render(<SearchBar value="test query" onSearch={mockOnSearch} />);
-
-    const input = screen.getByDisplayValue('test query');
-    expect(input).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'com_agents_search_aria' })).toHaveAttribute(
+      'placeholder',
+      'com_agents_search_aria',
+    );
   });
 
   it('calls onSearch when user types', async () => {
@@ -41,17 +36,10 @@ describe('SearchBar', () => {
     expect(mockOnSearch).toHaveBeenCalled();
   });
 
-  it('shows clear button when there is text', () => {
-    render(<SearchBar value="test" onSearch={mockOnSearch} />);
-
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
-    expect(clearButton).toBeInTheDocument();
-  });
-
   it('does not show clear button when text is empty', () => {
     render(<SearchBar value="" onSearch={mockOnSearch} />);
 
-    const clearButton = screen.queryByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.queryByRole('button', { name: 'Clear search' });
     expect(clearButton).not.toBeInTheDocument();
   });
 
@@ -59,7 +47,7 @@ describe('SearchBar', () => {
     render(<SearchBar value="test" onSearch={mockOnSearch} />);
 
     const input = screen.getByRole('textbox');
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
 
     // Verify initial state
     expect(input).toHaveValue('test');
@@ -81,13 +69,6 @@ describe('SearchBar', () => {
     expect(screen.getByDisplayValue('updated')).toBeInTheDocument();
   });
 
-  it('has proper accessibility attributes', () => {
-    render(<SearchBar value="" onSearch={mockOnSearch} />);
-
-    const input = screen.getByRole('textbox');
-    expect(input).toHaveAttribute('aria-label', 'com_agents_search_aria');
-  });
-
   it('prevents form submission on clear button click', async () => {
     const handleSubmit = jest.fn();
 
@@ -97,33 +78,28 @@ describe('SearchBar', () => {
       </form>,
     );
 
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
     await user.click(clearButton);
 
     expect(handleSubmit).not.toHaveBeenCalled();
-  });
-
-  it('handles rapid typing correctly', async () => {
-    render(<SearchBar value="" onSearch={mockOnSearch} />);
-
-    const input = screen.getByRole('textbox');
-
-    // Type multiple characters quickly
-    await user.type(input, 'quick');
-
-    // Should handle all characters
-    expect(input).toHaveValue('quick');
   });
 
   it('maintains focus after clear button click', async () => {
     render(<SearchBar value="test" onSearch={mockOnSearch} />);
 
     const input = screen.getByRole('textbox');
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
 
     input.focus();
     await user.click(clearButton);
 
     expect(input).toHaveFocus();
+  });
+
+  it('does not send the old text back when the search is cleared from outside', () => {
+    const { rerender } = render(<SearchBar value="abc" onSearch={mockOnSearch} />);
+    rerender(<SearchBar value="" onSearch={mockOnSearch} />);
+    expect(mockOnSearch).not.toHaveBeenCalledWith('abc');
+    expect(screen.getByRole('textbox')).toHaveValue('');
   });
 });

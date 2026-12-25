@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Artifacts</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f4f5f7;
+        --card: #fff;
+        --fg: #1f2430;
+        --soft: #667085;
+        --line: #dfe3ea;
+      }
+      [data-theme='dark'] {
+        color-scheme: dark;
+        --bg: #0e1014;
+        --card: #1a1d23;
+        --fg: #eceef2;
+        --soft: #98a2b3;
+        --line: #2b303b;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+      }
+      nav {
+        display: flex;
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      a {
+        color: inherit;
+      }
+      main {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+        gap: 16px;
+      }
+      main.single {
+        grid-template-columns: 1fr;
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      header span {
+        color: var(--soft);
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 420px;
+        border: 0;
+      }
+      .single iframe {
+        height: calc(100vh - 140px);
+      }
+    </style>
+  </head>
+  <body>
+    <nav><a href="?">All</a><a id="light">Light</a><a id="dark">Dark</a></nav>
+    <main></main>
+    <script type="module">
+      const query = new URLSearchParams(location.search);
+      const theme = query.get('theme') === 'dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = theme;
+      for (const name of ['light', 'dark']) {
+        const next = new URLSearchParams(query);
+        next.set('theme', name);
+        document.getElementById(name).href = `?${next}`;
+      }
+      const only = query.get('case');
+      const main = document.querySelector('main');
+      main.classList.toggle('single', only !== null);
+
+      const show = ({ id, title, kind, url }) => {
+        const section = document.createElement('section');
+        section.dataset.case = id;
+        const header = document.createElement('header');
+        const link = Object.assign(document.createElement('a'), {
+          href: `?case=${id}&theme=${theme}`,
+          textContent: `${title} (${kind})`,
+        });
+        const state = Object.assign(document.createElement('span'), { textContent: 'loading' });
+        const frame = Object.assign(document.createElement('iframe'), { title });
+        header.append(link, state);
+        section.append(header, frame);
+        const setState = (text) => {
+          state.textContent = text;
+          section.dataset.state = text;
+        };
+        let late;
+        const load = () => {
+          setState('loading');
+          late = setTimeout(() => setState('no answer'), 3000);
+          frame.src = url;
+        };
+        const fail = () => {
+          clearTimeout(late);
+          setState('failed ');
+          const retry = Object.assign(document.createElement('button'), {
+            textContent: 'Try again',
+          });
+          retry.addEventListener('click', load);
+          state.append(retry);
+        };
+        addEventListener('message', (event) => {
+          if (event.source !== frame.contentWindow || event.data?.method !== 'exhibit/hello') {
+            return;
+          }
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => {
+            if (data.method === 'ui/notifications/initialized') {
+              clearTimeout(late);
+              setState('shown');
+            }
+            if (data.method === 'exhibit/failed') {
+              fail();
+            }
+            /** A host that shows nothing live, such as a public link. */
+            if (data.method === 'tools/call') {
+              channel.port1.postMessage({ id: data.id, answer: { ok: false, code: 'off' } });
+            }
+            if (data.method === 'ui/open-link') {
+              setState(`asks to open ${data.params.url}`);
+            }
+          };
+          channel.port1.postMessage({
+            method: 'ui/notifications/host-context-changed',
+            params: { theme },
+          });
+          frame.contentWindow.postMessage({ method: 'exhibit/connect' }, new URL(url).origin, [
+            channel.port2,
+          ]);
+        });
+        load();
+        main.append(section);
+      };
+
+      const cases = await (await fetch('/cases')).json();
+      cases.filter(({ id }) => only === null || id === only).forEach(show);
+    </script>
+  </body>
+</html>

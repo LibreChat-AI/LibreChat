@@ -1,10 +1,22 @@
-import { memo, useMemo, useState, useCallback, useRef, useId, useEffect } from 'react';
+import {
+  memo,
+  useMemo,
+  useState,
+  useCallback,
+  useRef,
+  useId,
+  useEffect,
+  useDeferredValue,
+} from 'react';
 import { Copy, Check } from 'lucide';
 import { ScrollText, ChevronDown, ChevronUp } from 'lucide-react';
 import { cn, Button, MorphIcon, useLocalize, TooltipAnchor } from '@librechat/client';
 import type { MouseEvent, FocusEvent, NamedExoticComponent } from 'react';
 import type { SummaryContentPart } from 'librechat-data-provider';
+import { withoutCitations, withoutUnfinishedCitation } from '../core/markdown/citations';
+import { renderMarkdown as defaultRenderMarkdown } from './renderers';
 import { useMessagePartsHost } from '../react/host';
+import { NAV_CLEARANCE } from './parts/rows';
 
 type SummaryProps = Pick<
   SummaryContentPart,
@@ -36,17 +48,33 @@ function useCopyToClipboard(content?: string) {
   return { isCopied, handleCopy };
 }
 
-const SummaryContent = memo(({ children, meta }: { children: React.ReactNode; meta?: string }) => {
-  const { useFontSize } = useMessagePartsHost();
-  const fontSize = useFontSize();
+const SummaryContent = memo(
+  ({ text, meta, isStreaming }: { text: string; meta?: string; isStreaming: boolean }) => {
+    const { renderMarkdown = defaultRenderMarkdown } = useMessagePartsHost();
+    /** A summary can quote the replies it replaces, and nothing here draws their citations. */
+    const content = useMemo(
+      () => withoutCitations(isStreaming ? withoutUnfinishedCitation(text) : text),
+      [text, isStreaming],
+    );
+    /** The whole summary parses again for each delta, so a long one may skip versions. */
+    const shown = useDeferredValue(content);
 
-  return (
-    <div className="border-border-medium bg-surface-tertiary text-text-secondary relative rounded-3xl border p-4 pb-10">
-      {meta && <span className="text-text-secondary mb-1 block text-xs">{meta}</span>}
-      <p className={cn('leading-6.5 whitespace-pre-wrap', fontSize)}>{children}</p>
-    </div>
-  );
-});
+    return (
+      <div className="border-border-medium bg-surface-tertiary text-text-secondary relative rounded-3xl border p-4 pb-10">
+        {meta && <span className="text-text-secondary mb-1 block text-xs">{meta}</span>}
+        <div className="markdown prose message-content light w-full break-words">
+          {/* The card renderer: no artifacts register from a summary, and its code never runs. */}
+          {renderMarkdown({
+            content: shown,
+            variant: 'lite',
+            isLatestMessage: false,
+            codeExecution: false,
+          })}
+        </div>
+      </div>
+    );
+  },
+);
 
 const SummaryButton = memo(
   ({
@@ -73,7 +101,12 @@ const SummaryButton = memo(
     const fontSize = useFontSize();
 
     return (
-      <div className="group/summary flex w-full items-center justify-between gap-2">
+      <div
+        className={cn(
+          'group/summary flex w-full items-center justify-between gap-2',
+          NAV_CLEARANCE.pad,
+        )}
+      >
         <Button
           variant="disclosure-line"
           onClick={onClick}
@@ -88,7 +121,7 @@ const SummaryButton = memo(
             />
             <ChevronDown
               className={cn(
-                'icon-sm text-text-primary absolute transform-gpu opacity-0 transition-all duration-300 group-hover/button:opacity-100',
+                'icon-sm text-text-primary transition-chevron absolute transform-gpu opacity-0 duration-200 ease-out group-hover/button:opacity-100 motion-reduce:transition-none',
                 isExpanded && 'rotate-180',
               )}
               aria-hidden="true"
@@ -154,6 +187,7 @@ const FloatingSummaryBar = memo(
       <div
         className={cn(
           'absolute right-3 bottom-3 flex items-center gap-2 transition-opacity duration-150',
+          NAV_CLEARANCE.edge,
           isVisible ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
       >
@@ -206,6 +240,8 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
     const contentId = useId();
     const localize = useLocalize();
     const [isExpanded, setIsExpanded] = useState(false);
+    /** Markdown is parsed from the first expand on, not for every closed summary in a thread. */
+    const [hasExpanded, setHasExpanded] = useState(false);
     const [isBarVisible, setIsBarVisible] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
     const { useMessage } = useMessagePartsHost();
@@ -222,6 +258,7 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
 
     const handleClick = useCallback((e: MouseEvent<HTMLButtonElement>) => {
       e.preventDefault();
+      setHasExpanded(true);
       setIsExpanded((prev) => !prev);
     }, []);
 
@@ -297,13 +334,16 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
             role="region"
             aria-label={label}
             aria-hidden={!isExpanded || undefined}
-            className={cn(
-              'grid transition-all duration-300 ease-out',
-              isExpanded ? 'mb-4 grid-rows-[1fr]' : 'grid-rows-[0fr]',
-            )}
+            {...(isExpanded ? {} : { inert: '' })}
+            className="part-expand"
+            data-expanded={isExpanded}
           >
-            <div className="relative overflow-hidden">
-              <SummaryContent meta={meta}>{text}</SummaryContent>
+            <div className="relative min-h-0 overflow-hidden">
+              <div className="pb-4">
+                {hasExpanded && (
+                  <SummaryContent text={text} meta={meta} isStreaming={isActivelyStreaming} />
+                )}
+              </div>
               <FloatingSummaryBar
                 isVisible={isBarVisible && isExpanded}
                 onClick={handleClick}

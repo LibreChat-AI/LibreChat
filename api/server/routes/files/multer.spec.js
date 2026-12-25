@@ -7,7 +7,8 @@ const crypto = require('crypto');
 const multer = require('multer');
 const express = require('express');
 const request = require('supertest');
-const { ErrorController } = require('@librechat/api');
+const { Readable } = require('stream');
+const { ErrorController, removeStagedUpload } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMulterInstance,
@@ -64,7 +65,7 @@ describe('Multer Configuration', () => {
       it('should create the correct destination path', (done) => {
         const cb = jest.fn((err, destination) => {
           expect(err).toBeNull();
-          expect(destination).toBe(path.join(tempDir, 'temp', 'test-user-123'));
+          expect(path.dirname(destination)).toBe(path.join(tempDir, 'temp', 'test-user-123'));
           expect(fs.existsSync(destination)).toBe(true);
           done();
         });
@@ -78,7 +79,7 @@ describe('Multer Configuration', () => {
 
         const cb = jest.fn((err, destination) => {
           expect(err).toBeNull();
-          expect(destination).toBe(path.join(deepPath, 'temp', 'test-user-123'));
+          expect(path.dirname(destination)).toBe(path.join(deepPath, 'temp', 'test-user-123'));
           expect(fs.existsSync(destination)).toBe(true);
           done();
         });
@@ -406,6 +407,129 @@ describe('Multer Configuration', () => {
       },
     );
 
+    it.each([
+      ['settings.reg', 'application/octet-stream'],
+      ['settings.reg', 'text/x-ms-regedit'],
+      ['settings.reg', ''],
+      ['script.ps1', 'application/octet-stream'],
+    ])('should normalize %s (%s) to text/plain and accept the upload', (originalname, mimetype) => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const fileFilter = createFileFilter(mergeFileConfig());
+      const uploadedFile = {
+        ...mockFile,
+        originalname,
+        mimetype,
+      };
+
+      const cb = jest.fn();
+      fileFilter(mockReq, uploadedFile, cb);
+
+      expect(cb).toHaveBeenCalledWith(null, true);
+      expect(uploadedFile.mimetype).toBe('text/plain');
+    });
+
+    it.each([
+      ['GeneralProfile_boot_modified.wprp', 'application/octet-stream'],
+      ['GeneralProfile_boot_modified.wprp', ''],
+    ])(
+      'should normalize %s (%s) to application/xml and accept the upload',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(mergeFileConfig());
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledWith(null, true);
+        expect(uploadedFile.mimetype).toBe('application/xml');
+      },
+    );
+
+    it('should reject an unknown extension with application/octet-stream with a 415', () => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const fileFilter = createFileFilter(mergeFileConfig());
+      const binaryFile = {
+        ...mockFile,
+        originalname: 'unknown.xyz',
+        mimetype: 'application/octet-stream',
+      };
+
+      const cb = jest.fn();
+      fileFilter(mockReq, binaryFile, cb);
+
+      expect(cb).toHaveBeenCalledTimes(1);
+      const [error, result] = cb.mock.calls[0];
+      expect(result).toBe(false);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.statusCode).toBe(415);
+      expect(binaryFile.mimetype).toBe('application/octet-stream');
+    });
+
+    it.each([
+      ['email.msg', ''],
+      ['email.msg', 'application/octet-stream'],
+      ['email.msg', 'application/x-msg'],
+      ['email.msg', 'application/vnd.ms-outlook'],
+    ])(
+      'should normalize %s (%s) to application/vnd.ms-outlook and reject with 415 by default',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(mergeFileConfig());
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledTimes(1);
+        const [error, result] = cb.mock.calls[0];
+        expect(result).toBe(false);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.statusCode).toBe(415);
+        expect(uploadedFile.mimetype).toBe('application/vnd.ms-outlook');
+      },
+    );
+
+    it.each([
+      ['email.msg', ''],
+      ['email.msg', 'application/octet-stream'],
+      ['email.msg', 'application/x-msg'],
+      ['email.msg', 'application/vnd.ms-outlook'],
+    ])(
+      'should normalize %s (%s) to application/vnd.ms-outlook and accept when opted in',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(
+          mergeFileConfig({
+            endpoints: {
+              default: {
+                supportedMimeTypes: ['^application/vnd\\.ms-outlook$'],
+              },
+            },
+          }),
+        );
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledWith(null, true);
+        expect(uploadedFile.mimetype).toBe('application/vnd.ms-outlook');
+      },
+    );
+
     it('should reject an unsupported type with a 415 the client can surface', () => {
       const { mergeFileConfig } = require('librechat-data-provider');
       const fileFilter = createFileFilter(mergeFileConfig());
@@ -614,6 +738,55 @@ describe('Multer Configuration', () => {
       });
     });
 
+    it('stages overlapping uploads with the same name separately and removes them', async () => {
+      const app = express();
+      const upload = multer({ storage, limits: { fileSize: 8 } });
+      let release;
+      const bothStaged = new Promise((resolve) => (release = resolve));
+      let staged = 0;
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/upload', upload.single('file'), async (req, res) => {
+        staged += 1;
+        if (staged === 2) {
+          release();
+        }
+        await bothStaged;
+        const content = fs.readFileSync(req.file.path, 'utf8');
+        await removeStagedUpload(req.file.path);
+        res.json({ content, name: path.basename(req.file.path) });
+      });
+      app.use((error, req, res, _next) => res.status(413).json({ code: error.code }));
+      const send = (content) =>
+        request(app).post('/upload').attach('file', Buffer.from(content), 'report.txt');
+
+      const [first, second] = await Promise.all([send('first'), send('second')]);
+      expect(first.body).toEqual({ content: 'first', name: 'report.txt' });
+      expect(second.body).toEqual({ content: 'second', name: 'report.txt' });
+
+      const oversized = await send('more than eight bytes');
+      expect(oversized.body).toEqual({ code: 'LIMIT_FILE_SIZE' });
+      expect(fs.readdirSync(path.join(tempDir, 'temp', 'test-user-123'))).toEqual([]);
+    });
+
+    it('removes a partly written upload when staging it fails', async () => {
+      const stream = Readable.from(
+        (async function* () {
+          yield Buffer.from('partial');
+          throw new Error('write failed');
+        })(),
+      );
+      const error = await new Promise((resolve) =>
+        storage._handleFile(mockReq, { ...mockFile, stream }, resolve),
+      );
+
+      expect(error.message).toBe('write failed');
+      expect(fs.readdirSync(path.join(tempDir, 'temp', 'test-user-123'))).toEqual([]);
+    });
+
     it('keeps the upload server alive after rejecting a malformed filename', async () => {
       const app = express();
       const upload = multer({ storage });
@@ -626,6 +799,7 @@ describe('Multer Configuration', () => {
         res.status(201).json({
           originalname: req.file.originalname,
           filename: req.file.filename,
+          path: req.file.path,
         });
       });
       app.use(ErrorController);
@@ -647,7 +821,8 @@ describe('Multer Configuration', () => {
 
       expect(healthy.status).toBe(201);
       expect(healthy.body.originalname).toBe('healthy upload.json');
-      expect(fs.existsSync(path.join(outputPath, healthy.body.filename))).toBe(true);
+      expect(healthy.body.path.startsWith(outputPath)).toBe(true);
+      expect(fs.existsSync(healthy.body.path)).toBe(true);
     });
 
     it('should handle malformed filenames with real sanitization', (done) => {

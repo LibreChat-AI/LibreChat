@@ -1,9 +1,10 @@
 import React from 'react';
 import { SystemRoles } from 'librechat-data-provider';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { UseMutationResult } from '@tanstack/react-query';
 import '@testing-library/jest-dom/extend-expect';
 import type { Agent, AgentCreateParams, TUser, ResourceType } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import AgentFooter from '../AgentFooter';
 import { Panel } from '~/common';
 
@@ -11,10 +12,13 @@ const mockUseWatch = jest.fn();
 const mockUseAuthContext = jest.fn();
 const mockUseHasAccess = jest.fn();
 const mockUseResourcePermissions = jest.fn();
+let mockDirty = false;
+const mockPublish = jest.fn();
 
 jest.mock('react-hook-form', () => ({
   useFormContext: () => ({
     control: {},
+    formState: { isDirty: mockDirty },
   }),
   useWatch: (params) => mockUseWatch(params),
 }));
@@ -77,6 +81,7 @@ jest.mock('~/hooks', () => ({
   },
   useAuthContext: () => mockUseAuthContext(),
   useHasAccess: () => mockUseHasAccess(),
+  useShareScopes: () => ({ canShare: mockUseHasAccess() }),
   useResourcePermissions: () => mockUseResourcePermissions(),
 }));
 
@@ -155,8 +160,26 @@ jest.mock('../DuplicateAgent', () => ({
   ),
 }));
 
+let mockUnsaved = false;
+jest.mock('../Page/unsaved', () => ({
+  useUnsaved: () => mockUnsaved,
+}));
+
+jest.mock('~/components/Marketplace/Publish', () => ({
+  usePublishEntry: () => mockPublish(),
+}));
+
+jest.mock('../Page/Menu', () => ({
+  __esModule: true,
+  default: ({ onStartChat }: { onStartChat?: () => void }) => (
+    <div data-testid="agent-menu" data-start-chat={String(onStartChat != null)} />
+  ),
+}));
+
 jest.mock('@librechat/client', () => ({
   Spinner: () => <div data-testid="spinner" />,
+  useMediaQuery: () => false,
+  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
   Button: ({
     children,
     variant: _variant,
@@ -236,6 +259,8 @@ describe('AgentFooter', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockDirty = false;
+    mockPublish.mockReturnValue({ item: null, dialog: null });
     // Reset to default mock implementations
     mockUseWatch.mockImplementation(({ name }) => {
       if (name === 'agent') {
@@ -267,6 +292,33 @@ describe('AgentFooter', () => {
       hasPermission: () => true,
       isLoading: false,
       permissionBits: 0,
+    });
+  });
+
+  describe('Publish entry', () => {
+    const entry = { item: { onClick: jest.fn() }, dialog: <div data-testid="publish-dialog" /> };
+
+    test('opens the publish dialog from the panel and keeps Save', () => {
+      mockPublish.mockReturnValue(entry);
+      render(<AgentFooter {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: 'com_marketplace_publish' }));
+      expect(entry.item.onClick).toHaveBeenCalled();
+      expect(screen.getByTestId('publish-dialog')).toBeInTheDocument();
+      expect(screen.getByText('Save')).toBeInTheDocument();
+    });
+
+    test('says only the saved version is published while there are unsaved edits', () => {
+      mockPublish.mockReturnValue(entry);
+      mockDirty = true;
+      render(<AgentFooter {...defaultProps} />);
+      expect(
+        screen.getByRole('button', { name: 'com_marketplace_publish_saved' }),
+      ).toBeInTheDocument();
+    });
+
+    test('offers nothing when the hook withholds the entry', () => {
+      render(<AgentFooter {...defaultProps} />);
+      expect(screen.queryByRole('button', { name: /com_marketplace_publish/ })).toBeNull();
     });
   });
 
@@ -514,20 +566,67 @@ describe('AgentFooter', () => {
     });
   });
 
-  describe('Edge Cases', () => {
-    test('handles null agent data', () => {
-      mockUseWatch.mockImplementation(({ name }) => {
-        if (name === 'agent') {
-          return null;
-        }
-        if (name === 'id') {
-          return 'agent-123';
-        }
-        return undefined;
-      });
+  describe('Full page', () => {
+    const renderPage = (props: Partial<React.ComponentProps<typeof AgentFooter>> = {}) =>
+      render(
+        <WorkspaceContext.Provider value={true}>
+          <AgentFooter {...defaultProps} formId="agent-form" {...props} />
+        </WorkspaceContext.Provider>,
+      );
 
-      render(<AgentFooter {...defaultProps} />);
-      expect(screen.getByText('Save')).toBeInTheDocument();
+    beforeEach(() => {
+      mockUnsaved = false;
+    });
+
+    it('announces where the agent stands without showing it, and keeps every Save', () => {
+      mockUnsaved = true;
+      renderPage({ save: 'saved' });
+      const status = screen.getByRole('status');
+      expect(status).toHaveTextContent('com_ui_unsaved_changes');
+      expect(status).toHaveClass('sr-only');
+      screen.getAllByRole('button', { name: 'Save' }).forEach((save) => {
+        expect(save).toHaveAttribute('type', 'submit');
+        expect(save).toHaveAttribute('form', 'agent-form');
+      });
+    });
+
+    it('names a failed save instead of leaving it to a toast', () => {
+      renderPage({ save: 'failed' });
+      expect(screen.getAllByRole('status')[0]).toHaveTextContent('com_agents_editor_not_saved');
+    });
+
+    it('keeps rare and destructive actions behind one menu', () => {
+      renderPage();
+      expect(screen.getByTestId('agent-menu')).toBeInTheDocument();
+      expect(screen.queryByTestId('delete-button')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('duplicate-button')).not.toBeInTheDocument();
+      expect(screen.getByTestId('grant-access-dialog-agent')).toBeInTheDocument();
+    });
+
+    it('reads as saved until the form is edited', () => {
+      renderPage({ save: 'saved', version: 4 });
+      expect(screen.getAllByRole('status')[0]).toHaveTextContent('com_agents_editor_saved_version');
+    });
+
+    it('says when starting a chat will save first', () => {
+      mockUnsaved = true;
+      renderPage({ onStartChat: jest.fn() });
+      expect(
+        screen.getByRole('button', { name: 'com_agents_editor_save_and_chat' }),
+      ).toBeInTheDocument();
+    });
+
+    it('offers a chat only when there is a stored agent to run', () => {
+      const onStartChat = jest.fn();
+      const { unmount } = renderPage({ onStartChat });
+      fireEvent.click(screen.getByRole('button', { name: 'com_agents_start_chat' }));
+      expect(onStartChat).toHaveBeenCalledTimes(1);
+      unmount();
+
+      renderPage();
+      expect(
+        screen.queryByRole('button', { name: 'com_agents_start_chat' }),
+      ).not.toBeInTheDocument();
     });
   });
 });

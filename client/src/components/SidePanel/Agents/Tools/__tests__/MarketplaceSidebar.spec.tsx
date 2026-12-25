@@ -24,6 +24,15 @@ jest.mock('@librechat/client', () => {
   return {
     Button: ({ children, ...rest }: React.ComponentProps<'button'>) =>
       ReactActual.createElement('button', { type: 'button', ...rest }, children),
+    VerifiedIcon: ({
+      monochrome,
+      ...rest
+    }: React.SVGProps<SVGSVGElement> & { monochrome?: boolean }) =>
+      ReactActual.createElement('svg', {
+        'data-testid': 'verified-icon',
+        'data-monochrome': monochrome ? 'true' : undefined,
+        ...rest,
+      }),
     DropdownPopup: ({
       trigger,
       items,

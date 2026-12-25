@@ -49,7 +49,7 @@ async function fillAnthropicStyleModelParameters(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
 
   await expect(form.getByLabel('Max Context Tokens')).toBeVisible();
-  await expect(form.getByLabel('Max Output Tokens')).toBeVisible();
+  await expect(form.locator('#maxOutputTokens-dynamic-input')).toBeVisible();
   await expect(form.getByText('Temperature', { exact: true })).toBeVisible();
   await expect(form.getByText('Top P', { exact: true })).toBeVisible();
   await expect(form.getByText('Top K', { exact: true })).toBeVisible();

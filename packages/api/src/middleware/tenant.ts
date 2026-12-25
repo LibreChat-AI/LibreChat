@@ -1,3 +1,4 @@
+import path from 'path';
 import { randomUUID } from 'crypto';
 import { unlink } from 'fs/promises';
 import { isMainThread } from 'worker_threads';
@@ -12,6 +13,7 @@ import type { Response, NextFunction, RequestHandler } from 'express';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
 import { buildSafeRequestLogContext } from './auth';
+import { removeStagingDir } from '~/files/staging';
 
 type ContextUser = {
   tenantId?: string;
@@ -219,7 +221,7 @@ type UploadFile = {
   path?: string;
 };
 
-type UploadRequest = ServerRequest & {
+type UploadRequest = {
   file?: UploadFile;
   files?: UploadFile[] | Record<string, UploadFile[]>;
 };
@@ -248,12 +250,16 @@ function collectUploadPaths(req: UploadRequest): string[] {
   return [...paths];
 }
 
-async function cleanupUploadedFiles(req: ServerRequest): Promise<void> {
-  const paths = collectUploadPaths(req as UploadRequest);
+export async function cleanupUploadedFiles(req: UploadRequest): Promise<void> {
+  const paths = collectUploadPaths(req);
   if (paths.length === 0) {
     return;
   }
-  const results = await Promise.allSettled(paths.map((filepath) => unlink(filepath)));
+  const results = await Promise.allSettled(
+    paths.map((filepath) =>
+      unlink(filepath).finally(() => removeStagingDir(path.dirname(filepath))),
+    ),
+  );
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
       logger.error('[restoreTenantContextFromReq] Failed to delete rejected upload:', {

@@ -12,6 +12,7 @@ import { useChatSurface, useSubagentPanelActions } from '../../react/subagents/s
 import { eventSubagentSelection } from '../../react/subagents/eventSelection';
 import { useParentSubagents } from '../../react/subagents/parents';
 import { getMessageRowWidthClass } from '../messages/width';
+import useExpandCollapse from '../parts/useExpandCollapse';
 import { useMessagePartsHost } from '../../react/host';
 
 const STATUS_COUNT_LABEL_KEYS = {
@@ -71,7 +72,7 @@ export function EventSubagentActivityGroup({
   return (
     <div
       className={cn(
-        'duration-theme-normal transition-max-width mx-auto min-w-0 flex-1 px-4 motion-reduce:transition-none sm:px-0',
+        'mx-auto min-w-0 flex-1 px-4 sm:px-0',
         getMessageRowWidthClass({ fullWidth, hasParallelContent }),
       )}
     >
@@ -98,6 +99,7 @@ function EventSubagentRows({
   const panel = useSubagentPanelActions();
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
+  const { ref: panelRef } = useExpandCollapse(expanded);
   const counts = useMemo(() => {
     const result = new Map<ParentSubagentSummary['status'], number>();
     eventChildren.forEach((child) => result.set(child.status, (result.get(child.status) ?? 0) + 1));
@@ -167,18 +169,21 @@ function EventSubagentRows({
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{summary}</span>
         <ChevronDown
           size={16}
-          className={cn('shrink-0 transition-transform', expanded && 'rotate-180')}
+          className={cn(
+            'shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
+            expanded && 'rotate-180',
+          )}
           aria-hidden="true"
         />
       </Button>
-      <div
-        id={panelId}
-        hidden={!expanded}
-        className="divide-border-inset border-border-inset divide-y border-t"
-      >
-        {eventChildren.map((child) => (
-          <EventSubagentRow key={child.threadId} child={child} onOpen={openChild} />
-        ))}
+      <div id={panelId} className="part-expand" data-expanded={expanded} aria-hidden={!expanded}>
+        <div ref={panelRef} className="min-h-0 overflow-hidden">
+          <div className="divide-border-inset border-border-inset divide-y border-t">
+            {eventChildren.map((child) => (
+              <EventSubagentRow key={child.threadId} child={child} onOpen={openChild} />
+            ))}
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -206,7 +211,7 @@ function EventSubagentRow({
       data-subagent-parent-message={child.parentMessageId}
       data-subagent-part-index="0"
       className={cn(
-        'focus-visible:ring-ring-primary flex w-full items-center gap-2 px-3 py-2 text-start text-sm focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+        'focus-visible:ring-focus-control flex w-full items-center gap-2 px-3 py-2 text-start text-sm focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
         canOpen ? 'hover:bg-surface-hover' : cn('cursor-default opacity-70', disabledInkClasses),
       )}
     >

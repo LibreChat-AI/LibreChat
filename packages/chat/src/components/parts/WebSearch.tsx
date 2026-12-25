@@ -1,13 +1,11 @@
 import { useContext, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Tools } from 'librechat-data-provider';
-import { ChevronDown, Globe, Info } from 'lucide-react';
+import { ChevronDown, Globe } from 'lucide-react';
 import {
   Button,
-  HoverCard,
-  HoverCardContent,
-  HoverCardPortal,
-  HoverCardTrigger,
+  ESide,
+  InfoHoverCard,
   Shimmer,
   disclosureChevronVariants,
   useLocalize,
@@ -30,12 +28,18 @@ import { collectSources, getCleanDomain, getUniqueDomainSources } from './source
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { parseJsonField } from '../../core/parts/parseJsonField';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { useSearchContext } from '../../react/parts/search';
+import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
 import useRowHandoff from '../../react/parts/handoff';
+import Favicon, { StackedFavicons } from './Favicon';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
-import { ROW_GLYPH_SLOT } from './rows';
+import { HeaderActionSlotContext } from './slot';
+import { toWebUrl } from '../../core/url';
+import SearchVerticals from './verticals';
 import { classes } from './classes';
+import ToolCall from './ToolCall';
 
 /** What the app's tool card renders when a search fails. */
 export type WebSearchFailedCall = {
@@ -51,11 +55,6 @@ export type WebSearchFailedCall = {
   onExpand?: () => void;
 };
 
-export type WebSearchFaviconProps = {
-  domain: string;
-  className?: string;
-};
-
 export type WebSearchStackProps = {
   sources: ValidSource[];
   start?: number;
@@ -69,13 +68,7 @@ type ProgressKeys =
 
 const MAX_VISIBLE_FAVICONS = 3;
 
-function SourceFaviconStack({
-  sources,
-  renderFavicon,
-}: {
-  sources: ValidSource[];
-  renderFavicon: (props: WebSearchFaviconProps) => ReactNode;
-}) {
+function SourceFaviconStack({ sources }: { sources: ValidSource[] }) {
   const visible = getUniqueDomainSources(sources, MAX_VISIBLE_FAVICONS);
   return (
     <div className="flex items-center" aria-hidden="true">
@@ -89,30 +82,14 @@ function SourceFaviconStack({
           )}
           style={{ zIndex: MAX_VISIBLE_FAVICONS - i }}
         >
-          {renderFavicon({ domain: getCleanDomain(source.link), className: 'size-3 rounded-full' })}
+          <Favicon domain={getCleanDomain(source.link)} className="size-3 rounded-full" />
         </div>
       ))}
     </div>
   );
 }
 
-export default function WebSearch({
-  initialProgress: progress = 0.1,
-  isSubmitting,
-  isLast,
-  args,
-  output,
-  attachments,
-  hideAttachments = false,
-  onExpand,
-  runStepStatus,
-  searchResults,
-  headerSlot = null,
-  renderFavicon,
-  renderStackedFavicons,
-  renderVerticals,
-  renderFailedCall,
-}: {
+export type WebSearchProps = {
   isLast?: boolean;
   isSubmitting: boolean;
   args?: string | Record<string, unknown>;
@@ -126,15 +103,36 @@ export default function WebSearch({
   searchResults?: { [key: string]: SearchResultData };
   /** The fold header's action slot, when a generated title replaced this row. */
   headerSlot?: HTMLElement | null;
-  /** One site's icon. Absent, a finished row with sources keeps the globe. */
-  renderFavicon?: (props: WebSearchFaviconProps) => ReactNode;
   /** Overlapping icons while results are still arriving. */
   renderStackedFavicons?: (props: WebSearchStackProps) => ReactNode;
   /** Image, shopping and place strips under a finished search. */
   renderVerticals?: (attachments?: TAttachment[]) => ReactNode;
   /** The app's tool card for a failed search. Absent, a failure renders nothing. */
   renderFailedCall?: (props: WebSearchFailedCall) => ReactNode;
-}): ReactNode {
+};
+
+/** What a web search call gives its card; the rest the card reads from where it is drawn. */
+export type WebSearchCallProps = Omit<
+  WebSearchProps,
+  'searchResults' | 'headerSlot' | 'renderStackedFavicons' | 'renderVerticals' | 'renderFailedCall'
+>;
+
+export default function WebSearch({
+  initialProgress: progress = 0.1,
+  isSubmitting,
+  isLast,
+  args,
+  output,
+  attachments,
+  hideAttachments = false,
+  onExpand,
+  runStepStatus,
+  searchResults,
+  headerSlot = null,
+  renderStackedFavicons,
+  renderVerticals,
+  renderFailedCall,
+}: WebSearchProps): ReactNode {
   const localize = useLocalize();
   /** Model-authored live label (web_search carries `intent` natively);
    *  persists as the settled label like the other tool cards. */
@@ -314,56 +312,41 @@ export default function WebSearch({
             'opacity-0 group-focus-within/websearch:opacity-100 group-hover/websearch:opacity-100',
         )}
       >
-        <HoverCard openDelay={50} open={showDetails} onOpenChange={setShowDetails}>
-          {/* Composed through `asChild` so the shared Button owns the
-            rounding, hover fill, focus ring and motion (and gives a real
-            <button> instead of Radix's default anchor). The reveal lives on
-            the wrapper so the button itself stays a quiet icon control. */}
-          <HoverCardTrigger asChild>
-            <Button
-              variant="quiet"
-              size="icon-inline"
-              className="cursor-help"
-              onFocus={() => setShowDetails(true)}
-              onBlur={() => setShowDetails(false)}
-              aria-label={localize('com_ui_web_search_details')}
-            >
-              <Info className="size-3.5" aria-hidden="true" />
-            </Button>
-          </HoverCardTrigger>
-          <HoverCardPortal>
-            <HoverCardContent side="top" className="z-[999] w-80">
-              <div className="max-h-[60vh] space-y-2 overflow-y-auto">
-                {query && (
-                  <div>
-                    <div className="text-text-secondary text-3xs font-medium tracking-wide uppercase">
-                      {localize('com_ui_search_query')}
-                    </div>
-                    <div className="text-text-primary mt-0.5 text-sm">{query}</div>
+        <InfoHoverCard
+          side={ESide.Top}
+          label={localize('com_ui_web_search_details')}
+          onOpenChange={setShowDetails}
+          content={
+            <>
+              {query && (
+                <div>
+                  <div className="text-text-secondary text-3xs font-medium tracking-wide uppercase">
+                    {localize('com_ui_search_query')}
                   </div>
-                )}
-                <div className="text-text-secondary text-xs">
-                  {localize(
-                    sourceCount === 1 ? 'com_ui_web_search_source' : 'com_ui_web_search_sources',
-                    { count: sourceCount },
-                  )}
+                  <div className="text-text-primary mt-0.5 text-sm">{query}</div>
                 </div>
-                {answerBox && (answerBox.title || answerText) && (
-                  <div className="border-border-inset border-t pt-2">
-                    {answerBox.title && (
-                      <div className="text-text-primary text-sm font-medium">{answerBox.title}</div>
-                    )}
-                    {answerText && (
-                      <div className="text-text-secondary mt-1 text-xs leading-relaxed">
-                        {answerText}
-                      </div>
-                    )}
-                  </div>
+              )}
+              <div className="text-text-secondary text-xs">
+                {localize(
+                  sourceCount === 1 ? 'com_ui_web_search_source' : 'com_ui_web_search_sources',
+                  { count: sourceCount },
                 )}
               </div>
-            </HoverCardContent>
-          </HoverCardPortal>
-        </HoverCard>
+              {answerBox && (answerBox.title || answerText) && (
+                <div className="border-border-inset border-t pt-2">
+                  {answerBox.title && (
+                    <div className="text-text-primary text-sm font-medium">{answerBox.title}</div>
+                  )}
+                  {answerText && (
+                    <div className="text-text-secondary mt-1 text-xs leading-relaxed">
+                      {answerText}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          }
+        />
       </div>
     );
 
@@ -372,7 +355,13 @@ export default function WebSearch({
         <span className="sr-only" aria-live="polite" aria-atomic="true">
           {completedText}
         </span>
-        <div className={classes('relative flex items-center gap-1.5', bare ? 'h-0' : 'my-1.5 h-5')}>
+        <div
+          className={classes(
+            'relative flex items-center gap-1.5',
+            NAV_CLEARANCE.pad,
+            bare ? 'h-0' : 'my-1.5 h-5',
+          )}
+        >
           {!bare && (
             <Button
               ref={rowRef}
@@ -388,8 +377,8 @@ export default function WebSearch({
               }
             >
               <span className={ROW_GLYPH_SLOT} aria-hidden="true">
-                {hasSourceData && renderFavicon != null ? (
-                  <SourceFaviconStack sources={allSources} renderFavicon={renderFavicon} />
+                {hasSourceData ? (
+                  <SourceFaviconStack sources={allSources} />
                 ) : (
                   <Globe className="text-text-secondary size-4 shrink-0" />
                 )}
@@ -429,7 +418,7 @@ export default function WebSearch({
                     return (
                       <a
                         key={source.link}
-                        href={source.link}
+                        href={toWebUrl(source.link)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={classes(
@@ -438,20 +427,10 @@ export default function WebSearch({
                           i > 0 && 'border-border-light border-t',
                         )}
                       >
-                        {renderFavicon != null ? (
-                          renderFavicon({
-                            domain,
-                            className: classes('size-4 shrink-0 rounded-sm', snippet && 'mt-0.5'),
-                          })
-                        ) : (
-                          <Globe
-                            className={classes(
-                              'text-text-secondary size-4 shrink-0',
-                              snippet && 'mt-0.5',
-                            )}
-                            aria-hidden="true"
-                          />
-                        )}
+                        <Favicon
+                          domain={domain}
+                          className={classes('size-4 shrink-0 rounded-sm', snippet && 'mt-0.5')}
+                        />
                         <span className="min-w-0 flex-1">
                           <span className="text-text-primary block truncate text-xs font-medium">
                             {source.title || domain}
@@ -494,5 +473,35 @@ export default function WebSearch({
       </span>
       <Shimmer className="tool-status-text min-w-0 truncate font-medium">{progressText}</Shimmer>
     </div>
+  );
+}
+
+const renderStack = ({ sources, start }: WebSearchStackProps): ReactNode => (
+  <StackedFavicons sources={sources} start={start} />
+);
+
+const renderVerticalStrips = (attachments?: TAttachment[]): ReactNode => (
+  <SearchVerticals attachments={attachments} />
+);
+
+const renderFailed = (failed: WebSearchFailedCall): ReactNode => <ToolCall {...failed} />;
+
+/**
+ * A web search call as the package draws it: the message's streaming results from
+ * `SearchContext`, the fold header's slot, stacked site icons, the image, shopping and place
+ * strips, and the generic tool card for a failed search.
+ */
+export function WebSearchCall(props: WebSearchCallProps): ReactNode {
+  const { searchResults } = useSearchContext();
+  const headerSlot = useContext(HeaderActionSlotContext);
+  return (
+    <WebSearch
+      {...props}
+      searchResults={searchResults}
+      headerSlot={headerSlot}
+      renderStackedFavicons={renderStack}
+      renderVerticals={renderVerticalStrips}
+      renderFailedCall={renderFailed}
+    />
   );
 }

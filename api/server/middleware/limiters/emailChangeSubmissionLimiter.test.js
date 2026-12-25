@@ -1,36 +1,46 @@
-const mockRateLimit = jest.fn((options) => options);
-const mockLimiterCache = jest.fn((name) => ({ name }));
+const express = require('express');
+const request = require('supertest');
 
-jest.mock('express-rate-limit', () => mockRateLimit);
 jest.mock('@librechat/api', () => ({
-  limiterCache: mockLimiterCache,
-  removePorts: (req) => req.ip,
-  /** The key policy lives in packages/api and is covered by its own tests; here it records
-   *  what this file feeds it, which is the wiring this file owns. */
-  emailChangeSubmissionKey: (ip, submittedUserId) => `ip:${ip}:user:${String(submittedUserId)}`,
+  ...jest.requireActual('@librechat/api'),
+  limiterCache: jest.fn(() => undefined),
 }));
 jest.mock('~/cache', () => ({ logViolation: jest.fn() }));
 
-const limiter = require('./emailChangeSubmissionLimiter');
+const { limiterCache } = require('@librechat/api');
+const { logViolation } = require('~/cache');
 
 describe('emailChangeSubmissionLimiter', () => {
-  it('keys the allowance on the caller address and the submitted account', () => {
-    expect(
-      limiter.keyGenerator({ ip: '203.0.113.10', body: { userId: '507f1f77bcf86cd799439011' } }),
-    ).toBe('ip:203.0.113.10:user:507f1f77bcf86cd799439011');
-  });
+  it('isolates accounts and addresses and inherits the verification budget @scenario:submission', async () => {
+    const env = process.env;
+    process.env = { ...env, VERIFY_EMAIL_MAX: '1', VERIFY_EMAIL_WINDOW: '3' };
+    let limiter;
+    try {
+      limiter = require('./emailChangeSubmissionLimiter');
+    } finally {
+      process.env = env;
+    }
+    const app = express();
+    app.set('trust proxy', 1);
+    app.use(express.json(), limiter);
+    app.post('/', (_req, res) => res.sendStatus(204));
 
-  it('falls back to an unknown address when the request carries none', () => {
-    expect(limiter.keyGenerator({ body: { userId: '507f1f77bcf86cd799439011' } })).toBe(
-      'ip:unknown:user:507f1f77bcf86cd799439011',
+    const post = (ip, userId) => request(app).post('/').set('X-Forwarded-For', ip).send({ userId });
+    const first = '507f1f77bcf86cd799439011';
+    const second = '507f1f77bcf86cd799439012';
+    await post('192.0.2.1', first).expect(204);
+    await post('192.0.2.1', second).expect(204);
+    await post('192.0.2.2', first).expect(204);
+    await post('192.0.2.1', first).expect(429, {
+      message: 'Too many attempts, please try again after 3 minute(s)',
+    });
+    expect(limiterCache).toHaveBeenCalledWith('email_change_submission_limiter');
+    expect(logViolation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ max: '1', limiter: 'submission', windowInMinutes: 3 }),
+      undefined,
     );
-  });
-
-  it('passes a missing body through to the policy rather than throwing', () => {
-    expect(limiter.keyGenerator({ ip: '203.0.113.10' })).toBe('ip:203.0.113.10:user:undefined');
-  });
-
-  it('uses a store isolated from ordinary email verification', () => {
-    expect(limiter.store).toEqual({ name: 'email_change_submission_limiter' });
   });
 });

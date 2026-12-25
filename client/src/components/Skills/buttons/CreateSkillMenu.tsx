@@ -1,60 +1,78 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useRef } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Plus, PenLine, Upload } from 'lucide-react';
-import { DropdownPopup, TooltipAnchor } from '@librechat/client';
+import { DropdownPopup } from '@librechat/client';
+import { PenLine, Upload, Github } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { isGitHubSkillImportEnabled } from 'librechat-data-provider';
 import type { MenuItemProps } from '@librechat/client';
-import { CreateSkillDialog, UploadSkillDialog } from '../dialogs';
+import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
+import GitHubSkillDialog from '../dialogs/GitHubSkillDialog';
+import { useGetStartupConfig } from '~/data-provider';
+import { UploadSkillDialog } from '../dialogs';
 import { useLocalize } from '~/hooks';
 
 export default function CreateSkillMenu() {
   const localize = useLocalize();
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  const workspace = useWorkspace();
   const [isOpen, setIsOpen] = useState(false);
-  const [writeOpen, setWriteOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  const createLabel = localize('com_ui_create_skill');
+  const { data } = useGetStartupConfig();
+  /* On unless configured off, so wait for the config before offering it. */
+  const enabled = data != null && isGitHubSkillImportEnabled(data.interface?.skills);
+  const githubRef = useRef<HTMLButtonElement>(null);
+  const [githubOpen, setGithubOpen] = useState(false);
 
-  const items: MenuItemProps[] = useMemo(
-    () => [
+  const items: MenuItemProps[] = useMemo(() => {
+    const actions: MenuItemProps[] = [
       {
-        label: localize('com_ui_skill_write_instructions'),
-        onClick: () => setWriteOpen(true),
-        icon: <PenLine className="icon-md" aria-hidden="true" />,
+        label: localize('com_ui_skill_new'),
+        onClick: () =>
+          navigate(skillHref(workspace, NEW_SKILL, null, search), { replace: !workspace }),
+        icon: <PenLine className="size-4" aria-hidden="true" />,
       },
       {
         label: localize('com_ui_skill_upload'),
         onClick: () => setUploadOpen(true),
-        icon: <Upload className="icon-md" aria-hidden="true" />,
+        icon: <Upload className="size-4" aria-hidden="true" />,
       },
-    ],
-    [localize],
-  );
+    ];
+    if (enabled) {
+      actions.push({
+        label: localize('com_ui_skill_github'),
+        onClick: () => setGithubOpen(true),
+        icon: <Github className="size-4" aria-hidden="true" />,
+        hideOnClick: false,
+        ref: githubRef,
+        render: (props) => <button {...props} />,
+      });
+    }
+    return actions;
+  }, [enabled, localize, navigate, search, workspace]);
 
   return (
     <>
       <DropdownPopup
+        portal={true}
+        focusLoop={true}
         gutter={2}
+        placement="bottom-end"
         menuId="create-skill-menu"
         isOpen={isOpen}
         setIsOpen={setIsOpen}
         unmountOnHide={true}
         trigger={
-          <TooltipAnchor
-            description={createLabel}
-            side="bottom"
-            render={
-              <Ariakit.MenuButton
-                aria-label={createLabel}
-                className="text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors focus:outline-hidden focus-visible:ring-2"
-              >
-                <Plus className="size-4" aria-hidden="true" />
-              </Ariakit.MenuButton>
-            }
-          />
+          <Ariakit.MenuButton render={<CreateButton label={localize('com_ui_skill_new')} />} />
         }
         items={items}
       />
-      <CreateSkillDialog isOpen={writeOpen} setIsOpen={setWriteOpen} />
+      {enabled && githubOpen && (
+        <GitHubSkillDialog triggerRef={githubRef} onOpenChange={setGithubOpen} />
+      )}
       <UploadSkillDialog isOpen={uploadOpen} setIsOpen={setUploadOpen} />
     </>
   );

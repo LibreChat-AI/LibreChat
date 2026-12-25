@@ -1,4 +1,4 @@
-import { useId, useState, useEffect } from 'react';
+import { useId, useState } from 'react';
 import { ShieldOff } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
 import { useMutation } from '@tanstack/react-query';
@@ -26,17 +26,6 @@ export default function ResetApprovals({
       showToast({ message: localize('com_ui_tool_approval_reset_success'), status: 'success' });
     },
   });
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
-    document.addEventListener('keydown', dismiss);
-    return () => document.removeEventListener('keydown', dismiss);
-  }, [open]);
   if (agentsConfig?.toolApproval?.agentModes !== true) return null;
   const label = localize('com_ui_tool_approval_reset');
   return (

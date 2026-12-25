@@ -1,3 +1,5 @@
+import type { ServerToolResults } from './results';
+import { createServerToolResults } from './results';
 /**
  * OpenAI-compatible event handlers for agent streaming.
  *
@@ -5,13 +7,14 @@
  * streaming format (SSE with chat.completion.chunk objects).
  */
 import { createOpenAIToolCallStream as createAcceptedToolCallStream } from '@librechat/agents/openai';
-import type { Agents } from 'librechat-data-provider';
+import type { Agents, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Graph } from '@librechat/agents';
 import type {
   ChatCompletionChunkChoice,
   OpenAIResponseContext,
   ChatCompletionChunk,
   CompletionUsage,
+  ServerToolResultFields,
   ToolCall,
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -45,6 +48,25 @@ export function createChunk(
   };
 }
 
+/** The stream's first chunk, which names the MCP servers the run went without. */
+export function createFirstChunk(context: OpenAIResponseContext): ChatCompletionChunk {
+  return {
+    ...createChunk(context, { role: 'assistant' }),
+    ...(context.mcp != null && { mcp: context.mcp }),
+  };
+}
+
+/** Whether a subagent that loaded during the run lacks a server the first chunk did not name. */
+function gainedMCP(
+  named: readonly ScheduleMCPOutcome[],
+  outcomes: readonly ScheduleMCPOutcome[] = [],
+): boolean {
+  return outcomes.some(
+    ({ agentId, server }) =>
+      !named.some((outcome) => outcome.agentId === agentId && outcome.server === server),
+  );
+}
+
 /** One synchronous output frame; HTTP connection and lifecycle stay with the caller. */
 export interface OpenAIWriter {
   write(frame: string): boolean | void;
@@ -62,7 +84,11 @@ export function writeSSE(writer: OpenAIWriter, data: ChatCompletionChunk | strin
  * Only tracks what's needed for finish_reason and usage - doesn't store content.
  */
 export interface OpenAIStreamTracker {
+  /** The MCP servers the first chunk named as missing. */
+  namedMCP: readonly ScheduleMCPOutcome[];
   /** Successful response completion, installed by the response handlers. */
+  serverToolResults?: ServerToolResults;
+  toolExecution?: { eagerToolExecution?: false };
   finishToolCalls?: () => void;
   abortToolCalls?: () => void;
   /** Whether any text content was emitted */
@@ -86,8 +112,11 @@ export interface OpenAIStreamTracker {
 /**
  * Create a lightweight stream tracker (doesn't store content)
  */
-export function createOpenAIStreamTracker(): OpenAIStreamTracker {
+export function createOpenAIStreamTracker(
+  namedMCP: readonly ScheduleMCPOutcome[] = [],
+): OpenAIStreamTracker {
   const tracker: OpenAIStreamTracker = {
+    namedMCP,
     hasText: false,
     hasReasoning: false,
     toolCalls: new Map(),
@@ -113,6 +142,8 @@ export function createOpenAIStreamTracker(): OpenAIStreamTracker {
  */
 export interface OpenAIContentAggregator {
   /** Successful response completion, installed by the response handlers. */
+  serverToolResults?: ServerToolResults;
+  toolExecution?: { eagerToolExecution?: false };
   finishToolCalls?: () => void;
   abortToolCalls?: () => void;
   /** Accumulated text chunks */
@@ -162,6 +193,7 @@ export function createOpenAIContentAggregator(): OpenAIContentAggregator {
 
 /** Legacy stream configuration; retained for existing package consumers. */
 export interface OpenAIStreamHandlerConfig {
+  include?: 'server_tool_results'[];
   signal?: AbortSignal;
   res: OpenAIWriter;
   context: OpenAIResponseContext;
@@ -210,7 +242,7 @@ export const StepTypes = {
  */
 export interface MessageDeltaData {
   id?: string;
-  content?: Array<{ type: string; text?: string; think?: string }>;
+  content?: Array<{ type?: string; text?: string; think?: string }>;
   delta?: { content?: MessageDeltaData['content'] };
 }
 
@@ -619,15 +651,16 @@ export function createOpenAIToolCallStream(
   };
 }
 
-/** Success publishes validated calls; failure/abort never does. Both hosts
- * use this boundary so late provider events cannot mutate a settled response. */
-export async function completeOpenAIToolCalls(
+/** Success publishes validated calls; failure/abort never does, so late provider events cannot
+ * mutate a settled response. */
+export async function completeOpenAIToolCalls<Ending>(
   lifecycle: Pick<OpenAIToolCallStream, 'finish' | 'abort'>,
-  execute: () => Promise<void>,
-): Promise<void> {
+  execute: () => Promise<Ending>,
+): Promise<Ending> {
   try {
-    await execute();
+    const ending = await execute();
     lifecycle.finish();
+    return ending;
   } finally {
     lifecycle.abort();
   }
@@ -766,29 +799,79 @@ export class OpenAIReasoningDeltaHandler implements EventHandler {
  * Create all handlers for OpenAI streaming format
  */
 export interface OpenAIAggregationHandlerConfig {
+  include?: 'server_tool_results'[];
   aggregator: OpenAIContentAggregator;
   signal?: AbortSignal;
 }
 
 type OpenAIContentHandlerConfig = OpenAIContentStreamConfig | OpenAIAggregationHandlerConfig;
 
+type ChatCompletionToolProjectionConfig = {
+  retainResults?: boolean;
+  include?: 'server_tool_results'[];
+  signal?: AbortSignal;
+} & (
+  | {
+      streaming: true;
+      tracker: OpenAIStreamTracker;
+      writer: OpenAIWriter;
+      context: OpenAIResponseContext;
+      aggregator?: OpenAIContentAggregator;
+    }
+  | {
+      streaming: false;
+      aggregator: OpenAIContentAggregator;
+      tracker?: OpenAIStreamTracker;
+      writer?: OpenAIWriter;
+      context?: OpenAIResponseContext;
+    }
+);
+
+/** Selection, execution policy, framing and terminal ownership of a response's tool calls. */
+export function createChatCompletionToolProjection(
+  config: ChatCompletionToolProjectionConfig,
+): ReturnType<typeof createAcceptedToolCallStream> & {
+  runOptions: { eagerToolExecution?: false };
+  response(): ServerToolResultFields | undefined;
+} {
+  const target = config.streaming ? config.tracker : config.aggregator;
+  const emit = config.streaming
+    ? (delta: ChatCompletionChunkChoice['delta']) =>
+        writeSSE(config.writer, createChunk(config.context, delta))
+    : undefined;
+  const accepted = createAcceptedToolCallStream({
+    signal: config.signal,
+    toolCalls: target.toolCalls,
+    emit,
+  });
+  const results = config.include?.includes('server_tool_results')
+    ? createServerToolResults({ signal: config.signal, emit, retain: config.retainResults })
+    : undefined;
+  const projection = results?.wrap(accepted) ?? accepted;
+  // Opt-in observation needs accepted, processed ToolNode completions. Eager
+  // prestart emits before acceptance and can reuse a failed provider attempt.
+  const runOptions = results ? { eagerToolExecution: false as const } : {};
+  target.serverToolResults = results;
+  target.toolExecution = runOptions;
+  target.finishToolCalls = projection.finish;
+  target.abortToolCalls = projection.abort;
+  return { ...projection, runOptions, response: () => results?.response() };
+}
+
 export function createOpenAIHandlers(
   config: OpenAIContentHandlerConfig,
   toolExecuteOptions?: ToolExecuteOptions,
 ): Record<string, EventHandler> {
-  const target = 'aggregator' in config ? config.aggregator : config.tracker;
-  const toolCallProjection = createAcceptedToolCallStream({
-    signal: config.signal,
-    toolCalls: target.toolCalls,
-    emit:
-      'aggregator' in config
-        ? undefined
-        : (delta) => writeSSE(getStreamWriter(config), createChunk(config.context, delta)),
-  });
-  target.finishToolCalls = toolCallProjection.finish;
-  target.abortToolCalls = toolCallProjection.abort;
+  const projection =
+    'aggregator' in config
+      ? createChatCompletionToolProjection({ ...config, streaming: false })
+      : createChatCompletionToolProjection({
+          ...config,
+          streaming: true,
+          writer: getStreamWriter(config),
+        });
   const handlers: Record<string, EventHandler> = {
-    ...toolCallProjection.handlers,
+    ...projection.handlers,
     [GraphEvents.ON_MESSAGE_DELTA]: new OpenAIMessageDeltaHandler(config),
     [GraphEvents.CHAT_MODEL_END]: new OpenAIModelEndHandler(config),
     [GraphEvents.CHAT_MODEL_STREAM]: new OpenAIChatModelStreamHandler(),
@@ -837,8 +920,16 @@ export function sendFinalChunk(
     };
   }
 
-  const finalChunk = createChunk(context, {}, reason, usage);
-  writeSSE(writer, finalChunk);
+  const finalChunk = createChunk(
+    context,
+    tracker.serverToolResults?.incomplete ? { tool_results_incomplete: true } : {},
+    reason,
+    usage,
+  );
+  writeSSE(writer, {
+    ...finalChunk,
+    ...(gainedMCP(tracker.namedMCP, context.mcp) && { mcp: context.mcp }),
+  });
 
   // Send [DONE] marker
   writeSSE(writer, '[DONE]');

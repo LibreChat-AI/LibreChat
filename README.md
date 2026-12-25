@@ -9,7 +9,8 @@
 
 <p align="center">
   <strong>English</strong> ·
-  <a href="README.zh.md">中文</a>
+  <a href="README.zh.md">中文</a> ·
+  <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -48,21 +49,20 @@
   </a>
 </p>
 
-## 🚀 What's New in v0.8.9
+## 🚀 What's New in v0.9.0-rc1
 
-- **Chat Projects:** Organize conversations with shared instructions and reference files.
-- **Account protection:** Register passkeys, change your email, and manage stronger account security controls.
-- **Agent Channels (beta):** Connect Agents to Slack with linked accounts, approvals, and feedback.
-- **Background Responses:** Save, review, cancel, and recover Agent API responses independently of a chat connection.
-- **SDK-backed Agents (experimental):** Register local or remote runtimes with authorized host-tool access.
-- **Tools and prompts:** Use MCP Apps, deferred Tool Search, clearer approvals, and Langfuse prompts in the catalog and Agent instructions.
-- **BYOM (highly experimental):** Enroll personal machines, select per-chat workspaces, copy attachments, and track pull requests.
-- **Agent controls:** Answer inline Ask User questions and follow resumable background Subagents with clearer task progress.
-- **Models:** Added Gemini 4 Hydrogen, GPT-6.1 Terra, Claude Fable 5.2, GPT Image 2.6 Sunburst/Flare, and restricted-access Mythos 5.2/GPT-6 Cyber.
-- **UI polish:** Deployment themes, chat controls, notifications, right-to-left layouts, restored drafts, thinking settings, and Read Aloud.
-- **Performance and security:** Faster chat loading, fewer composer re-renders, Node.js security updates, and stronger auth, file, and tool safeguards.
+- **Shared projects:** Share a project with people or groups. Members use its instructions and files, and chats stay private until their author shares them.
+- **Slack (beta):** Mention an agent in a channel or message it directly. It answers in the thread, reads files, and asks for approvals in Slack.
+- **Automations:** Run an agent on a schedule, or when something happens in GitHub or Linear. More integrations are coming soon.
+- **Artifacts:** Agents save pages, documents and diagrams to their own page, with versions, sharing, public links and live data from MCP servers. Artifacts in chats stay as they are.
+- **Skills:** Install skills from GitHub, and let agents suggest improvements that you approve.
+- **Side chats:** Open a second chat beside the one you are in, and quote, ask or dictate from selected text.
+- **Your own computer (experimental):** Run `lc-code setup` from `@librechat/code`, and agents can work in a folder on your machine, with the access you choose.
+- **Models:** Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, and Mistral 5 Flash and Nano.
 
-Read the [full v0.8.9 changelog](https://www.librechat.ai/changelog/v0.8.9).
+Before upgrading, read which settings saved in the admin panel now need an entry in `librechat.yaml`: [Config v1.3.20](https://www.librechat.ai/changelog/config_v1.3.20#settings-saved-in-the-admin-panel).
+
+Read the [full v0.9.0-rc1 changelog](https://www.librechat.ai/changelog/v0.9.0-rc1).
 
 # ✨ Features
 
@@ -73,7 +73,7 @@ Read the [full v0.8.9 changelog](https://www.librechat.ai/changelog/v0.8.9).
   - [Custom Endpoints](https://www.librechat.ai/docs/quick_start/custom_endpoints): Use any OpenAI-compatible API with LibreChat, no proxy required
   - Compatible with [Local & Remote AI Providers](https://www.librechat.ai/docs/configuration/librechat_yaml/ai_endpoints):
     - Ollama, [AMD Lemonade](https://lemonade-server.ai/), groq, Cohere, Mistral AI, Apple MLX, koboldcpp, together.ai,
-    - OpenRouter, Helicone, Perplexity, ShuttleAI, Deepseek, Qwen, and more
+    - OpenRouter, Helicone, Perplexity, ShuttleAI, Deepseek, Qwen, Scaleway, and more
 
 - 🔧 **[Code Interpreter API](https://www.librechat.ai/docs/features/code_interpreter)**: 
   - Secure, Sandboxed Execution in Python, Node.js (JS/TS), Go, C/C++, Java, PHP, Rust, and Fortran
@@ -83,7 +83,7 @@ Read the [full v0.8.9 changelog](https://www.librechat.ai/changelog/v0.8.9).
 
 - 🔦 **Agents & Tools Integration**:  
   - **[LibreChat Agents](https://www.librechat.ai/docs/features/agents)**:
-    - No-Code Custom Assistants: Build specialized, AI-driven helpers
+    - No-Code Agent Builder: Build specialized, AI-driven helpers
     - Agent Marketplace: Discover and deploy community-built agents
     - Collaborative Sharing: Share agents with specific users and groups
     - Flexible & Extensible: Use MCP Servers, tools, file search, code execution, and more

@@ -62,6 +62,7 @@ describe('Shared-link directory principal provisioning', () => {
   let Group;
   let AclEntry;
   let requestTenant;
+  let accessToken;
   const originalEnv = {
     USE_ENTRA_ID_FOR_PEOPLE_SEARCH: process.env.USE_ENTRA_ID_FOR_PEOPLE_SEARCH,
     OPENID_REUSE_TOKENS: process.env.OPENID_REUSE_TOKENS,
@@ -73,12 +74,18 @@ describe('Shared-link directory principal provisioning', () => {
     await mongoose.connect(mongoServer.getUri());
     createModels(mongoose);
     ({ User, Group, AclEntry } = mongoose.models);
+    /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */
+    await mongoose.models.ResourceLock.createIndexes();
     await db.seedDefaultRoles();
     app = express();
     app.use(express.json());
     app.use((_req, _res, next) => tenantStorage.run({ tenantId: requestTenant }, next));
     app.use((req, _res, next) => {
-      req.user = { ...owner.toObject(), id: owner._id.toString() };
+      req.user = {
+        ...owner.toObject(),
+        id: owner._id.toString(),
+        federatedTokens: { access_token: accessToken, id_token: 'test-id-token' },
+      };
       next();
     });
     app.use('/api/permissions', router);
@@ -160,11 +167,12 @@ describe('Shared-link directory principal provisioning', () => {
     extra = {},
     resourceType = ResourceType.SHARED_LINK,
   ) => {
-    const call = request(app).put(`/api/permissions/${resourceType}/${resourceId}`);
-    if (token) {
-      call.set('Authorization', `Bearer ${token}`);
-    }
-    return call.send({ updated: principals, removed: [], ...extra });
+    accessToken = token ?? undefined;
+    /** Under `OPENID_REUSE_TOKENS` the bearer is the ID token, never the access token. */
+    return request(app)
+      .put(`/api/permissions/${resourceType}/${resourceId}`)
+      .set('Authorization', 'Bearer test-id-token')
+      .send({ updated: principals, removed: [], ...extra });
   };
 
   it.each(['disabled', 'token reuse disabled', 'local login', 'missing subject', 'missing token'])(
@@ -455,6 +463,11 @@ describe('Shared-link directory principal provisioning', () => {
       true,
     );
     expect(createGraphClient).toHaveBeenCalledTimes(1);
+    expect(createGraphClient).toHaveBeenCalledWith(
+      'test-access-token',
+      'owner-subject',
+      expect.any(AbortSignal),
+    );
   });
 
   it.each(['disabled', 'local login', 'token reuse disabled', 'missing token'])(

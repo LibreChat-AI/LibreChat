@@ -3,6 +3,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { migrateTenantIndexes } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 const connect = require('./connect');
 
 (async () => {
@@ -17,5 +18,6 @@ const connect = require('./connect');
     process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
+    await exitWhenFlushed();
   }
 })();

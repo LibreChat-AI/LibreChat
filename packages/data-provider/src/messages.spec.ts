@@ -6,9 +6,11 @@ import {
   buildTree,
   mergeMessageFile,
   findMessageById,
+  endedWithoutSummary,
   isCompactedLeaf,
   isFileAttachment,
   isFileContentPart,
+  messageFileIds,
   messageCarriesFiles,
   hasContentPartFiles,
   isUserInitiatedCompaction,
@@ -270,6 +272,13 @@ describe('isUserInitiatedCompaction', () => {
     ...overrides,
   });
 
+  it('does not classify inline compaction as a standalone turn or reply failure', () => {
+    const part = summary({ initiatedBy: 'user', inline: true });
+    expect(isUserInitiatedCompaction({ content: [part] })).toBe(false);
+    expect(isCompactedLeaf({ content: [part] })).toBe(false);
+    expect(endedWithoutSummary([{ ...part, failed: true }])).toBe(false);
+  });
+
   it('is true for the summary a Compact action produced', () => {
     expect(
       isUserInitiatedCompaction({ content: [summary({ initiatedBy: 'user' })] } as TMessage),
@@ -299,6 +308,29 @@ describe('isUserInitiatedCompaction', () => {
 });
 
 type Content = NonNullable<TMessage['content']>;
+
+describe('messageFileIds', () => {
+  it('names the files in every shape a later turn collects them from', () => {
+    expect(
+      messageFileIds({
+        files: [{ file_id: 'upload' }],
+        attachments: [{ file_id: 'chart', toolCallId: 't' }, { type: 'web_search' }] as never,
+        content: [
+          { type: ContentTypes.TEXT, text: 'Here:' },
+          { type: ContentTypes.IMAGE_FILE, image_file: { file_id: 'img' } },
+          { type: 'file', file: { file_id: 'doc' } },
+          { type: 'file', file_id: 'direct' },
+          { type: ContentTypes.STEER, steer: 'use this', files: [{ file_id: 'steered' }] },
+        ] as Content,
+      }),
+    ).toEqual(['upload', 'chart', 'img', 'doc', 'direct', 'steered']);
+  });
+
+  it('names none for a message without files', () => {
+    expect(messageFileIds({})).toEqual([]);
+    expect(messageFileIds({ files: [], content: [] as Content })).toEqual([]);
+  });
+});
 
 describe('messageCarriesFiles', () => {
   it('finds uploads, file-backed attachments and file references in content', () => {

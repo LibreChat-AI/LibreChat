@@ -25,7 +25,7 @@ jest.mock('~/server/services/GraphApiService', () => ({
 const mockRegistryInstance = {
   getServerConfig: jest.fn(),
   inspectServerUpdate: jest.fn(),
-  commitServerUpdate: jest.fn(),
+  commitDBServerUpdate: jest.fn(),
   updateServer: jest.fn(),
   removeServer: jest.fn(),
   resolveAllowlists: jest.fn(),
@@ -39,10 +39,14 @@ jest.mock('~/config', () => ({
 }));
 
 const mockResolveAllMcpConfigs = jest.fn();
+let mockConfig;
 jest.mock('~/server/services/MCP', () => ({
   resolveConfigServers: jest.fn().mockResolvedValue({}),
   resolveMcpConfigNames: jest.fn().mockResolvedValue([]),
-  resolveAllMcpConfigs: (...args) => mockResolveAllMcpConfigs(...args),
+  resolveMcpConfigSnapshot: async (...args) => ({
+    servers: await mockResolveAllMcpConfigs(...args),
+    config: mockConfig,
+  }),
 }));
 
 jest.mock('~/server/services/Config', () => ({
@@ -60,7 +64,8 @@ const {
   deleteMCPServerController,
 } = require('~/server/controllers/mcp');
 const { grantPermission } = require('~/server/services/PermissionService');
-const { seedDefaultRoles } = require('~/models');
+const db = require('~/models');
+const { seedDefaultRoles } = db;
 
 let mongoServer;
 let SystemGrant;
@@ -123,7 +128,7 @@ beforeEach(async () => {
   mockResolveAllMcpConfigs.mockReset();
   mockRegistryInstance.getServerConfig.mockReset();
   mockRegistryInstance.inspectServerUpdate.mockReset();
-  mockRegistryInstance.commitServerUpdate.mockReset();
+  mockRegistryInstance.commitDBServerUpdate.mockReset();
   mockRegistryInstance.updateServer.mockReset();
   mockRegistryInstance.removeServer.mockReset();
   mockRegistryInstance.resolveAllowlists.mockReset().mockResolvedValue({
@@ -164,6 +169,10 @@ const createUser = async (role = SystemRoles.USER) => {
 };
 
 describe('getMCPServersList', () => {
+  beforeEach(() => {
+    mockConfig = undefined;
+  });
+
   it('skips the capability probe when no server is DB-backed', async () => {
     await seedManageMcpGrant();
     const reqUser = await createUser(SystemRoles.ADMIN);
@@ -317,6 +326,130 @@ describe('getMCPServersList', () => {
     expect(payload.dbServer.title).toBe('DB Server');
     expect(payload.dbServer.url).toBeUndefined();
   });
+
+  const contactConfig = { interfaceConfig: { mcpServers: { contacts: true } } };
+
+  it('skips the owner lookup when MCP server contacts are disabled', async () => {
+    const reqUser = await createUser();
+    const dbId = new mongoose.Types.ObjectId();
+    mockResolveAllMcpConfigs.mockResolvedValue({
+      dbServer: { ...createDbConfig(dbId), author: reqUser.id },
+    });
+    const ownerLookup = jest.spyOn(db, 'getFirstOwnerIdsByResource');
+    const userLookup = jest.spyOn(db, 'findOwnerContactUsers');
+
+    mockConfig = { interfaceConfig: {} };
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    expect(ownerLookup).not.toHaveBeenCalled();
+    expect(userLookup).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].dbServer.owner_contact).toBeUndefined();
+    ownerLookup.mockRestore();
+    userLookup.mockRestore();
+  });
+
+  it('returns configured support contact without an owner fallback', async () => {
+    const reqUser = await createUser();
+    const dbId = new mongoose.Types.ObjectId();
+    mockResolveAllMcpConfigs.mockResolvedValue({
+      dbServer: {
+        ...createDbConfig(dbId),
+        support_contact: { name: 'Support Team', email: 'support@example.com' },
+      },
+    });
+
+    mockConfig = contactConfig;
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.dbServer.support_contact).toEqual({
+      name: 'Support Team',
+      email: 'support@example.com',
+    });
+    expect(payload.dbServer.owner_contact).toBeUndefined();
+  });
+
+  it('returns the first MCP owner as fallback contact after redaction', async () => {
+    const reqUser = await createUser();
+    const owner = await User.create({
+      name: 'Server Owner',
+      email: 'owner@example.com',
+      provider: 'local',
+      role: SystemRoles.USER,
+    });
+    const dbId = new mongoose.Types.ObjectId();
+    await grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: owner._id,
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: dbId,
+      accessRoleId: AccessRoleIds.MCPSERVER_OWNER,
+      grantedBy: owner._id,
+    });
+    mockResolveAllMcpConfigs.mockResolvedValue({
+      dbServer: { ...createDbConfig(dbId), author: reqUser.id },
+    });
+
+    mockConfig = contactConfig;
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.dbServer.url).toBeUndefined();
+    expect(payload.dbServer.support_contact).toBeUndefined();
+    expect(payload.dbServer.owner_contact).toEqual({ name: 'Server Owner' });
+  });
+
+  it('uses the legacy author fallback when no MCP owner ACL exists', async () => {
+    const reqUser = await createUser();
+    const author = await User.create({
+      name: 'Legacy Author',
+      email: 'legacy@example.com',
+      provider: 'local',
+      role: SystemRoles.USER,
+    });
+    const dbId = new mongoose.Types.ObjectId();
+    mockResolveAllMcpConfigs.mockResolvedValue({
+      dbServer: { ...createDbConfig(dbId), author: author._id.toString() },
+    });
+
+    mockConfig = contactConfig;
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    expect(res.json.mock.calls[0][0].dbServer.owner_contact).toEqual({ name: 'Legacy Author' });
+  });
+
+  it('does not add owner fallback to operator-managed servers', async () => {
+    const reqUser = await createUser();
+    mockResolveAllMcpConfigs.mockResolvedValue({ yamlServer: { ...yamlConfig } });
+
+    mockConfig = contactConfig;
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    expect(res.json.mock.calls[0][0].yamlServer.owner_contact).toBeUndefined();
+  });
+
+  it('keeps the list available when owner lookup fails', async () => {
+    const reqUser = await createUser();
+    const dbId = new mongoose.Types.ObjectId();
+    mockResolveAllMcpConfigs.mockResolvedValue({ dbServer: createDbConfig(dbId) });
+    const ownerLookup = jest
+      .spyOn(db, 'getFirstOwnerIdsByResource')
+      .mockRejectedValueOnce(new Error('DB'));
+
+    mockConfig = contactConfig;
+    const res = createRes();
+    await getMCPServersList({ user: reqUser }, res);
+
+    expect(res.status).not.toHaveBeenCalledWith(500);
+    expect(res.json.mock.calls[0][0].dbServer.title).toBe('DB Server');
+    expect(res.json.mock.calls[0][0].dbServer.owner_contact).toBeUndefined();
+    ownerLookup.mockRestore();
+  });
 });
 
 describe('getMCPServerById', () => {
@@ -347,6 +480,18 @@ describe('getMCPServerById', () => {
     expect(payload.url).toBeUndefined();
     expect(payload.oauth.authorization_url).toBeUndefined();
   });
+
+  it('does not resolve owner contacts on the detail route', async () => {
+    const reqUser = await createUser();
+    const ownerLookup = jest.spyOn(db, 'getFirstOwnerIdsByResource');
+    mockRegistryInstance.getServerConfig.mockResolvedValue({ ...yamlConfig });
+
+    const res = createRes();
+    await getMCPServerById({ user: reqUser, params: { serverName: 'yamlServer' } }, res);
+
+    expect(ownerLookup).not.toHaveBeenCalled();
+    ownerLookup.mockRestore();
+  });
 });
 
 describe('DB-backed server mutation fencing', () => {
@@ -362,7 +507,10 @@ describe('DB-backed server mutation fencing', () => {
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
-    mockRegistryInstance.commitServerUpdate.mockResolvedValue(updatedConfig);
+    mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+      previous: {},
+      next: updatedConfig,
+    });
     const res = createRes();
 
     await updateMCPServerController(
@@ -378,9 +526,9 @@ describe('DB-backed server mutation fencing', () => {
       invalidateCachedTools.mock.invocationCallOrder[0],
     );
     expect(invalidateCachedTools.mock.invocationCallOrder[0]).toBeLessThan(
-      mockRegistryInstance.commitServerUpdate.mock.invocationCallOrder[0],
+      mockRegistryInstance.commitDBServerUpdate.mock.invocationCallOrder[0],
     );
-    expect(mockRegistryInstance.commitServerUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mockRegistryInstance.commitDBServerUpdate.mock.invocationCallOrder[0]).toBeLessThan(
       invalidateCachedTools.mock.invocationCallOrder[1],
     );
     expect(invalidateCachedTools.mock.invocationCallOrder[1]).toBeLessThan(
@@ -412,7 +560,7 @@ describe('DB-backed server mutation fencing', () => {
     );
 
     expect(require('~/server/services/Config').invalidateCachedTools).not.toHaveBeenCalled();
-    expect(mockRegistryInstance.commitServerUpdate).not.toHaveBeenCalled();
+    expect(mockRegistryInstance.commitDBServerUpdate).not.toHaveBeenCalled();
     expect(mockMcpManager.disconnectUserConnection).not.toHaveBeenCalled();
     expect(mockMaybeUninstallOAuthMCP).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
@@ -436,7 +584,7 @@ describe('DB-backed server mutation fencing', () => {
 
     expect(mockMcpManager.disconnectUserConnection).not.toHaveBeenCalled();
     expect(mockMaybeUninstallOAuthMCP).not.toHaveBeenCalled();
-    expect(mockRegistryInstance.commitServerUpdate).not.toHaveBeenCalled();
+    expect(mockRegistryInstance.commitDBServerUpdate).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
   });
 
@@ -446,7 +594,7 @@ describe('DB-backed server mutation fencing', () => {
     const retainedTools = { retained: { function: { name: 'retained' } } };
     mockRegistryInstance.getServerConfig.mockResolvedValue(existingConfig);
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
-    mockRegistryInstance.commitServerUpdate.mockRejectedValue(new Error('database unavailable'));
+    mockRegistryInstance.commitDBServerUpdate.mockRejectedValue(new Error('database unavailable'));
     require('~/server/services/Config').getMCPServerTools.mockResolvedValue(retainedTools);
     const res = createRes();
 
@@ -473,7 +621,10 @@ describe('DB-backed server mutation fencing', () => {
     );
     mockMcpManager.disconnectUserConnection.mockRejectedValue(new Error('dispose failed'));
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
-    mockRegistryInstance.commitServerUpdate.mockResolvedValue(updatedConfig);
+    mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+      previous: {},
+      next: updatedConfig,
+    });
     const res = createRes();
 
     await updateMCPServerController(
@@ -481,7 +632,7 @@ describe('DB-backed server mutation fencing', () => {
       res,
     );
 
-    expect(mockRegistryInstance.commitServerUpdate).toHaveBeenCalled();
+    expect(mockRegistryInstance.commitDBServerUpdate).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
@@ -491,7 +642,10 @@ describe('DB-backed server mutation fencing', () => {
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
-    mockRegistryInstance.commitServerUpdate.mockResolvedValue(updatedConfig);
+    mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+      previous: {},
+      next: updatedConfig,
+    });
     require('~/server/services/Config')
       .invalidateCachedTools.mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('Redis MOVED'))

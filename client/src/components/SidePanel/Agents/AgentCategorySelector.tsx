@@ -33,7 +33,14 @@ const useCategorySync = (agent_id: string | null) => {
 /**
  * A component for selecting agent categories with form validation
  */
-const AgentCategorySelector: React.FC<{ className?: string }> = ({ className }) => {
+const AgentCategorySelector: React.FC<{
+  className?: string;
+  /** Draws the control like the text fields beside it, for a form laid out as a page. */
+  variant?: 'field';
+  /** The id of the visible label naming this combobox trigger. */
+  labelledBy?: string;
+  required?: boolean;
+}> = ({ className, variant, labelledBy, required }) => {
   const localize = useLocalize();
   const formContext = useFormContext();
   const { categories } = useAgentCategories();
@@ -86,7 +93,10 @@ const AgentCategorySelector: React.FC<{ className?: string }> = ({ className }) 
             }}
             items={comboboxItems}
             className={cn(className)}
+            variant={variant}
             ariaLabel={ariaLabel}
+            ariaLabelledBy={labelledBy}
+            ariaRequired={required}
             isCollapsed={false}
             showCarat={true}
           />
@@ -98,7 +108,11 @@ const AgentCategorySelector: React.FC<{ className?: string }> = ({ className }) 
 
 const MemoizedAgentCategorySelector = memo(
   AgentCategorySelector,
-  (prevProps, nextProps) => prevProps.className === nextProps.className,
+  (prevProps, nextProps) =>
+    prevProps.className === nextProps.className &&
+    prevProps.variant === nextProps.variant &&
+    prevProps.labelledBy === nextProps.labelledBy &&
+    prevProps.required === nextProps.required,
 );
 MemoizedAgentCategorySelector.displayName = 'AgentCategorySelector';
 

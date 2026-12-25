@@ -20,6 +20,14 @@ import {
   anthropicSettings,
 } from './types';
 import {
+  isGeminiHelium,
+  isGeminiCarbon,
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
+  supportsGeminiXHighThinking,
+} from './gemini';
+import {
   hasAlwaysOnThinking,
   hasAdaptiveHaikuThinking,
   hasBetweenToolsThinkingFloor,
@@ -32,10 +40,9 @@ import {
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
+import { gpt6Tier, gpt6Release, isGpt6Cyber, alwaysReasons, supportsProMode } from './families';
 import { resolveEffectiveUseResponsesApi } from './file-config';
 import { clampSettingRange } from './generate';
-import { isGeminiHydrogen } from './gemini';
-import { gpt6Tier } from './families';
 
 // Base definitions
 const baseDefinitions: Record<string, SettingDefinition> = {
@@ -171,7 +178,7 @@ export const librechat = {
     key: 'fileTokenLimit',
     label: 'com_ui_file_token_limit',
     labelCode: true,
-    description: 'com_ui_file_token_limit_desc',
+    description: 'com_ui_file_token_limit_info',
     descriptionCode: true,
     placeholder: 'com_endpoint_default',
     placeholderCode: true,
@@ -483,11 +490,16 @@ const anthropic: Record<string, SettingDefinition> = {
     type: 'enum',
     default: anthropicSettings.promptCacheTtl.default,
     options: ['5m', '1h'],
-    component: 'combobox',
+    /** Two durations and the default: a segmented choice, one click to set or undo. */
+    component: 'dropdown',
+    enumMappings: {
+      '5m': 'com_endpoint_prompt_cache_ttl_5m',
+      '1h': 'com_endpoint_prompt_cache_ttl_1h',
+    },
     optionType: 'conversation',
     showDefault: false,
-    selectPlaceholder: 'com_endpoint_prompt_cache_ttl_default',
-    selectPlaceholderCode: true,
+    placeholder: 'com_endpoint_prompt_cache_ttl_default',
+    placeholderCode: true,
     columnSpan: 2,
   },
   thinking: {
@@ -646,11 +658,16 @@ const bedrock: Record<string, SettingDefinition> = {
     type: 'enum',
     default: undefined,
     options: ['5m', '1h'],
-    component: 'combobox',
+    /** Two durations and the default: a segmented choice, one click to set or undo. */
+    component: 'dropdown',
+    enumMappings: {
+      '5m': 'com_endpoint_prompt_cache_ttl_5m',
+      '1h': 'com_endpoint_prompt_cache_ttl_1h',
+    },
     optionType: 'conversation',
     showDefault: false,
-    selectPlaceholder: 'com_endpoint_prompt_cache_ttl_default',
-    selectPlaceholderCode: true,
+    placeholder: 'com_endpoint_prompt_cache_ttl_default',
+    placeholderCode: true,
     columnSpan: 2,
   },
   reasoning_effort: {
@@ -1385,7 +1402,7 @@ export function resolveReasoningSetting({
     if (getGoogleThinkingBudgetBounds(model) != null) {
       return findReasoningSetting(settings, 'thinkingBudget');
     }
-    if (/gemini-(?:[3-9]|\d{2,})|gemma-(?:[4-9]|\d{2,})/i.test(model)) {
+    if (supportsGoogleThinkingLevel(model)) {
       return findReasoningSetting(settings, 'thinkingLevel');
     }
     return undefined;
@@ -1486,6 +1503,7 @@ export function resolveReasoningSettingForTarget({
   paramDefinitions,
   blockedReasoningKeys,
   modelReasoning,
+  responsesApiRouting,
 }: {
   endpoint: string;
   model?: string | null;
@@ -1494,6 +1512,7 @@ export function resolveReasoningSettingForTarget({
   reasoningFormat?: ReasoningParameterFormat | null;
   paramDefinitions?: Partial<SettingDefinition>[] | null;
   blockedReasoningKeys?: ReadonlySet<string>;
+  responsesApiRouting?: ResponsesApiRouting;
   /** Provider-reported efforts for `model`; see {@link applyModelAwareDefaults}. */
   modelReasoning?: TModelReasoning | null;
 }): SettingDefinition | undefined {
@@ -1539,7 +1558,7 @@ export function resolveReasoningSettingForTarget({
     baseSettings,
     effectiveDefaultParamsEndpoint,
     model,
-    undefined,
+    responsesApiRouting,
     effectiveModelReasoning(modelReasoning, paramDefinitions),
   ).map((setting) => {
     const override = customSettingsByKey.get(setting.key);
@@ -1727,6 +1746,7 @@ function narrowOpenRouterEfforts(
  * `modelReasoning` is the provider-reported effort set for the model on an OpenRouter
  * endpoint: `undefined` while it is unknown (the generic list is kept), `null` when the
  * provider reports no reasoning for the model, otherwise the efforts to offer.
+ * `webSearch` selects the web-search route policy when enabled.
  */
 export function applyModelAwareDefaults(
   settings: SettingsConfiguration,
@@ -1734,8 +1754,15 @@ export function applyModelAwareDefaults(
   model?: string,
   responsesApiRouting?: ResponsesApiRouting,
   modelReasoning?: TModelReasoning | null,
+  webSearch?: boolean | null,
 ): SettingsConfiguration {
-  const resolved = applyModelFamilyDefaults(settings, endpoint, model, responsesApiRouting);
+  const resolved = applyModelFamilyDefaults(
+    settings,
+    endpoint,
+    model,
+    responsesApiRouting,
+    webSearch,
+  );
   return model && endpoint === Providers.OPENROUTER && modelReasoning !== undefined
     ? narrowOpenRouterEfforts(resolved, modelReasoning)
     : resolved;
@@ -1746,6 +1773,7 @@ function applyModelFamilyDefaults(
   endpoint: string,
   model?: string,
   responsesApiRouting?: ResponsesApiRouting,
+  webSearch?: boolean | null,
 ): SettingsConfiguration {
   if (!model) {
     return settings;
@@ -1766,7 +1794,7 @@ function applyModelFamilyDefaults(
         : setting,
     );
   }
-  if (model === 'gpt-6-cyber' && endpoint === EModelEndpoint.openAI) {
+  if (isGpt6Cyber(model) && endpoint === EModelEndpoint.openAI) {
     return settings
       .filter(
         (setting) =>
@@ -1787,6 +1815,7 @@ function applyModelFamilyDefaults(
               model,
               routing: responsesApiRouting,
               value,
+              webSearch,
             });
           return {
             ...setting,
@@ -1798,19 +1827,46 @@ function applyModelFamilyDefaults(
       });
   }
   const tier = gpt6Tier(model);
-  if (tier === 'sol' || tier === 'terra' || tier === 'luna') {
-    return settings.map((setting) => {
+  const reasoningOnly =
+    alwaysReasons(model) &&
+    (responsesApiRouting?.[model]?.firstPartyEndpoint ??
+      responsesApiRouting?.[`${gpt6Release(model)}-*`]?.firstPartyEndpoint ??
+      false);
+  if (tier === 'sol' || tier === 'terra' || tier === 'luna' || reasoningOnly) {
+    const supportedSettings = reasoningOnly
+      ? settings.filter((setting) => !['temperature', 'top_p'].includes(setting.key))
+      : settings;
+    return supportedSettings.map((setting) => {
+      if (reasoningOnly && setting.key === 'max_tokens') {
+        return { ...setting, range: { min: 1, max: 128000, step: 1 } };
+      }
+      if (reasoningOnly && setting.key === 'reasoning_mode' && !supportsProMode(model)) {
+        return {
+          ...setting,
+          options: setting.options?.filter((mode) => mode !== ReasoningMode.pro),
+        };
+      }
       if (setting.key === 'reasoning_effort') {
         return {
           ...setting,
-          options: setting.options?.filter((effort) => effort !== ReasoningEffort.minimal),
+          options: setting.options?.filter(
+            (effort) =>
+              effort !== ReasoningEffort.minimal &&
+              (!reasoningOnly || effort !== ReasoningEffort.none),
+          ),
         };
       }
       /** Match the native backend's unset default without writing into stored
        * settings. Explicit false still overrides this rendered default. */
       if (setting.key === 'useResponsesApi') {
         const route = (value?: boolean) =>
-          resolveEffectiveUseResponsesApi({ endpoint, model, routing: responsesApiRouting, value });
+          resolveEffectiveUseResponsesApi({
+            endpoint,
+            model,
+            routing: responsesApiRouting,
+            value,
+            webSearch,
+          });
         return {
           ...setting,
           default: route() ?? false,
@@ -1826,7 +1882,7 @@ function applyModelFamilyDefaults(
         !['thinking', 'thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
-  /** Sonnet 5.5+ keeps the toggle: "off" maps to its `between_tools` floor. */
+  /** Sonnet 5.5 keeps the toggle: "off" maps to its `between_tools` floor. */
   if (hasBetweenToolsThinkingFloor(model)) {
     return settings
       .map((setting) =>
@@ -1844,33 +1900,39 @@ function applyModelFamilyDefaults(
       (setting) => !['thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
+  const xhighThinking = supportsGeminiXHighThinking(model);
+  const levelsOnly = xhighThinking || isGeminiCarbon(model);
   const modelAwareSettings =
     endpoint === EModelEndpoint.google
       ? settings
           .filter(
             (setting) =>
-              !isGeminiHydrogen(model) ||
+              !levelsOnly ||
               !['thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
           )
           .map((setting) => {
             if (setting.key === 'maxOutputTokens') {
-              const max = googleSettings.maxOutputTokens.reset(model);
+              const defaultOutput = googleSettings.maxOutputTokens.reset(model);
+              const maxOutput = googleSettings.maxOutputTokens.limit(model);
               return {
                 ...setting,
-                default: max,
-                ...(isGeminiHydrogen(model) &&
-                  setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
+                default: defaultOutput,
+                ...((isGeminiLongDecodeModel(model) || getGeminiForegroundLimits(model)) &&
+                  setting.range && {
+                    range: { ...setting.range, max: maxOutput, modelSpecific: true },
+                  }),
               };
             }
-            if (setting.key === 'thinkingLevel' && isGeminiHydrogen(model)) {
+            if (setting.key === 'thinkingLevel' && levelsOnly) {
               return {
                 ...setting,
                 options: [
                   ThinkingLevel.unset,
+                  ...(isGeminiHelium(model) ? [ThinkingLevel.minimal] : []),
                   ThinkingLevel.low,
                   ThinkingLevel.medium,
                   ThinkingLevel.high,
-                  ThinkingLevel.xhigh,
+                  ...(xhighThinking ? [ThinkingLevel.xhigh] : []),
                 ],
               };
             }

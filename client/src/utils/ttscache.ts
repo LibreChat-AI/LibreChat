@@ -1,7 +1,8 @@
 /** Cache Storage names earlier builds persisted read-aloud audio under (the first keyed by the
  *  message text). Audio is now held only in this tab's memory, so these are just deleted. */
 const LEGACY_TTS_CACHE_NAMES = ['tts-responses', 'tts-responses-v1', 'tts-responses-v1:pending'];
-const MAX_ENTRIES = 50;
+const DEFAULT_MAX_ENTRIES = 50;
+let maxEntries = DEFAULT_MAX_ENTRIES;
 /** Long replies make large recordings, so the cache is bounded by size as well as count. */
 const MAX_BYTES = 32 * 1024 * 1024;
 
@@ -71,22 +72,31 @@ const removeAudio = (key: string): void => {
   }
 };
 
-/** Stores audio for a request started at `requestGeneration`; skipped if a clear came since, or
- *  if the recording alone exceeds the size budget. */
-export function setCachedTTSAudio(key: string, audio: Blob, requestGeneration: number): void {
-  if (requestGeneration !== generation || audio.size > MAX_BYTES) {
-    return;
-  }
-  removeAudio(key);
-  audioByKey.set(key, audio);
-  totalBytes += audio.size;
-  while (audioByKey.size > MAX_ENTRIES || totalBytes > MAX_BYTES) {
+function trimCache(): void {
+  while (audioByKey.size > maxEntries || totalBytes > MAX_BYTES) {
     const oldest = audioByKey.keys().next().value;
     if (oldest === undefined) {
       break;
     }
     removeAudio(oldest);
   }
+}
+
+export function setTTSCacheLimit(limit = DEFAULT_MAX_ENTRIES): void {
+  maxEntries = limit;
+  trimCache();
+}
+
+/** Stores audio for a request started at `requestGeneration`; skipped if a clear came since, or
+ *  if the recording alone exceeds the size budget. */
+export function setCachedTTSAudio(key: string, audio: Blob, requestGeneration: number): void {
+  if (maxEntries === 0 || requestGeneration !== generation || audio.size > MAX_BYTES) {
+    return;
+  }
+  removeAudio(key);
+  audioByKey.set(key, audio);
+  totalBytes += audio.size;
+  trimCache();
 }
 
 /** Drops every cached recording and any audio earlier versions left in Cache Storage. */

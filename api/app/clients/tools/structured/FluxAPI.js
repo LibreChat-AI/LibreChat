@@ -1,5 +1,4 @@
 const axios = require('axios');
-const fetch = require('node-fetch');
 const { v4: uuidv4 } = require('uuid');
 const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
@@ -7,11 +6,12 @@ const {
   applyAxiosProxyConfig,
   createMinimalRetentionRequest,
   formatToolError,
-  getHttpsProxyAgent,
+  readFluxImage,
   resolveFluxResultRequest,
   createImageToolArtifact,
+  saveDirectGeneratedImage,
 } = require('@librechat/api');
-const { FileContext, ContentTypes } = require('librechat-data-provider');
+const { ContentTypes } = require('librechat-data-provider');
 
 const fluxApiJsonSchema = {
   type: 'object',
@@ -122,6 +122,8 @@ class FluxAPI extends Tool {
     this.tenantId = fields.req?.user?.tenantId;
     this.retentionRequest = createMinimalRetentionRequest(fields.req);
     this.fileStrategy = fields.fileStrategy;
+    this.fileStrategies = fields.req?.config?.fileStrategies;
+    this.imageGeneration = fields.req?.config?.fileConfig?.imageGeneration;
 
     /** @type {boolean} **/
     this.isAgent = fields.isAgent;
@@ -134,6 +136,12 @@ class FluxAPI extends Tool {
     if (fields.processFileURL) {
       /** @type {processFileURL} Necessary for output to contain all image metadata. */
       this.processFileURL = fields.processFileURL.bind(this);
+    }
+    if (fields.uploadImageBuffer) {
+      this.uploadImageBuffer = fields.uploadImageBuffer.bind(this);
+    }
+    if (fields.readRemoteFileBuffer) {
+      this.readRemoteFileBuffer = fields.readRemoteFileBuffer;
     }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
@@ -309,15 +317,9 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        // Fetch the image and convert to base64
-        const fetchOptions = {};
-        const agent = getHttpsProxyAgent(imageUrl);
-        if (agent) {
-          fetchOptions.agent = agent;
-        }
-        const imageResponse = await fetch(imageUrl, fetchOptions);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        const artifact = await createImageToolArtifact(Buffer.from(arrayBuffer));
+        const artifact = await createImageToolArtifact(
+          await readFluxImage(this.readRemoteFileBuffer, imageUrl, this.baseUrl),
+        );
 
         const response = [
           {
@@ -333,16 +335,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Image saved to path:', result.filepath);
 
@@ -527,14 +520,9 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        const fetchOptions = {};
-        const agent = getHttpsProxyAgent(imageUrl);
-        if (agent) {
-          fetchOptions.agent = agent;
-        }
-        const imageResponse = await fetch(imageUrl, fetchOptions);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        const artifact = await createImageToolArtifact(Buffer.from(arrayBuffer));
+        const artifact = await createImageToolArtifact(
+          await readFluxImage(this.readRemoteFileBuffer, imageUrl, this.baseUrl),
+        );
 
         const response = [
           {
@@ -550,16 +538,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving finetuned image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Finetuned image saved to path:', result.filepath);
 
@@ -568,6 +547,23 @@ class FluxAPI extends Tool {
     } catch (error) {
       return this.returnValue(formatToolError(error, 'Flux'));
     }
+  }
+
+  saveDirectImage(imageUrl, imageName) {
+    return saveDirectGeneratedImage({
+      imageUrl,
+      imageName,
+      toolName: this.name,
+      userId: this.userId,
+      tenantId: this.tenantId,
+      fileStrategy: this.fileStrategy,
+      fileStrategies: this.fileStrategies,
+      imageGeneration: this.imageGeneration,
+      retentionRequest: this.retentionRequest,
+      readRemoteFileBuffer: this.readRemoteFileBuffer,
+      processFileURL: this.processFileURL,
+      uploadImageBuffer: this.uploadImageBuffer,
+    });
   }
 }
 

@@ -1,18 +1,23 @@
 import { useMemo } from 'react';
+import { ScrollText } from 'lucide-react';
 import { Controller, useFormContext } from 'react-hook-form';
-import { Button, Label, ControlCombobox } from '@librechat/client';
+import { EmptyState, ControlCombobox, labelVariants } from '@librechat/client';
 import type {
+  TPromptGroup,
   PromptSelection,
   TPromptGroupSource,
   LangfuseAgentInstructionsPromptSelection,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { PreviewLoadState } from './instructionsPromptUtils';
 import type { TranslationKeys } from '~/hooks';
 import type { AgentForm } from '~/common';
 import {
   buildPromptVersionOptions,
   isRestrictedInstructionsPrompt,
+  getPreviewDisabledReason,
   getRevisionsLoadErrorKey,
+  getPreviewSelection,
   isLangfuseSelection,
   selectionValue,
   getHttpStatus,
@@ -20,7 +25,10 @@ import {
 import { useGetAllPromptGroups, useGetPromptGroupRevisions } from '~/data-provider';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { PromptSourceBadge } from '~/components/Prompts/display';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
+import Preview from './Preview';
+import { cn } from '~/utils';
 
 export const fieldWrapperClass =
   'flex h-9 items-center rounded-lg border border-border-light bg-surface-secondary px-3 text-sm text-text-secondary';
@@ -46,27 +54,24 @@ export function LoadError({
   // Retrying a permission failure cannot succeed.
   const showRetry = resolvedKey !== 'com_agents_instructions_prompt_forbidden';
   return (
-    <div className="border-border-light bg-surface-secondary text-text-secondary flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-sm">
-      <span role="alert">{localize(resolvedKey)}</span>
-      {showRetry && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="w-fit"
-          onClick={() => {
-            // aria-disabled, not disabled: keeps focus on the button while a retry is in flight.
-            if (retrying) {
-              return;
+    <ErrorCard
+      message={localize(resolvedKey)}
+      action={
+        showRetry
+          ? {
+              label: localize('com_ui_retry'),
+              onClick: () => {
+                // aria-disabled, not disabled: keeps focus on the button while a retry is in flight.
+                if (retrying) {
+                  return;
+                }
+                onRetry();
+              },
+              'aria-disabled': retrying,
             }
-            onRetry();
-          }}
-          aria-disabled={retrying}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      )}
-    </div>
+          : undefined
+      }
+    />
   );
 }
 
@@ -87,6 +92,9 @@ function VersionSelect({
   selection,
   onSelect,
   disabled,
+  restricted,
+  group,
+  groupState,
 }: {
   groupId: string;
   source?: TPromptGroupSource;
@@ -94,6 +102,11 @@ function VersionSelect({
   onSelect: (selection: PromptSelection) => void;
   /** True for a saved Langfuse link while the switch is off. */
   disabled?: boolean;
+  /** True when the editor cannot view the linked group. */
+  restricted: boolean;
+  /** The linked group from the prompt listing, used by the preview. */
+  group: TPromptGroup | undefined;
+  groupState: PreviewLoadState | 'missing';
 }) {
   const localize = useLocalize();
   const revisionsQuery = useGetPromptGroupRevisions(groupId, {
@@ -109,6 +122,26 @@ function VersionSelect({
   );
   const selectedValue = selectionValue(source, selection);
   const selectedOption = options.find((option) => option.value === selectedValue);
+  const revisionsListed = revisionsData != null && Array.isArray(revisionsData.revisions);
+  let revisionsState: PreviewLoadState = 'ready';
+  if (revisionsQuery.isLoading) {
+    revisionsState = 'loading';
+  } else if (revisionsQuery.isError || !revisionsListed) {
+    revisionsState = 'error';
+  }
+  const previewSelection = getPreviewSelection(
+    revisionsListed ? revisionsData : undefined,
+    selection,
+  );
+  const previewDisabledReason = getPreviewDisabledReason({
+    groupId,
+    restricted,
+    langfuseDisabled: disabled === true,
+    group: groupState,
+    revisionsState,
+    revisions: revisionsListed ? revisionsData : undefined,
+    selection,
+  });
 
   let content: ReactNode;
   if (groupId === '') {
@@ -142,7 +175,7 @@ function VersionSelect({
     );
   } else if (revisionsData.revisions.length === 0) {
     content = (
-      <div className={fieldWrapperClass}>{localize('com_agents_instructions_prompt_empty')}</div>
+      <EmptyState icon={ScrollText} title={localize('com_agents_instructions_prompt_empty')} />
     );
   } else {
     content = (
@@ -167,15 +200,26 @@ function VersionSelect({
   }
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <Label id="instructions-prompt-version-label" variant="section" className="mb-1 block">
-        {localize('com_agents_instructions_prompt_version_label')}
-      </Label>
-      {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
-      <div role="group" aria-labelledby="instructions-prompt-version-label">
-        {content}
+    <>
+      <div className="flex min-w-0 flex-col">
+        <span
+          id="instructions-prompt-version-label"
+          className={cn(labelVariants({ variant: 'section' }), 'mb-1 block')}
+        >
+          {localize('com_agents_instructions_prompt_version_label')}
+        </span>
+        {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
+        <div role="group" aria-labelledby="instructions-prompt-version-label" className="min-w-0">
+          {content}
+        </div>
       </div>
-    </div>
+      <Preview
+        reason={previewDisabledReason}
+        group={group}
+        selection={previewSelection}
+        versionLabel={selectedOption?.label ?? ''}
+      />
+    </>
   );
 }
 
@@ -213,6 +257,14 @@ export default function InstructionsPromptFields() {
         // Falls back to the link's own source when the group is missing from the listing.
         const linkSource: TPromptGroupSource | undefined = selectedGroup?.source ?? link?.source;
         const linkedGroupMissing = groupId !== '' && !groupsFailed && selectedGroup == null;
+        let groupState: PreviewLoadState | 'missing' = 'ready';
+        if (groupsQuery.isLoading) {
+          groupState = 'loading';
+        } else if (groupsFailed) {
+          groupState = 'error';
+        } else if (linkedGroupMissing) {
+          groupState = 'missing';
+        }
         const isDisabledLangfuseLink = !langfuseEnabled && linkSource === 'langfuse';
         // Keyed off the saved link, not the live form value: the live groupId moves to the
         // newly picked group as soon as the user changes it, which would otherwise drop the
@@ -263,9 +315,10 @@ export default function InstructionsPromptFields() {
           );
         } else if (visibleGroups.length === 0) {
           groupField = (
-            <div className={fieldWrapperClass}>
-              {localize('com_agents_instructions_prompt_empty')}
-            </div>
+            <EmptyState
+              icon={ScrollText}
+              title={localize('com_agents_instructions_prompt_empty')}
+            />
           );
         } else {
           // A missing link still gets the combobox, so the user can pick a replacement.
@@ -298,31 +351,18 @@ export default function InstructionsPromptFields() {
         }
 
         return (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="flex flex-col gap-2">
             <div className="flex min-w-0 flex-col">
-              <Label id="instructions-prompt-group-label" variant="section" className="mb-1 block">
+              <span
+                id="instructions-prompt-group-label"
+                className={cn(labelVariants({ variant: 'section' }), 'mb-1 block')}
+              >
                 {localize('com_ui_prompt')}
-              </Label>
+              </span>
               {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
               <div role="group" aria-labelledby="instructions-prompt-group-label">
                 {groupField}
               </div>
-              {linkedGroupMissing && (
-                <span
-                  className="text-text-secondary mt-1 text-xs transition duration-300 ease-in-out"
-                  role="note"
-                >
-                  {localize('com_agents_instructions_prompt_not_found')}
-                </span>
-              )}
-              {isDisabledLangfuseLink && (
-                <span
-                  className="text-text-secondary mt-1 text-xs transition duration-300 ease-in-out"
-                  role="note"
-                >
-                  {localize('com_agents_instructions_prompt_source_disabled')}
-                </span>
-              )}
               {error && (
                 <span
                   className="text-text-destructive mt-1 text-xs transition duration-300 ease-in-out"
@@ -337,6 +377,9 @@ export default function InstructionsPromptFields() {
               source={linkSource}
               selection={link?.selection}
               disabled={isDisabledLangfuseLink}
+              restricted={isRestrictedInstructionsPrompt(field.value)}
+              group={selectedGroup}
+              groupState={groupState}
               onSelect={(selection) => {
                 if (groupId === '') {
                   return;

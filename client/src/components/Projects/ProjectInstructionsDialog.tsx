@@ -1,22 +1,27 @@
 import { useEffect, useId, useRef } from 'react';
-import { Info } from 'lucide-react';
 import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH, QueryKeys } from 'librechat-data-provider';
 import {
+  cn,
   Button,
-  Label,
+  InfoHoverCard,
   OGDialog,
-  OGDialogTemplate,
+  OGDialogClose,
+  OGDialogContent,
+  OGDialogFooter,
+  OGDialogHeader,
+  OGDialogTitle,
   Spinner,
   Textarea,
-  TooltipAnchor,
   useToastContext,
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import { useUpdateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
+import { formatProjectCount } from './format';
 import { useLocalize } from '~/hooks';
 
 type ProjectInstructionsDialogProps = {
@@ -44,6 +49,8 @@ export default function ProjectInstructionsDialog({
   triggerRef,
 }: ProjectInstructionsDialogProps) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n?.language || undefined;
   const formId = useId();
   const { data: startupConfig } = useGetStartupConfig();
   const instructionsLimit =
@@ -53,24 +60,51 @@ export default function ProjectInstructionsDialog({
   const { showToast } = useToastContext();
   const dialogSessionRef = useRef(0);
   const wasOpenRef = useRef(open);
-  const keepDraftRef = useRef(false);
-  const { register, handleSubmit, reset, watch, setFocus } = useForm<InstructionsForm>({
+  const shownRef = useRef(project._id);
+  /* What the draft was started from, which is what a save claims to replace. */
+  const baseRef = useRef({
+    text: project.instructions ?? '',
+    revision: project.contextRevision,
+  });
+  const revisionRef = useRef(project.contextRevision);
+  const conflictRef = useRef(false);
+  revisionRef.current = project.contextRevision;
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    setFocus,
+    getValues,
+    /* Read so the form tracks which fields were typed in, which `keepDirtyValues` relies on. */
+    formState: { dirtyFields: _dirtyFields },
+  } = useForm<InstructionsForm>({
     defaultValues: { instructions: project.instructions ?? '' },
   });
   const instructions = watch('instructions');
   const isBusy = updateProject.isLoading;
+
+  /* Opening, or moving to another project, starts from the stored text. While open, a newer copy
+   * of the same project replaces it only if nothing was typed. A typed draft keeps the revision it
+   * started from, so saving over a change made elsewhere is refused once before it can go through. */
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    const opening = open && (!wasOpenRef.current || shownRef.current !== project._id);
+    if (opening) {
       dialogSessionRef.current += 1;
     }
     wasOpenRef.current = open;
+    shownRef.current = project._id;
     if (!open) {
-      keepDraftRef.current = false;
+      return;
     }
-    if (open && !keepDraftRef.current) {
-      reset({ instructions: project.instructions ?? '' });
+    const text = project.instructions ?? '';
+    const { text: base } = baseRef.current;
+    if (opening || conflictRef.current || text === base || getValues('instructions') === base) {
+      baseRef.current = { text, revision: project.contextRevision };
+      conflictRef.current = false;
     }
-  }, [open, project.instructions, reset]);
+    reset({ instructions: text }, opening ? undefined : { keepDirtyValues: true });
+  }, [open, project._id, project.instructions, project.contextRevision, getValues, reset]);
 
   const onSubmit = ({ instructions: value }: InstructionsForm) => {
     if (isBusy) {
@@ -78,11 +112,12 @@ export default function ProjectInstructionsDialog({
     }
 
     const submittedSession = dialogSessionRef.current;
+    const { revision } = baseRef.current;
     updateProject.mutate(
       {
         projectId: project._id,
         instructions: value.trim(),
-        contextRevision: project.contextRevision,
+        contextRevision: revision,
       },
       {
         onSuccess: () => {
@@ -92,7 +127,12 @@ export default function ProjectInstructionsDialog({
         },
         onError: (error) => {
           if (isProjectConflict(error)) {
-            keepDraftRef.current = true;
+            /* The person is told now, so the next save is made against the newer copy. */
+            if (revisionRef.current === revision) {
+              conflictRef.current = true;
+            } else {
+              baseRef.current = { ...baseRef.current, revision: revisionRef.current };
+            }
             void queryClient.invalidateQueries({
               queryKey: [QueryKeys.project, project._id],
               refetchType: 'all',
@@ -121,13 +161,13 @@ export default function ProjectInstructionsDialog({
     onOpenChange(nextOpen);
   };
 
+  const saveLabel = localize('com_ui_save');
+
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
-      <OGDialogTemplate
-        title={localize('com_ui_project_instructions')}
+      <OGDialogContent
         showCloseButton={false}
-        cancelDisabled={isBusy}
-        className="w-11/12 max-w-3xl"
+        className="w-11/12 max-w-xl"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           setFocus('instructions');
@@ -148,65 +188,78 @@ export default function ProjectInstructionsDialog({
             event.preventDefault();
           }
         }}
-        main={
-          <form
-            id={formId}
-            onSubmit={handleSubmit(onSubmit)}
-            aria-busy={isBusy}
-            className="flex flex-col gap-3"
-          >
-            <div className="space-y-2">
-              <div className="flex items-center gap-1">
-                <Label htmlFor={`${formId}-instructions`} className="text-sm font-medium">
-                  {localize('com_ui_project_instructions_label')}
-                </Label>
-                <TooltipAnchor
-                  description={localize('com_ui_project_instructions_help')}
-                  render={
-                    <Button
-                      type="button"
-                      variant="section-action"
-                      size="icon-xs"
-                      className="relative after:absolute after:-inset-1.5"
-                      aria-label={localize('com_ui_project_instructions_info')}
-                      disabled={isBusy}
-                    >
-                      <Info className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  }
-                />
-              </div>
-              <Textarea
-                id={`${formId}-instructions`}
-                rows={18}
-                maxLength={instructionsLimit}
-                aria-describedby={`${formId}-instructions-help`}
-                variant="document"
-                className="h-[clamp(12rem,50dvh,32rem)] wrap-anywhere"
-                readOnly={isBusy}
-                {...register('instructions')}
-              />
-              <p id={`${formId}-instructions-help`} className="sr-only">
-                {localize('com_ui_project_instructions_help')}
-              </p>
-              <p className="text-text-tertiary text-end text-xs tabular-nums" aria-live="polite">
-                {instructions.length}/{instructionsLimit}
-              </p>
-            </div>
-          </form>
-        }
-        buttons={
+        onClick={(event) => event.stopPropagation()}
+      >
+        <OGDialogHeader>
+          <div className="flex items-center gap-1.5">
+            <OGDialogTitle>{localize('com_ui_project_instructions')}</OGDialogTitle>
+            <InfoHoverCard
+              text={localize('com_ui_project_instructions_help')}
+              label={localize('com_ui_project_instructions_info')}
+              disabled={isBusy}
+            />
+          </div>
+        </OGDialogHeader>
+
+        <form
+          id={formId}
+          onSubmit={handleSubmit(onSubmit)}
+          aria-busy={isBusy}
+          className="flex flex-col gap-2 py-1"
+        >
+          <Textarea
+            id={`${formId}-instructions`}
+            rows={10}
+            maxLength={instructionsLimit}
+            aria-label={localize('com_ui_project_instructions')}
+            aria-describedby={`${formId}-instructions-help`}
+            variant="document"
+            className="h-[clamp(11rem,36dvh,22rem)] wrap-anywhere"
+            readOnly={isBusy}
+            {...register('instructions')}
+          />
+          <p id={`${formId}-instructions-help`} className="sr-only">
+            {localize('com_ui_project_instructions_help')}
+          </p>
+          <p className="text-text-tertiary text-end text-xs tabular-nums" aria-live="polite">
+            {formatProjectCount(instructions.length, locale)} /{' '}
+            {formatProjectCount(instructionsLimit, locale)}
+          </p>
+        </form>
+
+        <OGDialogFooter>
+          <OGDialogClose asChild>
+            <Button
+              type="button"
+              variant="outline"
+              aria-label={localize('com_ui_cancel')}
+              disabled={isBusy}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
+          </OGDialogClose>
           <Button
             type="submit"
             form={formId}
             variant="submit"
             disabled={isBusy}
-            aria-label={isBusy ? localize('com_ui_saving') : localize('com_ui_save')}
+            aria-busy={isBusy || undefined}
+            aria-label={isBusy ? localize('com_ui_saving') : saveLabel}
           >
-            {isBusy ? <Spinner className="size-4" aria-hidden="true" /> : localize('com_ui_save')}
+            <span className="inline-grid place-items-center">
+              <span
+                aria-hidden={isBusy || undefined}
+                className={cn('col-start-1 row-start-1', isBusy && 'opacity-0')}
+              >
+                {saveLabel}
+              </span>
+              {isBusy && (
+                <Spinner size={16} className="col-start-1 row-start-1 size-4" aria-hidden="true" />
+              )}
+            </span>
           </Button>
-        }
-      />
+        </OGDialogFooter>
+      </OGDialogContent>
     </OGDialog>
   );
 }

@@ -1,22 +1,25 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  ResourceType,
   PermissionBits,
   hasPermissions,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
 } from 'librechat-data-provider';
+import type { IUser, AppConfig, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
-import type { IUser, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { GetRemoteAgentPermissionsDeps } from './service';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getRemoteAgentPermissions } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAgentOffered } from '~/modelSpecs/locks';
 
 export interface ApiKeyAuthDependencies {
   validateAgentApiKey: (apiKey: string) => Promise<{
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   } | null>;
   validateBoundAgentApiKey?: (apiKey: string) => Promise<{
     userId: string;
@@ -39,17 +42,19 @@ export interface RemoteAgentAccessDependencies {
   getAgent: (query: {
     id: string;
   }) => Promise<{ _id: Types.ObjectId; [key: string]: unknown } | null>;
-  getEffectivePermissions: (params: {
-    userId: string;
-    role?: string;
-    resourceType: ResourceType;
-    resourceId: string | Types.ObjectId;
-  }) => Promise<number>;
+  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
 }
 
 export interface ApiKeyAuthRequest extends Request {
   user?: IUser & { id: string };
+  config?: AppConfig;
   apiKeyId?: string;
+  /** Set for a key issued to an integration. Such a key is not the owner's personal key. */
+  apiKeyBound?: boolean;
+  /** The key's own choice whether its runs need every MCP server; unset when it made none. */
+  apiKeyMCPStrict?: boolean;
+  /** The key reaches only chats in which it received an answer. Set when its owner chose so. */
+  apiKeyOwnChatsOnly?: boolean;
 }
 
 export interface RemoteAgentAccessRequest extends ApiKeyAuthRequest {
@@ -121,6 +126,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       }
 
       user.id = (user._id as Types.ObjectId).toString();
+      /** Absent on the full document means a local user; `null` saves every group lookup a read. */
+      user.idOnTheSource ??= null;
       if (
         keyValidation.binding &&
         !(await deps.authorizeBinding?.({
@@ -159,6 +166,11 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       }
       req.user = user as IUser & { id: string };
       req.apiKeyId = String(keyValidation.keyId);
+      if (keyValidation.binding) req.apiKeyBound = true;
+      if ('mcpStrict' in keyValidation && keyValidation.mcpStrict != null)
+        req.apiKeyMCPStrict = keyValidation.mcpStrict;
+      if ('ownChatsOnly' in keyValidation && keyValidation.ownChatsOnly)
+        req.apiKeyOwnChatsOnly = true;
 
       next();
     } catch (error) {
@@ -194,7 +206,9 @@ function createAgentAccessMiddleware(
     }
 
     try {
-      const agent = await deps.getAgent({ id: agentId });
+      const agent = isAgentOffered(req.config?.modelSpecs, agentId)
+        ? await deps.getAgent({ id: agentId })
+        : null;
 
       if (!agent) {
         res.status(404).json({
@@ -209,7 +223,13 @@ function createAgentAccessMiddleware(
 
       const userId = req.user?.id || '';
 
-      const permissions = await getRemoteAgentPermissions(deps, userId, req.user?.role, agent._id);
+      const permissions = await getRemoteAgentPermissions(
+        deps,
+        userId,
+        req.user?.role,
+        agent._id,
+        req.user?.idOnTheSource,
+      );
 
       if (!hasPermissions(permissions, PermissionBits.VIEW)) {
         res.status(403).json({

@@ -5,14 +5,16 @@ type Listener = () => void;
 
 /** The shared setup installs a writable (not configurable) `matchMedia`, so
  *  these stubs assign over it rather than redefining the property. */
-function stubMatchMedia(matches: boolean) {
+function stubMatchMedia(matches: boolean, print = { matches: false }) {
   const listeners = new Set<Listener>();
   const media = {
     matches,
     addEventListener: (_event: string, listener: Listener) => listeners.add(listener),
     removeEventListener: (_event: string, listener: Listener) => listeners.delete(listener),
   };
-  window.matchMedia = jest.fn(() => media) as unknown as typeof window.matchMedia;
+  window.matchMedia = jest.fn((query: string) =>
+    query === 'print' ? print : media,
+  ) as unknown as typeof window.matchMedia;
   return (next: boolean) => {
     media.matches = next;
     for (const listener of listeners) {
@@ -52,6 +54,24 @@ describe('useMediaQuery', () => {
     expect(result.current).toBe(false);
 
     act(() => change(true));
+
+    expect(result.current).toBe(true);
+  });
+
+  test('holds its screen answer through a print and catches up when it ends', () => {
+    const print = { matches: false };
+    const change = stubMatchMedia(false, print);
+    const { result } = renderHook(() => useMediaQuery('(max-width: 768px)'));
+
+    print.matches = true;
+    act(() => change(true));
+
+    expect(result.current).toBe(false);
+
+    print.matches = false;
+    act(() => {
+      window.dispatchEvent(new Event('afterprint'));
+    });
 
     expect(result.current).toBe(true);
   });

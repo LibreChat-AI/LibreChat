@@ -1,9 +1,9 @@
 const express = require('express');
-const { isValidMemoryKey } = require('@librechat/data-schemas');
 const {
   countTokens,
   generateCheckAccess,
   getMemoryAgentIdParam,
+  blockMemoryTokenLimit,
   createAgentMemoryPartitionMiddleware,
   blockFilteredMemoryContent,
   projectStoredMemories,
@@ -14,6 +14,8 @@ const {
   PermissionBits,
   ResourceType,
   Permissions,
+  isValidMemoryKey,
+  MEMORY_KEY_ERROR_MESSAGE,
 } = require('librechat-data-provider');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -62,6 +64,7 @@ const checkMemoryOptOut = generateCheckAccess({
   getRoleByName,
 });
 const opaqueMemoryHandlers = createMemoryManagementHandlers({
+  getUserMemories,
   setMemoryById,
   deleteMemoryById,
   projectStoredMemories,
@@ -191,7 +194,7 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
   if (!isValidMemoryKey(key.trim())) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 
@@ -221,20 +224,14 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
     const memories = await getUserMemories({ userId: req.user.id, agentId });
 
-    const appConfig = req.config;
-    const memoryConfig = appConfig?.memory;
-    const tokenLimit = memoryConfig?.tokenLimit;
-
-    if (tokenLimit) {
-      const currentTotalTokens = memories.reduce(
-        (sum, memory) => sum + (memory.tokenCount || 0),
-        0,
-      );
-      if (currentTotalTokens + tokenCount > tokenLimit) {
-        return res.status(400).json({
-          error: `Adding this memory would exceed the token limit of ${tokenLimit}. Current usage: ${currentTotalTokens} tokens.`,
-        });
-      }
+    if (
+      blockMemoryTokenLimit(res, {
+        memories,
+        tokenLimit: memoryConfig?.tokenLimit,
+        nextTokens: tokenCount,
+      })
+    ) {
+      return;
     }
 
     const result = await createMemory({
@@ -330,7 +327,7 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
 
   if (newKey !== urlKey && !isValidMemoryKey(newKey)) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 
@@ -362,6 +359,17 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
 
     if (!existingMemory) {
       return res.status(404).json({ error: 'Memory not found.' });
+    }
+
+    if (
+      blockMemoryTokenLimit(res, {
+        memories,
+        tokenLimit: memoryConfig?.tokenLimit,
+        nextTokens: tokenCount,
+        previousTokens: existingMemory.tokenCount || 0,
+      })
+    ) {
+      return;
     }
 
     if (newKey !== urlKey) {

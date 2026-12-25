@@ -1,17 +1,18 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SubagentThreadLink from '../SubagentThreadLink';
 
-const mockUseGetConversationByIdQuery = jest.fn<
-  { data: { conversationId: string } | undefined },
-  [string, Record<string, unknown>?]
->(() => ({ data: undefined }));
 const mockNavigateToConvo = jest.fn();
 
-jest.mock('librechat-data-provider/react-query', () => ({
-  useGetConversationByIdQuery: (id: string, config?: Record<string, unknown>) =>
-    mockUseGetConversationByIdQuery(id, config),
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, getConversationById: jest.fn() },
+  };
+});
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => () => 'Back to parent chat',
@@ -23,30 +24,76 @@ jest.mock('lucide-react', () => ({
 }));
 
 describe('SubagentThreadLink', () => {
-  const renderLink = (element: React.ReactElement) => render(element);
+  const id = 'parent-thread';
+  const parent = {
+    conversationId: id,
+    endpoint: null,
+    title: 'Parent',
+    createdAt: '',
+    updatedAt: '',
+    codeApprovalMode: 'acceptEdits' as const,
+  };
+  const fetch = jest.mocked(dataService.getConversationById);
+  let client: QueryClient;
+  const renderLink = (threadId: string) =>
+    render(
+      <QueryClientProvider client={client}>
+        <SubagentThreadLink threadId={threadId} />
+      </QueryClientProvider>,
+    );
 
   beforeEach(() => {
-    mockUseGetConversationByIdQuery.mockReset();
-    mockUseGetConversationByIdQuery.mockReturnValue({ data: undefined });
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    fetch.mockReset();
     mockNavigateToConvo.mockReset();
   });
 
-  it('loads a parent chat and navigates through the conversation state helper', () => {
-    const parent = { conversationId: 'parent-thread' };
-    mockUseGetConversationByIdQuery.mockReturnValue({ data: parent });
-    renderLink(<SubagentThreadLink threadId="parent-thread" />);
+  afterEach(() => client.clear());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to parent chat' }));
+  it('fetches saved parent settings instead of opening an older sidebar row', async () => {
+    client.setQueryData([QueryKeys.allConversations], {
+      pages: [{ conversations: [{ ...parent, codeApprovalMode: 'fullAccess', messages: [] }] }],
+      pageParams: [undefined],
+    });
+    fetch.mockResolvedValue(parent);
+    renderLink(id);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to parent chat' }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(id);
     expect(mockNavigateToConvo).toHaveBeenCalledWith(parent);
     expect(screen.getByTestId('left-icon')).toBeInTheDocument();
-    expect(mockUseGetConversationByIdQuery).toHaveBeenCalledWith(
-      'parent-thread',
-      expect.objectContaining({ enabled: true }),
-    );
   });
 
-  it('does not render an empty thread selector', () => {
-    const { container } = renderLink(<SubagentThreadLink threadId="   " />);
+  it('waits for a fresh parent record when the detail cache is already populated', async () => {
+    client.setQueryData([QueryKeys.conversation, id], {
+      ...parent,
+      codeApprovalMode: 'fullAccess',
+    });
+    fetch.mockResolvedValue(parent);
+    renderLink(id);
+
+    expect(screen.queryByRole('button', { name: 'Back to parent chat' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to parent chat' }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mockNavigateToConvo).toHaveBeenCalledWith(parent);
+  });
+
+  it('does not expose cached parent settings when the fresh read fails', async () => {
+    client.setQueryData([QueryKeys.conversation, id], parent);
+    fetch.mockRejectedValue(new Error('Unavailable'));
+    renderLink(id);
+
+    await waitFor(() =>
+      expect(client.getQueryState([QueryKeys.conversation, id])?.status).toBe('error'),
+    );
+    expect(screen.queryByRole('button', { name: 'Back to parent chat' })).not.toBeInTheDocument();
+    expect(mockNavigateToConvo).not.toHaveBeenCalled();
+  });
+
+  it('does not load an empty parent thread ID', () => {
+    const { container } = renderLink('   ');
     expect(container).toBeEmptyDOMElement();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

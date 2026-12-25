@@ -16,8 +16,12 @@ import {
   getCodeApprovalPreservedFields,
   resolvePersistedCodeApprovalMode,
 } from '~/agents/hitl/byom';
+import { asTurn } from '~/agents/chat/turn.helper';
 
-type Store = Pick<ConversationMethods, 'getConvo' | 'saveConvo' | 'appendConvoMessageReference'> &
+type Store = Pick<
+  ConversationMethods,
+  'getConvo' | 'searchConversation' | 'saveConvo' | 'appendConvoMessageReference'
+> &
   Pick<MessageMethods, 'saveMessage'>;
 
 let mongoServer: MongoMemoryServer;
@@ -52,6 +56,7 @@ beforeAll(async () => {
   const methods = createMethods(mongoose);
   store = {
     getConvo: methods.getConvo,
+    searchConversation: methods.searchConversation,
     saveConvo: methods.saveConvo,
     appendConvoMessageReference: methods.appendConvoMessageReference,
     saveMessage: methods.saveMessage,
@@ -67,6 +72,66 @@ beforeEach(async () => {
   await mongoose.models.Conversation.deleteMany({});
   await mongoose.models.Message.deleteMany({});
   jest.restoreAllMocks();
+});
+
+it.each([undefined, 'previous'])(
+  'keeps the resumed revision %s after retention reloads the conversation',
+  (revision) => {
+    const ctx = getConversationWriteContext({
+      observedHistory: { revision },
+      resolvedConversation: { messageHistoryRevision: 'current' },
+    });
+    expect(ctx.messageHistoryRevision).toBe(revision);
+  },
+);
+
+it('carries the project this turn opened, so filing the new chat needs no second check', () => {
+  const user = { id: 'user-1' };
+  expect(
+    getConversationWriteContext({ user, chatProjectContext: { projectId: 'project-1' } }),
+  ).toMatchObject({ openedProjectId: 'project-1' });
+  expect(getConversationWriteContext({ user, chatProjectContext: null })).not.toHaveProperty(
+    'openedProjectId',
+  );
+});
+
+it('keeps the approved title and provenance on direct error inserts and admission reads', async () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  const conversationId = randomUUID();
+  const req = {
+    ...createRequest(userId),
+    ...asTurn({ triggered: true }, createRequest(userId)),
+    body: {
+      newConversationId: conversationId,
+      agentTrigger: {
+        event: {
+          type: 'agent.session.start',
+          source: { type: 'internal', id: 'agent-session-start' },
+        },
+        metadata: { title: 'Approved error chat' },
+      },
+    },
+  };
+  const ctx = getConversationWriteContext(req);
+  const other = randomUUID();
+  await store.saveConvo(ctx, { conversationId: other, endpoint: 'agents' });
+  expect(await store.getConvo(userId, other)).not.toHaveProperty('sessionStarted');
+  await store.saveConvo(ctx, { conversationId, endpoint: 'agents' });
+  expect(await store.getConvo(userId, conversationId)).toMatchObject({
+    title: 'Approved error chat',
+    sessionStarted: true,
+  });
+  await store.saveConvo(
+    { userId },
+    { conversationId, title: 'Renamed' },
+    { titleSource: 'manual' },
+  );
+  await store.saveConvo(ctx, { conversationId, endpoint: 'agents' });
+  const row = await store.searchConversation(conversationId, '-messages +sessionStarted');
+  expect(row).toMatchObject({ title: 'Renamed', titleSetByUser: true, sessionStarted: true });
+  expect(row).not.toHaveProperty('messages');
+  const unsigned = getConversationWriteContext({ ...req, ...asTurn({ triggered: false }, req) });
+  expect(unsigned).not.toHaveProperty('initialSession');
 });
 
 describe('seedTurnConversation', () => {
@@ -144,7 +209,7 @@ describe('seedTurnConversation', () => {
     const conversationId = randomUUID();
     const req = {
       ...createRequest(userId),
-      _agentEventBindingParentConversationId: randomUUID(),
+      ...asTurn({ eventBinding: { parentConversationId: randomUUID() } }, createRequest(userId)),
     };
 
     await seedTurnConversation(store, seedFields(req, conversationId));

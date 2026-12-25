@@ -1,5 +1,5 @@
 import { useRecoilValue } from 'recoil';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileSources, QueryKeys, DynamicQueryKeys, dataService } from 'librechat-data-provider';
 import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
@@ -9,8 +9,30 @@ import {
   registerDownloadFilename,
   unregisterDownloadFilename,
 } from '~/utils';
+import { getResponseStatus } from '~/utils/errors';
 import { isEphemeralAgent } from '~/common';
 import store from '~/store';
+
+export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useInfiniteQuery(
+    [QueryKeys.fileCatalog, filter],
+    ({ pageParam, signal }) => dataService.getFileCatalog(filter, pageParam, signal),
+    {
+      enabled: enabled && queriesEnabled,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+    },
+  );
+}
+
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
 
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
@@ -23,6 +45,25 @@ export const useGetFiles = <TData = t.TFile[] | boolean>(
     ...config,
     enabled: (config?.enabled ?? true) === true && queriesEnabled,
   });
+};
+
+export const useFilesInfiniteQuery = (
+  params: t.FileListFilter & { limit?: number },
+  config?: { enabled?: boolean },
+) => {
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  return useInfiniteQuery<t.FileListPage>(
+    [QueryKeys.filesPage, params],
+    ({ pageParam, signal }) =>
+      dataService.getFilesPage({ ...params, cursor: pageParam as string | undefined }, signal),
+    {
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: 1,
+      enabled: (config?.enabled ?? true) && queriesEnabled,
+    },
+  );
 };
 
 /**
@@ -85,6 +126,8 @@ type FileDownloadOptions = {
   source?: string | null;
   direct?: boolean;
   purpose?: 'download' | 'preview';
+  /** The project the file may belong to when it is not the person's own. */
+  projectId?: string | null;
 };
 
 export const isDirectDownloadSource = (source?: string | null): boolean =>
@@ -97,6 +140,22 @@ export const revokeDownloadURL = (url?: string | null): void => {
   unregisterDownloadFilename(url);
   window.URL.revokeObjectURL(url);
 };
+
+/**
+ * A project chat also cites files that other members added. The person's own route refuses those,
+ * and the project opens them while it lets the person in.
+ */
+async function fetchFile(userId: string, fileId: string, projectId?: string | null) {
+  try {
+    return await dataService.getFileDownload(userId, fileId);
+  } catch (error) {
+    const status = getResponseStatus(error);
+    if (!projectId || (status !== 403 && status !== 404)) {
+      throw error;
+    }
+    return dataService.getProjectFile(projectId, fileId);
+  }
+}
 
 export const useFileDownload = (
   userId?: string,
@@ -111,6 +170,7 @@ export const useFileDownload = (
       options.source ?? '',
       options.direct ?? true,
       options.purpose ?? 'download',
+      ...(options.projectId ? [options.projectId] : []),
     ],
     async () => {
       if (!userId || !file_id) {
@@ -128,7 +188,7 @@ export const useFileDownload = (
         }
       }
 
-      const response = await dataService.getFileDownload(userId, file_id);
+      const response = await fetchFile(userId, file_id, options.projectId);
       const blob = response.data;
       const downloadURL = window.URL.createObjectURL(blob);
       try {
@@ -167,6 +227,7 @@ export const useSharedFileDownload = (
   shareId?: string,
   file_id?: string,
   purpose: 'download' | 'preview' = 'download',
+  projectId?: string,
 ): QueryObserverResult<string> => {
   return useQuery(
     [QueryKeys.fileDownload, 'share', shareId ?? '', file_id ?? '', purpose],
@@ -174,7 +235,7 @@ export const useSharedFileDownload = (
       if (!shareId || !file_id) {
         return;
       }
-      const response = await dataService.getSharedFileDownload(shareId, file_id);
+      const response = await dataService.getSharedFileDownload(shareId, file_id, projectId);
       return window.URL.createObjectURL(response.data);
     },
     {
@@ -184,21 +245,30 @@ export const useSharedFileDownload = (
   );
 };
 
-/** Preview consumers share immutable bytes, never a revocable download URL. */
+/** Preview consumers share immutable bytes, never a revocable download URL. `projectId` is the
+ *  project that opens the file: its own file, or with `shareId` one of a chat shared with it. */
 export const useFilePreviewBlob = (
   userId?: string,
   fileId?: string,
   shareId?: string,
+  projectId?: string | null,
 ): QueryObserverResult<Blob> =>
   useQuery(
-    [QueryKeys.fileDownload, 'previewBlob', shareId ? 'share' : 'owner', shareId ?? userId, fileId],
+    [
+      QueryKeys.fileDownload,
+      'previewBlob',
+      shareId ? 'share' : 'owner',
+      shareId ?? userId,
+      fileId,
+      projectId,
+    ],
     async () => {
       if (!fileId || (!shareId && !userId)) {
         throw new Error('Preview identity unavailable');
       }
       const response = shareId
-        ? await dataService.getSharedFileDownload(shareId, fileId)
-        : await dataService.getFileDownload(userId!, fileId);
+        ? await dataService.getSharedFileDownload(shareId, fileId, projectId ?? undefined)
+        : await fetchFile(userId ?? '', fileId, projectId);
       return response.data;
     },
     { enabled: false, retry: false, cacheTime: 0 },
@@ -243,13 +313,14 @@ export const fetchFilePreview = async (fileId: string): Promise<t.TFilePreview> 
   }
 };
 
-/** Preview fetch for a snapshotted file served through a shared link. */
+/** Preview fetch for a file of a shared chat, opened by its link or its project. */
 export const fetchSharedFilePreview = async (
   shareId: string,
   fileId: string,
+  projectId?: string,
 ): Promise<t.TFilePreview> => {
   try {
-    const data = await dataService.getSharedFilePreview(shareId, fileId);
+    const data = await dataService.getSharedFilePreview(shareId, fileId, projectId);
     consecutivePreviewErrors.delete(fileId);
     return data;
   } catch (err) {
@@ -296,11 +367,14 @@ export const useFilePreview = (
   file_id: string | undefined,
   config?: UseQueryOptions<t.TFilePreview, unknown, t.TFilePreview>,
   shareId?: string,
+  projectId?: string,
 ): QueryObserverResult<t.TFilePreview, unknown> => {
   return useQuery<t.TFilePreview, unknown, t.TFilePreview>(
     shareId ? [QueryKeys.filePreview, file_id, shareId] : [QueryKeys.filePreview, file_id],
     () =>
-      shareId ? fetchSharedFilePreview(shareId, file_id ?? '') : fetchFilePreview(file_id ?? ''),
+      shareId
+        ? fetchSharedFilePreview(shareId, file_id ?? '', projectId)
+        : fetchFilePreview(file_id ?? ''),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { scheduledMCPFailureReasonSchema } from 'librechat-data-provider';
+import { runGrantFailureReasonSchema } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
   ISchedule,
@@ -10,6 +10,7 @@ import type {
 } from '~/types/schedule';
 import type { ScheduleMethods } from './schedule';
 import { createScheduleMethods } from './schedule';
+import { createTriggerRuns } from './triggerRun';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -168,6 +169,37 @@ describe('claimDueSchedule', () => {
     await methods.createSchedule(scheduleData({ nextRunAt: undefined }));
     const claimed = await methods.claimDueSchedule({ instanceId: 'inst-a', leaseMs: 60_000 });
     expect(claimed).toBeNull();
+  });
+});
+
+describe('the line for a free place', () => {
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+  const instance = { instanceId: 'inst-a', leaseMs: 60_000 };
+
+  it('keeps a late one-time schedule and leaves a late repeating one to be given up', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const at = hoursAgo(5);
+    const once = await methods.createSchedule(
+      scheduleData({
+        user,
+        nextRunAt: at,
+        cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+      }),
+    );
+    const late = await methods.createSchedule(scheduleData({ user, nextRunAt: hoursAgo(4) }));
+    const recent = await methods.createSchedule(scheduleData({ user, nextRunAt: hoursAgo(0.5) }));
+    const latest = hoursAgo(1);
+
+    const line = await methods.getDueSchedules(latest, 10);
+    expect(line.map(({ nextRunAt }) => nextRunAt)).toEqual([once.nextRunAt, recent.nextRunAt]);
+
+    expect((await methods.claimDueSchedule({ ...instance, before: latest }))?.id).toBe(late.id);
+    expect(await methods.claimDueSchedule({ ...instance, before: latest })).toBeNull();
+
+    const next = { ...instance, user, notBefore: latest };
+    expect((await methods.claimDueSchedule(next))?.id).toBe(once.id);
+    expect((await methods.claimDueSchedule(next))?.id).toBe(recent.id);
+    expect(await methods.claimDueSchedule(next)).toBeNull();
   });
 });
 
@@ -519,6 +551,22 @@ describe('recordRunOutcome', () => {
     expect(updated.lastRun?.status).toBe('success');
     expect(updated.lastRun?.conversationId).toBe('convo-1');
     expect(updated.lastRun?.firedAt).toBeInstanceOf(Date);
+  });
+
+  it.each([true, false])('says on the card whether a person stopped it: %s', async (person) => {
+    const schedule = await methods.createSchedule(scheduleData({ failureCount: 2 }));
+    await methods.insertScheduleRun(runData(schedule, { scheduledFor }));
+    await methods.requestRunAbort(schedule.id, scheduledFor, person ? 'stop' : 'deletion');
+    await methods.recordRunOutcome({
+      scheduleId: schedule.id,
+      scheduledFor,
+      status: 'interrupted',
+      autoDisableAfterFailures: 3,
+    });
+    const updated = await getSchedule(schedule.id);
+    expect(updated.lastRun?.status).toBe('interrupted');
+    expect(updated.lastRun?.stopped).toBe(person || undefined);
+    expect(updated).toMatchObject({ enabled: true, failureCount: 2 });
   });
 
   it('error increments failureCount without disabling below the threshold', async () => {
@@ -897,7 +945,30 @@ describe('getCapacityOccupancy', () => {
     await expect(methods.getCapacityOccupancy()).resolves.toEqual({
       takenSlots: [2],
       unslotted: 1,
+      owners: [String(legacy.user), String(slotted.user)],
     });
+  });
+
+  it("leaves out an event subscription's run, which holds no schedule place", async () => {
+    const schedule = await methods.createSchedule(scheduleData());
+    await methods.reserveStartedRun(
+      runData(schedule, { scheduledFor: new Date('2026-07-20T12:00:00Z'), capacitySlot: 0 }),
+    );
+    const event = await createTriggerRuns(mongoose).reserve(
+      {
+        subject: { kind: 'subscription', id: 'subscription' },
+        delivery: { key: 'delivery', event: { occurredAt: Date.now() } },
+      },
+      { user: schedule.user, firedAt: new Date() },
+    );
+    expect(event).toHaveProperty('run');
+
+    await expect(methods.getCapacityOccupancy()).resolves.toEqual({
+      takenSlots: [0],
+      unslotted: 0,
+      owners: [String(schedule.user)],
+    });
+    await expect(methods.countActiveRuns()).resolves.toBe(1);
   });
 });
 
@@ -2904,6 +2975,50 @@ describe('skip bookkeeping is crash-recoverable', () => {
   });
 });
 
+describe('getUnbookkeptRuns sweeps every settled status', () => {
+  const scheduledFor = new Date('2026-07-20T12:00:00Z');
+  const statuses = [
+    'success',
+    'error',
+    'interrupted',
+    'skipped_balance',
+    'skipped_overlap',
+  ] as const;
+
+  it.each(statuses)('returns an unbookkept %s row, then drops it once bookkept', async (status) => {
+    const schedule = await methods.createSchedule(scheduleData());
+    // A crash after the row settled but before any schedule-side write landed.
+    await ScheduleRun.create(
+      runData(schedule, {
+        scheduledFor,
+        status,
+        bookkept: false,
+        firedAt: new Date(Date.now() - 10 * 60_000),
+      }),
+    );
+    const cutoff = new Date(Date.now() - 60_000);
+
+    const swept = await methods.getUnbookkeptRuns(cutoff, 10);
+    expect(swept).toHaveLength(1);
+    const [run] = swept;
+    expect(run).toMatchObject({ scheduleId: schedule.id, status });
+
+    // Replay with the swept row's own fields, as the engine's reconcile pass does.
+    await methods.finalizeBookkeeping({
+      scheduleId: run.scheduleId,
+      scheduledFor: run.scheduledFor,
+      status,
+      conversationId: run.conversationId,
+      autoDisableAfterFailures: 5,
+      balanceSkipDisableThreshold: 5,
+    });
+
+    expect((await getRun(schedule.id, scheduledFor)).bookkept).toBe(true);
+    expect((await getSchedule(schedule.id)).lastRun?.status).toBe(status);
+    expect(await methods.getUnbookkeptRuns(cutoff, 10)).toHaveLength(0);
+  });
+});
+
 describe('deleteUnarmedSchedule (guarded create rollback)', () => {
   it('erases a drained unarmed row and its settled runs', async () => {
     const schedule = await methods.createSchedule(scheduleData({ nextRunAt: undefined }));
@@ -3087,7 +3202,7 @@ describe.each([
     server: 'Graph',
     agentId: 'child',
     status: 'mcp_reauth_required' as const,
-    reason: scheduledMCPFailureReasonSchema.enum.consent_revoked,
+    reason: runGrantFailureReasonSchema.enum.consent_revoked,
     recovery: 'authorize' as const,
     automaticReplay: false as const,
   },
@@ -3095,7 +3210,7 @@ describe.each([
     server: 'Graph',
     agentId: 'child',
     status: 'mcp_permission_denied' as const,
-    reason: scheduledMCPFailureReasonSchema.enum.tool_policy_denied,
+    reason: runGrantFailureReasonSchema.enum.tool_policy_denied,
     recovery: 'configure' as const,
     automaticReplay: false as const,
   },
@@ -3103,7 +3218,7 @@ describe.each([
     server: 'Graph',
     agentId: 'child',
     status: 'mcp_reauth_required' as const,
-    reason: scheduledMCPFailureReasonSchema.enum.credential_rejected,
+    reason: runGrantFailureReasonSchema.enum.credential_rejected,
     recovery: 'authorize' as const,
     automaticReplay: false as const,
   },
@@ -3294,7 +3409,7 @@ describe('scheduled MCP mixed receipt settlement', () => {
     server: 'Graph',
     agentId: 'root',
     status: 'mcp_unavailable' as const,
-    reason: scheduledMCPFailureReasonSchema.enum.dependency_unavailable,
+    reason: runGrantFailureReasonSchema.enum.dependency_unavailable,
     recovery: 'retry_later' as const,
     automaticReplay: false as const,
   };
@@ -3302,7 +3417,7 @@ describe('scheduled MCP mixed receipt settlement', () => {
     server: 'Graph',
     agentId: 'child',
     status: 'mcp_reauth_required' as const,
-    reason: scheduledMCPFailureReasonSchema.enum.binding_mismatch,
+    reason: runGrantFailureReasonSchema.enum.binding_mismatch,
     recovery: 'authorize' as const,
     automaticReplay: false as const,
   };
@@ -3404,7 +3519,7 @@ describe('scheduled MCP mixed receipt settlement', () => {
     expect(transition).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ $addToSet: { mcp: { $each: [permanent] } } }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     for (const [, mutation] of transition.mock.calls) expect(Array.isArray(mutation)).toBe(false);
     transition.mockRestore();
@@ -3477,6 +3592,130 @@ describe('scheduled MCP failure policy', () => {
       agentId: 'research-agent',
       status: reason,
     });
+  });
+
+  it('keeps a run that was started without a server successful, and its schedule on', async () => {
+    const schedule = await methods.createSchedule(scheduleData());
+    const scheduledFor = new Date('2026-09-09T12:10:00Z');
+    await methods.insertScheduleRun(
+      runData(schedule, { scheduledFor, conversationId: 'conversation-1' }),
+    );
+    // The reason is kept, so the owner is told to authorize the schedule and not to reconnect.
+    const skipped = {
+      server: 'Notion',
+      status: 'mcp_reauth_required' as const,
+      reason: 'consent_revoked' as const,
+      recovery: 'authorize' as const,
+      skipped: true as const,
+    };
+    await methods.setRunFireDetails(schedule.id, scheduledFor, {
+      conversationId: 'conversation-1',
+      mcp: [skipped, { server: 'Linear', status: 'ready' }],
+    });
+    await methods.recordRunOutcome({
+      scheduleId: schedule.id,
+      scheduledFor,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    const updated = await getSchedule(schedule.id);
+    expect(updated.enabled).toBe(true);
+    expect(updated.disabledReason).toBeUndefined();
+    expect(updated.failureCount).toBe(0);
+    expect(updated.lastRun?.status).toBe('success');
+    expect(updated.lastRun?.mcp).toEqual(
+      expect.arrayContaining([expect.objectContaining(skipped)]),
+    );
+    // What a resumed run reads back: every outcome of the check, skipped or ready.
+    expect(await methods.getScheduleRunMCP(schedule.id, scheduledFor)).toEqual([
+      expect.objectContaining(skipped),
+      expect.objectContaining({ server: 'Linear', status: 'ready' }),
+    ]);
+    expect(await methods.getScheduleRunMCP(schedule.id, new Date('2020-01-01T00:00:00Z'))).toEqual(
+      [],
+    );
+  });
+
+  it('counts a failed run that was started without a server like any failure', async () => {
+    const schedule = await methods.createSchedule(scheduleData());
+    const scheduledFor = new Date('2026-09-09T12:20:00Z');
+    await methods.insertScheduleRun(runData(schedule, { scheduledFor }));
+    await methods.recordRunOutcome({
+      scheduleId: schedule.id,
+      scheduledFor,
+      status: 'error',
+      error: 'The model provider refused the request',
+      mcp: [{ server: 'Notion', status: 'mcp_reauth_required', skipped: true }],
+      autoDisableAfterFailures: 5,
+    });
+    const updated = await getSchedule(schedule.id);
+    expect(updated.failureCount).toBe(1);
+    expect(updated.enabled).toBe(true);
+    expect(updated.disabledReason).toBeUndefined();
+  });
+
+  it('finds what an occurrence went without by the conversation it started, for its schedule and owner alone', async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const schedule = await methods.createSchedule(scheduleData({ user: owner }));
+    const other = await methods.createSchedule(scheduleData({ user: owner }));
+    const skipped = {
+      server: 'Notion',
+      status: 'mcp_reauth_required' as const,
+      skipped: true as const,
+    };
+    const ready = { server: 'Linear', status: 'ready' as const };
+    await methods.insertScheduleRun(
+      runData(schedule, {
+        scheduledFor: new Date('2026-09-09T13:00:00Z'),
+        conversationId: 'conversation-a',
+        // Settled, so the next occurrence can be on record beside it.
+        status: 'success',
+        mcp: [skipped, ready],
+      }),
+    );
+    await methods.insertScheduleRun(
+      runData(schedule, {
+        scheduledFor: new Date('2026-09-10T13:00:00Z'),
+        conversationId: 'conversation-b',
+        mcp: [ready],
+      }),
+    );
+    const scope = { scheduleId: schedule.id, ownerId: String(owner), tenantId: null };
+    expect(await methods.getScheduleConversationMCP(scope, 'conversation-a')).toEqual([
+      expect.objectContaining(skipped),
+      expect.objectContaining(ready),
+    ]);
+    // Another occurrence of the same schedule started another conversation.
+    expect(await methods.getScheduleConversationMCP(scope, 'conversation-b')).toEqual([
+      expect.objectContaining(ready),
+    ]);
+    // The conversation alone names no run: not for another schedule, nor another owner.
+    expect(
+      await methods.getScheduleConversationMCP(
+        { ...scope, scheduleId: other.id },
+        'conversation-a',
+      ),
+    ).toEqual([]);
+    expect(
+      await methods.getScheduleConversationMCP(
+        { ...scope, ownerId: String(new mongoose.Types.ObjectId()) },
+        'conversation-a',
+      ),
+    ).toEqual([]);
+    expect(
+      await methods.getScheduleConversationMCP(
+        { ...scope, tenantId: 'another-tenant' },
+        'conversation-a',
+      ),
+    ).toEqual([]);
+    expect(await methods.getScheduleConversationMCP(scope, 'conversation-unknown')).toEqual([]);
+  });
+
+  it('stores whether a schedule runs only with every server ready', async () => {
+    const strict = await methods.createSchedule({ ...scheduleData(), mcpStrict: true });
+    const plain = await methods.createSchedule(scheduleData());
+    expect((await getSchedule(strict.id)).mcpStrict).toBe(true);
+    expect((await getSchedule(plain.id)).mcpStrict).toBeUndefined();
   });
 
   it('does not infer MCP disablement from an ordinary provider error prefix', async () => {
@@ -3800,4 +4039,258 @@ it('acknowledges peer-erased schedules without deleting orphan history or live s
   const live = await methods.createSchedule(scheduleData({ id: 'live-after-erasure' }));
   await expect(methods.eraseScheduleIfDrained(live.id)).resolves.toBe(false);
   expect(await Schedule.findOne({ id: live.id }).lean()).not.toBeNull();
+});
+
+describe('one-time schedules', () => {
+  const HOUR_MS = 60 * 60_000;
+  const past = new Date(Date.now() - HOUR_MS);
+  const ahead = new Date(Date.now() + HOUR_MS);
+  const cadence = { frequency: 'cron' as const, expression: '0 9 1 7 *', at: past };
+
+  const insert = async (overrides: Partial<ISchedule> = {}, unarmed = true): Promise<ISchedule> => {
+    const { nextRunAt, ...data } = scheduleData({ cadence, slot: 1, ...overrides });
+    const row = await Schedule.create(unarmed ? data : { ...data, nextRunAt });
+    return row.toObject() as ISchedule;
+  };
+
+  it('finishes one with no run left, keeps its result and frees its places', async () => {
+    const lastRun = { status: 'success', firedAt: past } as ISchedule['lastRun'];
+    const origin = { conversationId: 'chat-1', place: 0 };
+    const { id, user } = await insert({ lastRun, origin });
+    expect(await methods.finishSchedule(id)).toBe(true);
+
+    const row = await methods.getScheduleById(id, user);
+    expect(row).toMatchObject({ enabled: false, lastRun: { status: 'success' } });
+    expect(row?.finishedAt).toBeInstanceOf(Date);
+    expect(row?.slot).toBeUndefined();
+    expect(row?.origin).toEqual({ conversationId: 'chat-1' });
+    expect(row?.disabledReason).toBeUndefined();
+    expect(await methods.countSchedulesByUser(user)).toBe(0);
+    expect(await methods.finishSchedule(id)).toBe(false);
+  });
+
+  it('keeps the missed run of one given up for lateness in its history', async () => {
+    const { id, user, configRevision } = await insert({ nextRunAt: past }, false);
+    const missed = { scheduledFor: past, reason: 'not_started' as const, revision: configRevision };
+    expect(await methods.advanceSchedule(id, null, past, undefined, missed)).toBe(true);
+    expect(await methods.finishSchedule(id, 'missed')).toBe(true);
+    // The row is written after the schedule finished too, as a retried write is.
+    await methods.recordPendingMissed(id);
+    expect(await methods.getScheduleById(id, user)).toMatchObject({
+      enabled: false,
+      disabledReason: 'missed',
+      finishedAt: expect.any(Date),
+      lastRun: { status: 'missed', error: 'not_started', scheduledFor: past },
+    });
+    expect(await ScheduleRun.find({ scheduleId: id }).lean()).toMatchObject([
+      { status: 'missed', scheduledFor: past },
+    ]);
+  });
+
+  it('finishes none whose run is still due, and none that repeats', async () => {
+    const due = await insert({ nextRunAt: past }, false);
+    const endless = await insert({ cadence: { frequency: 'daily', hour: 9, minute: 0 } });
+    expect(await methods.finishSchedule(due.id)).toBe(false);
+    expect(await methods.finishSchedule(endless.id)).toBe(false);
+  });
+
+  it.each(['skipped_overlap', 'skipped_balance'] as const)(
+    'stays on while its run is going, though a manual attempt is %s',
+    async (status) => {
+      const schedule = await insert();
+      const { id, user, configRevision } = schedule;
+      const run = { conversationId: 'chat-1', scheduledFor: past, configRevision };
+      await ScheduleRun.create(runData(schedule, run));
+      await methods.recordSkippedRun({
+        scheduleId: id,
+        user,
+        scheduledFor: new Date(),
+        firedAt: new Date(),
+        status,
+        configRevision,
+      });
+      expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+      // The run itself is what ends it.
+      await methods.recordRunOutcome({
+        ...run,
+        scheduleId: id,
+        status: 'success',
+        autoDisableAfterFailures: 5,
+      });
+      expect(await methods.getScheduleById(id, user)).toMatchObject({
+        enabled: false,
+        finishedAt: expect.any(Date),
+      });
+    },
+  );
+
+  it('stays on while its run waits for an approval, though a manual one succeeds', async () => {
+    const schedule = await insert();
+    const { id, user } = schedule;
+    const paused = { conversationId: 'chat-1', scheduledFor: past };
+    await ScheduleRun.create(runData(schedule, { ...paused, status: 'requires_action' }));
+    const manual = { conversationId: 'chat-2', scheduledFor: new Date() };
+    await ScheduleRun.create(runData(schedule, manual));
+    await methods.recordRunOutcome({
+      ...manual,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+    await methods.recordRunOutcome({
+      ...paused,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: false });
+  });
+
+  it('stays on while a manual run is about to start', async () => {
+    const { id, user } = await insert();
+    const lease = await methods.acquireManualRunLease(id, user, 60_000);
+    expect(await methods.finishSchedule(id)).toBe(false);
+    expect(await methods.revalidateClaim(id, lease!.claimToken!, true)).toBe(true);
+    await methods.releaseLease(id, lease!.claimToken!);
+    expect(await methods.finishSchedule(id)).toBe(true);
+  });
+
+  it('stays on when a manual run starts between its two steps', async () => {
+    const { id, user } = await insert();
+    const exists = jest.spyOn(ScheduleRun, 'exists').mockImplementationOnce((async () => {
+      const lease = await methods.acquireManualRunLease(id, user, 60_000);
+      await methods.releaseLease(id, lease!.claimToken!);
+      return null;
+    }) as never);
+    expect(await methods.finishSchedule(id)).toBe(false);
+    exists.mockRestore();
+    expect(await methods.finishSchedule(id)).toBe(true);
+  });
+
+  it('finds the ended ones, also where an older replica armed the next year', async () => {
+    const ended = await insert();
+    const armed = await insert({ nextRunAt: ahead }, false);
+    await insert({ cadence: { ...cadence, at: ahead }, nextRunAt: ahead }, false);
+    // Armed for this year by such a replica, up to two minutes after the moment itself.
+    const now = new Date();
+    const jittered = { cadence: { ...cadence, at: now }, nextRunAt: ahead };
+    await insert(jittered, false);
+    await insert({ enabled: false });
+    await insert({ lastRun: { status: 'requires_action', firedAt: past } as ISchedule['lastRun'] });
+    const found = (await methods.getEndedSchedules(10)).map(({ id }) => id).sort();
+    expect(found).toEqual([ended.id, armed.id].sort());
+  });
+
+  it('finds the finished ones to remove by the time they ended', async () => {
+    const old = await insert({ enabled: false, finishedAt: past });
+    await insert({ enabled: false, finishedAt: ahead });
+    const found = await methods.getFinishedSchedules(new Date(), 10);
+    expect(found.map(({ id }) => id)).toEqual([old.id]);
+  });
+
+  it('removes none that was turned on again since it was found', async () => {
+    const { id, user } = await insert({ enabled: false, finishedAt: past });
+    const before = new Date();
+    expect(await methods.getFinishedSchedules(before, 10)).toHaveLength(1);
+    await methods.updateScheduleById(id, user, { enabled: true }, { finishedAt: 1 });
+    expect(await methods.markScheduleDeleting(id, user, before)).toBeNull();
+    expect(await methods.getScheduleById(id, user)).toMatchObject({ enabled: true });
+
+    await Schedule.updateOne({ id }, { $set: { enabled: false, finishedAt: past } });
+    expect(await methods.markScheduleDeleting(id, user, before)).toMatchObject({ deleting: true });
+  });
+
+  it('is armed after its moment only while nothing has taken it', async () => {
+    const arm = (id: string) => methods.armSchedule(id, past, undefined, true);
+    const { id, user } = await insert();
+    expect(await arm(id)).toBe(true);
+    const claimed = await methods.claimDueSchedule({ instanceId: 'a', leaseMs: 60_000 });
+    expect(claimed?.id).toBe(id);
+    // Its run took it: nothing is left to run, and it must not run again.
+    expect(await methods.advanceSchedule(id, null, past, claimed?.claimToken)).toBe(true);
+    expect(await arm(id)).toBe(false);
+
+    const manual = await insert({ user, slot: 2 });
+    await methods.acquireManualRunLease(manual.id, user, 60_000);
+    expect(await arm(manual.id)).toBe(false);
+    const edited = await insert({ user, slot: 3 });
+    await methods.updateScheduleById(edited.id, user, { name: 'Edited' });
+    expect(await arm(edited.id)).toBe(false);
+  });
+
+  it('refuses an edit decided before its run ended it, and one decided after it was revived', async () => {
+    const { id, user, configRevision } = await insert();
+    const edit = (expectedFinishedAt: Date | null) =>
+      methods.updateScheduleById(
+        id,
+        user,
+        { enabled: true, nextRunAt: ahead, cadence: { ...cadence, at: ahead } },
+        undefined,
+        { expectedConfigRevision: configRevision, expectedFinishedAt },
+      );
+    expect(await methods.finishSchedule(id)).toBe(true);
+    expect(await edit(null)).toBeNull();
+    const row = await methods.getScheduleById(id, user);
+    expect(row).toMatchObject({ enabled: false, finishedAt: expect.any(Date) });
+    expect(row?.nextRunAt).toBeUndefined();
+
+    await Schedule.updateOne({ id }, { $unset: { finishedAt: 1 }, $set: { slot: 1 } });
+    expect(await edit(row?.finishedAt ?? null)).toBeNull();
+    expect(await edit(null)).toMatchObject({ enabled: true });
+  });
+
+  it('gives a revived one a place again, or says that there is none', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const { id, configRevision } = await insert({
+      user,
+      enabled: false,
+      finishedAt: past,
+      slot: undefined,
+    });
+    await insert({ user, slot: 0 });
+    const revive = (maxPerUser: number) =>
+      methods.updateScheduleWithSlot(
+        id,
+        user,
+        { enabled: true, cadence: { ...cadence, at: ahead } },
+        { finishedAt: 1 },
+        { expectedConfigRevision: configRevision } as never,
+        maxPerUser,
+      );
+    expect(await revive(1)).toBe('limit');
+    const revived = await revive(2);
+    expect(revived).toMatchObject({ enabled: true });
+    expect((revived as ISchedule).finishedAt).toBeUndefined();
+    expect(await methods.countSchedulesByUser(user)).toBe(2);
+  });
+});
+
+describe('schedules made from one chat', () => {
+  const create = (user: ISchedule['user'], conversationId: string, maxPerChat: number) =>
+    methods.createScheduleWithSlot(
+      scheduleData({ user, origin: { conversationId } }),
+      10,
+      maxPerChat,
+    );
+
+  it('are held to their number however many are made at once', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const made = await Promise.all(Array.from({ length: 6 }, () => create(user, 'chat-1', 2)));
+    expect(made.filter((result) => result === 'chat_limit')).toHaveLength(4);
+    expect(await methods.countSchedulesByUser(user)).toBe(2);
+    expect(await create(user, 'chat-2', 2)).not.toBe('chat_limit');
+    expect(await create(new mongoose.Types.ObjectId(), 'chat-1', 2)).not.toBe('chat_limit');
+  });
+
+  it('give their place back when one is deleted', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const first = await create(user, 'chat-1', 1);
+    expect(await create(user, 'chat-1', 1)).toBe('chat_limit');
+    if (typeof first === 'string') throw new Error(first);
+    await methods.markScheduleDeleting(first.id, user);
+    expect(await create(user, 'chat-1', 1)).not.toBe('chat_limit');
+  });
 });

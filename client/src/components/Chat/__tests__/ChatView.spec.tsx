@@ -1,13 +1,18 @@
 import React from 'react';
 import '@testing-library/jest-dom';
+import { SkillsScope } from 'librechat-data-provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { AgentsMapContext } from '~/Providers/AgentsMapContext';
 import { render, screen } from 'test/layout-test-utils';
 import ChatView from '../ChatView';
 
 const mockParams = jest.fn();
 const mockConversation = jest.fn();
 const mockChatFormProps = jest.fn();
+const mockChatAgents = jest.fn();
+const mockTargetAgent = jest.fn();
 const mockAskHostSaveDrafts = jest.fn();
+let mockMessages: unknown = null;
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -22,7 +27,13 @@ jest.mock('~/hooks/AuthContext', () => ({
 
 jest.mock('~/hooks/Chat/target', () => ({
   __esModule: true,
-  default: () => ({ ready: true, pending: false, failed: false, retry: jest.fn() }),
+  default: () => ({
+    ready: true,
+    pending: false,
+    failed: false,
+    retry: jest.fn(),
+    agent: mockTargetAgent(),
+  }),
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -39,15 +50,12 @@ jest.mock('@librechat/chat/react', () => {
   const actual = jest.requireActual('@librechat/chat/react');
   return {
     ...actual,
-    ChatSessionProvider: ({
-      children,
-    }: {
-      children: (session: { messages: null; isLoading: boolean }) => React.ReactNode;
-    }) => (
+    ChatSessionProvider: ({ children }: { children: React.ReactNode }) => (
       <actual.ChatContext.Provider value={{ conversation: mockConversation() }}>
-        {children({ messages: null, isLoading: false })}
+        {children}
       </actual.ChatContext.Provider>
     ),
+    useChatSessionMessages: () => ({ messages: mockMessages, isLoading: false }),
   };
 });
 
@@ -56,6 +64,7 @@ jest.mock('~/hooks', () => ({
   useAddedResponse: () => ({}),
 }));
 
+jest.mock('../Watching', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Presentation', () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -73,11 +82,28 @@ jest.mock('../Footer', () => ({
 }));
 jest.mock('../Landing', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('~/components/Lia', () => ({ __esModule: true, default: () => null }));
+jest.mock('../Messages/load', () => {
+  const { useContext } = jest.requireActual('react');
+  const { ConversationFilesContext } = jest.requireActual('~/Providers/MediaContext');
+  function ConversationFilesProbe() {
+    const files = useContext(ConversationFilesContext) as
+      | { byName?: ReadonlyMap<string, unknown> }
+      | ReadonlyMap<string, unknown>
+      | undefined;
+    const map = files && 'byName' in files ? files.byName : (files as ReadonlyMap<string, unknown>);
+    return <div data-testid="conversation-files">{[...(map?.keys() ?? [])].join(',')}</div>;
+  }
+  return {
+    ...jest.requireActual('../Messages/load'),
+    renderMessages: () => <ConversationFilesProbe />,
+  };
+});
 jest.mock('../Input/ChatForm', () => ({
   __esModule: true,
   default: (props: Record<string, unknown>) => {
     mockChatFormProps(props);
     mockAskHostSaveDrafts(jest.requireActual('@librechat/chat/react').useAskAnswerHost());
+    mockChatAgents(jest.requireActual('~/Providers/AgentsMapContext').useAgentsMapContext());
     return <div />;
   },
 }));
@@ -86,6 +112,57 @@ jest.mock('~/components/Projects/ProjectBadge', () => ({
   __esModule: true,
   default: ({ projectId }: { projectId: string }) => <div data-testid={`project-${projectId}`} />,
 }));
+
+test('keeps the selected agent catalog skill scope when its chat summary arrives', () => {
+  mockParams.mockReturnValue({});
+  mockConversation.mockReturnValue(null);
+  const basic = {
+    id: 'agent-1',
+    name: 'Current name',
+    description: null,
+    created_at: 0,
+    avatar: null,
+    provider: 'openai',
+    model: 'gpt-4o',
+    model_parameters: {},
+  };
+  const skills = {
+    skills_enabled: true,
+    skills_scope: SkillsScope.selected,
+    skills: ['skill-1'],
+  };
+  const map = {
+    'agent-1': {
+      ...basic,
+      ...skills,
+      name: 'Cached name',
+      model_parameters: {
+        temperature: 1,
+        maxContextTokens: 4096,
+        max_context_tokens: 4096,
+        max_output_tokens: 1024,
+        top_p: 1,
+        frequency_penalty: 0,
+        presence_penalty: 0,
+      },
+    },
+  };
+
+  mockTargetAgent.mockReturnValue(basic);
+  try {
+    render(
+      <AgentsMapContext.Provider value={map}>
+        <ChatView />
+      </AgentsMapContext.Provider>,
+    );
+
+    expect(mockChatAgents).toHaveBeenLastCalledWith({
+      'agent-1': { ...basic, ...skills },
+    });
+  } finally {
+    mockTargetAgent.mockReset();
+  }
+});
 
 describe('ChatView page heading', () => {
   beforeEach(() => {
@@ -142,6 +219,36 @@ describe('ChatView page heading', () => {
     expect(
       screen.queryByRole('heading', { level: 1, name: 'Previous chat' }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('ChatView conversation files', () => {
+  afterEach(() => {
+    mockMessages = null;
+  });
+
+  test('publishes files from earlier messages to the content subtree', () => {
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1' });
+    mockMessages = [
+      {
+        messageId: 'm1',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+        conversationId: 'convo-1',
+        text: 'make a deck',
+        attachments: [{ filename: 'deck.pptx', filepath: '/api/files/d/deck.pptx', file_id: 'a' }],
+      },
+      {
+        messageId: 'm2',
+        parentMessageId: 'm1',
+        conversationId: 'convo-1',
+        text: 'thanks',
+      },
+    ];
+
+    render(<ChatView />);
+
+    expect(screen.getByTestId('conversation-files')).toHaveTextContent('deck.pptx');
   });
 });
 

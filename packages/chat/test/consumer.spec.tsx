@@ -2,7 +2,10 @@
  * @jest-environment jsdom
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { Chat } from '@librechat/chat';
 import { createInstance } from 'i18next';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
@@ -46,7 +49,7 @@ import type {
   TMessage,
   ParentSubagentIndex,
   TConversation,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { ChatState, ChatStream, ChatTransport } from '@librechat/chat';
 import type { PartRenderers } from '@librechat/chat/components';
@@ -212,6 +215,8 @@ const host: MessagePartsHost = {
   useFileMap: () => undefined,
   useToast: () => () => undefined,
   useSandboxStarting: () => false,
+  usePtcTrace: () => ({ entries: [], dropped: 0 }),
+  useLoadedSkill: () => undefined,
   useToolArtifactClaim: () => [null, () => undefined],
   useSteerEscalating: () => false,
   usePaneConversationId: () => null,
@@ -239,7 +244,6 @@ const messagesHost: MessagesHost = {
   useScreenshotTarget: () => undefined,
   useAutoScroll: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => () => null,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => () => undefined,
@@ -253,6 +257,7 @@ const messagesHost: MessagesHost = {
   useMaximizeChatSpace: () => false,
   useFlatThread: () => true,
   useHideSelectedAuthor: () => false,
+  useSelectedSender: () => undefined,
   useAgentsMap: () => undefined,
   renderMessageBody: () => null,
   renderWakeup: () => null,
@@ -275,7 +280,7 @@ const renderers: PartRenderers = {
   defaultTool: () => null,
 };
 
-const partsOf = (message: TMessage): TMessageContentParts[] =>
+const partsOf = (message: TMessage): StoredContentPart[] =>
   message.content?.length
     ? message.content
     : [{ type: ContentTypes.TEXT, text: message.text ?? '' }];
@@ -376,6 +381,57 @@ const renderConsumer = (transport: ChatTransport) =>
     </I18nextProvider>,
   );
 
+/** A composer put together from the package's frame, field and actions. */
+function DraftComposer({
+  textAreaRef,
+}: {
+  textAreaRef: { current: HTMLTextAreaElement | null };
+}): ReactElement {
+  const [text, setText] = useState('');
+  return (
+    <ThemeProvider themeDefinition={clickHouseTheme} persistThemeDefinition={false}>
+      <ComposerFrame
+        onSubmit={(event) => event.preventDefault()}
+        direction="auto"
+        maximizeChatSpace={false}
+        focused={false}
+        isTemporary={false}
+        onFocusDraft={() => textAreaRef.current?.focus()}
+      >
+        <ComposerField
+          textAreaRef={textAreaRef}
+          ariaLabel="Message"
+          textareaProps={{ value: text, onChange: (event) => setText(event.target.value) }}
+          value={text}
+          listening={false}
+          dictationActive={false}
+          locked={false}
+        />
+        <ComposerActions
+          text={text}
+          submitButtonRef={{ current: null }}
+          isSubmitting={false}
+          answersAsk={false}
+          hasEndpoint
+          steering={{ duringRunActive: false } as SteeringControls}
+          isNewConversation
+          getText={() => text}
+          onConsumed={() => undefined}
+          enterToSend
+          fileCount={0}
+          sendDisabled={false}
+          duringRunDisabled={false}
+          showStopButton={false}
+          setShowStopButton={() => undefined}
+          stop={() => undefined}
+          canStop
+          isPreparingFromUrl={false}
+        />
+      </ComposerFrame>
+    </ThemeProvider>
+  );
+}
+
 describe('a consumer built on the public entries', () => {
   it('sends a turn and streams the reply into the message list', async () => {
     const transport = createMemoryTransport();
@@ -445,19 +501,22 @@ describe('a consumer built on the public entries', () => {
     const textarea = document.createElement('textarea');
     textarea.value = '@';
     document.body.appendChild(textarea);
-    const onSelectMention = jest.fn();
+    const pick = jest.fn();
     render(
       <ThemeProvider themeDefinition={clickHouseTheme} persistThemeDefinition={false}>
         <MentionPopover
           textAreaRef={{ current: textarea }}
           placeholder="Mention"
-          options={[
-            { type: 'preset', value: 'draft', label: 'Draft' },
-            { type: 'preset', value: 'review', label: 'Review' },
+          sources={[
+            {
+              id: 'presets',
+              search: () => [
+                { id: 'draft', label: 'Draft' },
+                { id: 'review', label: 'Review' },
+              ],
+              pick,
+            },
           ]}
-          isLoading={false}
-          assistantListMap={{}}
-          onSelectMention={onSelectMention}
           onClose={jest.fn()}
         />
       </ThemeProvider>,
@@ -468,7 +527,7 @@ describe('a consumer built on the public entries', () => {
     const active = combobox.getAttribute('aria-activedescendant') ?? '';
     expect(document.getElementById(active)).toHaveTextContent('Review');
     fireEvent.keyDown(combobox, { key: 'Enter' });
-    expect(onSelectMention).toHaveBeenCalledWith(expect.objectContaining({ value: 'review' }));
+    expect(pick).toHaveBeenCalledWith({ id: 'review', label: 'Review' });
     textarea.remove();
   });
 
@@ -516,52 +575,7 @@ describe('a consumer built on the public entries', () => {
 
   it('drafts in the composer frame and offers send once there is text', () => {
     const textAreaRef = { current: null as HTMLTextAreaElement | null };
-    function Composer(): ReactElement {
-      const [text, setText] = useState('');
-      return (
-        <ThemeProvider themeDefinition={clickHouseTheme} persistThemeDefinition={false}>
-          <ComposerFrame
-            onSubmit={(event) => event.preventDefault()}
-            direction="auto"
-            maximizeChatSpace={false}
-            focused={false}
-            isTemporary={false}
-            onFocusDraft={() => textAreaRef.current?.focus()}
-          >
-            <ComposerField
-              textAreaRef={textAreaRef}
-              ariaLabel="Message"
-              textareaProps={{ value: text, onChange: (event) => setText(event.target.value) }}
-              value={text}
-              listening={false}
-              dictationActive={false}
-              locked={false}
-            />
-            <ComposerActions
-              text={text}
-              submitButtonRef={{ current: null }}
-              isSubmitting={false}
-              answersAsk={false}
-              hasEndpoint
-              steering={{ duringRunActive: false } as SteeringControls}
-              isNewConversation
-              getText={() => text}
-              onConsumed={() => undefined}
-              enterToSend
-              fileCount={0}
-              sendDisabled={false}
-              duringRunDisabled={false}
-              showStopButton={false}
-              setShowStopButton={() => undefined}
-              stop={() => undefined}
-              canStop
-              isPreparingFromUrl={false}
-            />
-          </ComposerFrame>
-        </ThemeProvider>
-      );
-    }
-    render(<Composer />);
+    render(<DraftComposer textAreaRef={textAreaRef} />);
 
     const field = screen.getByRole('textbox', { name: 'Message' });
     expect(textAreaRef.current).toBe(field);
@@ -598,7 +612,6 @@ describe('a consumer rendering subagent activity', () => {
   };
   const streamHost: StreamHost = {
     useResumableServices: unused,
-    useLegacyServices: unused,
     useTransport: () => null,
     useQueuedTurnReceipts: unused,
     useActiveJobs: unused,
@@ -782,11 +795,86 @@ describe('a consumer styled by the published stylesheet alone', () => {
     expect(declaredFor(peek.firstElementChild as Element)).toMatch(/mask-image/);
     const panel = document.querySelector('.part-expand') as Element;
     expect(declaredFor(panel)).toMatch(/grid-template-rows:\s*0fr/);
-    expect(declaredFor(panel)).toMatch(/transition:[^;]*\.01ms/);
+    expect(declaredFor(panel)).toMatch(/transition:\s*grid-template-rows 0?\.2s/);
 
     /** This host supplies no streaming renderer, so the opened thought is the text as it is. */
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_thinking' }));
     expect(screen.getByText('Checking the manifest. Reading the lockfile.')).toBeInTheDocument();
     expect(document.querySelector('[data-lc-fade]')).toBeNull();
+  });
+});
+
+describe('a consumer reading the shipped strings alone', () => {
+  /**
+   * What `@librechat/chat/locales/*` holds, written by the step that builds it: a file per
+   * language with the copy the chat UI can name, and the list of languages.
+   */
+  const out = mkdtempSync(join(tmpdir(), 'chat-strings-'));
+  const read = <T,>(name: string): T => JSON.parse(readFileSync(join(out, name), 'utf8')) as T;
+  const full = (language: string): Record<string, string> =>
+    JSON.parse(
+      readFileSync(
+        resolve(__dirname, `../../../client/src/locales/${language}/translation.json`),
+        'utf8',
+      ),
+    ) as Record<string, string>;
+
+  beforeAll(() => {
+    execFileSync(process.execPath, [
+      resolve(__dirname, '../../../scripts/i18n-chat.mts'),
+      '--out',
+      out,
+    ]);
+  });
+  afterAll(() => rmSync(out, { recursive: true, force: true }));
+
+  it('gets a part of the app\u2019s copy, word for word, in every language the app has', () => {
+    const languages = read<string[]>('index.json');
+    expect(languages).toEqual(expect.arrayContaining(['en', 'de', 'ja', 'zh-Hans']));
+    for (const language of languages) {
+      const shipped = read<Record<string, string>>(`${language}.json`);
+      const app = full(language);
+      expect(app).toMatchObject(shipped);
+      /** A fraction of it; a language still to be translated ships as empty as it is. */
+      expect(Object.keys(shipped).length).toBeLessThanOrEqual(Object.keys(app).length / 2);
+    }
+    /** A counted string comes with every form the language picks from. */
+    const english = read<Record<string, string>>('en.json');
+    expect(Object.keys(english).length).toBeGreaterThan(500);
+    const counted = Object.keys(full('en')).filter((key) =>
+      key.startsWith('com_ui_attachment_count_'),
+    );
+    expect(counted.length).toBeGreaterThan(1);
+    expect(Object.keys(english)).toEqual(expect.arrayContaining(counted));
+  });
+
+  it.each([
+    ['en', 'Send message'],
+    ['de', 'Nachricht senden'],
+  ])('says what the app says in %s', async (language, label) => {
+    const i18n = createInstance();
+    await i18n.use(initReactI18next).init({
+      lng: language,
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: read<Record<string, string>>('en.json') },
+        [language]: { translation: read<Record<string, string>>(`${language}.json`) },
+      },
+      interpolation: { escapeValue: false },
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DraftComposer textAreaRef={{ current: null }} />
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByTestId('send-button')).toHaveAccessibleName(label);
+    /** Nothing the composer says is a key left untranslated. */
+    const said = Array.from(document.body.querySelectorAll('*')).flatMap((element) => [
+      element.getAttribute('aria-label') ?? '',
+      element.getAttribute('title') ?? '',
+      element.children.length === 0 ? (element.textContent ?? '') : '',
+    ]);
+    expect(said.filter((text) => /\bcom_[a-z0-9_]+\b/.test(text))).toEqual([]);
   });
 });

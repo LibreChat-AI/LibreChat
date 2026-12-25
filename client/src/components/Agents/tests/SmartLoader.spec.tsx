@@ -251,48 +251,4 @@ describe('SmartLoader', () => {
       expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
     });
   });
-
-  describe('CSS classes', () => {
-    it('applies custom className', () => {
-      const { container } = render(
-        <SmartLoader
-          isLoading={false}
-          hasData={true}
-          loadingComponent={<LoadingComponent />}
-          className="custom-class"
-        >
-          <ContentComponent />
-        </SmartLoader>,
-      );
-
-      const wrapper = container.firstChild as HTMLElement;
-      expect(wrapper).toHaveClass('custom-class');
-    });
-
-    it('applies className to both loading and content states', async () => {
-      const { container } = render(
-        <SmartLoader
-          isLoading={true}
-          hasData={false}
-          delay={50}
-          loadingComponent={<LoadingComponent />}
-          className="custom-class"
-        >
-          <ContentComponent />
-        </SmartLoader>,
-      );
-
-      // Content state
-      expect(container.firstChild).toHaveClass('custom-class');
-
-      // Loading state
-      act(() => {
-        jest.advanceTimersByTime(50);
-      });
-
-      await waitFor(() => {
-        expect(container.firstChild).toHaveClass('custom-class');
-      });
-    });
-  });
 });

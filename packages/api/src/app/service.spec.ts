@@ -21,10 +21,12 @@ import {
   DEFAULT_OVERRIDE_CACHE_TTL,
   BASE_OVERRIDE_SENTINEL,
   _resetOverrideStrictCache,
+  withSourceIdentity,
   getAppConfigOptionsFromUser,
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { createEnvReferencePolicy } from './allowlist';
 import { expandCustomEndpoint } from './params';
 import { ConfigReloadError } from './loader';
 
@@ -80,6 +82,116 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('hands a config merged from stored overrides on once, and not the base config', async () => {
+      const onConfigMerged = jest.fn();
+      const deps = createDeps({ onConfigMerged });
+      const { getAppConfig } = createAppConfigService(deps);
+      await getAppConfig();
+      expect(onConfigMerged).not.toHaveBeenCalled();
+
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const merged = await getAppConfig({ role: 'USER' });
+      await getAppConfig({ role: 'USER' });
+      expect(onConfigMerged).toHaveBeenCalledTimes(1);
+      expect(onConfigMerged).toHaveBeenCalledWith(merged);
+    });
+
+    it('serves and caches what the check of a merged config returns', async () => {
+      const deps = createDeps({
+        onConfigMerged: async (config: AppConfig) => ({
+          ...config,
+          registration: { checked: true },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const checked = expect.objectContaining({ registration: { checked: true } });
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps tenant usage coverage independent of user and role overrides', async () => {
+      const deps = createDeps();
+      const deployment = {
+        principalType: PrincipalType.ROLE,
+        principalId: BASE_CONFIG_PRINCIPAL_ID,
+        priority: 0,
+        overrides: { interface: { usageStats: true, usageStatsRetentionDays: 30 } },
+      };
+      const personal = {
+        principalType: PrincipalType.USER,
+        principalId: 'owner',
+        priority: 10,
+        overrides: { interface: { usageStats: false } },
+      };
+      deps.getApplicableConfigs
+        .mockResolvedValueOnce([deployment])
+        .mockResolvedValueOnce([deployment, personal])
+        .mockResolvedValueOnce([
+          deployment,
+          {
+            principalType: PrincipalType.ROLE,
+            principalId: 'USER',
+            priority: 5,
+            overrides: { interface: { usageStatsRetentionDays: 7 } },
+          },
+        ]);
+      let coverage: number | null = null;
+      const { getAppConfig } = createAppConfigService({
+        ...deps,
+        updateUsageCoverage: async (_tenant, _at, days) => {
+          coverage = days;
+        },
+      });
+      const read = async (userId: string) => {
+        const config = await getAppConfig({ userId });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return config.interfaceConfig;
+      };
+      expect((await read('first'))?.usageStats).toBe(true);
+      expect(coverage).toBe(30);
+      expect((await read('owner'))?.usageStats).toBe(false);
+      expect(coverage).toBe(30);
+      expect((await read('last'))?.usageStatsRetentionDays).toBe(7);
+      expect(coverage).toBe(30);
+    });
+
+    it('reuses the base output policy object after loading a serialized principal config', async () => {
+      const outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
+      const deps = createDeps();
+      deps.loadBaseConfig.mockResolvedValue({ ...deps._baseConfig, config: { outputProtection } });
+      deps.getApplicableConfigs.mockResolvedValue([{ configs: { version: '1.3.5' } }]);
+      const cache = deps._cache;
+      cache.get.mockImplementation(async (key) => {
+        const value = cache._store.get(`app_config:${key}`);
+        return value == null ? value : JSON.parse(JSON.stringify(value));
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      const base = await getAppConfig({ baseOnly: true });
+      const read = () => getAppConfig({ userId: 'uid1', role: 'USER' });
+      const first = await read();
+      const cached = await read();
+      expect(base.config?.outputProtection).toBeDefined();
+      expect(first.config?.outputProtection).toBe(base.config.outputProtection);
+      expect(cached.config?.outputProtection).toBe(base.config.outputProtection);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
     it('loads base config on first call', async () => {
       const deps = createDeps();
       const { getAppConfig } = createAppConfigService(deps);
@@ -116,6 +228,30 @@ describe('createAppConfigService', () => {
       expect(deps.loadBaseConfig).toHaveBeenCalledTimes(1);
       expect(deps.getApplicableConfigs).not.toHaveBeenCalled();
       expect(config).toEqual(deps._baseConfig);
+    });
+
+    it('scopes skill-sync sources in the base view and its env policy', async () => {
+      const sources = [
+        { id: 'global', token: '${GLOBAL_TOKEN}' },
+        { id: 'tenant-a', tenantId: 'tenant-a', token: '${TENANT_A_TOKEN}' },
+        { id: 'tenant-b', tenantId: 'tenant-b', token: '${TENANT_B_TOKEN}' },
+      ];
+      const deps = createDeps({
+        loadBaseConfig: jest.fn().mockResolvedValue({
+          config: { skillSync: { github: { sources } } },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      const scoped = await getAppConfig({ baseOnly: true, tenantId: 'tenant-a' });
+      const policy = createEnvReferencePolicy({ config: scoped.config });
+
+      expect(scoped.config?.skillSync?.github?.sources?.map((source) => source.id)).toEqual([
+        'global',
+        'tenant-a',
+      ]);
+      expect(
+        policy.allows('TENANT_B_TOKEN', ['mcpServers', 'remote', 'headers', 'Authorization']),
+      ).toBe(false);
     });
 
     it('serves tenant-scoped YAML custom endpoints only to their tenant', async () => {
@@ -1153,7 +1289,7 @@ describe('createAppConfigService', () => {
             legacyEntry === 'missing' ? undefined : legacyValue,
           );
           expect(
-            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v3:${scopeVersion}`),
+            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v4:${scopeVersion}`),
           ).toBe(BASE_OVERRIDE_SENTINEL);
 
           // A legacy replica can populate its own key after the new replica writes.
@@ -1359,7 +1495,7 @@ describe('createAppConfigService', () => {
       const cachedKeys = [...deps._cache._store.keys()];
       const overrideKey = cachedKeys.find((k) => k.includes('_OVERRIDE_:'));
       expect(overrideKey).toMatch(
-        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v3:[a-f0-9]{64}$/,
+        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v4:[a-f0-9]{64}$/,
       );
     });
 
@@ -1528,7 +1664,7 @@ describe('createAppConfigService', () => {
           k.includes('_OVERRIDE_:'),
         );
         expect(overrideKey).toMatch(
-          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v3:[a-f0-9]{64}$/,
+          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v4:[a-f0-9]{64}$/,
         );
         expect(overrideKey).not.toContain('__default__');
       });
@@ -1733,7 +1869,7 @@ describe('createAppConfigService', () => {
       expect([...deps._cache._store.keys()]).toEqual(
         expect.arrayContaining([
           expect.stringMatching(
-            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v3:[a-f0-9]{64}$/,
+            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v4:[a-f0-9]{64}$/,
           ),
         ]),
       );
@@ -2328,6 +2464,21 @@ describe('createAppConfigService', () => {
   });
 });
 
+describe('withSourceIdentity', () => {
+  it('says that a loaded user has no external id, without changing the cached user', () => {
+    const cached: { id: string; idOnTheSource?: string | null } = { id: 'uid1' };
+    const user = withSourceIdentity(cached);
+    expect(user).toEqual({ id: 'uid1', idOnTheSource: null });
+    expect(cached).toEqual({ id: 'uid1' });
+    expect(getAppConfigOptionsFromUser(user)).toMatchObject({ idOnTheSource: null });
+  });
+
+  it('keeps an external id, and a user who was not found', () => {
+    expect(withSourceIdentity({ idOnTheSource: 'source' })).toEqual({ idOnTheSource: 'source' });
+    expect(withSourceIdentity(null)).toBeNull();
+  });
+});
+
 describe('getAppConfigOptionsFromUser', () => {
   it('maps resolved request users to app config principal options', () => {
     expect(
@@ -2730,7 +2881,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const AZURE = 'endpoints.azureOpenAI';
     const GROUPS = `${AZURE}.groups`;
-    const ASSISTANTS = `${AZURE}.assistants`;
     const ANTHROPIC = 'endpoints.anthropic';
     const VERTEX = `${ANTHROPIC}.vertex`;
     const MODELS = `${ANTHROPIC}.models`;
@@ -2742,7 +2892,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
       instanceName: 'east',
       version: '2024-10-21',
       deploymentName: 'gpt-4o',
-      assistants: true,
       models: { 'gpt-4o': true },
     };
     const west = {
@@ -2783,7 +2932,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     };
     const YAML: Yaml = {
       endpoints: {
-        azureOpenAI: { assistants: true, groups: [east] },
+        azureOpenAI: { groups: [east] },
         anthropic: { models: ['claude-direct'], vertex: yamlVertex },
         custom: [gateway],
       },
@@ -2805,7 +2954,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     const azure: Probe = ({ endpoints }) => {
       const served = endpoints?.azureOpenAI;
       return {
-        azureAssistants: endpoints?.azureAssistants != null,
         azure: served && {
           groups:
             served.groupMap &&
@@ -2817,21 +2965,14 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             ),
           modelGroupMap: served.modelGroupMap,
           models: served.modelNames,
-          assistantModels: served.assistantModels,
-          assistantGroups: served.assistantGroups,
-          assistants: Boolean(served.assistants),
         },
       };
     };
     const NO_GROUP = {
-      azureAssistants: false,
       azure: {
         groups: {},
         modelGroupMap: {},
         models: [],
-        assistantModels: [],
-        assistantGroups: [],
-        assistants: false,
       },
     };
     const anthropic: Probe = ({ endpoints }) => {
@@ -2905,7 +3046,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const matrix: Array<[string, Probe, Cell[]]> = [
       [
-        'Azure groups and assistants (the groupMap, model lists and the Azure Assistants endpoint)',
+        'Azure groups and model lists',
         azure,
         [
           {
@@ -2969,11 +3110,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             expected: NO_GROUP,
           },
           {
-            change: 'recreated with assistants on after a tombstone of the endpoint',
-            layers: [base({}, [AZURE]), role(write(ASSISTANTS, true))],
-            expected: NO_GROUP,
-          },
-          {
             change: 'recreated with groups after a tombstone of the endpoint',
             layers: [base({}, [AZURE]), role(write(GROUPS, [west]))],
             as: at(YAML, AZURE, { groups: [west] }),
@@ -2989,26 +3125,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: at(YAML, AZURE, { groups: [west] }),
           },
           {
-            change: 'assistants turned off',
-            layers: [role(write(ASSISTANTS, false))],
-            as: at(YAML, ASSISTANTS, false),
-          },
-          {
-            change: 'assistants tombstoned',
-            layers: [role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base turns off, tombstoned by a profile',
-            layers: [base(write(ASSISTANTS, false)), role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base tombstones, turned on by a profile',
-            layers: [base({}, [ASSISTANTS]), role(write(ASSISTANTS, true))],
-            as: YAML,
-          },
-          {
             change: 'switch off: a profile sets groups (inert)',
             layers: [role(write(GROUPS, [west]))],
             rederiveEndpoints: false,
@@ -3021,16 +3137,16 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: YAML,
           },
           {
-            change: 'switch off: tombstone of the endpoint (Azure Assistants not derived)',
+            change: 'switch off: tombstone of the endpoint',
             layers: [role({}, [AZURE])],
             rederiveEndpoints: false,
-            expected: { azure: undefined, azureAssistants: true },
+            expected: { azure: undefined },
           },
           {
             change: 'switch off: recreated by a profile after Base tombstones the endpoint',
             layers: [base({}, [AZURE]), role(write(`${AZURE}.titleModel`, 'gpt-4o'))],
             rederiveEndpoints: false,
-            expected: { ...NO_GROUP, azureAssistants: true },
+            expected: NO_GROUP,
           },
         ],
       ],

@@ -1,4 +1,5 @@
-import type { TMessage, TSubmission } from 'librechat-data-provider';
+import { Constants } from 'librechat-data-provider';
+import type { TConversation, TMessage, TSubmission } from 'librechat-data-provider';
 import type { TerminalContext, StreamStatusResponse } from '../resumable';
 import {
   ResumableRun,
@@ -124,6 +125,37 @@ describe('handoffToReplacement', () => {
     ).resolves.toBe(false);
     expect(ctx.sub.run.replacementHandoff).toBe(false);
   });
+
+  it('adopts the saved conversation id and flushes pending deltas for a new-chat handoff', async () => {
+    const { ctx, host, run } = setup();
+    run.optimisticStreamIds.add('c-1');
+    const newSub = new ResumableSubscription(run, host, {
+      streamId: 'c-1',
+      submission,
+      isResume: false,
+      generationCreatedAt: 2000,
+      generationProtocolVersion: 2,
+    });
+    newSub.claim();
+
+    await expect(handoffToReplacement({ ...ctx, sub: newSub }, 'c-1', replacement)).resolves.toBe(
+      true,
+    );
+
+    const update = (host.pane.updateConversation as jest.Mock).mock.calls[0]?.[0] as (
+      current: TConversation | null,
+    ) => TConversation | null;
+    expect(update({ conversationId: Constants.NEW_CONVO } as TConversation)).toEqual({
+      conversationId: 'c-1',
+    });
+    expect(update({ conversationId: 'c-existing' } as TConversation)).toEqual({
+      conversationId: 'c-existing',
+    });
+    expect(host.events.flushPendingDeltas).toHaveBeenCalledTimes(1);
+    expect((host.events.flushPendingDeltas as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.events.clearStepMaps as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
 });
 
 describe('reconcileGenerationLifecycle', () => {
@@ -173,11 +205,44 @@ describe('reconcileGenerationLifecycle', () => {
     );
   });
 
-  it('reports an error when history could not be read for a completed run', async () => {
-    const { ctx, fetchStatus, host } = setup();
-    (host.cache.fetchMessages as jest.Mock).mockRejectedValue(new Error('offline'));
+  it('reports an error after exhausting history retries for a completed run', async () => {
+    jest.useFakeTimers();
+    try {
+      const { ctx, clock, fetchStatus, host } = setup();
+      const fetchMessages = jest.mocked(host.cache.fetchMessages);
+      fetchMessages.mockRejectedValue(new Error('offline'));
+      fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+
+      const reconciled = reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMessages).toHaveBeenCalledTimes(1);
+
+      clock.advance(30_000);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMessages).toHaveBeenCalledTimes(2);
+      expect(host.pane.publishRunEnd).not.toHaveBeenCalled();
+
+      clock.advance(30_000);
+      await reconciled;
+      expect(fetchMessages).toHaveBeenCalledTimes(3);
+      expect(clock.pending()).toBe(0);
+      expect(host.steers.convertLocalToQueued).not.toHaveBeenCalled();
+      expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'error' }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([401, 403, 404])('settles at once when the history read answers %s', async (status) => {
+    const { ctx, clock, fetchStatus, host } = setup();
+    const fetchMessages = jest.mocked(host.cache.fetchMessages);
+    fetchMessages.mockRejectedValue(Object.assign(new Error('refused'), { response: { status } }));
     fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
     await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(fetchMessages).toHaveBeenCalledTimes(1);
+    expect(clock.pending()).toBe(0);
     expect(host.steers.convertLocalToQueued).not.toHaveBeenCalled();
     expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: 'error' }),

@@ -1,5 +1,7 @@
+import express from 'express';
+import request from 'supertest';
 import type { Request } from 'express';
-import { removePorts } from './ports';
+import { parseTrustedProxyHops, removePorts, warnSessionProxy } from './ports';
 
 const req = (ip: string | undefined): Request => ({ ip }) as Request;
 
@@ -100,5 +102,66 @@ describe('removePorts', () => {
     test('returns garbage input unchanged', () => {
       expect(removePorts(req('not-an-ip'))).toBe('not-an-ip');
     });
+  });
+});
+
+describe('parseTrustedProxyHops', () => {
+  test.each([undefined, '', '0', '-1', '0.5', 'Infinity', 'true', '1e2', '0x1', 'not-a-number'])(
+    'ignores client forwarding headers when configured as %p',
+    async (value) => {
+      const app = express();
+      app.set('trust proxy', parseTrustedProxyHops(value));
+      app.get('/', (req, res) => {
+        res.json({ ip: req.ip, peer: req.socket.remoteAddress, secure: req.secure });
+      });
+      const result = await request(app)
+        .get('/')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .set('X-Forwarded-Proto', 'https')
+        .expect(200);
+      expect(result.body.ip).toBe(result.body.peer);
+      expect(result.body.secure).toBe(false);
+    },
+  );
+
+  it('honors an explicitly configured single trusted hop', async () => {
+    const app = express();
+    app.set('trust proxy', parseTrustedProxyHops('1'));
+    app.get('/', (req, res) => {
+      res.json({ ip: req.ip });
+    });
+    const result = await request(app)
+      .get('/')
+      .set('X-Forwarded-For', '198.51.100.10, 203.0.113.10')
+      .expect(200);
+    expect(result.body.ip).toBe('203.0.113.10');
+  });
+});
+
+describe('warnSessionProxy', () => {
+  const logger = { warn: jest.fn() };
+
+  beforeEach(() => logger.warn.mockClear());
+
+  test.each([undefined, '', '0', 'true'])(
+    'warns when cookies are Secure and TRUST_PROXY is %p',
+    (value) => {
+      warnSessionProxy({ secure: true, trustProxy: value, logger });
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('TRUST_PROXY'));
+    },
+  );
+
+  it('stays silent when a proxy hop is trusted', () => {
+    warnSessionProxy({ secure: true, trustProxy: '1', logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when cookies are not Secure', () => {
+    warnSessionProxy({ secure: false, trustProxy: undefined, logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

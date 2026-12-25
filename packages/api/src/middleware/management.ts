@@ -5,9 +5,10 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { GetAppConfigOptions } from '../app/service';
 import type { OidcAccessTokenConfig } from '../auth/oidc';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { ServerRequest } from '~/types/http';
 import type { ContextRequest } from './tenant';
-import { extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
+import { createOidcDownloader, extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
 import { tenantContextMiddleware } from './tenant';
 
 export interface AgentManagementAuthDeps {
@@ -15,6 +16,8 @@ export interface AgentManagementAuthDeps {
   isPrincipalActive: (userId: string) => Promise<boolean>;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   verifyAccessToken?: (token: string, config: OidcAccessTokenConfig) => Promise<JwtPayload>;
+  /** Fetches an issuer's documents. */
+  downloader?: RemoteFileDownloader;
 }
 
 type ManagementApi = NonNullable<TAgentsEndpoint['managementApi']>;
@@ -142,7 +145,11 @@ function continueWithPrincipal(
   tenantContextMiddleware(serverRequest, res, next);
 }
 
-export function createAgentManagementAuth(deps: AgentManagementAuthDeps): RequestHandler {
+export function createAgentManagementAuth(
+  deps: AgentManagementAuthDeps,
+  { requireConversationRead = false }: { requireConversationRead?: boolean } = {},
+): RequestHandler {
+  const downloader = deps.downloader ?? createOidcDownloader();
   const handler = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const config = await deps.getAppConfig({ baseOnly: true });
@@ -160,7 +167,11 @@ export function createAgentManagementAuth(deps: AgentManagementAuthDeps): Reques
 
       let payload: JwtPayload;
       try {
-        payload = await (deps.verifyAccessToken ?? verifyOidcAccessToken)(token, enabledAuth.oidc);
+        // Only librechat.yaml sets `managementApi`, so these are the operator's own settings.
+        payload = await (deps.verifyAccessToken ?? verifyOidcAccessToken)(token, enabledAuth.oidc, {
+          operator: enabledAuth.oidc,
+          downloader,
+        });
       } catch {
         logger.warn('[agentManagementAuth] M2M token verification failed');
         sendAuthenticationError(res);
@@ -187,6 +198,12 @@ export function createAgentManagementAuth(deps: AgentManagementAuthDeps): Reques
         return;
       }
 
+      if (requireConversationRead && binding.conversationRead !== true) {
+        res
+          .status(403)
+          .json({ error: { code: 'permission_denied', message: 'Permission denied' } });
+        return;
+      }
       const principal = await resolvePrincipal(binding, deps);
       if (principal.status === 'missing') {
         logger.warn('[agentManagementAuth] Client binding has no matching tenant user');

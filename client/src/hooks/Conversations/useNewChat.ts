@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { filesFamily } from '@librechat/chat/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, fileConfig as defaultFileConfig } from 'librechat-data-provider';
@@ -36,6 +36,7 @@ import {
   takeRetainedFileDeletions,
 } from '~/utils';
 import { useGetFiles, useGetFileConfig, useDeleteFilesMutation } from '~/data-provider';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useNewConvo from '~/hooks/useNewConvo';
 import store from '~/store';
@@ -122,6 +123,7 @@ export default function useNewChat({
 }: UseNewChatParams = {}): UseNewChatResult {
   const queryClient = useQueryClient();
   const { newConversation } = useNewConvo(index);
+  const guard = useSetAtom(guardPlaygroundNavigation);
   const conversationId = useRecoilValue(store.conversationIdByIndex(index));
   const files = useAtomValue(filesFamily(index));
   const { saveDrafts } = useChatSettings();
@@ -324,7 +326,7 @@ export default function useNewChat({
     setPendingDiscardIds,
   ]);
 
-  const startNewChat = useCallback(() => {
+  const start = useCallback(() => {
     clearMessagesCache(queryClient, conversationId);
     queryClient.invalidateQueries([QueryKeys.messages]);
     /** The unsaved-chat draft key outlives the reset and `useAutoSave` restores from it on the way
@@ -503,6 +505,10 @@ export default function useNewChat({
     files,
     setPendingDiscardIds,
   ]);
+
+  const startNewChat = useCallback(() => {
+    if (!guard(null, start)) start();
+  }, [guard, start]);
 
   const handleNewChatClick = useCallback(
     (event: MouseEvent<HTMLElement>) => {

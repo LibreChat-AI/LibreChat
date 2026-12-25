@@ -1,4 +1,4 @@
-import { formatCost, formatTokens } from '../format';
+import { formatCost, formatTokens, formatBalanceAmount } from '../format';
 
 describe('formatTokens', () => {
   it('renders malformed token counts as a bounded zero', () => {
@@ -75,5 +75,31 @@ describe('formatCost', () => {
     expect(eur).toContain('10');
     expect(eur).not.toContain('NaN');
     expect(formatCost(10, { code: 'USD', rate: Number.NaN })).toBe('$10.00');
+  });
+});
+
+describe('formatBalanceAmount', () => {
+  it('formats credits without hiding fractional differences', () => {
+    expect(formatBalanceAmount(3_100_000, 'credits')).toBe('3,100,000');
+    expect(formatBalanceAmount(100.4, 'credits')).toBe('100.4');
+    expect(formatBalanceAmount(100.3, 'credits')).toBe('100.3');
+    expect(formatBalanceAmount(12_480.656, 'credits')).toBe('12,480.66');
+  });
+
+  it('shortens only the amounts too long for a tight spot, keeping zero, fractions and the sign', () => {
+    const tight = { compact: true };
+    expect(formatBalanceAmount(98_137_433_291.42, 'credits')).toBe('98,137,433,291.42');
+    expect(formatBalanceAmount(98_137_433_291.42, 'credits', undefined, tight)).toBe('98.1B');
+    expect(formatBalanceAmount(-98_137_433_291.42, 'credits', undefined, tight)).toBe('-98.1B');
+    for (const credits of [0, -1_500.5, 100.456, 999_999_999.99]) {
+      expect(formatBalanceAmount(credits, 'credits', undefined, tight)).toBe(
+        formatBalanceAmount(credits, 'credits'),
+      );
+    }
+  });
+
+  it('converts credits to money at one million credits per dollar', () => {
+    expect(formatBalanceAmount(3_100_000, 'currency')).toBe('$3.10');
+    expect(formatBalanceAmount(5_000_000, 'currency', { code: 'EUR', rate: 0.5 })).toBe('€2.50');
   });
 });

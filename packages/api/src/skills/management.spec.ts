@@ -110,6 +110,7 @@ beforeEach(async () => {
     hasPublicPermission: publicStatus,
     grantPermission: async () => undefined,
     getStrategyFunctions: () => ({ deleteFile: async () => undefined }),
+    getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
     isValidObjectIdString: (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id),
   });
   const management = createSkillManagementHandlers({
@@ -239,6 +240,14 @@ it('requires DELETE access and hides missing or cross-tenant Skills', async () =
     await tenantStorage.run({ tenantId: 'foreign' }, () => db.getSkillById(skill._id)),
   ).not.toBeNull();
 });
+it('keeps the marker that cleanup is turned off', async () => {
+  const body = { id: skillId, deleted: true, cleanupComplete: false, cleanupDeferred: true };
+  jest
+    .spyOn(skillHandlers, 'delete')
+    .mockImplementationOnce(async (_req, res) => res.status(200).json(body));
+  const result = await request(app).delete(`/skills/${skillId}`).expect(200);
+  expect(result.body).toEqual(body);
+});
 it('preserves the existing incomplete-cleanup result without exposing storage details', async () => {
   jest
     .spyOn(skillHandlers, 'delete')
@@ -305,6 +314,25 @@ it.each(['tenantId', 'author', 'source', 'sourceMetadata', 'user', 'permissions'
     expect(await inTenant(() => db.getSkillById(skillId))).toMatchObject({ version: 1 });
   },
 );
+it('refuses learning from a skill manager who is not the skill author', async () => {
+  canManage = true;
+  const { skill } = await inTenant(() =>
+    db.createSkill({
+      name: 'someone-elses',
+      description: 'A skill authored by another user, managed here.',
+      body: 'Instructions',
+      author: new Types.ObjectId(),
+      authorName: 'Someone Else',
+      tenantId,
+    }),
+  );
+  const response = await request(app)
+    .patch(`/skills/${skill._id}`)
+    .send({ expectedVersion: 1, learning: 'automatic' });
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(response.status).toBeLessThan(500);
+  expect(await inTenant(() => db.getSkillById(skill._id))).not.toHaveProperty('learning');
+});
 it.each([
   { expectedVersion: 0, body: 'x' },
   { body: 'x' },

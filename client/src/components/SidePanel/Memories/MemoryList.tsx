@@ -1,5 +1,8 @@
+import { Brain } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
-import MemoryEmptyState from './MemoryEmptyState';
+
+import { VirtualGrid } from '~/components/ui';
 import { getMemoryListKey } from './address';
 import MemoryCard from './MemoryCard';
 import { useLocalize } from '~/hooks';
@@ -18,16 +21,34 @@ export default function MemoryList({
   const localize = useLocalize();
 
   if (memories.length === 0) {
-    return <MemoryEmptyState isFiltered={isFiltered} />;
+    if (isFiltered) {
+      return (
+        <EmptyState
+          icon={Brain}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_no_memories_match')}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon={Brain}
+        title={localize('com_ui_no_memories_title')}
+        description={localize('com_ui_no_memories')}
+      />
+    );
   }
 
   return (
-    <div className="space-y-2" role="list" aria-label={localize('com_ui_memories')}>
+    <VirtualGrid label={localize('com_ui_memories')} gap={2} estimateSize={96}>
       {memories.map((memory) => (
-        <div key={getMemoryListKey(memory)} role="listitem">
-          <MemoryCard memory={memory} hasUpdateAccess={hasUpdateAccess} />
-        </div>
+        <MemoryCard
+          key={getMemoryListKey(memory)}
+          memory={memory}
+          hasUpdateAccess={hasUpdateAccess}
+        />
       ))}
-    </div>
+    </VirtualGrid>
   );
 }

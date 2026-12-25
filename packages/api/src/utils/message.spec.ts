@@ -1,3 +1,4 @@
+import { thinkReplayHash, splitProviderItems } from '@librechat/data-schemas';
 import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
@@ -10,7 +11,15 @@ import {
   getPreliminaryResponseMessageId,
   isValidMessageId,
   MAX_MESSAGE_ID_LENGTH,
+  stripProviderItems,
+  omitProviderItemsFromEvent,
+  omitReasoningReplayFromDelta,
+  withoutServerRecords,
+  withoutForkPrivateFields,
 } from './message';
+import { attachProviderItems, createHistoryRowMapping } from './providerItems';
+import { orderHistory } from '~/messages/history';
+import { sendEvent } from './events';
 
 /** Cast to string for type compatibility with ThreadMessage */
 const NO_PARENT = Constants.NO_PARENT as string;
@@ -1016,4 +1025,198 @@ describe('bounded turn message identities', () => {
       expect(getPreliminaryResponseMessageId({ messageId: 'user', responseMessageId })).toBeNull();
     },
   );
+});
+
+describe('withoutServerRecords', () => {
+  it('drops the records only the server writes and keeps what the client sent', () => {
+    const posted = {
+      messageId: 'posted',
+      text: 'A detached subagent task has completed.',
+      trigger: { event: { type: 'subagent.completion', occurredAt: '2026-11-20T10:00:00.000Z' } },
+      langfuseSampled: true,
+      langfuseRunId: 'someone-elses-run',
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      text: posted.text,
+      langfuseSampled: false,
+    });
+    expect(posted.trigger).toBeDefined();
+    expect(withoutServerRecords({ messageId: 'plain' })).toEqual({
+      messageId: 'plain',
+      langfuseSampled: false,
+    });
+  });
+
+  it('drops an area selection no run was checked for', () => {
+    const posted = { messageId: 'posted', imageEdit: { file_id: 'anyone', shapes: 'anything' } };
+
+    expect(withoutServerRecords(posted)).toEqual({ messageId: 'posted', langfuseSampled: false });
+  });
+
+  it('drops top-level providerItems, tool_call.providerItems, and think.provider_replay', () => {
+    const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+    const posted = {
+      messageId: 'posted',
+      content: [
+        { type: 'think', think: 'plan', provider_replay: replay },
+        { type: 'tool_call', tool_call: { id: 'call_1', name: 'lookup', providerItems: items } },
+      ],
+      providerItems: { call_1: items },
+    };
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      content: [
+        { type: 'think', think: 'plan' },
+        { type: 'tool_call', tool_call: { id: 'call_1', name: 'lookup' } },
+      ],
+      langfuseSampled: false,
+    });
+    expect(posted.content[0]).toHaveProperty('provider_replay');
+  });
+});
+
+describe('provider items and signed reasoning wire/history helpers', () => {
+  const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+  const replay = {
+    anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+  };
+
+  it('strips provider items from events and deltas, reattaches hash-matched items, and isolates ./message', () => {
+    const write = jest.fn();
+    sendEvent(
+      { write } as never,
+      {
+        final: true,
+        responseMessage: {
+          providerItems: { call_1: items },
+          content: [
+            { type: 'think', think: 'plan', provider_replay: replay },
+            { type: 'tool_call', tool_call: { id: 'call_1', providerItems: items } },
+          ],
+        },
+      } as never,
+    );
+    expect(write.mock.calls[0][0]).toContain('call_1');
+    expect(write.mock.calls[0][0]).not.toMatch(/opaque|SIG_1|providerItems/);
+    expect(
+      omitReasoningReplayFromDelta({
+        id: 's1',
+        delta: { content: [{ type: 'think', think: 'plan', provider_replay: replay }] },
+      }).delta.content[0],
+    ).toEqual({ type: 'think', think: 'plan' });
+    const unaffected = { data: { output: { providerItems: 'user-field' } } };
+    expect(omitProviderItemsFromEvent(unaffected)).toBe(unaffected);
+
+    const row = {
+      content: [
+        { type: 'think', think: 'plan' },
+        { type: 'think', think: 'edited' },
+        { type: 'tool_call', tool_call: { id: 'toString' } },
+        { type: 'tool_call', tool_call: { id: 'call_1' } },
+      ],
+      providerItems: {
+        'think:0': { hash: thinkReplayHash('plan'), replay },
+        'think:1': { hash: thinkReplayHash('original'), replay },
+        call_1: items,
+      },
+    };
+    const attached = attachProviderItems(row);
+    expect(attached.content[0]).toEqual({ type: 'think', think: 'plan', provider_replay: replay });
+    expect(attached.content[1]).toEqual({ type: 'think', think: 'edited' });
+    expect(attached.content[2]).toEqual({ type: 'tool_call', tool_call: { id: 'toString' } });
+    expect(attached.content[3]).toEqual({
+      type: 'tool_call',
+      tool_call: { id: 'call_1', providerItems: items },
+    });
+    expect(stripProviderItems(attached.content)).toEqual(row.content);
+    const scalarParts = ['legacy', { type: 'tool_call', tool_call: 'legacy output' }];
+    expect(stripProviderItems(scalarParts)).toBe(scalarParts);
+
+    jest.isolateModules(() => {
+      jest.doMock('@librechat/data-schemas', () => {
+        throw new Error('@librechat/data-schemas loaded with ./message');
+      });
+      expect(() => jest.requireActual('./message')).not.toThrow();
+    });
+  });
+
+  it('preserves disambiguated tool items and restores replay before checkpoint slicing and multi-agent filtering', () => {
+    const a = { origin: 'a', items: [{ id: 'rs_a' }] };
+    const b = { origin: 'b', items: [{ id: 'rs_b' }] };
+    const split = splitProviderItems([
+      { type: 'tool_call', tool_call: { id: 'call_0', providerItems: a } },
+      { type: 'tool_call', tool_call: { id: 'call_0', providerItems: b } },
+    ]);
+    const restored = attachProviderItems({
+      content: split?.content,
+      providerItems: split?.providerItems,
+    });
+    expect(
+      (restored.content as Array<{ tool_call: { providerItems?: unknown } }>)[0].tool_call
+        .providerItems,
+    ).toEqual(a);
+    expect(
+      (restored.content as Array<{ tool_call: { providerItems?: unknown } }>)[1].tool_call
+        .providerItems,
+    ).toEqual(b);
+
+    const row = {
+      messageId: 'm1',
+      parentMessageId: NO_PARENT,
+      addedConvo: true,
+      content: [
+        { type: 'text', text: 'pre-summary' },
+        { type: 'summary', text: 'compacted' },
+        { type: 'text', text: 'secondary-agent', agentId: 'secondary', groupId: 1 },
+        { type: 'think', think: 'post-summary', agentId: 'primary', groupId: 1 },
+      ],
+      providerItems: { 'think:3': { hash: thinkReplayHash('post-summary'), replay } },
+    } as unknown as TMessage;
+    const ordered = orderHistory({
+      messages: [row],
+      parentMessageId: 'm1',
+      checkpointFor: (m) => ({ ...m, content: (m.content as unknown[]).slice(1) }) as TMessage,
+      ...createHistoryRowMapping(
+        (m) =>
+          ({
+            ...m,
+            content: (m.content as Array<{ agentId?: string }>).filter(
+              (p) => p.agentId !== 'secondary',
+            ),
+          }) as TMessage,
+      ),
+    });
+    expect((ordered[0].content as Array<{ provider_replay?: unknown }>)[1].provider_replay).toEqual(
+      replay,
+    );
+
+    const forkClean = withoutForkPrivateFields({
+      messageId: 'f1',
+      privateText: 'secret',
+      providerItems: { 'think:0': { hash: 'h', replay } },
+      content: [{ type: 'think', think: 'plan', provider_replay: replay }],
+    });
+    expect(forkClean).not.toHaveProperty('providerItems');
+    expect(forkClean).not.toHaveProperty('privateText');
+    expect(forkClean.content).toEqual([{ type: 'think', think: 'plan' }]);
+  });
+
+  it('keeps the key that received an answer out of a copy, and changes nothing else', () => {
+    const message = {
+      messageId: 'f1',
+      metadata: { mode: 'x', responseReceipt: { keyId: 'key-1', createdAt: 1 } },
+    };
+    expect(withoutForkPrivateFields(message).metadata).toEqual({
+      mode: 'x',
+      responseReceipt: { createdAt: 1 },
+    });
+    expect(message.metadata.responseReceipt.keyId).toBe('key-1');
+    expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
+    expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
+  });
 });

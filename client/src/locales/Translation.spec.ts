@@ -66,6 +66,19 @@ describe('i18next translation tests', () => {
 
     await changeLanguageSafely('fr');
     expect(i18n.t('com_endpoint_default_with_num', { 0: 'Marie' })).toBe('par défaut : Marie');
+
+    await changeLanguageSafely('en');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      'Email should not be longer than 254 characters',
+    );
+
+    /** The German wording comes from Locize and may change; only the placeholder is ours to check. */
+    await changeLanguageSafely('de');
+    const german: string = i18n.getResource('de', 'translation', 'com_auth_email_max_length_limit');
+    expect(german).toContain('{{0}}');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      german.replace('{{0}}', '254'),
+    );
   });
 
   it('should normalize language selector values to locale files', () => {
@@ -223,9 +236,17 @@ describe('English plural key families', () => {
       'took 1.4 seconds',
     );
 
-    /** German still carries the pre-rename base key until Locize fills `_other`. */
+    expect(i18n.t('com_agents_grid_announcement', { count: 1, category: 'All' })).toBe(
+      'Showing 1 agent in All category',
+    );
+    expect(i18n.t('com_agents_grid_announcement', { count: 2, category: 'All' })).toBe(
+      'Showing 2 agents in All category',
+    );
+
+    /** A locale carries only the pre-rename base key until Locize fills `_other`. */
     await changeLanguageSafely('de');
-    expect(i18n.t('com_ui_tools_count', { count: 2 })).toBe('2 Tools');
+    i18n.addResource('de', 'translation', 'test_base_only', '{{count}} Dinge');
+    expect(i18n.t('test_base_only' as TranslationKeys, { count: 2 })).toBe('2 Dinge');
     await changeLanguageSafely('en');
   });
 });

@@ -39,15 +39,20 @@ describe('startRedisHeartbeat', () => {
   });
 
   it('tears down a socket whose peer stops answering so ioredis reconnects and replays', async () => {
-    stop = startRedisHeartbeat({ client, intervalMs: 20, timeoutMs: 60, label: 'test' });
     server.silent = true;
     const pending = client.get('key');
+    await waitFor(() => countCommands(server, 'GET') === 1);
 
-    await waitFor(() => client.status !== 'ready');
-    server.silent = false;
+    client.once('close', () => {
+      // Keep both the simulated outage and the heartbeat probe scoped to the original socket.
+      server.silent = false;
+      stop();
+    });
+    stop = startRedisHeartbeat({ client, intervalMs: 20, timeoutMs: 60, label: 'test' });
 
     await expect(pending).resolves.toBeNull();
     await waitFor(() => client.status === 'ready');
+    expect(countCommands(server, 'GET')).toBe(2);
     expect(server.connections).toBe(2);
   });
 
@@ -155,6 +160,25 @@ describe('startRedisHeartbeat on a cluster', () => {
     expect(healthy.destroy).not.toHaveBeenCalled();
     expect(dead.pingsAtDestroy[0]).toBe(1);
     expect((dead.destroy.mock.calls[0][0] as Error).message).toContain('10.0.0.2:6379');
+  });
+
+  it.each([
+    ['its subscription connection stops answering', 'ready', () => new Promise(() => undefined)],
+    ['it never becomes ready after connecting', 'connect', () => Promise.resolve(0)],
+  ])('restarts a subscriber cluster when %s', async (_case, status, unsubscribe) => {
+    const node = fakeNode('10.0.0.1', true);
+    const stop = startRedisHeartbeat({
+      client: { ...fakeCluster([node]), status, unsubscribe },
+      subscriber: true,
+      intervalMs: 10,
+      timeoutMs: 40,
+      connectTimeoutMs: 40,
+      label: 'cluster',
+    });
+
+    await waitFor(() => node.destroy.mock.calls.length >= 1);
+    stop();
+    expect((node.destroy.mock.calls[0][0] as Error).message).toContain('cluster heartbeat');
   });
 
   it('skips nodes that are not ready', async () => {

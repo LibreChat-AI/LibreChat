@@ -8,6 +8,7 @@ import type {
   ResponseCleanupIdentity,
 } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { responseTenantId } from './scope';
 
@@ -29,6 +30,7 @@ export interface ResponseCompletion {
 }
 
 export interface ResponseCompletionDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   cleanupCheckpoint: (record: StoredResponseRecord, namespace: string) => Promise<void>;
   /** A prepared result is a proposal; only exact canonical drain permits its promotion. */
@@ -63,6 +65,19 @@ type ExecutionReleaseIdentity = Pick<
   review?: Pick<NonNullable<StoredResponseRecord['review']>, 'providerExecutionId'>;
 };
 
+/** Matches `terminalProviderFilter` in data-schemas: null when no review or resume constrains execution. */
+function acceptedExecutionIds(
+  record: Pick<ExecutionReleaseIdentity, 'resume' | 'review'>,
+): readonly string[] | null {
+  if (!record.resume && !record.review) return null;
+  if (record.resume?.state === 'admitted')
+    return record.resume.providerExecutionId ? [record.resume.providerExecutionId] : [];
+  return [
+    ...(record.resume?.state === 'reserved' ? [record.resume.providerExecutionId] : []),
+    ...(record.review ? [record.review.providerExecutionId] : []),
+  ].filter(Boolean);
+}
+
 async function readExecutionJob(
   jobs: Pick<GenerationJobManagerClass, 'getJob'>,
   record: ExecutionReleaseIdentity,
@@ -71,11 +86,7 @@ async function readExecutionJob(
   if (record.generationCreatedAt == null) return null;
   const job = await jobs.getJob(record.responseId);
   if (!job) return null;
-  const expectedProvider =
-    receipt?.providerExecutionId ??
-    (record.resume?.state === 'admitted'
-      ? record.resume.providerExecutionId
-      : record.review?.providerExecutionId);
+  const accepted = acceptedExecutionIds(record);
   if (
     job.createdAt !== record.generationCreatedAt ||
     job.metadata.userId !== record.userId ||
@@ -85,7 +96,8 @@ async function readExecutionJob(
     job.metadata.responseMessageId !== record.responseId ||
     job.metadata.conversationId !== record.conversationId ||
     !job.metadata.providerExecutionId ||
-    (expectedProvider != null && job.metadata.providerExecutionId !== expectedProvider) ||
+    (receipt != null && job.metadata.providerExecutionId !== receipt.providerExecutionId) ||
+    (accepted != null && !accepted.includes(job.metadata.providerExecutionId)) ||
     (receipt != null && job.metadata.providerExecutionOwnerId !== receipt.ownerId)
   )
     throw new Error('Response terminal execution identity changed');
@@ -180,10 +192,7 @@ function sameExecution(
   current: StoredResponseRecord,
   receipt: ResponseTerminalReceipt,
 ): boolean {
-  const provider =
-    current.resume?.state === 'admitted'
-      ? current.resume.providerExecutionId
-      : current.review?.providerExecutionId;
+  const accepted = acceptedExecutionIds(current);
   return (
     current.userId === previous.userId &&
     responseTenantId(current.tenantId) === responseTenantId(previous.tenantId) &&
@@ -192,7 +201,8 @@ function sameExecution(
     current.sourceKeyId === previous.sourceKeyId &&
     current.conversationId === previous.conversationId &&
     current.generationCreatedAt === receipt.generationCreatedAt &&
-    (provider == null || provider === receipt.providerExecutionId) &&
+    Boolean(receipt.providerExecutionId) &&
+    (accepted == null || accepted.includes(receipt.providerExecutionId)) &&
     isDeepStrictEqual(current.review, previous.review) &&
     isDeepStrictEqual(current.resume, previous.resume)
   );
@@ -310,7 +320,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         if (outcome == null) return record;
         const response = JSON.parse(prepared.responseJSON) as Record<string, unknown>;
         const cancelled = outcome === 'aborted' || record.cancellationRequestedAt != null;
-        const failed = outcome === 'error' && prepared.status === 'completed';
+        const failed = outcome === 'error' && ['completed', 'incomplete'].includes(prepared.status);
         let status = prepared.status;
         if (cancelled) status = 'cancelled';
         else if (failed) status = 'failed';
@@ -320,6 +330,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
             : JSON.stringify({
                 ...response,
                 status,
+                incomplete_details: null,
                 completed_at: Math.floor(Date.now() / 1000),
                 error: cancelled
                   ? null
@@ -343,7 +354,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         record.responseId,
         record.revision,
         receipt,
-        projectCanonicalResponseTurn(record, receipt),
+        projectCanonicalResponseTurn(record, receipt, deps.getFileCipher),
       );
       current = result.ok ? result.record : await deps.storage.read(record, record.responseId);
     } catch (error) {
@@ -410,7 +421,8 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     }
     if (!current || !sameExecution(record, current, receipt))
       throw new Error('Response terminal receipt publication conflicted');
-    if (terminal(current)) return finish(current);
+    // The run's own output can land here after its time limit; it then ends the response.
+    if (terminal(current) || (!prepared && current.preparedTerminal)) return finish(current);
     throw new Error('Response terminal receipt publication conflicted');
   }
   return {
@@ -418,7 +430,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     stageAndFinish,
     async prepare(record, receipt) {
       assertReceipt(record, receipt);
-      projectCanonicalResponseTurn(record, receipt);
+      projectCanonicalResponseTurn(record, receipt, deps.getFileCipher);
       try {
         const staged = await deps.storage.prepareTerminal(
           record,

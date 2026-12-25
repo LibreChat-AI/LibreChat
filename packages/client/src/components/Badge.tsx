@@ -1,7 +1,5 @@
 import { X, Plus } from 'lucide';
-import { motion } from 'framer-motion';
-import { JSX } from 'react/jsx-runtime';
-import type { ButtonHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, HTMLAttributes, JSX } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type React from 'react';
 import { MorphIcon } from './MorphIcon';
@@ -55,30 +53,28 @@ export default function Badge({
     }
   };
 
-  const getWhileTapScale = () => {
-    if (isDragging) {
-      return 1.1;
-    }
-    if (isDisabled) {
-      return 1;
-    }
-    return 0.97;
-  };
-
   const { type: buttonType, onClick: customOnClick, ...buttonProps } = props;
+  const isInteractiveDisabled = isDisabled || Boolean(buttonProps.disabled);
   const handleRootClick: React.MouseEventHandler<HTMLElement> = customOnClick
     ? (event) => customOnClick(event as React.MouseEvent<HTMLButtonElement>)
     : handleClick;
   const badgeClassName = cn(
     'group relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5',
-    'border border-border-medium text-sm font-medium transition-shadow',
+    'border border-border-medium text-sm font-medium',
+    'transition-[scale,color,background-color] duration-150 ease-out motion-reduce:transition-none',
+    'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:outline-hidden',
     'size-9 p-2',
     /** A resting badge takes the badge label ink; a hovered or selected one moves to the primary
      *  ink, which holds AA on the hover and active fills where a muted label may not. */
     isActive
       ? 'bg-surface-active text-text-primary shadow-md'
       : 'bg-surface-chat text-badge-label shadow-xs hover:bg-surface-hover hover:text-text-primary hover:shadow-md',
-    'active:scale-95 active:shadow-inner',
+    !isInteractiveDisabled &&
+      !isDragging &&
+      !isEditing &&
+      'active:shadow-inner motion-safe:active:scale-[0.97]',
+    isDragging &&
+      'shadow-(--theme-elevation-drag) hover:shadow-(--theme-elevation-drag) motion-safe:scale-110',
     isMoveable && 'cursor-move',
     isDisabled && 'cursor-not-allowed opacity-50 hover:shadow-xs',
     /** A disabled badge keeps its resting ink on hover; a selected one already rests in the
@@ -92,14 +88,10 @@ export default function Badge({
       <span className="relative hidden">{label}</span>
 
       {isEditing && !isDragging && (
-        <motion.button
+        <button
           type="button"
-          className="bg-surface-secondary-alt text-text-primary absolute -inset-e-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full shadow-xs"
+          className="bg-surface-secondary-alt text-text-primary focus-visible:ring-focus-control motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 absolute -inset-e-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full shadow-xs transition-transform duration-150 ease-out focus-visible:ring-2 focus-visible:outline-hidden motion-safe:active:scale-[0.95] motion-reduce:animate-none motion-reduce:transition-none"
           aria-label={isAvailable ? `Remove ${label}` : `Restore ${label}`}
-          initial={{ opacity: 0, scale: 0.8 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.8 }}
-          whileTap={{ scale: 0.9 }}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
@@ -107,43 +99,31 @@ export default function Badge({
           }}
         >
           <MorphIcon icon={isAvailable ? X : Plus} className="h-3 w-3" />
-        </motion.button>
+        </button>
       )}
     </>
   );
 
   if (isEditing) {
     return (
-      <motion.div
-        {...(buttonProps as React.ComponentProps<typeof motion.div>)}
+      <div
+        {...(buttonProps as HTMLAttributes<HTMLDivElement>)}
         onClick={handleRootClick}
         className={badgeClassName}
-        animate={{
-          scale: isDragging ? 1.1 : 1,
-          boxShadow: isDragging ? 'var(--theme-elevation-drag)' : undefined,
-        }}
-        whileTap={{ scale: getWhileTapScale() }}
-        transition={{ type: 'tween', duration: 0.1, ease: 'easeOut' }}
       >
         {badgeContent}
-      </motion.div>
+      </div>
     );
   }
 
   return (
-    <motion.button
+    <button
       type={buttonType ?? 'button'}
       onClick={handleRootClick}
       className={badgeClassName}
-      animate={{
-        scale: isDragging ? 1.1 : 1,
-        boxShadow: isDragging ? 'var(--theme-elevation-drag)' : undefined,
-      }}
-      whileTap={{ scale: getWhileTapScale() }}
-      transition={{ type: 'tween', duration: 0.1, ease: 'easeOut' }}
-      {...(buttonProps as React.ComponentProps<typeof motion.button>)}
+      {...buttonProps}
     >
       {badgeContent}
-    </motion.button>
+    </button>
   );
 }

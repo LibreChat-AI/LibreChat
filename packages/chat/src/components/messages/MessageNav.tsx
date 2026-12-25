@@ -1,10 +1,18 @@
-import { memo, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { memo, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
-import { cn, pxToRem, useLocalize, useRemScale, disabledInkClasses } from '@librechat/client';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import {
+  cn,
+  pxToRem,
+  useLocalize,
+  useRemScale,
+  disabledInkClasses,
+  usePortalContainer,
+} from '@librechat/client';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
+import { withoutMarkers } from '../../core/markdown/markers';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
@@ -27,7 +35,7 @@ function isTerminusId(id: string): boolean {
   return id === MESSAGES_END_ID || id === MESSAGES_START_ID;
 }
 
-export function extractPreviewFromContent(content?: TMessageContentParts[]): string {
+export function extractPreviewFromContent(content?: StoredContentPart[]): string {
   if (!content) {
     return '';
   }
@@ -47,6 +55,8 @@ export function extractPreviewFromContent(content?: TMessageContentParts[]): str
 }
 
 const PREVIEW_LIMIT = 80;
+/** How much of a reply is read for its preview, so a long one costs no more than a short one. */
+const PREVIEW_SOURCE = 2000;
 
 function truncatePreview(text: string): string {
   return text.slice(0, PREVIEW_LIMIT) + (text.length > PREVIEW_LIMIT ? '...' : '');
@@ -70,7 +80,9 @@ export function buildEntry(id: string, msg: TMessage, node?: HTMLElement): Messa
     node?.querySelector('[data-system-turn]') != null ||
     parseWakeupMessage(msg)?.kind === 'background_tool';
   const raw = msg.text?.trim() ? msg.text : extractPreviewFromContent(msg.content);
-  const trimmed = raw.trim();
+  const trimmed = (
+    msg.isCreatedByUser ? raw : withoutMarkers(raw.trimStart().slice(0, PREVIEW_SOURCE))
+  ).trim();
   /** Image-, tool-call- and reasoning-only messages carry no text part at all,
    *  so the message alone yields nothing to say. Their rendered body does say
    *  something, and reading it is what keeps a settled message from being
@@ -266,15 +278,16 @@ const RIB_MESSAGE: RibDims = { baseW: 12, baseH: 3, peakW: 39, peakH: 6 };
  *  from length alone — the only axis a 3px line has left once colour is spent
  *  on the in-view band. */
 const RIB_CURRENT: RibDims = { baseW: 21, baseH: 3, peakW: 39, peakH: 6 };
-/** Row height in baseline px. `peakH` may reach it but never exceed it: the magnifier
- *  writes into normal flow, and a rib taller than its row would reflow every
- *  rib below the pointer — moving the rail out from under the pointer and
- *  leaving the measured centres (and so the preview and the click target)
- *  pointing at the wrong message. */
-const RIB_ROW_HEIGHT = 6;
+/** Row height in baseline px. `peakH` may reach it but never exceed it: ribs magnify
+ *  with a CSS transform inside their fixed row, so staying within the row keeps
+ *  neighbouring ribs from colliding visually and keeps the measured centres aligned
+ *  with the click targets. */
+const RIB_ROW_HEIGHT = 12;
 
 /** Vertical falloff radius, in baseline px, over which neighbouring ribs magnify. */
 const MAG_INFLUENCE = 50;
+/** Duration of the composite-only transform release when the pointer leaves the rail. */
+const MAG_LEAVE_DURATION_MS = 140;
 /** Delay before the shared preview first opens; subsequent moves reposition instantly. */
 const TOOLTIP_OPEN_DELAY = 60;
 
@@ -296,10 +309,13 @@ export function magnifyFalloff(distance: number, influence: number): number {
 /** `shrink-0` is load-bearing: the ribs are flex items in a scrolling column, so
  *  without it every row compresses to its content the moment the rail overflows —
  *  halving the hit target of every rib in exactly the long conversations the rail
- *  exists to navigate. */
+ *  exists to navigate.
+ *
+ *  The rail lies over the end of the text at most widths, so a rib takes the pointer only where
+ *  the marks rest, and the space a magnified one grows into belongs to the text. */
 const indicatorButtonClasses = [
-  'flex w-full shrink-0 items-center justify-end rounded-sm transition-opacity duration-300',
-  'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-xheavy',
+  'pointer-events-auto flex w-6 shrink-0 items-center justify-end self-end rounded-sm transition-opacity duration-300 motion-reduce:transition-none',
+  'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control',
 ].join(' ');
 
 const dimIndicatorClasses =
@@ -352,7 +368,7 @@ const MessageIndicator = memo(function MessageIndicator({
     >
       <span
         className={cn(
-          'block rounded-full',
+          'dir-rtl:origin-left pointer-events-none block origin-right rounded-full',
           entry.isEnd === true || entry.isStart === true ? 'me-[0.28125rem]' : '',
           tone,
         )}
@@ -416,12 +432,12 @@ const MessageRibs = memo(function MessageRibs({
 /** Built on call: this module must not read `@librechat/client` while it loads. */
 const chevronButtonClasses = (): string =>
   cn(
-    '-me-1 rounded-md p-0.5 text-text-tertiary opacity-40 transition-reveal duration-300 high-contrast:opacity-50',
+    'pointer-events-auto -me-1 rounded-md p-0.5 text-text-tertiary opacity-40 transition-reveal duration-300 motion-reduce:transition-none high-contrast:opacity-50',
     'group-hover/nav:text-text-secondary group-hover/nav:opacity-100',
     'group-focus-within/nav:text-text-secondary group-focus-within/nav:opacity-100',
     'group-hover/nav:hover:text-text-primary',
     'group-hover/nav:disabled:opacity-30 group-focus-within/nav:disabled:opacity-30',
-    'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-xheavy',
+    'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control',
     disabledInkClasses,
   );
 
@@ -433,6 +449,7 @@ function MessageNav({
   conversationId?: string | null;
 }): React.JSX.Element | null {
   const localize = useLocalize();
+  const portals = usePortalContainer();
   const { conversation, isSubmitting } = useChatContext();
   const conversationId = renderedConversationId ?? conversation?.conversationId;
   const messages = useMessagesHost().useConversationMessages(conversationId, isSubmitting);
@@ -483,9 +500,12 @@ function MessageNav({
    *  there. */
   const pointerClientYRef = useRef<number | null>(null);
   const magRafRef = useRef<number | null>(null);
+  const magnifiedRef = useRef<Set<HTMLElement>>(new Set());
+  const leavingRef = useRef<Set<HTMLElement>>(new Set());
+  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reducedMotionRef = useRef(false);
-  /** The resting ribs are sized in rem while magnification writes inline pixels, so
-   *  both the peak dimensions and the reach have to be read into the same units. */
+  /** The resting ribs are sized in rem, so the vertical influence radius has to
+   *  scale with the root font size while rib magnification uses unitless ratios. */
   const remScale = useRemScale();
   const remScaleRef = useRef(remScale);
   remScaleRef.current = remScale;
@@ -672,7 +692,19 @@ function MessageNav({
     (id: string) => {
       if (id === MESSAGES_START_ID) {
         scrollTokenRef.current++;
-        scrollableRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        const container = scrollableRef.current;
+        if (!container) {
+          return;
+        }
+        if (reducedMotionRef.current) {
+          if (typeof container.scrollTo === 'function') {
+            container.scrollTo({ top: 0, behavior: 'auto' });
+          } else {
+            container.scrollTop = 0;
+          }
+          return;
+        }
+        container.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
       const el = resolveEntryEl(id);
@@ -681,11 +713,19 @@ function MessageNav({
       }
       const container = el.closest<HTMLElement>('.scrollbar-gutter-stable');
       if (!container) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el.scrollIntoView({
+          behavior: reducedMotionRef.current ? 'auto' : 'smooth',
+          block: 'start',
+        });
+        return;
+      }
+      const scrollMargin = scrollMarginRef.current || readScrollMargin(el);
+      if (reducedMotionRef.current) {
+        scrollTokenRef.current++;
+        container.scrollTop = computeTargetScroll(container, el, scrollMargin);
         return;
       }
       const token = ++scrollTokenRef.current;
-      const scrollMargin = scrollMarginRef.current || readScrollMargin(el);
       const startScroll = container.scrollTop;
       const start = performance.now();
 
@@ -910,11 +950,31 @@ function MessageNav({
 
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
+  const clearMagnifyImmediate = useCallback(() => {
+    if (leaveTimerRef.current != null) {
+      clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    for (const line of magnifiedRef.current) {
+      line.style.transition = '';
+      line.style.transform = '';
+    }
+    magnifiedRef.current.clear();
+    for (const line of leavingRef.current) {
+      line.style.transition = '';
+      line.style.transform = '';
+    }
+    leavingRef.current.clear();
+  }, []);
+
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     reducedMotionRef.current = mq.matches;
     const onChange = () => {
       reducedMotionRef.current = mq.matches;
+      if (mq.matches) {
+        clearMagnifyImmediate();
+      }
     };
     if (typeof mq.addEventListener === 'function') {
       mq.addEventListener('change', onChange);
@@ -922,7 +982,7 @@ function MessageNav({
     }
     mq.addListener(onChange);
     return () => mq.removeListener(onChange);
-  }, []);
+  }, [clearMagnifyImmediate]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(measureRibs);
@@ -945,9 +1005,11 @@ function MessageNav({
   }, []);
 
   const positionTip = useCallback((top: number, inlineEnd: number) => {
+    const prev = tipPosRef.current;
+    const unchanged = prev.top === top && prev.inlineEnd === inlineEnd;
     tipPosRef.current = { top, inlineEnd };
     const el = tipElRef.current;
-    if (el) {
+    if (el && !unchanged) {
       el.style.top = `${top}px`;
       el.style.insetInlineEnd = `${inlineEnd}px`;
     }
@@ -1057,12 +1119,17 @@ function MessageNav({
     const reduce = reducedMotionRef.current;
     const scale = remScaleRef.current;
     const influence = MAG_INFLUENCE * scale;
+    /** Read geometry and resolved direction before mutating inline transforms so the
+     *  frame never triggers a read-after-write style recalculation. */
     const colRect = col.getBoundingClientRect();
     const scrollTop = col.scrollTop;
+    const inlineEnd = tipInlineEnd(colRect);
     const py = clientY - colRect.top + scrollTop;
     let nearestId: string | null = null;
     let nearestD = Number.POSITIVE_INFINITY;
     let nearestCenter = 0;
+    const prevMagnified = magnifiedRef.current;
+    const nextMagnified = new Set<HTMLElement>();
     for (let i = 0; i < layout.length; i++) {
       const rib = layout[i];
       const d = Math.abs(py - rib.center);
@@ -1075,32 +1142,83 @@ function MessageNav({
         continue;
       }
       const t = magnifyFalloff(d, influence);
-      const dims = rib.dims;
-      rib.line.style.transition = 'none';
-      rib.line.style.width = pxToRem(dims.baseW + (dims.peakW - dims.baseW) * t);
-      rib.line.style.height = pxToRem(dims.baseH + (dims.peakH - dims.baseH) * t);
+      if (t > 0) {
+        const { baseW, baseH, peakW, peakH } = rib.dims;
+        const sx = (baseW + (peakW - baseW) * t) / baseW;
+        const sy = (baseH + (peakH - baseH) * t) / baseH;
+        if (leavingRef.current.delete(rib.line)) {
+          rib.line.style.transition = '';
+        }
+        rib.line.style.transform = `scale(${sx}, ${sy})`;
+        nextMagnified.add(rib.line);
+      }
     }
+    for (const line of prevMagnified) {
+      if (!nextMagnified.has(line)) {
+        line.style.transition = '';
+        line.style.transform = '';
+      }
+    }
+    magnifiedRef.current = nextMagnified;
     if (nearestId != null && nearestD <= influence && !isDraggingRef.current) {
       const top = colRect.top - scrollTop + nearestCenter;
-      focusTooltip(nearestId, top, tipInlineEnd(colRect));
+      focusTooltip(nearestId, top, inlineEnd);
     } else {
       clearTooltip();
     }
   }, [focusTooltip, clearTooltip, ensureRibLayout, tipInlineEnd]);
 
-  /** Restores the resting dimensions rather than clearing them: the ribs carry
-   *  their base size inline, from the same `ribDimsFor` the magnifier reads, so
-   *  there is one source of truth for a rib's size and no snap on release. */
+  /** Releases only the ribs that were magnified, using a composite-only transform
+   *  transition so exit cost stays bounded by `MAG_INFLUENCE` rather than thread length. */
   const resetMagnify = useCallback(() => {
-    ensureRibLayout();
-    const layout = ribLayoutRef.current;
-    for (let i = 0; i < layout.length; i++) {
-      const rib = layout[i];
-      rib.line.style.transition = 'width 140ms ease-out, height 140ms ease-out';
-      rib.line.style.width = pxToRem(rib.dims.baseW);
-      rib.line.style.height = pxToRem(rib.dims.baseH);
+    const active = magnifiedRef.current;
+    if (active.size === 0) {
+      return;
     }
-  }, [ensureRibLayout]);
+    const reduce = reducedMotionRef.current;
+    for (const line of active) {
+      if (reduce) {
+        line.style.transition = '';
+        line.style.transform = '';
+      } else {
+        line.style.transition = `transform ${MAG_LEAVE_DURATION_MS}ms ease-out`;
+        line.style.transform = '';
+        leavingRef.current.add(line);
+      }
+    }
+    active.clear();
+    if (!reduce && leavingRef.current.size > 0) {
+      if (leaveTimerRef.current != null) {
+        clearTimeout(leaveTimerRef.current);
+      }
+      leaveTimerRef.current = setTimeout(() => {
+        leaveTimerRef.current = null;
+        for (const line of leavingRef.current) {
+          line.style.transition = '';
+        }
+        leavingRef.current.clear();
+      }, MAG_LEAVE_DURATION_MS + 20);
+    }
+  }, []);
+
+  /** Keeps scale ratios aligned when `currentId` changes a rib's resting base width
+   *  mid-hover or mid-leave, avoiding a one-frame overshoot before paint. */
+  useLayoutEffect(() => {
+    if (!columnRef.current) {
+      if (magnifiedRef.current.size > 0 || leavingRef.current.size > 0) {
+        clearMagnifyImmediate();
+      }
+      return;
+    }
+    if (pointerClientYRef.current != null) {
+      measureRibs();
+      applyMagnify();
+      return;
+    }
+    if (leavingRef.current.size > 0) {
+      clearMagnifyImmediate();
+    }
+  }, [entries, currentId, measureRibs, applyMagnify, clearMagnifyImmediate]);
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1181,6 +1299,9 @@ function MessageNav({
       }
       if (tipTimerRef.current) {
         clearTimeout(tipTimerRef.current);
+      }
+      if (leaveTimerRef.current != null) {
+        clearTimeout(leaveTimerRef.current);
       }
     },
     [],
@@ -1587,7 +1708,7 @@ function MessageNav({
         return;
       }
     }
-    container.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToStart(MESSAGES_START_ID);
   }, [entries, scrollableRef, scrollToStart, resolveEntryEl]);
 
   const jumpToNext = useCallback(() => {
@@ -1703,7 +1824,7 @@ function MessageNav({
       aria-label={localize('com_ui_message_nav')}
       aria-keyshortcuts="Shift+Alt+M"
       className={cn(
-        'group/nav absolute inset-e-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
+        'group/nav pointer-events-none absolute inset-e-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
         '-translate-y-1/2 flex-col items-end gap-1.5 px-1.5 py-2 md:flex',
       )}
     >
@@ -1719,7 +1840,7 @@ function MessageNav({
 
       {startEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="-my-0.75 flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleStartPointerEnter}
           onPointerLeave={clearTooltip}
@@ -1749,7 +1870,7 @@ function MessageNav({
         onKeyDown={handleColumnKeyDown}
         onScroll={handleColumnScroll}
         data-message-nav-column=""
-        className="hide-scrollbar relative flex min-h-0 w-14 cursor-pointer touch-none flex-col items-stretch gap-1.5 overflow-y-auto select-none [&::-webkit-scrollbar]:hidden"
+        className="hide-scrollbar relative -my-0.75 flex min-h-0 w-14 cursor-pointer touch-none flex-col items-stretch overflow-y-auto select-none [&::-webkit-scrollbar]:hidden"
       >
         <MessageRibs
           entries={messageEntries}
@@ -1764,7 +1885,7 @@ function MessageNav({
 
       {endEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="-my-0.75 flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleEndPointerEnter}
           onPointerLeave={clearTooltip}
@@ -1810,7 +1931,7 @@ function MessageNav({
           >
             <p className="line-clamp-3 text-xs">{tipText}</p>
           </div>,
-          document.body,
+          portals ?? document.body,
         )}
     </nav>
   );

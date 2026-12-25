@@ -5,6 +5,7 @@ export type TogglePatch =
   | { type: 'builtin'; field: AgentCapabilities; value: boolean | string }
   | { type: 'subagents'; enabled: boolean }
   | { type: 'handoffs-remove' }
+  | { type: 'graphs-remove' }
   | { type: 'configure' }
   | { type: 'tool-add'; id: string }
   | { type: 'tool-remove'; id: string }
@@ -15,16 +16,45 @@ export type TogglePatch =
   | { type: 'action-add'; actionId: string }
   | { type: 'action-remove'; actionId: string };
 
+/**
+ * Artifacts and the artifact library are two ways to do one thing, so turning one on turns the
+ * other off. Returns the fields that `patch` changes besides its own.
+ */
+export function replaceOtherArtifacts(
+  patch: TogglePatch,
+  form: { artifacts?: string; tools?: string[] },
+): { artifacts?: ''; tools?: string[] } {
+  const library: string = AgentCapabilities.artifact_tools;
+  if (patch.type === 'tool-add' && patch.id === library && form.artifacts) {
+    return { artifacts: '' };
+  }
+  const isArtifactsOn =
+    patch.type === 'builtin' && patch.field === AgentCapabilities.artifacts && patch.value !== '';
+  if (isArtifactsOn && form.tools?.includes(library)) {
+    return { tools: form.tools.filter((tool) => tool !== library) };
+  }
+  return {};
+}
+
 function builtinTogglePatch(id: string, selected: boolean): TogglePatch {
+  if (id === 'subagent_graphs') {
+    return selected ? { type: 'graphs-remove' } : { type: 'configure' };
+  }
   if (id === 'subagents') {
     return { type: 'subagents', enabled: !selected };
   }
   if (id === 'handoffs') {
     return selected ? { type: 'handoffs-remove' } : { type: 'configure' };
   }
-  if (id === 'ask_user_question') {
-    // Native tool presented as a builtin — it has no capability field; the
-    // toggle edits agent.tools exactly like a plugin.
+  if (
+    id === 'ask_user_question' ||
+    id === AgentCapabilities.agent_builder ||
+    id === AgentCapabilities.artifact_tools ||
+    id === AgentCapabilities.schedule ||
+    id === AgentCapabilities.subscribe
+  ) {
+    // Presented as a builtin, but it has no capability field; the toggle
+    // edits agent.tools exactly like a plugin.
     return selected ? { type: 'tool-remove', id } : { type: 'tool-add', id };
   }
   // Every other BuiltinId string equals its AgentCapabilities enum value, so

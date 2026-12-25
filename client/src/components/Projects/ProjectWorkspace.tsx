@@ -1,154 +1,213 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
+import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { useDefaultLayout } from 'react-resizable-panels';
-import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import {
-  ArrowLeft,
-  ArrowUpDown,
-  Check,
-  Folder,
-  Info,
-  MoreHorizontal,
-  NotebookPen,
-  Pencil,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { Constants, QueryKeys, ResourceType, projectFilesEnabled } from 'librechat-data-provider';
+import { ChevronLeft, ScrollText, ArrowUpDown, Check, Pencil, Plus, Settings } from 'lucide-react';
 import {
   Button,
   DropdownPopup,
   EmptyState,
-  ResizableHandleAlt,
-  ResizablePanel,
-  ResizablePanelGroup,
-  Spinner,
+  InfoHoverCard,
+  Skeleton,
   TooltipAnchor,
+  labelVariants,
 } from '@librechat/client';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import {
+  projectRights,
   useConversationsInfiniteQuery,
   useGetStartupConfig,
+  useProjectRecheck,
   useProjectQuery,
+  useLostProject,
 } from '~/data-provider';
+import {
+  formatProjectAddedDate,
+  formatProjectCount,
+  formatSharedBy,
+  getProjectErrorStatus,
+} from './format';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { WorkspaceActions } from '~/components/Workspace/presentation';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
-import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
-import useDocumentDirection from '~/hooks/useDocumentDirection';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import ProjectDeleteDialog from './ProjectDeleteDialog';
+import { ErrorCard, Refresh, useRefresh } from '~/components/ui';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
+import ProjectSettingsDialog from './ProjectSettingsDialog';
+import Back from '~/components/Workspace/Page/Back';
+import { useLocalize, useNewConvo } from '~/hooks';
 import ProjectResources from './ProjectResources';
+import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
-import { clearMessagesCache } from '~/utils';
-import ProjectEditor from './ProjectEditor';
+import SharedChats from './SharedChats';
+import { PROJECTS_PATH } from './links';
+import { ProjectIcon } from './icon';
 import store from '~/store';
 
 type ChatSortField = 'updatedAt' | 'createdAt';
 
-const WORKSPACE_PANEL_IDS_RTL = ['project-chats', 'project-details'];
-const WORKSPACE_PANEL_IDS = ['project-details', 'project-chats'];
-const DETAILS_PANEL_IDS_WITH_FILES = ['project-instructions', 'project-files'];
-const DETAILS_PANEL_IDS = ['project-instructions'];
+const SKELETON_CHAT_WIDTHS = ['w-44', 'w-56', 'w-48', 'w-60', 'w-40', 'w-52', 'w-56', 'w-44'];
+const SKELETON_FILE_WIDTHS = ['w-32', 'w-40', 'w-36'];
 
-/** Both separators grab from a band this wide, and the junction that moves all three
- *  panels is where the two bands cross: at the library's 10px default the crossing is
- *  only ~4.5px of aim, so the bands are widened to keep it comfortable. Both stay
- *  inside the 12px gutters flanking each separator, so no panel content is covered. */
-const RESIZE_TARGET_SIZE = { coarse: 32, fine: 22 };
+/** Matches the final two-column desktop and stacked phone layout so content lands without shift. */
+function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: boolean }) {
+  return (
+    <div role="status" aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <span className="sr-only">{label}</span>
+      <div className="mb-6 flex items-center gap-4" aria-hidden="true">
+        <Skeleton className="size-12 shrink-0 rounded-xl" />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Skeleton className="h-5 w-48 max-w-[60%] rounded" />
+          <Skeleton className="h-3.5 w-80 max-w-[85%] rounded" />
+        </div>
+      </div>
+      <div
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-8',
+          !panel &&
+            'lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:gap-12 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)]',
+        )}
+        aria-hidden="true"
+      >
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-3 w-14 rounded" />
+          <div className="flex flex-col gap-2">
+            {SKELETON_CHAT_WIDTHS.map((widthClass, index) => (
+              <div key={index} className="flex items-center gap-2.5 py-1.5">
+                <Skeleton className="size-4 shrink-0 rounded" />
+                <span className={cn('block max-w-[70%]', widthClass)}>
+                  <Skeleton className="h-3.5 w-full rounded" />
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-8">
+          <div className="flex flex-col gap-2.5">
+            <Skeleton className="h-3 w-20 rounded" />
+            <Skeleton className="h-3.5 w-full rounded" />
+            <Skeleton className="h-3.5 w-11/12 rounded" />
+            <Skeleton className="h-3.5 w-4/5 rounded" />
+          </div>
+          <div className="flex flex-col gap-3">
+            <Skeleton className="h-3 w-12 rounded" />
+            <div className="flex flex-col gap-2.5">
+              {SKELETON_FILE_WIDTHS.map((widthClass, index) => (
+                <div key={index} className="flex items-center gap-3 py-1">
+                  <Skeleton className="size-4 shrink-0 rounded" />
+                  <span className={cn('block', widthClass)}>
+                    <Skeleton className="h-3.5 w-full rounded" />
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
-/** A section is its header plus an empty-state card (badge, two wrapped lines); shrinking
- *  a panel past that would scroll chrome that has nothing to scroll, so the drag stops
- *  here instead. Panels holding content still scroll, which is the point of scrolling.
- *  The cap preserves that floor when the group is tall while the measured group height
- *  keeps both panels' floors feasible in short viewports. */
-const DETAILS_PANEL_MAX_MIN_SIZE = 240;
-const DETAILS_PANEL_HANDLE_ALLOWANCE = 1;
+type Panel = { projectId: string; onBack: () => void; openChat: (start: () => void) => void };
 
-export default function ProjectWorkspace() {
+export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
+  const prefix = panel ? 'panel-project' : 'project';
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n?.language || undefined;
+  const run = useSetAtom(runPlaygroundAction);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { projectId = '' } = useParams();
+  const params = useParams();
+  const projectId = panel?.projectId ?? params.projectId ?? '';
   const [searchParams, setSearchParams] = useSearchParams();
   const [sortBy, setSortBy] = useState<ChatSortField>('updatedAt');
-  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
-  const [initialEditField, setInitialEditField] = useState<'name' | 'description'>('name');
-  const isEditOpen = editingProjectId === projectId || searchParams.get('edit') === '1';
-  const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
-  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const projectMenuId = useId();
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
+  const [initialSettingsField, setInitialSettingsField] = useState<'name' | 'description'>('name');
+  const isSettingsOpen =
+    settingsProjectId === projectId || (!panel && searchParams.get('edit') === '1');
+  const [instructionsFor, setInstructionsFor] = useState<string>();
+  const isInstructionsOpen = instructionsFor === projectId;
   const sortMenuId = useId();
-  const [isProjectMenuOpen, setIsProjectMenuOpen] = useState(false);
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
-  const nameInputRef = useRef<HTMLInputElement>(null);
-  const titleButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const descriptionButtonRef = useRef<HTMLButtonElement>(null);
-  const deleteMenuRef = useRef<HTMLButtonElement>(null);
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const instructionsButtonRef = useRef<HTMLButtonElement>(null);
-  const { data: project, isLoading: isProjectLoading } = useProjectQuery(projectId);
+  const {
+    data: project,
+    isLoading: isProjectLoading,
+    isError: isProjectError,
+    error: projectError,
+    isFetching: isProjectFetching,
+    refetch: refetchProject,
+  } = useProjectQuery(projectId);
+  const projectRetry = useRefresh(
+    {
+      isError: isProjectError,
+      isFetching: isProjectFetching,
+      refetch: () => void refetchProject(),
+    },
+    projectId,
+  );
+  useProjectRecheck(projectId);
+  const followLost = useLostProject();
+  /** A project that was here and now answers not found: deleted, or no longer shared. */
+  const isLost = projectRetry.failed && getProjectErrorStatus(projectError) === 404;
+  useEffect(() => {
+    if (isLost) {
+      followLost(projectId);
+    }
+  }, [isLost, projectId, followLost]);
+  /** An edit dialog stays over the page until it is closed, so typed text can still be copied,
+   *  also when the person is no longer an editor. */
+  const editorOf = useRef<string>();
   const { data: startupConfig } = useGetStartupConfig();
   const isRagEnabled = startupConfig?.ragEnabled === true;
+  /** A limit of 0 turns the field off for the deployment: no editor, and nothing shown. */
+  const hasInstructions = startupConfig?.projects?.maxInstructionsLength !== 0;
+  const hasDescription = startupConfig?.projects?.maxDescriptionLength !== 0;
+  const hasFiles = isRagEnabled && projectFilesEnabled(startupConfig?.projects);
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const { newConversation } = useNewConvo();
   const activeProjectId = project?._id;
-  const isSmallScreen = useDrawerViewport();
 
-  /** Panel sizes are a workspace-wide preference, so they persist per browser
-   *  rather than per project; the files panel keys its own layout so hiding it
-   *  (no RAG service) does not overwrite the split used when it is present. */
-  const direction = useDocumentDirection();
-  const reversed = direction === 'rtl';
-  const workspaceLayout = useDefaultLayout({
-    id: 'project-workspace-layout',
-    panelIds: reversed ? WORKSPACE_PANEL_IDS_RTL : WORKSPACE_PANEL_IDS,
-    storage: localStorage,
-  });
-  const detailsLayout = useDefaultLayout({
-    id: 'project-details-layout',
-    panelIds: isRagEnabled ? DETAILS_PANEL_IDS_WITH_FILES : DETAILS_PANEL_IDS,
-    storage: localStorage,
-  });
-  const { ref: detailsGroupRef, height: detailsGroupHeight } = useElementSize<HTMLDivElement>();
-  const detailsPanelMinSize = `${Math.min(
-    DETAILS_PANEL_MAX_MIN_SIZE,
-    Math.max(0, Math.floor((detailsGroupHeight - DETAILS_PANEL_HANDLE_ALLOWANCE) / 2)),
-  )}px`;
-
-  const startEditing = (field: 'name' | 'description') => {
-    setInitialEditField(field);
-    setEditingProjectId(projectId);
+  const openSettings = (field: 'name' | 'description', trigger?: HTMLButtonElement | null) => {
+    settingsTriggerRef.current = trigger ?? settingsButtonRef.current;
+    setInitialSettingsField(field);
+    setSettingsProjectId(projectId);
   };
 
-  const finishEditing = () => {
-    setEditingProjectId(null);
-    if (searchParams.has('edit')) {
+  const handleSettingsOpenChange = (open: boolean) => {
+    setSettingsProjectId(open ? projectId : null);
+    if (!panel && !open && searchParams.has('edit')) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('edit');
       setSearchParams(nextParams, { replace: true });
     }
-    requestAnimationFrame(() => {
-      const target = initialEditField === 'description' ? descriptionButtonRef : titleButtonRef;
-      target.current?.focus();
-    });
   };
 
   const sortOptions = useMemo(
     () => [
-      { value: 'updatedAt' as const, label: localize('com_ui_sort_updated') },
+      { value: 'updatedAt' as const, label: localize('com_ui_sort_recent') },
       { value: 'createdAt' as const, label: localize('com_ui_sort_created') },
     ],
     [localize],
   );
   const selectedSortLabel =
-    sortOptions.find((option) => option.value === sortBy)?.label ?? localize('com_ui_sort_updated');
+    sortOptions.find((option) => option.value === sortBy)?.label ?? localize('com_ui_sort_recent');
 
   const {
     data,
     fetchNextPage,
+    isFetching: isConversationsFetching,
     isFetchingNextPage,
     isLoading: isConversationsLoading,
+    isError: isConversationsError,
+    refetch: refetchConversations,
   } = useConversationsInfiniteQuery(
     {
       projectId: activeProjectId,
@@ -161,6 +220,29 @@ export default function ProjectWorkspace() {
       cacheTime: 300000,
     },
   );
+
+  const chatsScopeKey = `${activeProjectId ?? ''}\u0000${sortBy}`;
+  const [failedChatPageKeys, setFailedChatPageKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const chatsPageInFlightRef = useRef(false);
+  const chatsNextPageFailed = failedChatPageKeys.has(chatsScopeKey);
+
+  useEffect(() => {
+    if (
+      !isConversationsError ||
+      (isConversationsFetching && !chatsPageInFlightRef.current && !isFetchingNextPage)
+    ) {
+      setFailedChatPageKeys((previous) => {
+        if (!previous.has(chatsScopeKey)) {
+          return previous;
+        }
+        const next = new Set(previous);
+        next.delete(chatsScopeKey);
+        return next;
+      });
+    }
+  }, [chatsScopeKey, isConversationsError, isConversationsFetching, isFetchingNextPage]);
 
   const conversations = useMemo(
     () => data?.pages.flatMap((page) => page.conversations) ?? [],
@@ -176,358 +258,442 @@ export default function ProjectWorkspace() {
     return lastPage.nextCursor !== null;
   }, [data?.pages]);
 
+  const loadMoreChats = useCallback(() => {
+    if (!hasNextPage || isConversationsFetching) {
+      return;
+    }
+    const requestKey = chatsScopeKey;
+    chatsPageInFlightRef.current = true;
+    void fetchNextPage({ cancelRefetch: false })
+      .then((result) => {
+        setFailedChatPageKeys((previous) => {
+          if (result.isError === previous.has(requestKey)) {
+            return previous;
+          }
+          const next = new Set(previous);
+          if (result.isError) {
+            next.add(requestKey);
+          } else {
+            next.delete(requestKey);
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        chatsPageInFlightRef.current = false;
+      });
+  }, [chatsScopeKey, fetchNextPage, hasNextPage, isConversationsFetching]);
+
+  const handleRetryChats = useCallback(() => {
+    if (conversations.length > 0 && chatsNextPageFailed) {
+      loadMoreChats();
+      return;
+    }
+    void refetchConversations();
+  }, [chatsNextPageFailed, conversations.length, loadMoreChats, refetchConversations]);
+
   const startProjectChat = useCallback(() => {
     if (!activeProjectId) {
       return;
     }
-    clearMessagesCache(queryClient, conversation?.conversationId);
-    queryClient.invalidateQueries([QueryKeys.messages]);
-    navigate(`/c/${Constants.NEW_CONVO}?projectId=${encodeURIComponent(activeProjectId)}`);
-    newConversation({ template: { chatProjectId: activeProjectId } });
-  }, [activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
+    const start = () =>
+      run(() => {
+        clearMessagesCache(queryClient, conversation?.conversationId);
+        queryClient.invalidateQueries([QueryKeys.messages]);
+        navigate(`/c/${Constants.NEW_CONVO}?projectId=${encodeURIComponent(activeProjectId)}`);
+        newConversation({ template: { chatProjectId: activeProjectId } });
+      });
+    if (panel) {
+      panel.openChat(start);
+    } else {
+      start();
+    }
+  }, [
+    panel,
+    run,
+    activeProjectId,
+    conversation?.conversationId,
+    navigate,
+    newConversation,
+    queryClient,
+  ]);
 
-  if (isProjectLoading) {
-    return (
-      <div className="bg-surface-primary-alt text-text-primary flex h-full items-center justify-center">
-        <Spinner />
-      </div>
-    );
-  }
-
-  if (!project) {
-    return (
-      <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-text-secondary text-sm">{localize('com_ui_project_not_found')}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => navigate('/projects')}>
-          {localize('com_ui_all_projects')}
-        </Button>
-      </div>
-    );
-  }
-
-  const detailsHeader = isEditOpen ? (
-    <ProjectEditor
-      key={project._id}
-      project={project}
-      inputRef={nameInputRef}
-      initialField={initialEditField}
-      onDone={finishEditing}
-    />
-  ) : (
-    <div className="min-w-0">
-      <div className="flex min-w-0 items-start gap-4">
-        <span className="bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl">
-          <Folder className="size-5" aria-hidden="true" />
-        </span>
-        <h1 className="min-w-0 flex-1">
+  /** Every state leads back to the list from the page bar, the way an editor page does. */
+  const back = (name: string) =>
+    panel ? (
+      <TooltipAnchor
+        description={localize('com_ui_all_projects')}
+        render={
           <Button
-            ref={titleButtonRef}
             type="button"
-            variant="inline-edit"
-            onClick={() => startEditing('name')}
-            className="min-h-10 w-full min-w-0"
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={panel.onBack}
+            aria-label={localize('com_ui_all_projects')}
           >
-            <span className="line-clamp-2 min-w-0 text-xl font-semibold tracking-tight wrap-anywhere md:line-clamp-1">
-              {project.name}
-            </span>
-            <span className="sr-only">, {localize('com_ui_project_edit_name')}</span>
+            <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
           </Button>
-        </h1>
-      </div>
-      <Button
-        ref={descriptionButtonRef}
-        type="button"
-        variant="inline-edit"
-        onClick={() => startEditing('description')}
-        className="mt-1 min-h-10 w-full min-w-0"
-      >
-        <span className="text-text-secondary line-clamp-3 min-w-0 text-sm leading-relaxed font-normal wrap-anywhere">
-          {project.description || localize('com_ui_add_description')}
-        </span>
-        <span className="sr-only">, {localize('com_ui_project_edit_description')}</span>
-      </Button>
-    </div>
-  );
+        }
+      />
+    ) : (
+      <Back
+        parent={localize('com_ui_projects')}
+        backLabel={localize('com_ui_all_projects')}
+        name={name}
+        unsaved={false}
+        onLeave={() => navigate(PROJECTS_PATH)}
+        onSaveAndLeave={(leave) => leave()}
+      />
+    );
 
-  const instructionsSection = (
-    <section
-      className="border-border-light bg-surface-secondary flex h-full min-h-0 min-w-0 flex-col rounded-2xl border p-4"
-      aria-labelledby="project-instructions-heading"
-    >
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1">
-          <h2 id="project-instructions-heading" className="text-text-primary text-sm font-semibold">
-            {localize('com_ui_project_instructions')}
-          </h2>
-          <TooltipAnchor
-            description={localize('com_ui_project_instructions_future_turns')}
-            render={
-              <Button
-                type="button"
-                variant="section-action"
-                size="icon-xs"
-                className="relative shrink-0 after:absolute after:-inset-1.5"
-                aria-label={localize('com_ui_project_instructions_info')}
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
-          />
-        </div>
-        <Button
-          ref={instructionsButtonRef}
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-label={localize('com_ui_project_edit_instructions')}
-          onClick={() => setIsInstructionsOpen(true)}
-        >
-          <Pencil className="size-4" aria-hidden="true" />
-          {localize('com_ui_edit')}
-        </Button>
-      </div>
-      <div
-        role="region"
-        aria-label={localize('com_ui_project_instructions_preview')}
-        tabIndex={project.instructions?.trim() ? 0 : undefined}
-        className="focus-visible:ring-text-primary min-h-0 flex-1 overflow-y-auto rounded-md focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+  if (isProjectLoading && !projectRetry.failed) {
+    return (
+      <>
+        {back(localize('com_ui_project'))}
+        <ProjectWorkspaceSkeleton panel={Boolean(panel)} label={localize('com_ui_loading')} />
+      </>
+    );
+  }
+
+  const isHeld = editorOf.current === projectId && (isSettingsOpen || isInstructionsOpen);
+  if (!project || (isLost && !isHeld)) {
+    const projectErrorStatus = projectRetry.failed
+      ? getProjectErrorStatus(projectError)
+      : undefined;
+    if (projectRetry.failed && projectErrorStatus !== 404) {
+      return (
+        <>
+          {back(localize('com_ui_project'))}
+          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
+            <ErrorCard
+              message={
+                projectErrorStatus === 403
+                  ? localize('com_ui_projects_permission_error')
+                  : localize('com_ui_project_load_error')
+              }
+              action={{
+                label: (
+                  <>
+                    <Refresh spinning={projectRetry.busy} />
+                    {localize('com_ui_retry')}
+                  </>
+                ),
+                onClick: projectRetry.run,
+                disabled: projectRetry.busy,
+                'aria-busy': projectRetry.busy,
+              }}
+            />
+          </div>
+        </>
+      );
+    }
+
+    return (
+      <>
+        {back(localize('com_ui_project'))}
+        <EmptyState icon={ProjectIcon} title={localize('com_ui_project_not_found')} />
+      </>
+    );
+  }
+
+  const { canEdit, canShare, canDelete } = projectRights(project);
+  if (canEdit) {
+    editorOf.current = project._id;
+  }
+  const couldEdit = editorOf.current === project._id;
+  const instructionsDate = formatProjectAddedDate(project.instructionsAt, locale);
+  const hasInstructionText = Boolean(project.instructions?.trim());
+  const hasDetailsColumn = hasInstructions || hasFiles;
+  const chatCount = project.conversationCount ?? 0;
+  const showChatMeta = chatCount > 0 || conversations.length > 0;
+
+  const actions = (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="shrink-0"
+        onClick={startProjectChat}
+        aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
       >
-        {project.instructions?.trim() ? (
-          <p className="text-text-secondary text-base leading-relaxed wrap-anywhere whitespace-pre-wrap">
-            {project.instructions}
-          </p>
-        ) : (
-          <EmptyState
-            icon={NotebookPen}
-            description={localize('com_ui_project_no_instructions')}
-            className="h-full"
+        <Plus className="size-4" aria-hidden="true" />
+        {!panel && <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>}
+      </Button>
+      {canShare && (
+        <GenericGrantAccessDialog
+          compact
+          resourceDbId={project._id}
+          resourceName={project.name}
+          resourceType={ResourceType.PROJECT}
+          sharedWith={project.sharedWith}
+          onGrantAccess={() => queryClient.invalidateQueries([QueryKeys.project, project._id])}
+          notice={
+            <p className="text-text-secondary text-sm">{localize('com_ui_project_share_notice')}</p>
+          }
+        />
+      )}
+      {canEdit && (
+        <TooltipAnchor
+          description={localize('com_ui_project_settings')}
+          side="bottom"
+          render={
+            <Button
+              ref={settingsButtonRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              aria-label={localize('com_ui_project_settings')}
+              onClick={(event) => openSettings('name', event.currentTarget)}
+            >
+              <Settings className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+    </>
+  );
+  return (
+    <section
+      aria-label={project.name}
+      data-workspace-panes=""
+      className="text-text-primary flex h-full min-h-0 min-w-0 flex-col"
+    >
+      {panel ? (
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
+          {back(project.name)}
+          <div className="flex items-center">{actions}</div>
+        </div>
+      ) : (
+        <>
+          {back(project.name)}
+          <WorkspaceActions>{actions}</WorkspaceActions>
+        </>
+      )}
+
+      {(canEdit || (couldEdit && isSettingsOpen)) && (
+        <ProjectSettingsDialog
+          open={isSettingsOpen}
+          onOpenChange={handleSettingsOpenChange}
+          project={project}
+          initialField={initialSettingsField}
+          showDelete={canDelete}
+          onDeleted={panel?.onBack}
+          triggerRef={settingsTriggerRef}
+          fallbackTriggerRef={settingsButtonRef}
+        />
+      )}
+      {(canEdit || (couldEdit && isInstructionsOpen)) && hasInstructions && (
+        <ProjectInstructionsDialog
+          open={isInstructionsOpen}
+          onOpenChange={(next) => setInstructionsFor(next ? projectId : undefined)}
+          project={project}
+          triggerRef={instructionsButtonRef}
+        />
+      )}
+
+      <div className="mb-6 flex min-w-0 items-start gap-4">
+        <span className="bg-surface-tertiary text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-xl">
+          <ProjectIcon className="size-6" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2
+            dir="auto"
+            className="line-clamp-2 min-w-0 text-xl font-semibold tracking-tight wrap-anywhere md:line-clamp-1"
+          >
+            {project.name}
+          </h2>
+          {project.owner != null && (
+            <p dir="auto" className="text-text-secondary mt-0.5 text-xs">
+              {localize('com_ui_project_shared_role', {
+                shared: formatSharedBy(localize, project.owner),
+                role: localize(canEdit ? 'com_ui_role_editor' : 'com_ui_role_viewer'),
+              })}
+            </p>
+          )}
+          {hasDescription &&
+            (project.description || !canEdit ? (
+              <p
+                dir="auto"
+                className="text-text-secondary mt-0.5 line-clamp-3 min-w-0 text-sm leading-relaxed wrap-anywhere"
+              >
+                {project.description}
+              </p>
+            ) : (
+              <Button
+                ref={descriptionButtonRef}
+                type="button"
+                variant="inline-link"
+                onClick={(event) => openSettings('description', event.currentTarget)}
+                className="mt-1"
+              >
+                {localize('com_ui_add_description')}
+              </Button>
+            ))}
+        </div>
+      </div>
+
+      <div
+        className={cn(
+          /* The inset keeps the focus ring of a button at the edge from being cut off. */
+          '-mx-1 -mt-1 flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-1 pt-1 pb-4',
+          !panel && 'lg:overflow-hidden lg:pb-0',
+          !panel &&
+            hasDetailsColumn &&
+            'lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:gap-12 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)]',
+        )}
+      >
+        <section
+          id={`${prefix}-chats`}
+          className={cn(
+            'flex min-w-0 flex-col',
+            /* Above the details it is as tall as its chats, so nothing blank parts the two. */
+            hasDetailsColumn ? 'shrink-0' : 'min-h-[24rem] flex-1',
+            !panel && 'lg:min-h-0 lg:flex-1',
+          )}
+          aria-labelledby={`${prefix}-chats-heading`}
+        >
+          <SharedChats openChat={panel?.openChat} key={project._id} project={project} />
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 id={`${prefix}-chats-heading`} className="flex items-baseline gap-2">
+              <span className={labelVariants({ variant: 'section' })}>
+                {localize('com_ui_chats')}
+              </span>
+              {showChatMeta && project.conversationCount != null && (
+                <span className="text-text-tertiary text-xs font-normal tabular-nums">
+                  {formatProjectCount(chatCount, locale)}
+                </span>
+              )}
+            </h2>
+            {showChatMeta && (
+              <DropdownPopup
+                portal={true}
+                focusLoop={true}
+                unmountOnHide={true}
+                menuId={sortMenuId}
+                isOpen={isSortMenuOpen}
+                setIsOpen={setIsSortMenuOpen}
+                trigger={
+                  <Ariakit.MenuButton
+                    aria-label={localize('com_ui_sort_chats_by')}
+                    render={<Button type="button" variant="ghost" size="sm" />}
+                  >
+                    <ArrowUpDown className="size-3.5" aria-hidden="true" />
+                    {selectedSortLabel}
+                  </Ariakit.MenuButton>
+                }
+                items={sortOptions.map((option) => ({
+                  label: option.label,
+                  ariaChecked: sortBy === option.value,
+                  icon:
+                    sortBy === option.value ? (
+                      <Check className="text-text-secondary size-4" aria-hidden="true" />
+                    ) : (
+                      <span className="size-4" aria-hidden="true" />
+                    ),
+                  onClick: () => setSortBy(option.value),
+                }))}
+              />
+            )}
+          </div>
+          <ProjectChatList
+            openChat={panel?.openChat}
+            conversations={conversations}
+            isLoading={isConversationsLoading}
+            isFetchingNextPage={isFetchingNextPage}
+            hasNextPage={hasNextPage}
+            isError={isConversationsError}
+            isRetrying={isConversationsFetching}
+            sortBy={sortBy}
+            emptyLabel={localize('com_ui_no_project_chats')}
+            loadMore={loadMoreChats}
+            onRetry={handleRetryChats}
           />
+        </section>
+
+        {hasDetailsColumn && (
+          <div
+            id={`${prefix}-details`}
+            className={cn(
+              'flex min-w-0 flex-col gap-8',
+              !panel && 'lg:-mx-1 lg:-mt-1 lg:min-h-0 lg:overflow-y-auto lg:px-1 lg:pt-1',
+            )}
+          >
+            {hasInstructions && (
+              <section
+                className="flex min-w-0 flex-col gap-2.5"
+                aria-labelledby={`${prefix}-instructions-heading`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h2
+                      id={`${prefix}-instructions-heading`}
+                      className={labelVariants({ variant: 'section' })}
+                    >
+                      {localize('com_ui_project_instructions')}
+                    </h2>
+                    <InfoHoverCard
+                      text={localize('com_ui_project_instructions_future_turns')}
+                      label={localize('com_ui_project_instructions_info')}
+                    />
+                  </div>
+                  {canEdit && (
+                    <Button
+                      ref={instructionsButtonRef}
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={localize('com_ui_project_edit_instructions')}
+                      onClick={() => setInstructionsFor(projectId)}
+                    >
+                      {hasInstructionText ? (
+                        <>
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          {localize('com_ui_edit')}
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="size-3.5" aria-hidden="true" />
+                          {localize('com_ui_add')}
+                        </>
+                      )}
+                    </Button>
+                  )}
+                </div>
+                {hasInstructionText ? (
+                  <p
+                    dir="auto"
+                    className="text-text-primary text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap"
+                  >
+                    {project.instructions}
+                  </p>
+                ) : (
+                  <EmptyState icon={ScrollText} title={localize('com_ui_none_yet')} />
+                )}
+                {project.instructionsEditor && instructionsDate && (
+                  <p className="text-text-tertiary text-xs">
+                    {localize('com_ui_project_instructions_changed', {
+                      name: project.instructionsEditor,
+                      date: instructionsDate.label,
+                    })}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {hasFiles && (
+              <ProjectResources
+                headingId={`${prefix}-resources-heading`}
+                key={project._id}
+                project={project}
+                canEdit={canEdit}
+              />
+            )}
+          </div>
         )}
       </div>
     </section>
-  );
-
-  const chatsSection = (
-    <section
-      className="flex h-full min-h-0 min-w-0 flex-col"
-      aria-labelledby="project-chats-heading"
-    >
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2
-          id="project-chats-heading"
-          className="text-text-primary flex items-baseline gap-2 text-sm font-semibold"
-        >
-          {localize('com_ui_chats')}
-          <span className="text-text-secondary tabular-nums">{project.conversationCount}</span>
-        </h2>
-        <DropdownPopup
-          portal={true}
-          focusLoop={true}
-          unmountOnHide={true}
-          menuId={sortMenuId}
-          isOpen={isSortMenuOpen}
-          setIsOpen={setIsSortMenuOpen}
-          trigger={
-            <Ariakit.MenuButton
-              aria-label={localize('com_ui_sort_chats_by')}
-              className="aria-expanded:bg-surface-hover"
-              render={<Button type="button" variant="ghost" size="sm" />}
-            >
-              <ArrowUpDown className="size-4" aria-hidden="true" />
-              {selectedSortLabel}
-            </Ariakit.MenuButton>
-          }
-          items={sortOptions.map((option) => ({
-            label: option.label,
-            ariaChecked: sortBy === option.value,
-            icon:
-              sortBy === option.value ? (
-                <Check className="text-text-secondary size-4" aria-hidden="true" />
-              ) : (
-                <span className="size-4" aria-hidden="true" />
-              ),
-            onClick: () => setSortBy(option.value),
-          }))}
-        />
-      </div>
-      <ProjectChatList
-        conversations={conversations}
-        isLoading={isConversationsLoading}
-        isFetchingNextPage={isFetchingNextPage}
-        hasNextPage={hasNextPage}
-        sortBy={sortBy}
-        emptyLabel={localize('com_ui_no_project_chats')}
-        loadMore={() => fetchNextPage()}
-      />
-    </section>
-  );
-
-  const filesSection = isRagEnabled ? (
-    <ProjectResources key={project._id} project={project} />
-  ) : null;
-
-  /** react-resizable-panels reads drag deltas physically, so under RTL the group
-   *  stays LTR and renders these in reverse, each panel restoring the document
-   *  direction for its content. */
-  const workspacePanels = [
-    <ResizablePanel
-      key="details"
-      id="project-details"
-      {...(reversed ? { dir: direction } : {})}
-      defaultSize="45"
-      minSize="25"
-      maxSize="70"
-      className="min-w-0"
-    >
-      <div className="flex h-full min-h-0 min-w-0 flex-col gap-4 py-6 ps-4 md:ps-6">
-        <div className="pe-3">{detailsHeader}</div>
-        {/** The gutter before the workspace separator lives on each section rather than
-         *  this column, so the details group reaches the panel edge and its horizontal
-         *  separator overlaps the vertical one. Dragging that overlap resizes both
-         *  groups at once, which is what moves all three panels together. */}
-        <div ref={detailsGroupRef} className="min-h-0 flex-1">
-          <ResizablePanelGroup
-            orientation="vertical"
-            id="project-details-panels"
-            defaultLayout={detailsLayout.defaultLayout}
-            onLayoutChanged={detailsLayout.onLayoutChanged}
-            resizeTargetMinimumSize={RESIZE_TARGET_SIZE}
-            className="h-full"
-          >
-            <ResizablePanel
-              id="project-instructions"
-              defaultSize="55"
-              minSize={detailsPanelMinSize}
-              className="min-h-0"
-            >
-              <div className="h-full pe-3 pb-3">{instructionsSection}</div>
-            </ResizablePanel>
-            {filesSection != null && (
-              <>
-                <ResizableHandleAlt withHandle />
-                <ResizablePanel
-                  id="project-files"
-                  defaultSize="45"
-                  minSize={detailsPanelMinSize}
-                  className="min-h-0"
-                >
-                  <div className="h-full pe-3 pt-3">{filesSection}</div>
-                </ResizablePanel>
-              </>
-            )}
-          </ResizablePanelGroup>
-        </div>
-      </div>
-    </ResizablePanel>,
-    /* The separator binds to its neighbours when it mounts, so it remounts with the order;
-     * the panels keep their keys and their content. */
-    <ResizableHandleAlt key={`handle-${direction}`} withHandle />,
-    <ResizablePanel
-      key="chats"
-      id="project-chats"
-      {...(reversed ? { dir: direction } : {})}
-      defaultSize="55"
-      minSize="30"
-      className="min-w-0"
-    >
-      <div className="flex h-full min-h-0 min-w-0 flex-col py-6 ps-3 pe-4 md:pe-6">
-        {chatsSection}
-      </div>
-    </ResizablePanel>,
-  ];
-
-  return (
-    <main className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 min-w-0 flex-col">
-      <header className="border-border-light bg-surface-primary-alt sticky top-0 z-10 border-b">
-        <div className="flex h-14 w-full items-center gap-2 px-4 md:px-6">
-          {isSmallScreen ? <OpenSidebar className="size-9 shrink-0" /> : null}
-          <Button
-            type="button"
-            variant="section-action"
-            size="sm"
-            onClick={() => navigate('/projects')}
-            className="-ms-1.5"
-          >
-            <ArrowLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
-            {localize('com_ui_all_projects')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            shape="round"
-            className="ms-auto shrink-0"
-            variant="default"
-            onClick={startProjectChat}
-            aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
-          </Button>
-          <DropdownPopup
-            portal={true}
-            focusLoop={true}
-            unmountOnHide={true}
-            menuId={projectMenuId}
-            isOpen={isProjectMenuOpen}
-            setIsOpen={setIsProjectMenuOpen}
-            trigger={
-              <Ariakit.MenuButton
-                aria-label={localize('com_ui_project_options')}
-                className="aria-expanded:bg-surface-hover shrink-0"
-                render={<Button type="button" variant="outline" size="icon" />}
-              >
-                <MoreHorizontal className="size-5" aria-hidden="true" />
-              </Ariakit.MenuButton>
-            }
-            items={[
-              {
-                label: localize('com_ui_delete_project_action'),
-                icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-                onClick: () => setIsDeleteOpen(true),
-                hideOnClick: false,
-                ref: deleteMenuRef,
-                render: (props) => <button {...props} />,
-              },
-            ]}
-          />
-        </div>
-      </header>
-
-      <ProjectDeleteDialog
-        open={isDeleteOpen}
-        onOpenChange={setIsDeleteOpen}
-        project={project}
-        triggerRef={deleteMenuRef}
-      />
-      <ProjectInstructionsDialog
-        open={isInstructionsOpen}
-        onOpenChange={setIsInstructionsOpen}
-        project={project}
-        triggerRef={instructionsButtonRef}
-      />
-
-      {isSmallScreen ? (
-        /** Panels need a bounded height to resize against, which a stacked phone
-         *  layout cannot give them; scroll the column instead. */
-        <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-6">
-          {detailsHeader}
-          <div className="h-72 shrink-0">{instructionsSection}</div>
-          {filesSection != null && <div className="h-72 shrink-0">{filesSection}</div>}
-          <div className="flex min-h-[26.25rem] flex-col">{chatsSection}</div>
-        </div>
-      ) : (
-        <ResizablePanelGroup
-          orientation="horizontal"
-          id="project-workspace"
-          defaultLayout={workspaceLayout.defaultLayout}
-          onLayoutChanged={workspaceLayout.onLayoutChanged}
-          resizeTargetMinimumSize={RESIZE_TARGET_SIZE}
-          className="min-h-0 flex-1"
-          {...(reversed ? { dir: 'ltr' } : {})}
-        >
-          {reversed ? workspacePanels.reverse() : workspacePanels}
-        </ResizablePanelGroup>
-      )}
-    </main>
   );
 }

@@ -21,11 +21,9 @@ import {
   getPredecessorMismatchStartResponse,
   START_GENERATION_READINESS_TIMEOUT_MS,
 } from './start';
-import {
-  GENERATION_PROTOCOL_VERSION,
-  getGenerationProtocolVersion,
-  supportsGenerationProtocolV2,
-} from '../protocol';
+import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
+import { restoreRefusedStart, restoreReleasedSource } from './steers';
+import { isInitialNewConversation } from './messages';
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -39,6 +37,24 @@ export async function startGeneration(
   host: ResumableHost,
   currentSubmission: TSubmission,
   signal?: AbortSignal,
+  transportSignal: AbortSignal | undefined = signal,
+): Promise<StartGenerationResult | null> {
+  try {
+    return await requestGeneration(run, host, currentSubmission, signal, transportSignal);
+  } finally {
+    /** A pane that left took its queued rows along. A reply that named no chat hands them back. */
+    if (signal?.aborted) {
+      host.queue.settleFirstQueue?.(currentSubmission, null);
+    }
+  }
+}
+
+async function requestGeneration(
+  run: ResumableRun,
+  host: ResumableHost,
+  currentSubmission: TSubmission,
+  signal: AbortSignal | undefined,
+  transportSignal: AbortSignal | undefined,
 ): Promise<StartGenerationResult | null> {
   const payloadData = createPayload(currentSubmission);
   let { payload } = payloadData;
@@ -71,8 +87,26 @@ export async function startGeneration(
     }
     requestAttempts += 1;
     try {
-      const data = await host.start({ server: url, payload }, { signal });
+      const data = await host.start({ server: url, payload }, { signal: transportSignal });
       if (signal?.aborted) {
+        const owner = getStartGenerationConversationId(data) ?? getStartGenerationStreamId(data);
+        if (owner && !transportSignal?.aborted && !isUnnegotiatedV2StartControl(data)) {
+          const original = !isReplacedStartResponse(data);
+          const responseMessageId =
+            original &&
+            data &&
+            typeof data === 'object' &&
+            'responseMessageId' in data &&
+            typeof data.responseMessageId === 'string'
+              ? data.responseMessageId
+              : undefined;
+          host.queue.settleFirstQueue?.(
+            currentSubmission,
+            owner,
+            original ? (getStartGenerationCreatedAt(data) ?? undefined) : undefined,
+            responseMessageId,
+          );
+        }
         return null;
       }
       if (isSettledStartResponse(data)) {
@@ -124,6 +158,16 @@ export async function startGeneration(
         return {
           status: 'stream',
           streamId,
+          ...(data != null &&
+            typeof data === 'object' &&
+            'parentMessageId' in data &&
+            typeof data.parentMessageId === 'string' && { parentMessageId: data.parentMessageId }),
+          ...(data != null &&
+            typeof data === 'object' &&
+            'responseMessageId' in data &&
+            typeof data.responseMessageId === 'string' && {
+              responseMessageId: data.responseMessageId,
+            }),
           resumed,
           generationProtocolVersion,
           ...(generationCreatedAt != null && { generationCreatedAt }),
@@ -196,26 +240,21 @@ export async function startGeneration(
 
   host.logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
+  /** Whatever the start answered, the pane cannot learn a chat from it. Clearing the submission
+   * below detaches the rows, so hand them back first. An ambiguous reply may still have started
+   * the run, which is why they return for a manual send. */
+  if (
+    isInitialNewConversation(currentSubmission) &&
+    host.queue.detachFirstQueue?.(currentSubmission)
+  ) {
+    host.queue.settleFirstQueue?.(currentSubmission, null);
+  }
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
-  const responseStatus = startError?.response?.status;
-  if (responseStatus != null && responseStatus >= 400 && responseStatus < 500) {
-    const recoverySteerId = getRecoverySteerId(currentSubmission);
-    const conversationId = currentSubmission.conversation?.conversationId;
-    const recoveryRejected =
-      errorData != null &&
-      typeof errorData === 'object' &&
-      'code' in errorData &&
-      (errorData.code === 'RECOVERY_PAYLOAD_MISMATCH' ||
-        errorData.code === 'INVALID_RECOVERY_REQUEST');
-    if (recoveryRejected && recoverySteerId != null && conversationId) {
-      host.steers.blockRecovery(conversationId, recoverySteerId);
-    }
-    // The server rejected admission before exposing a generation. Restore
-    // the exact queue row/position; ambiguous transport/5xx outcomes must
-    // first reconcile durable state instead of risking a duplicate start.
-    host.steers.restoreQueued(currentSubmission);
-  } else {
+  // The server rejected admission before exposing a generation. Restore
+  // the exact queue row/position; ambiguous transport/5xx outcomes must
+  // first reconcile durable state instead of risking a duplicate start.
+  if (!restoreRefusedStart(host.steers, currentSubmission, startError)) {
     const recoverySteerId = getRecoverySteerId(currentSubmission);
     const recoveryConvoId = currentSubmission.conversation?.conversationId;
     if (recoverySteerId != null && recoveryConvoId) {
@@ -224,19 +263,13 @@ export async function startGeneration(
         if (signal?.aborted) {
           return null;
         }
-        const releasedSource = status.unrecoveredSteers?.find(
-          (steer) => steer.steerId === recoverySteerId,
+        restoreReleasedSource(
+          host.steers,
+          recoveryConvoId,
+          recoverySteerId,
+          status,
+          GENERATION_PROTOCOL_VERSION,
         );
-        if (
-          status.active === false &&
-          supportsGenerationProtocolV2(status) &&
-          releasedSource != null
-        ) {
-          host.steers.convertToQueued(recoveryConvoId, [releasedSource], {
-            generationProtocolVersion: GENERATION_PROTOCOL_VERSION,
-            allowPreviouslyConvertedIds: [recoverySteerId],
-          });
-        }
       } catch (error) {
         if (signal?.aborted) {
           return null;

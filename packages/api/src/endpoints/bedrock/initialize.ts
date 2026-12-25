@@ -82,6 +82,21 @@ function getUserCredentialValue(
 }
 
 /**
+ * The region a side call (title, activity label) takes from the agent it serves, so it runs where
+ * the turn does. Only on the agent's own Bedrock endpoint; a different endpoint keeps its own.
+ */
+export function getAgentRegion(
+  agent: { endpoint?: string | null; model_parameters?: { region?: string } | null },
+  endpoint: string,
+): { region?: string } {
+  const region = agent.model_parameters?.region;
+  if (endpoint !== EModelEndpoint.bedrock || agent.endpoint !== endpoint || !region) {
+    return {};
+  }
+  return { region };
+}
+
+/**
  * Initializes Bedrock endpoint configuration.
  *
  * This module handles configuration for AWS Bedrock endpoints, including support for
@@ -222,11 +237,16 @@ export async function initializeBedrock(
 
   const configOptions: Record<string, unknown> = {};
 
+  const { system: _system, ...bedrockModelParameters } = (model_parameters ?? {}) as Record<
+    string,
+    unknown
+  >;
+
   const llmConfig = bedrockOutputParser(
     bedrockInputParser.parse(
       removeNullishValues({
         ...requestOptions,
-        ...(model_parameters ?? {}),
+        ...bedrockModelParameters,
       }),
     ),
   ) as InitializeResultBase['llmConfig'] & {
@@ -239,6 +259,7 @@ export async function initializeBedrock(
     guardrailConfig?: GuardrailConfiguration;
     applicationInferenceProfile?: string;
   };
+  delete (llmConfig as Record<string, unknown>).system;
 
   if (bedrockConfig?.guardrailConfig) {
     llmConfig.guardrailConfig = {

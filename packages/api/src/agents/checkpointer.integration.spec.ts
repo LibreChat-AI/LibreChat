@@ -2,7 +2,6 @@ import mongoose from 'mongoose';
 import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { MongoDBSaver } from '@langchain/langgraph-checkpoint-mongodb';
 import { emptyCheckpoint, ERROR, INTERRUPT } from '@langchain/langgraph-checkpoint';
 import {
   getAgentCheckpointer,
@@ -93,7 +92,7 @@ afterEach(async () => {
 });
 
 describe('checkpointer (mongodb-memory-server integration)', () => {
-  it('builds a real MongoDBSaver when Mongo is connected', async () => {
+  it('builds a durable saver when Mongo is connected', async () => {
     const saver = await getAgentCheckpointer(MONGO_CFG);
     expect(saver).toBeDefined();
     // setup() created the checkpoint collection with a TTL index on `upserted_at`.
@@ -724,6 +723,96 @@ describe('checkpointer (mongodb-memory-server integration)', () => {
   });
 });
 
+describe('a checkpoint index build that never settles', () => {
+  /** The collection does not exist until one of its indexes is built. */
+  const expiring = async () => {
+    const collection = mongoose.connection.db!.collection('agent_checkpoints');
+    const indexes = await collection.indexes().catch(() => []);
+    return indexes.some((index) => index.expireAfterSeconds === MONGO_CFG.ttl);
+  };
+  const appears = async () => {
+    const until = Date.now() + 5_000;
+    while (!(await expiring()) && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return expiring();
+  };
+  /** Runs out every wait of a first build, on a faked clock. */
+  const build = async (config: typeof MONGO_CFG) => {
+    let settled = false;
+    const saver = getAgentCheckpointer(config).finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      await jest.advanceTimersByTimeAsync(1_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return saver;
+  };
+  const stall = () => new Promise<never>(() => undefined);
+
+  beforeEach(async () => {
+    await mongoose.connection.dropDatabase();
+    __resetCheckpointerForTests();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('@scenario:index-wait hands out the saver, then builds the index on a later call', async () => {
+    const createIndex = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(stall);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const saver = await build(MONGO_CFG);
+    jest.useRealTimers();
+    expect(saver).toBeDefined();
+    createIndex.mockRestore();
+    expect(await expiring()).toBe(false);
+
+    expect(await getAgentCheckpointer(MONGO_CFG)).toBe(saver);
+
+    expect(await appears()).toBe(true);
+  });
+
+  it('@scenario:index-wait retries the current saver when an older retry ends after it', async () => {
+    const older = {
+      ...MONGO_CFG,
+      checkpointCollectionName: 'older_checkpoints',
+      checkpointWritesCollectionName: 'older_checkpoint_writes',
+    };
+    /** A peer's build first, so the older retry outlasts the newer saver's first wait. */
+    let conflicts = 0;
+    const createIndex = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(function (this: mongoose.mongo.Collection) {
+        if (conflicts > 0 && this.collectionName.startsWith('older')) {
+          conflicts -= 1;
+          return Promise.reject(
+            new mongoose.mongo.MongoServerError({
+              code: 40333,
+              message: 'index build in progress',
+            }),
+          );
+        }
+        return stall();
+      });
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await build(older);
+    conflicts = 4;
+    await getAgentCheckpointer(older);
+    const saver = await build(MONGO_CFG);
+    jest.useRealTimers();
+    createIndex.mockRestore();
+
+    expect(await getAgentCheckpointer(MONGO_CFG)).toBe(saver);
+
+    expect(await appears()).toBe(true);
+  });
+});
+
 describe('LazyMongoSaver (lazy persistence — mongodb-memory-server)', () => {
   it('does NOT persist a clean-exit checkpoint (a bare put with no pending writes)', async () => {
     const saver = await getAgentCheckpointer(MONGO_CFG);
@@ -883,7 +972,6 @@ describe('LazyMongoSaver (lazy persistence — mongodb-memory-server)', () => {
         })
         .addEdge(START, 'a')
         .addEdge('a', END)
-        // version skew between checkpoint-mongodb's BaseCheckpointSaver and langgraph's.
         .compile({ checkpointer: saver as never });
 
     // Clean run → nothing persisted.
@@ -1019,16 +1107,9 @@ describe('LazyMongoSaver checkpoint size guard (mongodb-memory-server integratio
   // serialized state on the persist path, WARNS past a soft threshold, and REJECTS past a hard
   // limit BEFORE the write — a typed CheckpointTooLargeError instead of a raw BSONObjectTooLarge.
   // Thresholds are shrunk here so payloads stay tiny while exercising the real serde + Mongo.
-  const clientForSaver = () =>
-    // mongoose vends the live MongoClient; the driver type resolves to a different `mongodb` copy
-    // than checkpoint-mongodb's, so the cast mirrors buildMongoSaver in checkpointer.ts.
-    mongoose.connection.getClient() as unknown as ConstructorParameters<
-      typeof MongoDBSaver
-    >[0]['client'];
-
   const makeSaver = (overrides?: { warnBytes?: number; hardLimitBytes?: number }) =>
     new LazyMongoSaver({
-      client: clientForSaver(),
+      client: mongoose.connection.getClient(),
       checkpointCollectionName: 'agent_checkpoints',
       checkpointWritesCollectionName: 'agent_checkpoint_writes',
       ttl: 3600,
@@ -1213,16 +1294,11 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
   /** Amazon DocumentDB: "Existing index build in progress on the same collection." */
   const INDEX_BUILD_ALREADY_IN_PROGRESS = 40333;
 
-  const clientForSaver = () =>
-    mongoose.connection.getClient() as unknown as ConstructorParameters<
-      typeof MongoDBSaver
-    >[0]['client'];
-
   /** Bound to Mongoose's database the way `buildMongoSaver` binds it, so the
    * index assertions below read the collections the saver actually built. */
   const makeSaver = () =>
     new LazyMongoSaver({
-      client: clientForSaver(),
+      client: mongoose.connection.getClient(),
       dbName: mongoose.connection.db?.databaseName,
       checkpointCollectionName: CHECKPOINTS,
       checkpointWritesCollectionName: WRITES,
@@ -1252,7 +1328,11 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
   function patchCreateIndex(handler: (build: IndexBuild) => Promise<string>): () => void {
     const prototype = mongoose.mongo.Collection.prototype;
     const createIndex = prototype.createIndex;
-    prototype.createIndex = function (this: mongoose.mongo.Collection, spec, options) {
+    prototype.createIndex = function (
+      this: mongoose.mongo.Collection,
+      spec,
+      options?: import('mongodb').CreateIndexesOptions,
+    ) {
       const indexName =
         options?.name ??
         Object.entries(spec)
@@ -1261,7 +1341,7 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
       return handler({
         collectionName: this.collectionName,
         indexName,
-        build: () => createIndex.call(this, spec, options),
+        build: () => createIndex.bind(this)(spec, options),
       });
     };
     return () => {

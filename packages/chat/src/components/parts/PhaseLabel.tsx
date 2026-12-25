@@ -5,7 +5,7 @@ import type { NamedExoticComponent } from 'react';
 /** Matches `EXPAND_TRANSITION` so the panel and ticker follow the same curve.
  *  The shared class sets animation timing: Tailwind's `ease-*` also names
  *  transition timing, which makes an arbitrary easing value ambiguous. */
-export const FOLD_EASING = 'duration-300 animation-ease-fold';
+export const FOLD_EASING = 'duration-300 animation-ease-fold transition-none';
 
 /**
  * The phase header is a ticker, not a title. A client-synthesized card

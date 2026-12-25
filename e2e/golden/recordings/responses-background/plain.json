@@ -1,0 +1,347 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "background": true,
+        "completed_at": null,
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "queued",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": null,
+        "user": null
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "read": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1101,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 101,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": true,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Done later",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:1>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 1101,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 101,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 1101,
+            "output_tokens": 101,
+            "total_tokens": 1202
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 1202
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Take your time",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": true,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 1101,
+        "keyId": "<object:3>",
+        "outputTokens": 101,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Take your time",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Take your time",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "Done later",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1101,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 101,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": true,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "id": "<item:1>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "usage": {
+              "input_tokens": 1101,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 101,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 1101,
+                "output_tokens": 101,
+                "total_tokens": 1202
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 1202
+            }
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Agent",
+        "text": "Done later",
+        "tokenCount": 101,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

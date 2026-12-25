@@ -1,0 +1,150 @@
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { FilterInput } from '@librechat/client';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import type { ChatTab } from '~/components/Conversations/chatFilters';
+import {
+  chatTabAtom,
+  chatSortAtom,
+  chatFilterTagsAtom,
+  chatFilterStatusAtom,
+  setChatFilterStatusAtom,
+} from '~/components/Conversations/chatFilters';
+import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import { useConversationsInfiniteQuery, useTitleGeneration } from '~/data-provider';
+import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
+import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
+import { WorkspaceActions, WorkspaceSearch } from './presentation';
+import useNewChat from '~/hooks/Conversations/useNewChat';
+import CreateButton from './CreateButton';
+import WorkspaceTabs from './Tabs';
+import ChatList from './ChatList';
+
+export default function Chats() {
+  const localize = useLocalize();
+  const { isAuthenticated } = useAuthContext();
+  useTitleGeneration(isAuthenticated);
+  useFreshLocalDay();
+  const searchId = useId();
+  const [search, setSearch] = useState('');
+  const query = useDebounce(search.trim(), 250);
+  const sort = useAtomValue(chatSortAtom);
+  const archived = useAtomValue(chatFilterStatusAtom) === 'archived';
+  const setStatus = useSetAtom(setChatFilterStatusAtom);
+  const [view, setView] = useAtom(chatTabAtom);
+  const tab: ChatTab = archived ? 'archived' : view;
+  const tags = useAtomValue(chatFilterTagsAtom);
+  const facets = useAtomValue(chatFacetParamsAtom);
+  const listing = useConversationsInfiniteQuery(
+    {
+      search: query || undefined,
+      isArchived: archived || undefined,
+      pinned: tab === 'pinned' || undefined,
+      sortBy: sort.field,
+      sortDirection: sort.direction,
+      tags: tags.length ? tags : undefined,
+      ...facets,
+      sharedOnly: tab === 'shared' || facets.sharedOnly,
+    },
+    { enabled: isAuthenticated },
+  );
+  const selectTab = useCallback(
+    (next: ChatTab) => {
+      setStatus(next === 'archived' ? 'archived' : 'active');
+      if (next !== 'archived') {
+        setView(next);
+      }
+    },
+    [setStatus, setView],
+  );
+  const suspended = search.trim() !== query || listing.isPreviousData === true;
+  /** A cursor page that failed has to be requested again. Refetching the pages
+   *  already on screen would drop that cursor and can loop. The fetching flag
+   *  is already clear on the render that reports the error, so the kind of
+   *  request is remembered from the render before it. */
+  const sawNextPageRef = useRef(false);
+  const nextPageFailedRef = useRef(false);
+  if (listing.isFetchingNextPage) {
+    sawNextPageRef.current = true;
+  }
+  if (listing.isError) {
+    if (sawNextPageRef.current) {
+      nextPageFailedRef.current = true;
+    }
+  } else if (!listing.isFetching && !listing.isFetchingNextPage) {
+    sawNextPageRef.current = false;
+    nextPageFailedRef.current = false;
+  }
+  const conversations = useMemo(
+    () => listing.data?.pages.flatMap((page) => page.conversations) ?? [],
+    [listing.data],
+  );
+  const scrollKey = useMemo(
+    () => JSON.stringify({ query, sort, tab, tags, facets }),
+    [facets, query, sort, tab, tags],
+  );
+  const loadMore = useCallback(() => {
+    if (suspended || listing.isFetchingNextPage || listing.isError || !listing.hasNextPage) {
+      return;
+    }
+    void listing.fetchNextPage({ cancelRefetch: false });
+  }, [listing, suspended]);
+  const retry = useCallback(() => {
+    if (nextPageFailedRef.current) {
+      void listing.fetchNextPage({ cancelRefetch: false });
+      return;
+    }
+    void listing.refetch();
+  }, [listing]);
+  const { startNewChat } = useNewChat();
+
+  return (
+    <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_chats')}>
+      <WorkspaceSearch>
+        <div role="search" className="flex min-w-0 flex-1 items-center gap-2">
+          <ChatFilterMenu field status={false} />
+          <div className="min-w-0 flex-1">
+            <FilterInput
+              inputId={searchId}
+              label={localize('com_ui_search_chats')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              resultCount={
+                suspended || listing.isLoading || listing.isError ? undefined : conversations.length
+              }
+              hasMoreResults={listing.hasNextPage === true}
+            />
+          </div>
+        </div>
+      </WorkspaceSearch>
+      <WorkspaceActions>
+        <CreateButton label={localize('com_ui_new_chat')} onClick={startNewChat} />
+      </WorkspaceActions>
+      <WorkspaceTabs
+        label={localize('com_ui_chats')}
+        tabs={[
+          { id: 'all', label: localize('com_ui_all_proper') },
+          { id: 'pinned', label: localize('com_ui_pinned') },
+          { id: 'shared', label: localize('com_ui_shared') },
+          { id: 'archived', label: localize('com_ui_archived') },
+        ]}
+        selected={tab}
+        onSelect={selectTab}
+      >
+        <ChatList
+          conversations={conversations}
+          sort={sort}
+          tab={tab}
+          isLoading={listing.isLoading}
+          isFetchingNextPage={listing.isFetchingNextPage}
+          hasNextPage={!suspended && listing.hasNextPage === true}
+          isError={listing.isError}
+          suspended={suspended}
+          query={query}
+          scrollKey={scrollKey}
+          onLoadMore={loadMore}
+          onRetry={retry}
+        />
+      </WorkspaceTabs>
+    </section>
+  );
+}

@@ -158,12 +158,19 @@ describe('getMachineClientId', () => {
 
     await runMiddleware(deps, createRequest(), createResponse(), next);
 
-    expect(deps.verifyAccessToken).toHaveBeenCalledWith(TOKEN, {
-      enabled: true,
-      issuer: 'https://issuer.example.com',
-      tokenUse: 'access',
-      requiredScopes: ['agents-api/manage'],
-    });
+    expect(deps.verifyAccessToken).toHaveBeenCalledWith(
+      TOKEN,
+      {
+        enabled: true,
+        issuer: 'https://issuer.example.com',
+        tokenUse: 'access',
+        requiredScopes: ['agents-api/manage'],
+      },
+      {
+        downloader: expect.anything(),
+        operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }),
+      },
+    );
     expect(next).toHaveBeenCalledTimes(1);
   });
 
@@ -213,11 +220,18 @@ describe('createAgentManagementAuth', () => {
     await runMiddleware(deps, req, res, next);
 
     expect(deps.getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
-    expect(deps.verifyAccessToken).toHaveBeenCalledWith(TOKEN, {
-      enabled: true,
-      issuer: 'https://issuer.example.com',
-      audience: 'https://agents.example.com',
-    });
+    expect(deps.verifyAccessToken).toHaveBeenCalledWith(
+      TOKEN,
+      {
+        enabled: true,
+        issuer: 'https://issuer.example.com',
+        audience: 'https://agents.example.com',
+      },
+      {
+        downloader: expect.anything(),
+        operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }),
+      },
+    );
     expect(deps.findUser).toHaveBeenCalledWith({ _id: USER_ID, tenantId: TENANT_ID });
     expect(lookupTenant).toBe(TENANT_ID);
     expect(downstreamTenant).toBe(TENANT_ID);
@@ -476,5 +490,40 @@ describe('createAgentManagementAuth', () => {
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(deps.findUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('conversation metadata admission', () => {
+  it('requires explicit conversation read access on the machine binding', async () => {
+    const deps = createDeps();
+    const res = createResponse();
+    const next = jest.fn();
+    await createAgentManagementAuth(deps, { requireConversationRead: true })(
+      createRequest(),
+      res,
+      next,
+    );
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(deps.findUser).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('shares existing principal resolution for an opted-in machine binding', async () => {
+    const config = createConfig();
+    const binding = config.endpoints?.agents?.managementApi?.auth?.clients[0];
+    if (!binding) throw new Error('Expected the management fixture binding');
+    binding.conversationRead = true;
+    const deps = createDeps({ getAppConfig: jest.fn().mockResolvedValue(config) });
+    const res = createResponse();
+    const next = jest.fn();
+    await createAgentManagementAuth(deps, { requireConversationRead: true })(
+      createRequest(),
+      res,
+      next,
+    );
+    expect(deps.getAppConfig).toHaveBeenCalledTimes(1);
+    expect(deps.findUser).toHaveBeenCalledWith({ _id: USER_ID, tenantId: TENANT_ID });
+    expect(deps.isPrincipalActive).toHaveBeenCalledWith(USER_ID);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });

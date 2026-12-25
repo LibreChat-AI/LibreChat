@@ -28,6 +28,7 @@ export default function HeaderMenu({
   className,
   readOnly = false,
   pullRequestConversationId,
+  handoffItem,
 }: {
   startupConfig?: TStartupConfig;
   /** A read-only subagent thread offers share and export but no edits to the chat. */
@@ -37,6 +38,7 @@ export default function HeaderMenu({
   /** The saved conversation whose pull request this menu offers; none for a new chat or a child thread. */
   pullRequestConversationId?: string;
   className?: string;
+  handoffItem?: t.MenuItemProps;
 }) {
   const localize = useLocalize();
   const menuId = useId();
@@ -116,6 +118,8 @@ export default function HeaderMenu({
     pushGroup(pullRequest.item);
   }
 
+  if (handoffItem) pushGroup(handoffItem);
+
   if (exportShare.show) {
     pushGroup(...exportShare.items);
   }
@@ -150,6 +154,7 @@ export default function HeaderMenu({
   return (
     <BookmarkContext.Provider value={{ bookmarks: bookmarks.bookmarks }}>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         menuId={menuId}
         focusLoop={true}
@@ -174,7 +179,7 @@ export default function HeaderMenu({
                   />
                 }
               >
-                <Ellipsis className="icon-md" aria-hidden="true" />
+                <Ellipsis className="size-4" aria-hidden="true" />
                 {exportShare.hasSharedLink && (
                   <span
                     className="bg-status-info ring-presentation absolute -inset-e-0.5 -top-0.5 size-2 rounded-full ring-2"

@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { createStore, Provider } from 'jotai';
+import { useLocalize } from '@librechat/client';
 import { act, renderHook } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -15,15 +16,19 @@ import type { QueueEnqueue } from '../enqueue';
 import type { SubmitSteer } from '../submit';
 import {
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '../../composer';
 import { formatPastedText, isComposerFileTaken, releaseComposerFile } from '../../../core';
 import { createTurnServices } from '../../chat/__fixtures__/services';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import { SteerHostProvider } from '../../steer/host';
 import useDuringRunActions from '../actions';
 import { useTurns } from '../../chat/turns';
 import useComposerTake from '../composer';
+
+beforeAll(initEnglish);
 
 const conversationId = 'paste-fallback-conversation';
 const reasoningStateKey = conversationId;
@@ -68,7 +73,7 @@ const createHost = (
   useFetchStreamStatus: () => async () => ({ active: false }),
   useRouteConversationId: () => undefined,
   useCodeApprovalInputs: () => ({ conversation: null, reachable: { agents: [], complete: true } }),
-  useLocalize: () => (key) => key,
+  useLocalize,
   useNotify: () => notify,
   useFileMap: () => undefined,
   useClearFilesToDelete: () => clearFilesToDelete,
@@ -133,9 +138,7 @@ function setupSteering({
         filesLoading,
         canSteer,
         canControlGeneration: true,
-        hasRealConvoId: true,
         duringRunActive: true,
-        pausedOnApproval: false,
         effectiveAction,
         pendingReasoningOverride,
         enqueue,
@@ -233,7 +236,8 @@ describe('during-run pasted text fallback', () => {
     expect(chat.stopGenerating).not.toHaveBeenCalled();
     expect(chat.store.get(pendingQuotesByConvoId(conversationId))).toEqual(['keep this quote']);
     expect(chat.notify).toHaveBeenCalledWith({
-      message: 'com_ui_pasted_text_wait_upload',
+      message:
+        'This paste is too long to send inline during a response. Wait for its upload to finish, then try again.',
       status: 'warning',
     });
     const completed = setupSteering({
@@ -266,6 +270,29 @@ describe('during-run pasted text fallback', () => {
     expect(isComposerFileTaken('done-file')).toBe(true);
     expect(isComposerFileTaken('pending-paste')).toBe(true);
   });
+
+  it.each(['steer', 'queue', 'interrupt'] as const)(
+    'takes the replies to quoted passages along through %s, and keeps them when refused',
+    (effectiveAction) => {
+      const replies = [{ quote: 'passage', reply: 'reply' }];
+      const atom = pendingRepliesByConvoId(conversationId);
+      const chat = setupSteering({ files: new Map(), effectiveAction });
+      chat.store.set(atom, replies);
+      act(() => {
+        expect(chat.actions.submitDuringRun('')).toBe(true);
+      });
+      const taken = effectiveAction === 'queue' ? chat.enqueue : chat.submitSteer;
+      expect(taken.mock.calls[0][0]).toBe('> passage\n\nreply');
+      expect(chat.store.get(atom)).toEqual([]);
+
+      const refused = setupSteering({ files: new Map(), effectiveAction, filesLoading: true });
+      refused.store.set(atom, replies);
+      act(() => {
+        expect(refused.actions.submitDuringRun('more')).toBe(false);
+      });
+      expect(refused.store.get(atom)).toEqual(replies);
+    },
+  );
 
   it('preserves attachments, quotes and draft on a refused steer', () => {
     const files = createFiles();

@@ -1,4 +1,4 @@
-import { skillSyncConfigSchema } from 'librechat-data-provider';
+import { DEFAULT_GITHUB_SKILL_SYNC_API_URL, skillSyncConfigSchema } from 'librechat-data-provider';
 import type { SkillSyncConfig } from 'librechat-data-provider';
 import type { GitHubSkillSyncRunner } from './github';
 
@@ -147,6 +147,27 @@ function withAdminReadableTenantScope(
   };
 }
 
+function effectiveApiUrl(
+  source: ResolvedGitHubSkillSyncConfig['sources'][number] | undefined,
+): string {
+  return source?.apiUrl ?? DEFAULT_GITHUB_SKILL_SYNC_API_URL;
+}
+
+/**
+ * Custom GitHub API destinations decide where the server's bearer token is sent,
+ * so any override that introduces, alters, or removes a source's `apiUrl`
+ * relative to the base YAML config must not receive server credentials.
+ */
+function hasOverriddenApiUrl(
+  resolved: SkillSyncConfigWithGitHub,
+  base: SkillSyncConfigWithGitHub | undefined,
+): boolean {
+  const baseSourceById = new Map(base?.github.sources.map((source) => [source.id, source]) ?? []);
+  return resolved.github.sources.some(
+    (source) => effectiveApiUrl(source) !== effectiveApiUrl(baseSourceById.get(source.id)),
+  );
+}
+
 function getRequestSkillSyncConfig(
   appConfig: SkillSyncAppConfigLike | undefined,
   user: SkillSyncRequestUser | undefined,
@@ -255,14 +276,22 @@ export function createSkillSyncTriggerOrchestrator(
   const staleRunningMs = deps.staleRunningMs ?? REQUEST_SYNC_STALE_RUNNING_MS;
 
   function getRunnerForAdminRequest(request: SkillSyncRequestLike): GitHubSkillSyncRunner {
-    const allowServerCredentials = Boolean(request.skillSyncAllowServerCredentials);
+    const requestedServerCredentials = Boolean(request.skillSyncAllowServerCredentials);
     const config = getAdminRequestSkillSyncConfig(request.config, request.user, deps.logger, {
-      allowServerCredentials,
+      allowServerCredentials: requestedServerCredentials,
     });
+    const base = parseSkillSyncConfig(request.config?.config?.skillSync, deps.logger);
+    const baseWithGitHub = hasGitHubConfig(base) ? base : undefined;
+    const apiUrlOverridden = hasGitHubConfig(config) && hasOverriddenApiUrl(config, baseWithGitHub);
+    if (requestedServerCredentials && apiUrlOverridden) {
+      deps.logger.warn(
+        '[GitHubSkillSync] Withholding server credentials because skillSync apiUrl differs from base configuration',
+      );
+    }
     return deps.createRunner({
       getConfig: async () => config,
       loadAppConfig: async () => request.config,
-      allowServerCredentials,
+      allowServerCredentials: requestedServerCredentials && !apiUrlOverridden,
     });
   }
 
@@ -277,10 +306,20 @@ export function createSkillSyncTriggerOrchestrator(
       return false;
     }
 
+    const base = parseSkillSyncConfig(request.config?.config?.skillSync, deps.logger);
+    const baseWithGitHub = hasGitHubConfig(base) ? base : undefined;
+    const requestedServerCredentials = Boolean(request.skillSyncAllowServerCredentials);
+    const apiUrlOverridden = hasOverriddenApiUrl(config, baseWithGitHub);
+    if (requestedServerCredentials && apiUrlOverridden) {
+      deps.logger.warn(
+        '[GitHubSkillSync] Withholding server credentials because skillSync apiUrl differs from base configuration',
+      );
+    }
+
     const requestRunner = deps.createRunner({
       getConfig: async () => config,
       loadAppConfig: async () => request.config,
-      allowServerCredentials: Boolean(request.skillSyncAllowServerCredentials),
+      allowServerCredentials: requestedServerCredentials && !apiUrlOverridden,
     });
     const status = await requestRunner.getStatus();
     if (!shouldRunRequestSync(status, { minIntervalMs, staleRunningMs })) {

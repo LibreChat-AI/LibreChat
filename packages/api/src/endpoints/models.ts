@@ -7,10 +7,13 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   defaultModels,
+  initialModelsConfig,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TEndpoint } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
+import type { RequestUser } from '~/types';
 import {
   processModelData,
   extractBaseURL,
@@ -18,10 +21,14 @@ import {
   resolveHeaders,
   deriveBaseURL,
   logAxiosError,
+  getSafeErrorMetadata,
   inputSchema,
   applyAxiosProxyConfig,
+  detachOnAbort,
 } from '~/utils';
+import { assertStoredAddress, guardStoredRequest, isOpenAIHost } from '~/endpoints/address';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
+import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
 import { createSSRFSafeAgents, validateEndpointURL } from '~/auth';
 import { standardCache, tokenConfigCache } from '~/cache';
 
@@ -57,7 +64,12 @@ function shareInFlight<T>(
   return request;
 }
 
-export interface FetchModelsParams {
+export interface CatalogDiscoveryOptions {
+  /** Fail when provider discovery cannot establish the model list. */
+  strictDiscovery?: boolean;
+}
+
+export interface FetchModelsParams extends CatalogDiscoveryOptions {
   /** User ID for API requests */
   user?: string;
   /** API key for authentication */
@@ -66,12 +78,16 @@ export interface FetchModelsParams {
   baseURL?: string;
   /** Whether the base URL came from a user-stored credential */
   baseURLIsUserProvided?: boolean;
-  /** Admin-approved internal host:port exemptions for user-provided base URLs */
+  /** Whether a stored config document decides the base URL, which is then checked */
+  baseURLIsStored?: boolean;
+  /** Internal host:port exemptions for user-provided and stored base URLs */
   allowedAddresses?: string[] | null;
   /** Endpoint name (defaults to 'openAI') */
   name?: string;
   /** Native provider configured on a custom endpoint. */
   provider?: TEndpoint['provider'];
+  /** Send the API key as `Authorization: Bearer` instead of `x-api-key` on native Anthropic custom endpoints. */
+  bearerAuth?: boolean;
   /** Whether directEndpoint was configured */
   direct?: boolean;
   /** Whether to fetch from Azure */
@@ -85,9 +101,30 @@ export interface FetchModelsParams {
   /** Optional headers for the request */
   headers?: Record<string, string> | null;
   /** Optional user object for header resolution */
-  userObject?: Partial<IUser>;
+  userObject?: Partial<RequestUser>;
   /** Skip MODEL_QUERIES cache (e.g., for user-provided keys) */
   skipCache?: boolean;
+  /** Optional request timeout in milliseconds (defaults to 5000, max 300000) */
+  timeout?: number;
+  /** Stops this caller waiting; a request shared with other callers keeps running. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Resolves a model discovery request timeout in milliseconds.
+ * Falls back to `DEFAULT_MODEL_FETCH_TIMEOUT_MS` for missing or non-positive values
+ * so axios never receives `timeout: 0` (which disables timeouts), and caps at
+ * `MAX_MODEL_FETCH_TIMEOUT_MS`.
+ */
+export function resolveModelFetchTimeout(timeout?: number): number {
+  if (typeof timeout !== 'number' || !Number.isFinite(timeout)) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  const ms = Math.trunc(timeout);
+  if (ms < 1) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  return Math.min(ms, MAX_MODEL_FETCH_TIMEOUT_MS);
 }
 
 function applyUserProvidedBaseURLProtection(
@@ -118,14 +155,17 @@ async function fetchOllamaModels(
   options: {
     headers?: Record<string, string> | null;
     ssrfAgents?: SSRFSafeAgents;
-    user?: Partial<IUser>;
+    /** Guards the request to a stored address ({@link guardStoredRequest}). */
+    guard?: (options: AxiosRequestConfig, url: string) => void;
+    user?: Partial<RequestUser>;
+    timeout?: number;
   } = {},
 ): Promise<string[]> {
   if (!baseURL) {
     return [];
   }
 
-  const ollamaEndpoint = deriveBaseURL(baseURL);
+  const url = `${deriveBaseURL(baseURL)}/api/tags`;
 
   const resolvedHeaders = resolveHeaders({
     headers: options.headers ?? undefined,
@@ -138,16 +178,29 @@ async function fetchOllamaModels(
     timeout: number;
   } = {
     headers: resolvedHeaders,
-    timeout: 5000,
+    timeout: resolveModelFetchTimeout(options.timeout),
   };
   applyUserProvidedBaseURLProtection(requestOptions, options.ssrfAgents);
+  options.guard?.(requestOptions, url);
 
-  const response = await axios.get<{ models: Array<{ name: string }> }>(
-    `${ollamaEndpoint}/api/tags`,
-    requestOptions,
-  );
+  const response = await axios.get<{ models: Array<{ name: string }> }>(url, requestOptions);
 
   return response.data.models.map((tag) => tag.name);
+}
+
+async function cacheModelList(
+  cache: ReturnType<typeof standardCache> | null,
+  cacheKey: string,
+  models: string[],
+): Promise<void> {
+  if (!cache || !cacheKey || models.length === 0) {
+    return;
+  }
+  try {
+    await cache.set(cacheKey, models, Time.TWO_MINUTES);
+  } catch (error) {
+    logger.warn('[fetchModels] Failed to cache models:', getSafeErrorMetadata(error));
+  }
 }
 
 async function backfillTokenConfigFromModelCache(
@@ -178,6 +231,12 @@ export function splitAndTrim(input: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
+function isModelList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((model) => typeof model === 'string' && model.length > 0)
+  );
+}
+
 /**
  * Fetches models from the specified base API path or Azure, based on the provided configuration.
  *
@@ -189,9 +248,11 @@ export async function fetchModels({
   apiKey,
   baseURL: _baseURL,
   baseURLIsUserProvided = false,
+  baseURLIsStored = false,
   allowedAddresses,
   name = EModelEndpoint.openAI,
   provider,
+  bearerAuth = false,
   direct = false,
   azure = false,
   userIdQuery = false,
@@ -200,6 +261,9 @@ export async function fetchModels({
   headers,
   userObject,
   skipCache = false,
+  strictDiscovery = false,
+  timeout,
+  signal,
 }: FetchModelsParams): Promise<string[]> {
   let models: string[] = [];
   const isCustomAnthropic = provider === EModelEndpoint.anthropic;
@@ -212,18 +276,24 @@ export async function fetchModels({
     baseURL = extractBaseURL(baseURL ?? '') ?? undefined;
   }
 
-  if (!baseURL && !azure) {
-    return models;
-  }
-
-  if (!apiKey) {
+  if ((!baseURL && !azure) || !apiKey) {
+    if (strictDiscovery) {
+      throw new Error('Model discovery credentials or base URL unavailable');
+    }
     return models;
   }
 
   const ssrfAgents = baseURLIsUserProvided ? createSSRFSafeAgents(allowedAddresses) : undefined;
   if (baseURLIsUserProvided && baseURL) {
     await validateEndpointURL(baseURL, name, allowedAddresses);
+  } else if (baseURLIsStored && baseURL) {
+    await assertStoredAddress(name, [baseURL], allowedAddresses);
   }
+  const guard =
+    baseURLIsStored && !baseURLIsUserProvided
+      ? (options: AxiosRequestConfig, url: string) =>
+          void guardStoredRequest(options, url, allowedAddresses)
+      : undefined;
 
   // The MODEL_QUERIES cache is keyed by baseURL, apiKey, and native provider. That's safe
   // when the response is identical for every caller, but fails when callers
@@ -235,32 +305,46 @@ export async function fetchModels({
   // resolving headers against a specific user's identity.
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
-  const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
+  const cacheKey = shouldCache
+    ? modelsCacheKey(baseURL ?? '', apiKey, provider, bearerAuth, guard != null)
+    : '';
+  const requestTimeout = resolveModelFetchTimeout(timeout);
+  /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
+  const inFlightKey = cacheKey ? `${cacheKey}:${requestTimeout}` : '';
   const modelsCache = shouldCache ? standardCache(CacheKeys.MODEL_QUERIES) : null;
   if (modelsCache && cacheKey) {
-    const cachedModels = await modelsCache.get(cacheKey);
-    if (cachedModels) {
-      if (createTokenConfig && tokenKey) {
-        const tokenConfigBackfilled = await backfillTokenConfigFromModelCache(cacheKey, tokenKey);
-        if (!tokenConfigBackfilled && isScopedTokenConfigKey(tokenKey)) {
-          models = cachedModels as string[];
+    try {
+      const cachedModels = await modelsCache.get(cacheKey);
+      if (
+        cachedModels &&
+        (!strictDiscovery || (isModelList(cachedModels) && cachedModels.length > 0))
+      ) {
+        if (createTokenConfig && tokenKey) {
+          const tokenConfigBackfilled = await backfillTokenConfigFromModelCache(cacheKey, tokenKey);
+          if (!tokenConfigBackfilled && isScopedTokenConfigKey(tokenKey)) {
+            models = cachedModels as string[];
+          } else {
+            return cachedModels as string[];
+          }
         } else {
           return cachedModels as string[];
         }
-      } else {
-        return cachedModels as string[];
       }
+    } catch (error) {
+      logger.warn('[fetchModels] Failed to read cached models:', getSafeErrorMetadata(error));
     }
   }
 
   if (!isCustomAnthropic && name && name.toLowerCase().startsWith(KnownEndpoints.ollama)) {
     let ollamaModels: string[] | null = null;
     try {
-      ollamaModels = await shareInFlight(ollamaRequests, cacheKey, () =>
+      ollamaModels = await shareInFlight(ollamaRequests, inFlightKey, () =>
         fetchOllamaModels(baseURL ?? '', {
           headers,
           ssrfAgents,
+          guard,
           user: userObject,
+          timeout: requestTimeout,
         }),
       );
     } catch (ollamaError) {
@@ -270,10 +354,8 @@ export async function fetchModels({
         error: ollamaError as Error,
       });
     }
-    if (ollamaModels !== null) {
-      if (modelsCache && cacheKey && ollamaModels.length > 0) {
-        await modelsCache.set(cacheKey, ollamaModels, Time.TWO_MINUTES);
-      }
+    if (ollamaModels !== null && (!strictDiscovery || isModelList(ollamaModels))) {
+      await cacheModelList(modelsCache, cacheKey, ollamaModels);
       return ollamaModels;
     }
   }
@@ -295,17 +377,26 @@ export async function fetchModels({
       headers: {
         ...resolvedHeaders,
       },
-      timeout: 5000,
+      timeout: requestTimeout,
     };
 
     if (isCustomAnthropic || name === EModelEndpoint.anthropic) {
       // Keep configured custom headers (e.g. gateway metadata) while the
       // provider-managed auth/version headers stay authoritative.
-      options.headers = {
-        ...resolvedHeaders,
-        'x-api-key': apiKey,
-        'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
-      };
+      const useBearerAuth = isCustomAnthropic && bearerAuth === true;
+      const baseHeaders = useBearerAuth
+        ? filterUnshadowedHeaders({ Authorization: '', 'x-api-key': '' }, resolvedHeaders)
+        : resolvedHeaders;
+      const providerHeaders: Record<string, string> = useBearerAuth
+        ? {
+            Authorization: `Bearer ${apiKey}`,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          }
+        : {
+            'x-api-key': apiKey,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          };
+      options.headers = mergeHeaders(baseHeaders, providerHeaders) ?? providerHeaders;
     } else {
       // Only fall back to the apiKey-based Bearer when the configured
       // headers did not already supply an Authorization. This lets
@@ -319,66 +410,96 @@ export async function fetchModels({
       }
     }
 
-    if (process.env.OPENAI_ORGANIZATION && baseURL?.includes('openai')) {
+    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
+    if (
+      !baseURLIsUserProvided &&
+      process.env.OPENAI_ORGANIZATION &&
+      url.hostname.toLowerCase().includes('openai') &&
+      (!baseURLIsStored || isOpenAIHost(baseURL))
+    ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }
 
-    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
     if (user && userIdQuery) {
       url.searchParams.append('user', user);
     }
     applyAxiosProxyConfig(options, url);
     applyUserProvidedBaseURLProtection(options, ssrfAgents);
+    guard?.(options, url.toString());
     /** Only the request is shared: each caller still derives and stores its own token config. */
-    const res = await shareInFlight(modelsRequests, cacheKey, async () =>
+    const request = shareInFlight(modelsRequests, inFlightKey, async () =>
       axios.get(url.toString(), options),
     );
+    const res = await detachOnAbort(request, signal);
 
     const input = res.data;
 
     const validationResult = inputSchema.safeParse(input);
     if (validationResult.success && createTokenConfig) {
       const endpointTokenConfig = processModelData(input);
-      const cache = tokenConfigCache();
-      await cache.set(tokenKey ?? name, endpointTokenConfig);
-      if (modelsCache && cacheKey) {
-        await cache.set(getModelCacheTokenConfigKey(cacheKey), endpointTokenConfig);
+      try {
+        const cache = tokenConfigCache();
+        await cache.set(tokenKey ?? name, endpointTokenConfig);
+        if (modelsCache && cacheKey) {
+          await cache.set(getModelCacheTokenConfigKey(cacheKey), endpointTokenConfig);
+        }
+      } catch (error) {
+        logger.warn('[fetchModels] Failed to cache token config:', getSafeErrorMetadata(error));
       }
     }
     models = input.data.map((item: { id: string }) => item.id);
+    if (strictDiscovery && !isModelList(models)) {
+      throw new Error('Invalid model discovery response');
+    }
   } catch (error) {
+    if (strictDiscovery || signal?.aborted) {
+      throw error;
+    }
     const logMessage = `Failed to fetch models from ${azure ? 'Azure ' : ''}${name} API`;
     logAxiosError({ message: logMessage, error: error as Error });
   }
 
-  if (modelsCache && cacheKey && models.length > 0) {
-    await modelsCache.set(cacheKey, models, Time.TWO_MINUTES);
-  }
+  await cacheModelList(modelsCache, cacheKey, models);
 
   return models;
 }
 
-function modelsCacheKey(baseURL: string, apiKey: string, provider?: TEndpoint['provider']): string {
-  const key = JSON.stringify([baseURL, apiKey, provider ?? null]);
+/** A guarded request has a key of its own, so it never joins or reuses an unguarded one. */
+function modelsCacheKey(
+  baseURL: string,
+  apiKey: string,
+  provider?: TEndpoint['provider'],
+  bearerAuth = false,
+  guarded = false,
+): string {
+  const key = JSON.stringify([
+    baseURL,
+    apiKey,
+    provider ?? null,
+    bearerAuth === true,
+    ...(guarded ? ['stored'] : []),
+  ]);
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
 }
 
 /** Options for fetching OpenAI models */
-export interface GetOpenAIModelsOptions {
+export interface GetOpenAIModelsOptions extends CatalogDiscoveryOptions {
   /** User ID for API requests */
   user?: string;
   /** Whether to fetch from Azure */
   azure?: boolean;
-  /** Whether to fetch models for the Assistants endpoint */
-  assistants?: boolean;
   /** OpenAI API key (if not using environment variable) */
   openAIApiKey?: string;
+  getUserConnection?: () => Promise<{ apiKey?: string; baseURL?: string }>;
+  userBaseURL?: string;
+  allowedAddresses?: string[] | null;
+  createTokenConfig?: boolean;
   /** Skip MODEL_QUERIES cache (e.g., for user-provided keys) */
   skipCache?: boolean;
   /** Configured custom headers forwarded to the (gateway-fronted) provider */
   headers?: Record<string, string> | null;
   /** User object for resolving header placeholders */
-  userObject?: Partial<IUser>;
+  userObject?: Partial<RequestUser>;
   /** A model list configured for the endpoint; when set, it is returned without discovery. */
   configuredModels?: string[];
 }
@@ -401,16 +522,21 @@ export async function fetchOpenAIModels(
   const apiKey = resolveOpenAIApiKey(opts);
   const openaiBaseURL = 'https://api.openai.com/v1';
   let baseURL = openaiBaseURL;
-  let reverseProxyUrl = process.env.OPENAI_REVERSE_PROXY;
+  const reverseProxyUrl = opts.userBaseURL ?? process.env.OPENAI_REVERSE_PROXY;
 
-  if (opts.assistants && process.env.ASSISTANTS_BASE_URL) {
-    reverseProxyUrl = process.env.ASSISTANTS_BASE_URL;
-  } else if (opts.azure) {
+  if (opts.azure) {
+    if (opts.strictDiscovery) {
+      throw new Error('Azure model catalog unavailable');
+    }
     return models;
   }
 
   if (reverseProxyUrl) {
-    baseURL = extractBaseURL(reverseProxyUrl) ?? openaiBaseURL;
+    const normalized = extractBaseURL(reverseProxyUrl);
+    if (opts.userBaseURL && !normalized) {
+      throw new Error('OpenAI model catalog unavailable');
+    }
+    baseURL = normalized ?? openaiBaseURL;
   }
 
   if (baseURL || opts.azure) {
@@ -421,12 +547,17 @@ export async function fetchOpenAIModels(
       user: opts.user,
       name: EModelEndpoint.openAI,
       skipCache: opts.skipCache,
-      headers: opts.headers,
+      ...(opts.createTokenConfig === false ? { createTokenConfig: false } : {}),
+      headers: opts.userBaseURL ? undefined : opts.headers,
       userObject: opts.userObject,
+      ...(opts.userBaseURL
+        ? { baseURLIsUserProvided: true, allowedAddresses: opts.allowedAddresses }
+        : {}),
+      ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
     });
   }
 
-  if (models.length === 0) {
+  if (models.length === 0 && !opts.strictDiscovery) {
     return _models;
   }
 
@@ -451,29 +582,25 @@ export async function getOpenAIModels(opts: GetOpenAIModelsOptions = {}): Promis
   if (opts.configuredModels) {
     return opts.configuredModels;
   }
-  let models = defaultModels[EModelEndpoint.openAI];
-
-  if (opts.assistants) {
-    models = defaultModels[EModelEndpoint.assistants];
-  } else if (opts.azure) {
-    models = defaultModels[EModelEndpoint.azureAssistants];
-  }
-
-  let key: string;
-  if (opts.assistants) {
-    key = 'ASSISTANTS_MODELS';
-  } else if (opts.azure) {
-    key = 'AZURE_OPENAI_MODELS';
-  } else {
-    key = 'OPENAI_MODELS';
-  }
-
+  const models = opts.azure
+    ? initialModelsConfig[EModelEndpoint.azureOpenAI]
+    : defaultModels[EModelEndpoint.openAI];
+  const key = opts.azure ? 'AZURE_OPENAI_MODELS' : 'OPENAI_MODELS';
   if (process.env[key]) {
     return splitAndTrim(process.env[key]);
   }
 
-  if (isUserProvided(resolveOpenAIApiKey(opts))) {
-    return models;
+  const userProvidesKey = isUserProvided(resolveOpenAIApiKey(opts));
+  if (!opts.strictDiscovery && userProvidesKey) return models;
+  const userProvidesURL = !opts.azure && isUserProvided(process.env.OPENAI_REVERSE_PROXY);
+  if (opts.strictDiscovery && (userProvidesKey || userProvidesURL)) {
+    const connection = await opts.getUserConnection?.();
+    const openAIApiKey = connection?.apiKey;
+    const userBaseURL = userProvidesURL ? connection?.baseURL : undefined;
+    if (!openAIApiKey || isUserProvided(openAIApiKey) || (userProvidesURL && !userBaseURL)) {
+      throw new Error('OpenAI model catalog unavailable');
+    }
+    opts = { ...opts, openAIApiKey, userBaseURL, skipCache: true, createTokenConfig: false };
   }
 
   return await fetchOpenAIModels(opts, models);
@@ -489,13 +616,14 @@ export async function fetchAnthropicModels(
   opts: {
     user?: string;
     skipCache?: boolean;
+    apiKey?: string;
     headers?: Record<string, string> | null;
-    userObject?: Partial<IUser>;
-  } = {},
+    userObject?: Partial<RequestUser>;
+  } & CatalogDiscoveryOptions = {},
   _models: string[] = [],
 ): Promise<string[]> {
   let models = _models.slice() ?? [];
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
   const anthropicBaseURL = 'https://api.anthropic.com/v1';
   let baseURL = anthropicBaseURL;
   const reverseProxyUrl = process.env.ANTHROPIC_REVERSE_PROXY;
@@ -505,6 +633,9 @@ export async function fetchAnthropicModels(
   }
 
   if (!apiKey) {
+    if (opts.strictDiscovery) {
+      throw new Error('Anthropic model catalog unavailable');
+    }
     return models;
   }
 
@@ -516,12 +647,14 @@ export async function fetchAnthropicModels(
       name: EModelEndpoint.anthropic,
       tokenKey: EModelEndpoint.anthropic,
       skipCache: opts.skipCache,
+      ...(opts.apiKey ? { createTokenConfig: false } : {}),
       headers: opts.headers,
       userObject: opts.userObject,
+      ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
     });
   }
 
-  if (models.length === 0) {
+  if (models.length === 0 && !opts.strictDiscovery) {
     return _models;
   }
 
@@ -537,11 +670,12 @@ export async function getAnthropicModels(
   opts: {
     user?: string;
     vertexModels?: string[];
+    getUserApiKey?: () => Promise<string | undefined>;
     headers?: Record<string, string> | null;
-    userObject?: Partial<IUser>;
+    userObject?: Partial<RequestUser>;
     /** A model list configured for the endpoint; when set, it is returned without discovery. */
     configuredModels?: string[];
-  } = {},
+  } & CatalogDiscoveryOptions = {},
 ): Promise<string[]> {
   if (opts.configuredModels) {
     return opts.configuredModels;
@@ -557,28 +691,90 @@ export async function getAnthropicModels(
     return splitAndTrim(process.env.ANTHROPIC_MODELS);
   }
 
+  let apiKey: string | undefined;
   if (isUserProvided(process.env.ANTHROPIC_API_KEY)) {
-    return models;
+    if (!opts.strictDiscovery) return models;
+    apiKey = await opts.getUserApiKey?.();
+    if (!apiKey || isUserProvided(apiKey)) {
+      throw new Error('Anthropic model catalog unavailable');
+    }
   }
 
   try {
-    return await fetchAnthropicModels(opts, models);
+    return await fetchAnthropicModels(apiKey ? { ...opts, apiKey, skipCache: true } : opts, models);
   } catch (error) {
+    if (opts.strictDiscovery) {
+      throw error;
+    }
     logger.error('Error fetching Anthropic models:', error);
     return models;
   }
 }
 
+/** Gemini API's OpenAI-compatible base URL, whose `/models` lists what the key can access. */
+const GOOGLE_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+/** Only Helium and versioned Gemini IDs have model-specific request rules. */
+const GOOGLE_CHAT_MODEL = /^gemini-(?:\d|helium$)/;
+const GOOGLE_NON_CHAT_MODEL =
+  /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
+
+export interface GetGoogleModelsOptions extends CatalogDiscoveryOptions {
+  /** A model list configured for the endpoint; when set, it is returned without discovery. */
+  configuredModels?: string[];
+  /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
+  fetch?: boolean;
+  /** Server Google API key (defaults to `process.env.GOOGLE_KEY` when omitted). */
+  apiKey?: string;
+  /** Reverse proxy URL that disables direct Gemini discovery (defaults to `process.env.GOOGLE_REVERSE_PROXY` when omitted). */
+  reverseProxyUrl?: string;
+  /** Comma-separated Google model list override (defaults to `process.env.GOOGLE_MODELS` when omitted). */
+  envModels?: string;
+  /** Provider model-fetching client (defaults to `fetchModels` when omitted). */
+  fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
+}
+
 /**
- * Gets Google models from environment or defaults.
- * @returns Array of model IDs
+ * Gets Google models from config, environment, or defaults. With `fetch`, Gemini API models the
+ * defaults lack are appended; defaults are never removed, since Vertex validates against them too.
+ * @param opts - Options for getting models
+ * @returns Promise resolving to array of model IDs
  */
-export function getGoogleModels(): string[] {
-  let models = defaultModels[EModelEndpoint.google];
-  if (process.env.GOOGLE_MODELS) {
-    models = splitAndTrim(process.env.GOOGLE_MODELS);
+export async function getGoogleModels(opts: GetGoogleModelsOptions = {}): Promise<string[]> {
+  if (opts.configuredModels) {
+    return opts.configuredModels;
   }
-  return models;
+  const models = defaultModels[EModelEndpoint.google];
+  const envModels = Object.prototype.hasOwnProperty.call(opts, 'envModels')
+    ? opts.envModels
+    : process.env.GOOGLE_MODELS;
+  if (envModels) {
+    return splitAndTrim(envModels);
+  }
+
+  const rawApiKey = Object.prototype.hasOwnProperty.call(opts, 'apiKey')
+    ? opts.apiKey
+    : process.env.GOOGLE_KEY;
+  const apiKey = rawApiKey?.trim();
+  const rawReverseProxy = Object.prototype.hasOwnProperty.call(opts, 'reverseProxyUrl')
+    ? opts.reverseProxyUrl
+    : process.env.GOOGLE_REVERSE_PROXY;
+  if (!opts.fetch || !apiKey || isUserProvided(apiKey) || rawReverseProxy?.trim()) {
+    return models;
+  }
+
+  const listModels = opts.fetchModels ?? fetchModels;
+  const listed = await listModels({
+    apiKey,
+    baseURL: GOOGLE_OPENAI_BASE_URL,
+    name: EModelEndpoint.google,
+    createTokenConfig: false,
+    ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
+  });
+  const chat = listed
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.replace(/^models\//, ''))
+    .filter((id) => GOOGLE_CHAT_MODEL.test(id) && !GOOGLE_NON_CHAT_MODEL.test(id));
+  return [...new Set([...models, ...chat])];
 }
 
 /**

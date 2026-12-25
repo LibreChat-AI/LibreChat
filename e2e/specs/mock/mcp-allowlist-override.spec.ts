@@ -71,10 +71,16 @@ test.describe('MCP admin-panel allowlist override', () => {
       expect(before.status).toBe(200);
       expect(before.success).toBe(false);
 
-      // Admin-panel override: allow the fixture's origin for this user.
+      // The fixture's private address is exempted in YAML. Only its allowed domain varies per user.
       const put = await request.put(`/api/admin/config/user/${userId}`, {
         headers,
-        data: { overrides: { mcpSettings: { allowedDomains: [FIXTURE_ORIGIN] } } },
+        data: {
+          overrides: {
+            mcpSettings: {
+              allowedDomains: [FIXTURE_ORIGIN],
+            },
+          },
+        },
       });
       expect(put.ok()).toBeTruthy();
       installed = true;

@@ -3,7 +3,12 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { FileSources, PermissionBits } from 'librechat-data-provider';
+import {
+  Constants,
+  FileSources,
+  PermissionBits,
+  channelConfigSchema,
+} from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -14,7 +19,9 @@ import {
 import type { StoredResponseRecord, ResponseStorage, IUser } from '@librechat/data-schemas';
 import type { RequestHandler, Request, Response } from 'express';
 import type { RunStreamConfig } from '@librechat/agents';
+import type { RemoteAgentWiring, RemoteRequest } from '../remote/express';
 import type { BackgroundResponseWorkerDependencies } from './worker';
+import type { Response as ResponsesBody } from './types';
 import type { ServerRequest } from '~/types/http';
 import {
   createBackgroundResponseWorkerAuth,
@@ -29,18 +36,34 @@ import {
 } from './completion';
 import { buildPendingBackgroundResponse, createBackgroundResponseService } from './background';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
+import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
+import { createRemoteAgentExecutor } from '../remote/executor';
+import { createRemoteRunFailure } from '../failures/remote';
 import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
-import { createResponsePersistence } from './foreground';
+import { createRemoteAgentPorts } from '../remote/express';
 import { createResponseResumeAdmission } from './resume';
+import { formatResponseMessages } from './continuation';
 import { buildResponseInputChain } from './persistence';
+import { createResponseReasoning } from './reasoning';
 import { createAgentRunEnvelope } from '../envelope';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
+import { getBanIp } from '~/middleware/ban';
+import * as helpers from '~/index';
+
+const failure = createRemoteRunFailure({
+  logger: { error: jest.fn(), debug: jest.fn() },
+  source: '[Test]',
+  responseId: 'resp_1',
+  protectionEnabled: false,
+});
 
 // Load the compiled entry as a suite dependency, outside the settlement test's deadline.
 const compiled = jest.requireActual<{
@@ -71,10 +94,12 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await runAsSystem(async () => {
+    await mongoose.models.User.deleteMany({ _id: owner.userId });
     await mongoose.models.StoredResponse.deleteMany({});
     await mongoose.models.ResponseScope?.deleteMany({});
     await mongoose.models.Message.deleteMany({});
     await mongoose.models.Conversation.deleteMany({});
+    await mongoose.models.AgentKeyRun.deleteMany({});
   });
   user = new mongoose.models.User({
     _id: owner.userId,
@@ -97,7 +122,7 @@ beforeEach(async () => {
         background: true,
       }),
       conversationId: '1cb257b0-56a6-40a6-b096-cd6e05f26963',
-      parentMessageId: 'root',
+      parentMessageId: String(Constants.NO_PARENT),
     });
     if (!result.ok) throw new Error('Reservation failed');
     record = result.record;
@@ -162,6 +187,25 @@ it('accepts only a response-bound server token and restores the exact persisted 
     userId: owner.userId,
     body: { model: 'agent', input: 'Saved input', instructions: 'Saved instructions' },
   });
+});
+
+it('exempts only verified workers from the IP check while preserving the ban principal', async () => {
+  const { app } = fixture((req, res) => {
+    expect(req.ip).toBeDefined();
+    expect(getBanIp(req)).toBeUndefined();
+    expect((req as ServerRequest).user?.id).toBe(owner.userId);
+    res.sendStatus(204);
+  });
+  await request(app)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+    .expect(204);
+  await request(app)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .auth('forged-worker-token', { type: 'bearer' })
+    .expect(401);
 });
 
 it('preserves ordinary remote authentication when there is no worker marker', async () => {
@@ -255,6 +299,7 @@ describe('background Responses execution handoff', () => {
           .mockRejectedValueOnce(new Error('Injected Mongo publication failure'));
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -337,6 +382,146 @@ describe('background Responses execution handoff', () => {
       expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
     },
   );
+  it.each(['finished', 'shutdown'] as const)(
+    'keeps one MCP context for the run after the 202 and closes its connections once (%s)',
+    async (outcome) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      const disconnect = jest.fn(async () => undefined);
+      let begin!: () => void;
+      const working = new Promise<void>((resolve) => {
+        begin = resolve;
+      });
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const { app } = fixture(async (req, res) => {
+        const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
+          getMessage: async () => null,
+          jobs: GenerationJobManager,
+        });
+        try {
+          await executeAgentRun({
+            envelope: createAgentRunEnvelope({
+              protocol: 'responses',
+              requestId: record.responseId,
+              receivedAt: Date.now(),
+              principal: { id: owner.userId, tenantId: owner.tenantId },
+              payload: req.body,
+            }),
+            runId: record.responseId,
+            conversationId: record.conversationId,
+            ...runtime.hooks,
+            isPrincipalActive: async () => true,
+            execute: async (execution) => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              expect(getMCPRequestContext(req, res)).toBe(context);
+              context?.connections.set('run', { disconnect });
+              begin();
+              if (outcome === 'shutdown') {
+                await new Promise((resolve) =>
+                  execution.signal.addEventListener('abort', resolve, { once: true }),
+                );
+              }
+              expect(disconnect).not.toHaveBeenCalled();
+            },
+          });
+        } finally {
+          finish();
+        }
+      });
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(202);
+      await working;
+      if (outcome === 'shutdown') await GenerationJobManager.destroy({ settlementBudgetMs: 5000 });
+      await finished;
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('records a run refused after its 202 as failed, on the one request it was admitted with', async () => {
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+    });
+    // The run asks for its owner before it starts.
+    await runAsSystem(() => mongoose.models.User.insertMany([user]));
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const loadTools = jest.fn();
+    const ports = createRemoteAgentPorts({
+      db: createMethods(mongoose),
+      keyRuns: createKeyRunRecorder(createMethods(mongoose)),
+      loadToolDefinitions: loadTools,
+      balance: { takeDecision: async () => undefined },
+    } as unknown as RemoteAgentWiring);
+    let admitted: object | undefined;
+    const { app } = fixture((req, res, next) =>
+      keyRunContext(req as RemoteRequest, res, async () => {
+        admitted = req;
+        try {
+          const { user: caller, body } = req as RemoteRequest;
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: caller,
+            payload: body,
+          });
+          const http = { req: req as RemoteRequest, res };
+          await createRemoteAgentExecutor(ports.deps, {
+            ...helpers,
+            admitRemoteAgentRun: async (_run, services) => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              await services.loadToolDefinitions({} as never);
+              const [loaded] = loadTools.mock.calls[0];
+              expect(loaded.req).toBe(req);
+              expect(getMCPRequestContext(loaded.req, loaded.res)).toBe(context);
+              return { ok: false, error: { code: 'agent_not_found' } };
+            },
+          }).responses(envelope, ports.responses(envelope, http));
+        } catch (error) {
+          next(error);
+        } finally {
+          finish();
+        }
+      }),
+    );
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await finished;
+
+    expect(loadTools).toHaveBeenCalledTimes(1);
+    expect(findMCPRequestContext(admitted)).toBeUndefined();
+    const runs = await runAsSystem(() => mongoose.models.AgentKeyRun.find({}).lean());
+    expect(runs).toEqual([
+      expect.objectContaining({
+        runId: record.responseId,
+        keyId: 'original-key',
+        background: true,
+        state: 'failed',
+      }),
+    ]);
+  });
+
   it('publishes a safe failure when a required background projection preparation fails', async () => {
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => {
@@ -347,6 +532,7 @@ describe('background Responses execution handoff', () => {
     const prepare = jest.spyOn(storage, 'prepareTerminal');
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -424,7 +610,10 @@ describe('background Responses execution handoff', () => {
     expect(JSON.parse(saved.responseJSON!)).toMatchObject({
       status: 'failed',
       output: [],
-      error: { code: 'execution_failed' },
+      error: {
+        code: 'execution_failed',
+        message: 'Response storage is unavailable. Please try again.',
+      },
     });
     expect(saved.responseJSON).not.toContain('private database failure');
     expect(await GenerationJobManager.getJob(record.responseId)).toMatchObject({
@@ -445,6 +634,7 @@ describe('background Responses execution handoff', () => {
           endpoints: { agents: { checkpointer: { type: 'memory' } } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -463,9 +653,109 @@ describe('background Responses execution handoff', () => {
     expect(processStream).toHaveBeenCalledTimes(1);
     expect(resume).not.toHaveBeenCalled();
   });
+  it('publishes the answer so far only for a channel run whose preview is on', async () => {
+    const update = jest.spyOn(GenerationJobManager, 'updateMetadata').mockResolvedValue(undefined);
+    const channel = await scope(async () => {
+      const result = await storage.reserve({
+        ...owner,
+        responseId: 'resp_channel',
+        requestKey: 'channel:run-1',
+        fingerprint: 'fingerprint',
+        agentId: 'agent',
+        sourceKeyId: 'original-key',
+        requestJSON: record.requestJSON,
+        conversationId: '2cb257b0-56a6-40a6-b096-cd6e05f26963',
+        parentMessageId: String(Constants.NO_PARENT),
+      });
+      if (!result.ok) throw new Error('Reservation failed');
+      return result.record;
+    });
+    const seen: Array<boolean> = [];
+    let mode: 'auto' | 'off' = 'auto';
+    const { app } = fixture(async (req, res) => {
+      (req as ServerRequest).config = {
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { channels: channelConfigSchema.parse({ preview: { mode } }) } },
+      };
+      const preview = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+        jobs: GenerationJobManager,
+      }).answerPreview?.({ createdAt: 5 });
+      seen.push(preview != null);
+      preview?.report('writing');
+      preview?.update([{ type: 'text', text: 'Partial' }]);
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      res.json({ ok: true });
+    });
+    try {
+      for (const stored of [record, channel]) {
+        await request(app)
+          .post('/')
+          .set('x-lc-response-worker', '1')
+          .auth(mintBackgroundResponseWorkerToken(stored, secret), { type: 'bearer' })
+          .send({})
+          .expect(200);
+      }
+      mode = 'off';
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
+        .send({})
+        .expect(200);
+      expect(seen).toEqual([false, true, false]);
+      expect(update).toHaveBeenLastCalledWith(
+        'resp_channel',
+        { preview: 'Partial', previewLength: 7, previewActivity: 'writing' },
+        5,
+      );
+      expect(new Set(update.mock.calls.map(([id]) => id))).toEqual(new Set(['resp_channel']));
+    } finally {
+      update.mockRestore();
+    }
+  });
+  it('marks only a worker-admitted run as background, whatever the caller sends', async () => {
+    let admitted: boolean | undefined;
+    const { app } = fixture(async (req, res) => {
+      admitted = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+        jobs: GenerationJobManager,
+      }).background;
+      res.json({ ok: true });
+    });
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(200, { ok: true });
+    expect(admitted).toBe(true);
+
+    const direct = express();
+    direct.use(express.json());
+    direct.post('/', (req, res) => {
+      const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+      });
+      res.json({
+        background: runtime.background,
+        tools: runtime.toolContext({ createdAt: 1 }),
+      });
+    });
+    await request(direct)
+      .post('/')
+      .send({ background: true })
+      .expect(200, { background: false, tools: { streamId: null } });
+  });
   it('does not enable interactive execution from caller fields without an installed resume validator', async () => {
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -653,6 +943,63 @@ describe('background Responses execution handoff', () => {
     expect(admit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a new run', false],
+    ['a resumed run', true],
+  ])(
+    'ends the stored response of %s whose envelope is for another caller, and starts nothing',
+    async (_name, resumed) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      if (resumed) await prepareResume();
+      const admit = createResponseResumeAdmission({
+        storage,
+        jobs: GenerationJobManager,
+        authorize: async () => true,
+        validate: async () => ({ ok: true, provenance: {} }),
+      });
+      const open = jest.fn();
+      const before: (string | undefined)[] = [];
+      const ports = createRemoteAgentPorts({
+        db: createMethods(mongoose),
+        keyRuns: { open },
+      } as unknown as RemoteAgentWiring);
+      const { app } = fixture(
+        async (req, res) => {
+          before.push((await storage.read(owner, record.responseId))?.status);
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: { id: 'another-user', tenantId: owner.tenantId },
+            payload: req.body,
+          });
+          const http = { req: req as RemoteRequest, res };
+          await createRemoteAgentExecutor(ports.deps)
+            .responses(envelope, ports.responses(envelope, http))
+            .catch(() => res.status(500).end());
+        },
+        (saved, _user, intentId) => admit(saved, saved.responseId, intentId),
+      );
+      const mint = resumed ? mintResponseResumeWorkerToken : mintBackgroundResponseWorkerToken;
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mint(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(500);
+
+      expect(before).toEqual([resumed ? 'in_progress' : 'queued']);
+      expect(open).not.toHaveBeenCalled();
+      const saved = await scope(() => storage.read(owner, record.responseId));
+      expect(saved?.status).toBe('cancelled');
+      expect(JSON.parse(saved?.responseJSON ?? '{}')).toMatchObject({ status: 'cancelled' });
+      expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
+    },
+  );
+
   it('resumes through HTTP using only the saved decision and publishes after the owning segment settles', async () => {
     GenerationJobManager.configure({
       jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
@@ -677,6 +1024,11 @@ describe('background Responses execution handoff', () => {
       });
       return undefined;
     });
+    const files: unknown[] = [];
+    const getMessage = jest.fn(async () => ({
+      messageId: record.responseId,
+      attachments: [{ file_id: 'before' }, { file_id: 'after', bytes: 1 }],
+    }));
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -688,7 +1040,8 @@ describe('background Responses execution handoff', () => {
     const { app } = fixture(
       async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
-          getMessage: async () => null,
+          describeFailure: (error) => failure.describe(error, []),
+          getMessage,
           jobs: GenerationJobManager,
         });
         const envelope = createAgentRunEnvelope({
@@ -718,6 +1071,8 @@ describe('background Responses execution handoff', () => {
                   version: 'v2',
                 },
               );
+              files.push(await runtime.composeFiles([]));
+              files.push(await runtime.composeFiles([{ file_id: 'after', bytes: 2 }]));
               await gate;
               await runtime.completion!.prepare({
                 ...buildPendingBackgroundResponse(record),
@@ -747,6 +1102,13 @@ describe('background Responses execution handoff', () => {
     await send().expect(202);
     expect(resume).toHaveBeenCalledTimes(1);
     expect(processStream).not.toHaveBeenCalled();
+    // The reply keeps the files it paused with; only new ones need the two put together.
+    expect(files).toEqual([undefined, [{ file_id: 'before' }, { file_id: 'after', bytes: 2 }]]);
+    expect(getMessage).toHaveBeenCalledTimes(1);
+    expect(getMessage).toHaveBeenCalledWith({
+      user: owner.userId,
+      messageId: record.responseId,
+    });
     release();
     await finished;
     expect(await scope(() => storage.read(owner, record.responseId))).toMatchObject({
@@ -796,6 +1158,22 @@ describe('background Responses execution handoff', () => {
           markPrepared();
           return result;
         });
+      const agent = {
+        id: record.agentId,
+        model: 'claude',
+        provider: 'anthropic',
+        endpoint: 'anthropic',
+      };
+      const signed = {
+        type: 'thinking',
+        thinking: 'private background reasoning',
+        signature: 'fixture-signature',
+      };
+      const privateReplay = () =>
+        createResponseReasoning(owner, agent, [agent], 'a3'.repeat(32), {
+          store: true,
+          includeEncrypted: false,
+        });
       let starts = 0;
       const announce = jest.fn(async () => {
         expect((await storage.read(owner, record.responseId))?.status).toBe('completed');
@@ -808,6 +1186,7 @@ describe('background Responses execution handoff', () => {
       });
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -839,6 +1218,32 @@ describe('background Responses execution handoff', () => {
             execute: async (execution) => {
               starts++;
               execution.track(trailingWrite);
+              const response: ResponsesBody = {
+                ...buildPendingBackgroundResponse(record),
+                status: 'completed',
+                output: [
+                  {
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'completed',
+                    id: 'message',
+                    content: [
+                      {
+                        type: 'output_text',
+                        text: '# Exact final answer',
+                        annotations: [],
+                        logprobs: [],
+                      },
+                    ],
+                  },
+                ],
+              };
+              const state = privateReplay();
+              state.capture(
+                { content: [signed, { type: 'text', text: '# Exact final answer' }] },
+                { langgraph_node: 'agent=' + agent.id },
+              );
+              state.append(response);
               await turn.stage(
                 {
                   run: { getInterrupt: () => undefined },
@@ -853,26 +1258,7 @@ describe('background Responses execution handoff', () => {
                     record.parentMessageId,
                   ),
                   transport: { type: 'json', response: res },
-                  response: {
-                    ...buildPendingBackgroundResponse(record),
-                    status: 'completed',
-                    output: [
-                      {
-                        type: 'message',
-                        role: 'assistant',
-                        status: 'completed',
-                        id: 'message',
-                        content: [
-                          {
-                            type: 'output_text',
-                            text: '# Exact final answer',
-                            annotations: [],
-                            logprobs: [],
-                          },
-                        ],
-                      },
-                    ],
-                  },
+                  response,
                 },
                 {
                   saveConvo: methods.saveConvo,
@@ -941,7 +1327,10 @@ describe('background Responses execution handoff', () => {
         expect(visible).toMatchObject({ ok: true, response: { status: 'in_progress' } });
         expect(JSON.stringify(visible)).not.toContain('# Exact final answer');
         const beforeDrain = (await scope(() => storage.read(owner, record.responseId)))!;
-        expect(beforeDrain.preparedTerminal).toBeDefined();
+        expect(beforeDrain.preparedTerminal?.turnJSON).toContain('lc_reason_1.');
+        expect(beforeDrain.preparedTerminal?.responseJSON).not.toMatch(
+          /lc_reason_1|fixture-signature|private background reasoning/,
+        );
         expect(beforeDrain.pendingTerminal).toBeUndefined();
         expect((await scope(async () => storage.read(owner, record.responseId)))?.status).toBe(
           'materializing',
@@ -971,8 +1360,9 @@ describe('background Responses execution handoff', () => {
         expect(pending.status).toBe('materializing');
         expect(pending.pendingTerminal?.status).toBe('completed');
         expect(pending.pendingTerminal?.responseJSON).toContain('# Exact final answer');
+        // The messages are stored before the chat, so no chat shows them yet.
         expect(
-          await scope(() => mongoose.models.Message.countDocuments({ user: owner.userId })),
+          await scope(() => mongoose.models.Conversation.countDocuments({ user: owner.userId })),
         ).toBe(0);
         expect(announce).not.toHaveBeenCalled();
         const recovery = createResponseCompletion({
@@ -981,7 +1371,8 @@ describe('background Responses execution handoff', () => {
           confirmExecution: createResponseExecutionConfirmation(GenerationJobManager),
           releaseExecution: createResponseExecutionRelease(GenerationJobManager),
         });
-        await scope(() => recovery.finish(pending));
+        const recovered = await scope(() => recovery.finish(pending));
+        await scope(() => recovery.finish(recovered));
       }
       if (materializationOutage)
         expect(executionError).toMatchObject({
@@ -1006,6 +1397,32 @@ describe('background Responses execution handoff', () => {
       const saved = await scope(async () => storage.read(owner, record.responseId));
       expect(prepareWithConcurrentProgress).toHaveBeenCalledTimes(1);
       prepareWithConcurrentProgress.mockRestore();
+      await scope(() =>
+        mongoose.models.User.updateOne(
+          { _id: owner.userId },
+          { $set: { tenantId: owner.tenantId, email: 'worker@example.test', provider: 'local' } },
+          { upsert: true },
+        ),
+      );
+      const history = await scope(() =>
+        loadForegroundResponseHistory(
+          {
+            conversationId: record.conversationId,
+            userId: owner.userId,
+            previousResponseId: record.responseId,
+          },
+          createMethods(mongoose),
+        ),
+      );
+      const restored = formatResponseMessages(history, new Set(), true).messages;
+      privateReplay().restore(restored, history, [], record.responseId);
+      expect(restored[restored.length - 1]?.content).toEqual([
+        signed,
+        { type: 'text', text: '# Exact final answer' },
+      ]);
+      expect(saved?.responseJSON).not.toMatch(
+        /lc_reason_1|fixture-signature|private background reasoning/,
+      );
       expect(saved?.status).toBe('completed');
       expect(saved?.preparedTerminal).toBeUndefined();
       expect(JSON.parse(saved!.responseJSON!).output[0].content[0].text).toBe(
@@ -1026,6 +1443,7 @@ describe('background Responses execution handoff', () => {
       .mockRejectedValueOnce(new Error('terminal publication unavailable'));
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -1124,6 +1542,7 @@ describe('background Responses execution handoff', () => {
       };
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1200,6 +1619,7 @@ describe('background Responses execution handoff', () => {
       let starts = 0;
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1240,9 +1660,14 @@ describe('background Responses execution handoff', () => {
     },
   );
 
-  it.each(['stop', 'error'] as const)(
-    'does not publish a completed candidate after %s wins settlement',
-    async (mode) => {
+  it.each([
+    ['completed', 'stop'],
+    ['completed', 'error'],
+    ['incomplete', 'stop'],
+    ['incomplete', 'error'],
+  ] as const)(
+    'does not publish a candidate that is %s after %s wins settlement',
+    async (candidate, mode) => {
       let done!: () => void;
       const finished = new Promise<void>((resolve) => {
         done = resolve;
@@ -1250,6 +1675,7 @@ describe('background Responses execution handoff', () => {
       const errors: unknown[] = [];
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1270,7 +1696,9 @@ describe('background Responses execution handoff', () => {
             execute: async (execution) => {
               const response = {
                 ...buildPendingBackgroundResponse(record),
-                status: 'completed' as const,
+                status: candidate,
+                incomplete_details:
+                  candidate === 'incomplete' ? { reason: 'max_tool_calls' as const } : null,
                 output: [
                   {
                     type: 'message' as const,
@@ -1347,6 +1775,7 @@ describe('background Responses execution handoff', () => {
       const saved = (await scope(() => storage.read(owner, record.responseId)))!;
       expect(saved.status).toBe(mode === 'stop' ? 'cancelled' : 'failed');
       expect(saved.responseJSON).not.toContain('private provider diagnostics');
+      expect(JSON.parse(saved.responseJSON!).incomplete_details).toBeNull();
       expect(saved.pendingTerminal).toBeUndefined();
       const readApp = express();
       const methods = createMethods(mongoose);
@@ -1356,6 +1785,10 @@ describe('background Responses execution handoff', () => {
       });
       // Exercise the compiled host and its actual foreground fallback over committed history.
       const readHost = compiled.createBackgroundResponsesHost({
+        balance: {
+          holdDecision: async () => ({ ok: true, release: async () => undefined }),
+          releaseDecision: async () => undefined,
+        },
         isQueueReady: () => false,
         storage,
         jobs: GenerationJobManager,
@@ -1369,7 +1802,13 @@ describe('background Responses execution handoff', () => {
           imageOutputType: 'png',
           endpoints: {
             agents: {
-              remoteApi: { background: { enabled: true, acknowledgementTimeoutMs: 1000 } },
+              remoteApi: {
+                background: {
+                  enabled: true,
+                  acknowledgementTimeoutMs: 1000,
+                  stoppedOutputTimeoutMs: 2000,
+                },
+              },
             },
           },
         }),
@@ -1424,7 +1863,7 @@ describe('background Responses execution handoff', () => {
       ).toMatchObject({
         text: 'Candidate answer',
         finish_reason: mode === 'stop' ? 'cancelled' : 'failed',
-        unfinished: false,
+        unfinished: mode === 'stop',
       });
     },
   );

@@ -1,8 +1,10 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { MCPOAuthFlowMetadata } from './types';
+import type { MCPServerProxy } from '~/mcp/proxy';
 import type * as t from '~/mcp/types';
 import { getMCPServerGeneration } from './cleanup';
+import { resolveServerProxy } from '~/mcp/proxy';
 
 /** What an OAuth flow recorded about the server definition that admitted it. */
 export type MCPOAuthFlowServer = Partial<
@@ -18,6 +20,8 @@ interface MCPServerLookup {
     role?: string,
     options?: t.MCPServerLookupOptions,
   ): Promise<t.ParsedServerConfig | undefined>;
+  /** Tags a merged config whose proxy librechat.yaml does not set, so its address is checked. */
+  markStoredProxy(serverName: string, config: t.MCPOptions): t.ParsedServerConfig;
 }
 
 export interface MCPOAuthTargetDeps {
@@ -41,6 +45,8 @@ export interface MCPOAuthTarget {
    * config. Never the librechat.yaml definition, whose headers a profile may have removed.
    */
   oauthHeaders: Record<string, string>;
+  /** The proxy of the server's config, for the exchange and a rollback's revocation. */
+  proxy?: MCPServerProxy;
   recoveryPolicy?: NonNullable<AppConfig['mcpSettings']>['catalogRecovery'];
 }
 
@@ -92,10 +98,10 @@ export async function resolveMCPOAuthTarget(
     }),
   ]);
   /** The merged config entry, for a config-tier server the resolved catalog omits. */
-  const merged = appConfig?.mcpConfig as Record<string, t.ParsedServerConfig> | null | undefined;
+  const merged = appConfig?.mcpConfig?.[serverName] as t.ParsedServerConfig | undefined;
   const config =
     configs?.[serverName] ??
-    merged?.[serverName] ??
+    (merged && deps.registry.markStoredProxy(serverName, merged)) ??
     (await deps.registry.getServerConfig(serverName, principal.userId, undefined, principal.role, {
       idOnTheSource: principal.idOnTheSource,
     }));
@@ -105,11 +111,13 @@ export async function resolveMCPOAuthTarget(
   if (!isAdmittedDefinition(flow, config)) {
     return { ok: false, error: { code: 'server_changed' } };
   }
+  const proxy = resolveServerProxy(config);
   return {
     ok: true,
     value: {
       config,
       oauthHeaders: flow.oauthHeaders ?? config.oauth_headers ?? {},
+      ...(proxy && { proxy }),
       recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
     },
   };

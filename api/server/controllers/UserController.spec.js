@@ -52,16 +52,21 @@ jest.mock('~/models', () => {
     deleteAllUserMemories: jest.fn().mockResolvedValue(undefined),
     deleteSchedulesByUser: jest.fn().mockResolvedValue(undefined),
     deleteTransactions: jest.fn().mockResolvedValue(undefined),
-    deleteAclEntries: jest.fn().mockResolvedValue(undefined),
+    deleteAclEntriesForUser: jest.fn().mockResolvedValue(undefined),
     deleteUserChatProjects: jest.fn().mockResolvedValue(0),
     deleteUserToolFavorites: jest.fn().mockResolvedValue(0),
     cancelUserToolFavoriteDeletion: jest.fn().mockResolvedValue(undefined),
     deleteRefreshTokenBridges: jest.fn().mockResolvedValue(undefined),
-    deleteAllAgentQueuedTurnsForUser: jest.fn().mockResolvedValue(0),
+    deleteQueuedTurnsForUser: jest.fn().mockResolvedValue(0),
     findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),
     updateUserPlugins: jest.fn(),
-    deleteAssistants: jest.fn().mockResolvedValue(undefined),
+    deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
+    deleteHandoffs: jest.fn().mockResolvedValue(undefined),
+    deleteAllAgentKeyRuns: jest.fn().mockResolvedValue(undefined),
+    deleteGrantsForPrincipal: jest.fn().mockResolvedValue([]),
+    deleteUserSkillUploadIntents: jest.fn().mockResolvedValue(undefined),
+    deleteConfig: jest.fn().mockResolvedValue(null),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
@@ -69,9 +74,11 @@ jest.mock('~/models', () => {
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),
     deleteUserPrompts: jest.fn().mockResolvedValue(undefined),
     deleteUserSkills: jest.fn().mockResolvedValue(undefined),
+    scrubSkillRevisionUser: jest.fn().mockResolvedValue(0),
+    deleteUserArtifacts: jest.fn().mockResolvedValue(undefined),
     deleteUserCodeEnvironments: jest.fn().mockResolvedValue(undefined),
     deleteMessages: jest.fn().mockResolvedValue(undefined),
-    deleteBalances: jest.fn().mockResolvedValue(undefined),
+    deleteBalancesForUser: jest.fn().mockResolvedValue(undefined),
     deleteActions: jest.fn().mockResolvedValue(undefined),
     deletePresets: jest.fn().mockResolvedValue(undefined),
     deleteUserKey: jest.fn().mockResolvedValue(undefined),
@@ -211,6 +218,7 @@ const {
 const { verifyEmail, resendVerificationEmail } = require('~/server/services/AuthService');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
 const { webSearchSelectionFields } = require('@librechat/data-schemas');
+const { PUBLIC_USER_RESPONSE_FIELDS } = require('@librechat/api');
 
 describe('updateUserPluginsController', () => {
   const mockRes = {
@@ -299,7 +307,12 @@ describe('updateUserPluginsController', () => {
       mockRes,
     );
 
-    expect(deleteUserPluginAuth).toHaveBeenCalledWith('user-id', 'KEENABLE_API_URL');
+    expect(deleteUserPluginAuth).toHaveBeenCalledWith(
+      'user-id',
+      'KEENABLE_API_URL',
+      false,
+      'web_search',
+    );
     expect(updateUserPluginAuth).not.toHaveBeenCalled();
   });
 });
@@ -434,6 +447,33 @@ describe('getUserController', () => {
     jest.clearAllMocks();
   });
 
+  it('removes stored Azure avatar credentials only at the configured endpoint', async () => {
+    const previous = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    process.env.AZURE_STORAGE_ACCOUNT_NAME = 'example';
+    try {
+      const avatar = 'https://example.blob.core.windows.net/files/avatar.png?sv=secret&manual=true';
+      const user = { id: 'user-id', avatar };
+      await getUserController({ config: {}, user }, mockRes);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://example.blob.core.windows.net/files/avatar.png?manual=true',
+      });
+      expect(user.avatar).toBe(avatar);
+      mockRes.send.mockClear();
+      await getUserController(
+        { config: {}, user: { ...user, avatar: 'https://other.example/avatar.png?sv=keep' } },
+        mockRes,
+      );
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://other.example/avatar.png?sv=keep',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      else process.env.AZURE_STORAGE_ACCOUNT_NAME = previous;
+    }
+  });
+
   it('should only expose public user response fields from the request user', async () => {
     const createdAt = new Date('2026-01-01T00:00:00.000Z');
     const updatedAt = new Date('2026-01-02T00:00:00.000Z');
@@ -525,6 +565,7 @@ describe('getUserController', () => {
     expect(sentUser).not.toHaveProperty('openidTokens');
     expect(sentUser).not.toHaveProperty('tokenset');
     expect(sentUser).not.toHaveProperty('safeLookingRuntimeField');
+    expect(Object.keys(sentUser).sort()).toEqual([...PUBLIC_USER_RESPONSE_FIELDS].sort());
   });
 });
 

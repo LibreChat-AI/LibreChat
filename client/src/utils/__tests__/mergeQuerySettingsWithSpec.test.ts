@@ -41,16 +41,15 @@ describe('mergeQuerySettingsWithSpec', () => {
       expect(result.temperature).toBe(0.7);
     });
 
-    it('clears spec display fields for assistant share links', () => {
+    it('clears spec display fields for explicit model share links', () => {
       const querySettings: TPreset = {
-        assistant_id: 'asst_abc',
-        endpoint: EModelEndpoint.assistants,
+        endpoint: EModelEndpoint.anthropic,
+        model: 'claude-sonnet',
       };
 
       const result = mergeQuerySettingsWithSpec(specPreset, querySettings);
 
-      expect(result.assistant_id).toBe('asst_abc');
-      expect(result.endpoint).toBe(EModelEndpoint.assistants);
+      expect(result.endpoint).toBe(EModelEndpoint.anthropic);
       expect(result.spec).toBeNull();
       expect(result.iconURL).toBeNull();
       expect(result.modelLabel).toBeNull();

@@ -57,7 +57,7 @@ const mockRemoveAgentFromUserFavorites = jest.fn();
 const mockRecordAuditEntry = jest.fn();
 
 jest.mock('~/models', () => ({
-  aggregateAclEntries: jest.fn(),
+  findResourcePermissionEntries: jest.fn(),
   searchPrincipals: jest.fn(),
   sortPrincipalsByRelevance: jest.fn(),
   calculateRelevanceScore: jest.fn(),
@@ -76,7 +76,12 @@ const {
   updateResourcePermissions,
   searchPrincipals,
   getResourcePermissions,
+  getResourceRoles,
+  getUserEffectivePermissions,
+  getAllEffectivePermissions,
 } = require('../PermissionsController');
+const permissionService = require('~/server/services/PermissionService');
+const graphService = require('~/server/services/GraphApiService');
 
 const createMockReq = (overrides = {}) => ({
   params: { resourceType: ResourceType.AGENT, resourceId: '507f1f77bcf86cd799439011' },
@@ -136,6 +141,33 @@ describe('PermissionsController', () => {
     );
   });
 
+  describe('failures', () => {
+    it.each([
+      ['updateResourcePermissions', updateResourcePermissions, mockBulkUpdateResourcePermissions],
+      ['getResourcePermissions', getResourcePermissions, db.findResourcePermissionEntries],
+      ['getResourceRoles', getResourceRoles, permissionService.getAvailableRoles],
+      [
+        'getUserEffectivePermissions',
+        getUserEffectivePermissions,
+        permissionService.getEffectivePermissions,
+      ],
+      [
+        'getAllEffectivePermissions',
+        getAllEffectivePermissions,
+        permissionService.findAccessibleResources,
+      ],
+    ])('%s logs the cause and keeps it out of the answer', async (_name, handler, read) => {
+      const cause = new Error('connect ECONNREFUSED 10.0.0.5:27017');
+      read.mockRejectedValueOnce(cause);
+      const res = createMockRes();
+
+      await handler(createMockReq(), res);
+
+      expect(res.json).toHaveBeenCalledWith({ error: expect.stringMatching(/^Failed to /) });
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.any(String), cause);
+    });
+  });
+
   describe('getResourcePermissions — principal details', () => {
     const currentTenantId = 'tenant-a';
     const otherTenantId = 'tenant-b';
@@ -144,7 +176,7 @@ describe('PermissionsController', () => {
 
     it('omits joined user and group details outside the current request context', async () => {
       mockGetTenantId.mockReturnValue(currentTenantId);
-      db.aggregateAclEntries.mockResolvedValue([
+      db.findResourcePermissionEntries.mockResolvedValue([
         {
           principalType: PrincipalType.USER,
           accessRoleId: AccessRoleIds.AGENT_VIEWER,
@@ -192,7 +224,7 @@ describe('PermissionsController', () => {
 
     it('includes joined user and group details in the current request context', async () => {
       mockGetTenantId.mockReturnValue(currentTenantId);
-      db.aggregateAclEntries.mockResolvedValue([
+      db.findResourcePermissionEntries.mockResolvedValue([
         {
           principalType: PrincipalType.USER,
           accessRoleId: AccessRoleIds.AGENT_VIEWER,
@@ -237,6 +269,81 @@ describe('PermissionsController', () => {
           email: 'current-group@example.com',
         }),
       ]);
+    });
+  });
+
+  describe('updateResourcePermissions — directory credentials', () => {
+    const group = {
+      type: PrincipalType.GROUP,
+      id: '507f1f77bcf86cd799439012',
+      accessRoleId: AccessRoleIds.AGENT_VIEWER,
+    };
+
+    beforeEach(() => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(true);
+      mockBulkUpdateResourcePermissions.mockResolvedValue({
+        granted: [group],
+        updated: [],
+        revoked: [],
+        errors: [],
+      });
+      db.getAgent.mockResolvedValue({ _id: 'agent-1', id: 'agent-a', name: 'Agent A' });
+      mockRecordAuditEntry.mockResolvedValue({});
+    });
+
+    afterEach(() => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(false);
+    });
+
+    const save = async (federatedTokens) => {
+      const req = createMockReq({
+        body: { updated: [group], removed: [] },
+        headers: { authorization: 'Bearer id-token' },
+        user: { id: 'user-1', role: 'USER', openidId: 'subject-1', federatedTokens },
+      });
+      const res = createMockRes();
+      await updateResourcePermissions(req, res);
+      return res;
+    };
+
+    it('passes the federated access token, not the ID token in the header', async () => {
+      const res = await save({ access_token: 'access-token', id_token: 'id-token' });
+
+      expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+        [group],
+        { accessToken: 'access-token', sub: 'subject-1' },
+        undefined,
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it.each([[undefined], [{ id_token: 'id-token' }]])(
+      'saves with local principals only when the federated tokens are %j',
+      async (federatedTokens) => {
+        const res = await save(federatedTokens);
+
+        expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+          [group],
+          null,
+          undefined,
+        );
+        expect(mockBulkUpdateResourcePermissions).toHaveBeenCalledWith(
+          expect.objectContaining({ updatedPrincipals: [group] }),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
+
+    it('passes no credentials when the directory integration is off', async () => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(false);
+      const res = await save({ access_token: 'access-token' });
+
+      expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+        [group],
+        null,
+        undefined,
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 
@@ -346,12 +453,26 @@ describe('PermissionsController', () => {
       const res = createMockRes();
 
       req.config = {
-        config: { permissions: { maxWriteAttempts: 7, leaseTtlMs: 45000, leaseWaitMs: 1500 } },
+        config: {
+          permissions: {
+            maxWriteAttempts: 7,
+            leaseTtlMs: 45000,
+            leaseWaitMs: 1500,
+            leasePollMs: 75,
+            leaseIndexBuildWaitMs: 4500,
+          },
+        },
       };
       await updateResourcePermissions(req, res);
 
       expect(mockBulkUpdateResourcePermissions).toHaveBeenCalledWith(
-        expect.objectContaining({ maxWriteAttempts: 7, leaseTtlMs: 45000, leaseWaitMs: 1500 }),
+        expect.objectContaining({
+          maxWriteAttempts: 7,
+          leaseTtlMs: 45000,
+          leaseWaitMs: 1500,
+          leasePollMs: 75,
+          leaseIndexBuildWaitMs: 4500,
+        }),
       );
       expect(mockRecordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({

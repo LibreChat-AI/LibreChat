@@ -1,5 +1,6 @@
 import {
   themeOwnerKey,
+  readSessionHint,
   parseSessionHint,
   formatSessionHint,
   collectThemeIssues,
@@ -143,4 +144,17 @@ describe('session hint', () => {
       expect(parseSessionHint(value)).toBeUndefined();
     },
   );
+
+  it('reads the decoded hint out of a cookie string', () => {
+    const value = encodeURIComponent('1791000000000~:user-1');
+    expect(readSessionHint(`theme=dark; session_hint=${value}; other=1`)).toBe(
+      '1791000000000~:user-1',
+    );
+    expect(readSessionHint('my_session_hint=1~x; theme=dark')).toBeUndefined();
+    expect(readSessionHint('')).toBeUndefined();
+  });
+
+  it('reads a malformed percent-encoding as no hint instead of throwing', () => {
+    expect(readSessionHint('session_hint=%E0%A4%A; theme=dark')).toBeUndefined();
+  });
 });

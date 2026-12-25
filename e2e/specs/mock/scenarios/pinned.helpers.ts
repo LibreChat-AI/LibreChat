@@ -105,6 +105,32 @@ export async function removePins(pins: SeededPin[]): Promise<void> {
   await deleteConversations(pins.map((pin) => pin.conversationId));
 }
 
+/** How close to the top edge a held row makes the browser scroll the sidebar. */
+const SCROLL_EDGE = 20;
+
+/** Holds the dragged row at the top edge until the sidebar has scrolled all the way up. */
+async function holdAtTop(page: Page, x: number, target: Locator): Promise<void> {
+  let y = SCROLL_EDGE / 2;
+  await page.mouse.move(x, y, { steps: 24 });
+  await expect
+    .poll(
+      async () => {
+        /** A hand never holds quite still. */
+        y = y === SCROLL_EDGE / 2 ? y + 1 : SCROLL_EDGE / 2;
+        await page.mouse.move(x, y);
+        return target.evaluate((row) => {
+          let scrolled = 0;
+          for (let node = row.parentElement; node; node = node.parentElement) {
+            scrolled += node.scrollTop;
+          }
+          return scrolled;
+        });
+      },
+      { intervals: [50], timeout: 15_000 },
+    )
+    .toBe(0);
+}
+
 /**
  * Drags one row onto a point inside another and releases there.
  *
@@ -125,11 +151,10 @@ export async function dragRowOnto(
 ): Promise<void> {
   /* A row below the sidebar's fold is visible to Playwright but has no pixel the
    * mouse can press: the press lands outside the page and selects text instead of
-   * starting a drag. A person scrolls to it first, and only as far as it takes, so
-   * the row they are dropping on stays on screen. */
+   * starting a drag. A person scrolls to it first, and only as far as it takes. */
   await source.evaluate((row) => row.scrollIntoView({ block: 'nearest' }));
   const from = await source.boundingBox();
-  const to = await target.boundingBox();
+  let to = await target.boundingBox();
   if (!from || !to) {
     throw new Error('drag source and target must both be laid out');
   }
@@ -140,12 +165,18 @@ export async function dragRowOnto(
   await expect.poll(() => source.getAttribute('draggable'), { timeout: 15_000 }).toBe('true');
   const startX = from.x + from.width / 2;
   const startY = from.y + from.height / 2;
-  const endX = to.x + to.width / 2;
-  const endY = to.y + to.height * fraction;
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   /** The first move is what the browser turns into `dragstart`. */
   await page.mouse.move(startX, startY - 8, { steps: 4 });
+  /** With enough chats above the dragged one, that scroll took the target off the page, where
+   *  a release drops nothing. How many there are depends on what earlier tests left behind. */
+  if (to.y < SCROLL_EDGE) {
+    await holdAtTop(page, startX, target);
+    to = (await target.boundingBox()) ?? to;
+  }
+  const endX = to.x + to.width / 2;
+  const endY = to.y + to.height * fraction;
   await page.mouse.move(endX, endY, { steps: 24 });
   /** The list shifts rows under the pointer as it reorders, and the hover that
    *  decides a swap reads the offset at the moment it fires. A pointer that

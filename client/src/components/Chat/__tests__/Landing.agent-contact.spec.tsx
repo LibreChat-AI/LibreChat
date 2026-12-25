@@ -7,8 +7,11 @@ import Landing from '../Landing';
 
 let mockConversation: Record<string, unknown> | null = null;
 let mockAgentsMap: Record<string, any> | undefined;
-let mockAssistantMap: Record<string, any> | undefined;
 let mockInterfaceConfig: Record<string, unknown> = {};
+let mockModelSpec: Record<string, unknown> | undefined;
+let mockUser: { name?: string } | undefined;
+/** The startup query's state when a test needs it before the config answers or after it fails. */
+let mockStartupQuery: { data?: Record<string, unknown>; isError?: boolean } | undefined;
 
 jest.mock('@react-spring/web', () => ({
   easings: {
@@ -16,12 +19,16 @@ jest.mock('@react-spring/web', () => ({
   },
 }));
 
-jest.mock('librechat-data-provider', () => ({
-  EModelEndpoint: {
-    azureOpenAI: 'azureOpenAI',
-    openAI: 'openAI',
-  },
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    EModelEndpoint: {
+      azureOpenAI: 'azureOpenAI',
+      openAI: 'openAI',
+    },
+    resolveLocalizedString: actual.resolveLocalizedString,
+  };
+});
 
 jest.mock('@librechat/client', () => ({
   BirthdayIcon: () => <span data-testid="birthday-icon" />,
@@ -33,16 +40,15 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/Providers', () => ({
   useChatContext: () => ({ conversation: mockConversation }),
   useAgentsMapContext: () => mockAgentsMap,
-  useAssistantsMapContext: () => mockAssistantMap,
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { interface: mockInterfaceConfig } }),
+  useGetStartupConfig: () => mockStartupQuery ?? { data: { interface: mockInterfaceConfig } },
   useGetEndpointsQuery: () => ({ data: {} }),
 }));
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: undefined }),
+  useAuthContext: () => ({ user: mockUser }),
   useGreeting: () => 'Welcome',
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
@@ -62,25 +68,18 @@ jest.mock('~/utils', () => ({
   cn: (...classes: string[]) => classes.filter(Boolean).join(' '),
   createConfigHtmlSanitizer: () => (html: string) => html,
   getIconEndpoint: ({ endpoint }: { endpoint: string }) => endpoint,
-  getModelSpec: () => undefined,
+  getModelSpec: () => mockModelSpec,
   getEntity: ({
     endpoint,
     agentsMap,
-    assistantMap,
     agent_id,
-    assistant_id,
   }: {
     endpoint: string;
     agentsMap?: Record<string, any>;
-    assistantMap?: Record<string, any>;
     agent_id?: string;
-    assistant_id?: string;
   }) => {
     if (endpoint === 'agents' && agent_id != null) {
       return { entity: agentsMap?.[agent_id], isAgent: true, isAssistant: false };
-    }
-    if (assistant_id != null) {
-      return { entity: assistantMap?.[assistant_id], isAgent: false, isAssistant: true };
     }
     return { entity: undefined, isAgent: false, isAssistant: false };
   },
@@ -88,10 +87,13 @@ jest.mock('~/utils', () => ({
 
 jest.mock('~/components/Endpoints/ConvoIcon', () => () => <span data-testid="convo-icon" />);
 
-function renderLanding({ isTemporary = false }: { isTemporary?: boolean } = {}) {
+function renderLanding({
+  isTemporary = false,
+  lang,
+}: { isTemporary?: boolean; lang?: string } = {}) {
   return render(
     <RecoilRoot>
-      <ChatSettingsContext.Provider value={{ ...defaultChatSettings, isTemporary }}>
+      <ChatSettingsContext.Provider value={{ ...defaultChatSettings, isTemporary, lang }}>
         <Landing centerFormOnLanding={false} />
       </ChatSettingsContext.Provider>
     </RecoilRoot>,
@@ -102,7 +104,6 @@ describe('Landing agent contact', () => {
   beforeEach(() => {
     mockConversation = null;
     mockAgentsMap = undefined;
-    mockAssistantMap = undefined;
   });
 
   it('shows contact for the selected agent from agentsMap', () => {
@@ -151,6 +152,30 @@ describe('Landing agent contact', () => {
     expect(screen.getByText('Contact:').parentElement).toHaveClass('items-center');
   });
 
+  it.each([
+    ['no contact fields', {}],
+    ['a blank support contact', { support_contact: { name: '  ', email: '' } }],
+  ])('omits the contact row when the selected agent has %s', (_label, contact) => {
+    mockConversation = {
+      endpoint: 'agents',
+      agent_id: 'agent-1',
+    };
+    mockAgentsMap = {
+      'agent-1': {
+        id: 'agent-1',
+        name: 'Portal Remote Agent',
+        description: 'Remote Agent Showcase',
+        ...contact,
+      },
+    };
+
+    renderLanding();
+
+    expect(screen.getByText('Remote Agent Showcase')).toBeInTheDocument();
+    expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
+    expect(screen.queryByText('No contact available')).not.toBeInTheDocument();
+  });
+
   it('does not show contact when the selected agent is missing from agentsMap', () => {
     mockConversation = {
       endpoint: 'agents',
@@ -164,32 +189,12 @@ describe('Landing agent contact', () => {
     expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
     expect(screen.queryByText('No contact available')).not.toBeInTheDocument();
   });
-
-  it('does not show contact for assistants', () => {
-    mockConversation = {
-      endpoint: 'assistants',
-      assistant_id: 'assistant-1',
-    };
-    mockAssistantMap = {
-      'assistant-1': {
-        id: 'assistant-1',
-        name: 'Assistant',
-        description: 'Assistant description',
-      },
-    };
-
-    renderLanding();
-
-    expect(screen.getByText('Assistant')).toBeInTheDocument();
-    expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
-  });
 });
 
 describe('Landing temporary chat empty state', () => {
   beforeEach(() => {
     mockConversation = null;
     mockAgentsMap = undefined;
-    mockAssistantMap = undefined;
   });
 
   it('replaces the greeting with the temporary chat explanation', () => {
@@ -237,11 +242,11 @@ describe('Landing temporary chat empty state', () => {
 describe('Landing heading', () => {
   beforeEach(() => {
     mockInterfaceConfig = {};
+    mockModelSpec = undefined;
     mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
     mockAgentsMap = {
       'agent-1': { id: 'agent-1', name: 'Data Analyst', description: 'Answers SQL questions' },
     };
-    mockAssistantMap = undefined;
   });
 
   it('heads the welcome screen with the selected agent name by default', () => {
@@ -259,7 +264,22 @@ describe('Landing heading', () => {
     expect(screen.getByText('Welcome')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
     expect(screen.getByText('Answers SQL questions')).toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+  });
+
+  it('keeps the icon in the default entity heading', () => {
+    renderLanding();
+
     expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+  });
+
+  it('keeps the temporary chat icon in greeting mode', () => {
+    mockInterfaceConfig = { landingHeading: 'greeting' };
+
+    const { container } = renderLanding({ isTemporary: true });
+
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+    expect(container.querySelector('.avatar-stroke')).toBeInTheDocument();
   });
 
   it('uses the configured welcome as the greeting heading', () => {
@@ -269,5 +289,115 @@ describe('Landing heading', () => {
 
     expect(screen.getByText('Hello there')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['es-AR', { en: 'Hello', es: 'Hola' }, 'Hola'],
+    ['en-US', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', {}, 'Welcome'],
+  ])('greets a %s interface from the welcome map %j', (lang, customWelcome, expected) => {
+    mockInterfaceConfig = { landingHeading: 'greeting', customWelcome };
+
+    renderLanding({ lang });
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
+  it('reserves full width on the outer landing container while keeping the content box shrink-to-fit', () => {
+    const { container } = renderLanding();
+    const outer = container.firstElementChild as HTMLElement;
+    const content = outer.firstElementChild as HTMLElement;
+
+    expect(outer).toHaveClass('w-full');
+    expect(content).not.toHaveClass('w-full');
+  });
+
+  it('resolves localized model spec label and description when showOnLanding is enabled', () => {
+    mockConversation = { endpoint: 'openAI', model: 'gpt-4o', spec: 'smart-assistant' };
+    mockAgentsMap = undefined;
+    mockModelSpec = {
+      name: 'smart-assistant',
+      showOnLanding: true,
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    };
+
+    renderLanding({ lang: 'de-DE' });
+
+    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
+  });
+});
+
+describe('Landing before the startup config answers', () => {
+  beforeEach(() => {
+    mockConversation = null;
+    mockAgentsMap = undefined;
+    mockModelSpec = undefined;
+  });
+
+  afterEach(() => {
+    mockStartupQuery = undefined;
+  });
+
+  it('draws no greeting or icon until the config answers, so the default never flashes', () => {
+    mockStartupQuery = {};
+
+    renderLanding();
+
+    expect(screen.queryByText('Welcome')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+  });
+
+  it('greets with the default greeting when the config fails to load', () => {
+    mockStartupQuery = { isError: true };
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome')).toBeInTheDocument();
+  });
+});
+
+describe('Landing user name placeholder', () => {
+  beforeEach(() => {
+    mockInterfaceConfig = { customWelcome: 'Welcome, {{user.name}}!' };
+    mockModelSpec = undefined;
+    mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
+  });
+
+  afterEach(() => {
+    mockUser = undefined;
+  });
+
+  const describeAgent = (description: string) => {
+    mockAgentsMap = { 'agent-1': { id: 'agent-1', name: 'Data Analyst', description } };
+  };
+
+  it.each([
+    ['plain', '{{user.name}}, ask me anything'],
+    ['HTML', '<p>{{user.name}}, ask me anything</p>'],
+  ])('writes the name exactly as typed into a %s description', (_kind, description) => {
+    mockUser = { name: '<b>$& $1 {x}</b>' };
+    describeAgent(description);
+
+    const { container } = renderLanding();
+
+    expect(screen.getByText('<b>$& $1 {x}</b>, ask me anything')).toBeInTheDocument();
+    expect(container.querySelector('b')).not.toBeInTheDocument();
+  });
+
+  it('leaves no placeholder behind for a user without a name', () => {
+    mockInterfaceConfig = {
+      landingHeading: 'greeting',
+      customWelcome: 'Welcome, {{user.name}}!',
+    };
+    describeAgent('{{user.name}}, ask me anything');
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome!')).toBeInTheDocument();
+    expect(screen.getByText('ask me anything')).toBeInTheDocument();
   });
 });

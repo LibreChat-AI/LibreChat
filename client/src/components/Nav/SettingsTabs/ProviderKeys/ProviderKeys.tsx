@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import {
-  Label,
   Button,
   OGDialog,
   OGDialogTitle,
@@ -9,8 +8,9 @@ import {
   OGDialogTrigger,
   OGDialogContent,
 } from '@librechat/client';
-import { useGetEndpointsQuery } from '~/data-provider';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import useProviderKeys from './useProviderKeys';
+import Row from '~/components/Nav/Settings/Row';
 import ProviderKeyRow from './ProviderKeyRow';
 import { useLocalize } from '~/hooks';
 
@@ -19,6 +19,7 @@ export default function ProviderKeys() {
   const [open, setOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { data: startup } = useGetStartupConfig();
   const endpoints = useProviderKeys();
 
   const handleOpenAutoFocus = (event: Event) => {
@@ -27,10 +28,7 @@ export default function ProviderKeys() {
   };
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="provider-api-keys-label">
-        {localize('com_ui_settings_label_provider_api_keys')}
-      </Label>
+    <Row id="provider-api-keys-label" label={localize('com_ui_settings_label_provider_api_keys')}>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-labelledby="provider-api-keys-label">
@@ -42,7 +40,7 @@ export default function ProviderKeys() {
           ref={contentRef}
           tabIndex={-1}
           onOpenAutoFocus={handleOpenAutoFocus}
-          className="text-text-primary focus-visible:ring-text-primary w-11/12 max-w-2xl shadow-2xl focus-visible:ring-2 focus-visible:ring-inset"
+          className="text-text-primary focus-visible:ring-text-primary w-11/12 max-w-2xl focus-visible:ring-2 focus-visible:ring-inset"
           aria-describedby={undefined}
         >
           <OGDialogHeader className="space-y-0 pe-8 text-start">
@@ -51,19 +49,20 @@ export default function ProviderKeys() {
               <InfoHoverCard text={localize('com_ui_provider_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          {endpointsConfig && (
-            <div className="divide-border-light divide-y">
-              {endpoints.map((endpoint) => (
-                <ProviderKeyRow
-                  key={endpoint}
-                  endpoint={endpoint}
-                  endpointsConfig={endpointsConfig}
-                />
-              ))}
-            </div>
-          )}
+          <div className="min-w-0">
+            {endpoints.map((endpoint) => (
+              <ProviderKeyRow
+                key={endpoint}
+                endpoint={endpoint}
+                endpointsConfig={endpointsConfig}
+              />
+            ))}
+            {startup?.archiveFileKeys?.map((archive) => (
+              <ProviderKeyRow key={archive.name} endpoint={archive.name} archive={archive} />
+            ))}
+          </div>
         </OGDialogContent>
       </OGDialog>
-    </div>
+    </Row>
   );
 }

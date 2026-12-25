@@ -4,5 +4,4 @@ export * from './types';
 export * from './menus';
 export * from './ptc';
 export * from './selector';
-export * from './assistants-types';
 export * from './agents-types';

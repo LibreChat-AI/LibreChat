@@ -176,6 +176,41 @@ it('only approves the chosen authorized plane after an explicit click and reconc
   expect(dataService.denyCodeSetupAttempt).not.toHaveBeenCalled();
 });
 
+it('approves without a choice when there is only one place to add the computer', async () => {
+  const controlPlanes = [{ id: 'plane-1', name: 'My control plane' }];
+  jest
+    .mocked(dataService.getCodeSetupAttempt)
+    .mockResolvedValue({ ...initialAttempt, controlPlanes });
+  setup();
+  expect(
+    await screen.findByText('This computer will be added under My control plane.'),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  expect(dataService.approveCodeSetupAttempt).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: mockTranslations.com_ui_code_setup_approve }));
+  await waitFor(() =>
+    expect(dataService.approveCodeSetupAttempt).toHaveBeenCalledWith('attempt-1', {
+      controlPlaneId: 'plane-1',
+    }),
+  );
+});
+
+it('does not move a choice already made to the only one that is left', async () => {
+  const { queryClient } = setup();
+  fireEvent.click(await screen.findByRole('radio', { name: 'My control plane' }));
+  queryClient.setQueryData(DynamicQueryKeys.codeSetupAttempt('attempt-1', 'user-1'), {
+    ...initialAttempt,
+    controlPlanes: [{ id: 'plane-2', name: 'Second plane' }],
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole('radio', { name: 'My control plane' })).not.toBeInTheDocument(),
+  );
+  expect(screen.getByRole('radio', { name: 'Second plane' })).not.toBeChecked();
+  expect(
+    screen.getByRole('button', { name: mockTranslations.com_ui_code_setup_approve }),
+  ).toBeDisabled();
+});
+
 it('sends denial only after clicking Deny, without requiring a plane', async () => {
   const denied: CodeSetupAttempt = { ...initialAttempt, status: 'denied' };
   jest.mocked(dataService.denyCodeSetupAttempt).mockImplementation(async () => {

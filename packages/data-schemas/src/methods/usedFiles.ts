@@ -1,0 +1,157 @@
+import type { Model } from 'mongoose';
+import type { IAgentQueuedTurn, IConversation, IMessage, IMongoFile } from '~/types';
+import type { FileReferences } from './fileReferences';
+import { referencedFileIds } from './fileReferences';
+import { BATCH, scan } from './retentionFiles';
+import { UNHELD_CONTEXTS } from './fileHolds';
+import { TOOL_RESOURCE_KEYS } from './agent';
+
+/**
+ * The references retention has no reason to read: the saved versions an agent can be reverted to,
+ * file search citations, direct tool calls, queued turns, presets, skill files and project
+ * contributions. A prompt stores text only, so it cannot name a file.
+ */
+const PATHS: ReadonlyArray<readonly [model: string, paths: string[]]> = [
+  [
+    'Agent',
+    TOOL_RESOURCE_KEYS.flatMap((key) => [
+      `tool_resources.${key}.files.file_id`,
+      `versions.tool_resources.${key}.file_ids`,
+      `versions.tool_resources.${key}.files.file_id`,
+    ]),
+  ],
+  ['Message', ['attachments.file_search.sources.fileId']],
+  ['Conversation', ['file_ids']],
+  ['ToolCall', ['attachments.file_id', 'attachments.file_search.sources.fileId']],
+  ['AgentQueuedTurn', ['files.file_id']],
+  ['Preset', ['file_ids']],
+  ['SkillFile', ['file_id']],
+  ['ChatProject', ['contributed.file_id']],
+];
+
+/**
+ * Most file ids one lookup carries. Messages have no index on file ids, so each lookup reads all of
+ * the tenant's, in about the same time for one id as for thousands: a larger batch than the
+ * holders' own `BATCH` means fewer full reads when many chats are deleted at once.
+ */
+const LOOKUP = 2048;
+
+/** Every value at a dot path, through any arrays on the way. */
+function values(node: unknown, path: string[]): unknown[] {
+  if (Array.isArray(node)) return node.flatMap((item) => values(item, path));
+  if (path.length === 0) return [node];
+  if (node == null || typeof node !== 'object') return [];
+  return values((node as Record<string, unknown>)[path[0]], path.slice(1));
+}
+
+/**
+ * The ids among `ids` that anything in the tenant still references. A record counts whatever its
+ * own deadline, apart from the chats and shared links retention already treats as gone.
+ */
+export async function findUsedFileIds(
+  mongoose: typeof import('mongoose'),
+  ids: string[],
+  tenantId: string | null,
+): Promise<string[]> {
+  const wanted = new Set(ids);
+  const used = new Set<string>();
+  const visit = (found: unknown[]) => {
+    for (const id of found) {
+      if (typeof id === 'string' && wanted.has(id)) used.add(id);
+    }
+  };
+  const read = async (batch: string[], name: string, paths: string[]) => {
+    const model = mongoose.models[name] as Model<unknown> | undefined;
+    const cursor = model
+      ?.find({ tenantId, $or: paths.map((path) => ({ [path]: { $in: batch } })) })
+      .select(paths.join(' '))
+      .lean()
+      .cursor();
+    for await (const row of cursor ?? []) {
+      for (const path of paths) visit(values(row, path.split('.')));
+    }
+  };
+
+  for (let start = 0; start < ids.length; start += LOOKUP) {
+    const batch = ids.slice(start, start + LOOKUP);
+    await Promise.all([
+      scan(mongoose, batch, { tenantId, after: new Date() }, visit),
+      ...PATHS.map(([name, paths]) => read(batch, name, paths)),
+    ]);
+  }
+  return [...used];
+}
+
+/** Where a message names a file it carries; `referencedFileIds` reads the same places. */
+const CARRIED = [
+  'files.file_id',
+  'attachments.file_id',
+  'content.file.file_id',
+  'content.image_file.file_id',
+  'content.file_id',
+  'content.files.file_id',
+];
+
+/**
+ * The ids of the files these chats carry that `user` owns: uploads, those of turns still queued
+ * included, tool and code output and generated images. A file search citation only points at a
+ * file, so it is not one of them, and an upload made for an agent, a skill or an avatar follows its
+ * own rules.
+ */
+export async function findChatFileIds(
+  mongoose: typeof import('mongoose'),
+  conversationIds: string[],
+  { user, tenantId }: { user: string; tenantId: string | null },
+): Promise<string[]> {
+  const Conversation = mongoose.models.Conversation as Model<IConversation>;
+  const Message = mongoose.models.Message as Model<IMessage>;
+  const File = mongoose.models.File as Model<IMongoFile>;
+  const QueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
+  const owned = new Set<string>();
+  const own = async (filter: object) => {
+    const files = await File.find({
+      ...filter,
+      user,
+      tenantId,
+      trashedAt: null,
+      context: { $nin: UNHELD_CONTEXTS },
+    })
+      .select('file_id')
+      .lean<Pick<IMongoFile, 'file_id'>[]>();
+    for (const file of files) owned.add(file.file_id);
+  };
+
+  for (let start = 0; start < conversationIds.length; start += BATCH) {
+    const chats = { user, conversationId: { $in: conversationIds.slice(start, start + BATCH) } };
+    const carried = new Set<string>();
+    const readMessages = async () => {
+      const messages = Message.find({
+        ...chats,
+        $or: CARRIED.map((path) => ({ [path]: { $exists: true } })),
+      })
+        .select(CARRIED.join(' '))
+        .lean<FileReferences[]>()
+        .cursor();
+      for await (const message of messages) {
+        for (const id of referencedFileIds(message)) carried.add(id);
+      }
+    };
+    const [rows, turns] = await Promise.all([
+      Conversation.find({ ...chats, 'files.0': { $exists: true } })
+        .select('files')
+        .lean<Pick<IConversation, 'files'>[]>(),
+      QueuedTurn?.find({ ...chats, tenantId, 'files.0': { $exists: true } })
+        .select('files.file_id')
+        .lean<Pick<IAgentQueuedTurn, 'files'>[]>(),
+      readMessages(),
+      own({ conversationId: chats.conversationId }),
+    ]);
+    for (const row of rows) for (const id of row.files ?? []) carried.add(id);
+    for (const turn of turns ?? []) for (const file of turn.files ?? []) carried.add(file.file_id);
+    const ids = [...carried].filter((id) => !owned.has(id));
+    for (let from = 0; from < ids.length; from += BATCH) {
+      await own({ file_id: { $in: ids.slice(from, from + BATCH) } });
+    }
+  }
+  return [...owned];
+}

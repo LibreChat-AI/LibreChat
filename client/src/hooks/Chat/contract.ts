@@ -6,8 +6,9 @@ import type {
   TEphemeralAgent,
   ChatTransport,
   ChatTransportRequest,
+  LocalizedLocaleInput,
 } from 'librechat-data-provider';
-import type { AbortRunRequest, NewConversationParams } from '@librechat/chat/react';
+import type { NewConversationParams } from '@librechat/chat/react';
 import type { SetStateAction, Dispatch } from 'react';
 import type { PendingSteer } from '@librechat/chat';
 import type {
@@ -23,7 +24,7 @@ import type {
   EnqueueAgentQueuedTurnRequest,
 } from '~/data-provider';
 import type { MessagesEditing } from '~/Providers/MessagesViewContext';
-import type { Artifact, PtcTrace } from '~/common';
+import type { Artifact } from '~/common';
 
 export type {
   ChatContract,
@@ -72,6 +73,8 @@ export type ChatConfig = {
   loaded?: boolean;
   /** Whether the deployment tracks token balances, refreshed after each turn. */
   balanceEnabled?: boolean;
+  /** Whether a conversation may open beside the main one; off until the deployment has answered. */
+  sideChat?: boolean;
 };
 
 /** The signed-in account, as far as the chat reads it. */
@@ -97,12 +100,16 @@ export type ChatSettings = {
   resetVisibleArtifacts: () => void;
   /** Whether composer text and attachments are kept as drafts across navigation. */
   saveDrafts: boolean;
+  /** Resolved UI locale candidates for display-only localized config values. */
+  lang?: LocalizedLocaleInput;
   /** Whether new turns are sent as a temporary chat that the server does not retain. */
   isTemporary: boolean;
   /** Turns temporary chat on or off for the next conversation. */
   setIsTemporary: Dispatch<SetStateAction<boolean>>;
   /** Reads the ephemeral agent (tool toggles) staged for a conversation, `null` when none. */
   getEphemeralAgent: (conversationId: string) => TEphemeralAgent | null;
+  /** A hook, stable across renders: a conversation's ephemeral agent and its setter in the host store. */
+  useEphemeralAgentState: (conversationId: string) => EphemeralAgentState;
   /** The conversation open in the added (multi-convo) pane, `null` when there is none. */
   addedConversation: TConversation | null;
   config: ChatConfig;
@@ -116,6 +123,12 @@ export type ChatSettings = {
   /** A hook, stable across renders: a pane's conversation and its setter, for the chat that
    *  renders into that pane. Mounting it registers the pane with the app's pane list. */
   usePaneConversationState: (index: string | number) => PaneConversationState;
+};
+
+/** The ephemeral agent (tool toggles and MCP selection) staged for a conversation, and its setter. */
+export type EphemeralAgentState = {
+  ephemeralAgent: TEphemeralAgent | null;
+  setEphemeralAgent: Dispatch<SetStateAction<TEphemeralAgent | null>>;
 };
 
 /** The conversation a chat pane shows, and the setter that replaces or updates it. */
@@ -140,10 +153,7 @@ export type PaneConversation = {
  * AI SDK: `ChatTransport`, widened by the control requests a resumable, steerable run needs.
  */
 export interface Transport {
-  /**
-   * The stream side for one bearer token: `send` streams a turn that carries its own response
-   * (Assistants), `reconnectToStream` attaches to a generation running on the server.
-   */
+  /** Connects to a running generation for this bearer token. */
   stream: (auth: { token?: string }) => ChatTransport;
   /**
    * POSTs a turn to a resumable generation route. Resolves to the start response, which names
@@ -152,8 +162,6 @@ export interface Transport {
   start: (request: ChatTransportRequest, options?: { signal?: AbortSignal }) => Promise<unknown>;
   /** Stops a resumable generation; the stream then reports the abort. AI SDK: `stop`. */
   abort: (params: AbortStreamParams) => Promise<AbortStreamResponse>;
-  /** Stops an Assistants run, which has no resumable generation to address. */
-  abortRun: (request: AbortRunRequest, auth: { token?: string }) => Promise<Response>;
   /** Queues a message for injection into the running generation. */
   steer: (params: SteerMessageParams) => Promise<SteerMessageResponse>;
   /** Withdraws a steer that has not been injected yet. */
@@ -207,8 +215,6 @@ export type MessagePartArtifactPanel = {
 /** The host members of parts the app still owns, whose types the app still owns too. */
 declare module '@librechat/chat/react' {
   interface MessagePartsHost {
-    /** Live inner-call trace of one programmatic tool call in one message. */
-    usePtcTrace: (messageId: string, toolCallId: string) => PtcTrace;
     /** The artifact panel, scoped to one artifact. */
     useArtifactPanel: (artifactId: string) => MessagePartArtifactPanel;
     /** Steers sent to a conversation that the server has not confirmed yet. */

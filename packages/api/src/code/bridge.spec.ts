@@ -177,6 +177,49 @@ describe('getCodeBridgeWorkerStatus', () => {
     expect(status.editFileFeatures).toEqual(['tolerant_match', 'replace_all']);
   });
 
+  test.each<[string, string[] | string | undefined, string[] | undefined]>([
+    ['the advertised feature', ['detached'], ['detached']],
+    ['only the names it knows', ['future_feature', 'detached'], ['detached']],
+    ['nothing from unknown names', ['future_feature'], undefined],
+    ['nothing from a malformed list', 'detached', undefined],
+    ['nothing from an absent list', undefined, undefined],
+  ])('carries negotiated command features: %s', async (_case, commandFeatures, expected) => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          protocolVersion: 1,
+          workerId: 'personal-vm',
+          online: true,
+          ready: true,
+          leaseExpiresInMs: 45_000,
+          capabilities: {
+            statefulWorkspace: true,
+            sandboxProfile: 'native-srt',
+            runtimes: ['bash'],
+            workspaceTools: {
+              protocolVersion: 1,
+              operations: ['read_file', 'execute_command'],
+              workspaces: [{ id: 'project-a' }],
+              commandFeatures,
+            },
+          },
+        }),
+      ),
+    );
+
+    const status = await getCodeBridgeWorkerStatus({
+      baseURL: 'https://code.example.com/v1/',
+      token: 'administrator-token',
+      workerId: 'personal-vm',
+      fetchImpl,
+    });
+
+    expect(status.status).toBe('ready');
+    expect(status.operations).toEqual(['read_file', 'execute_command']);
+    expect(status.commandFeatures).toEqual(expected);
+    expect('commandFeatures' in status).toBe(expected !== undefined);
+  });
+
   test('keeps legacy worker status readable without inventing a primary workspace', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(
       new Response(
@@ -213,11 +256,40 @@ describe('getCodeBridgeWorkerStatus', () => {
     });
   });
 
+  test('keeps a worker whose just-renewed lease reads too long after the clock steps back', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          protocolVersion: 1,
+          workerId: 'personal-vm',
+          online: true,
+          ready: true,
+          leaseExpiresInMs: 61_124,
+          capabilities: { sandboxProfile: 'native-srt', runtimes: ['bash'] },
+        }),
+      ),
+    );
+
+    await expect(
+      getCodeBridgeWorkerStatus({
+        baseURL: 'https://code.example.com/v1',
+        token: 'administrator-token',
+        workerId: 'personal-vm',
+        fetchImpl,
+      }),
+    ).resolves.toMatchObject({ status: 'ready', leaseExpiresInMs: 60_000 });
+  });
+
   test.each([
     { online: false, ready: true },
     { online: true, ready: false },
     { online: false, ready: false, leaseExpiresInMs: 5_000 },
-    { online: true, ready: true, leaseExpiresInMs: 60_001 },
+    {
+      online: true,
+      ready: true,
+      leaseExpiresInMs: 0,
+      capabilities: { sandboxProfile: 'native-srt', runtimes: ['bash'] },
+    },
     { online: true, ready: true, maxCommandTimeoutMs: 0 },
     { online: true, ready: true, maxCommandTimeoutMs: 300_001 },
     {

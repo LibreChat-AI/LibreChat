@@ -9,6 +9,27 @@ module.exports = (run, context) => {
       'create_file',
       { path: 'workspace/proof.txt', content: 'native-original', overwrite: false },
     ],
+    secondaryCreate: [
+      'create_file',
+      { workspace: 'librechat', path: 'workspace/proof.txt', content: 'native-original' },
+    ],
+    secondaryEdit: [
+      'edit_file',
+      {
+        workspace: 'librechat',
+        path: 'workspace/proof.txt',
+        old_text: 'native-original',
+        new_text: 'native-edited',
+      },
+    ],
+    secondaryPush: [
+      'bash_tool',
+      {
+        workspace: 'librechat',
+        command:
+          'test "$(cat proof.txt)" = native-edited && git add proof.txt && git -c user.name=Lia -c user.email=lia@example.com commit -m canary && git push origin HEAD:refs/heads/canary && printf pushed-secondary',
+      },
+    ],
     edit: [
       'edit_file',
       { path: 'workspace/proof.txt', old_text: 'native-original', new_text: 'native-edited' },

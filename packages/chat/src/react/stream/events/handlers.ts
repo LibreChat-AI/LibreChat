@@ -5,7 +5,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { TMessage, TConversation, EventSubmission } from 'librechat-data-provider';
 import type { EventHandlerContext, EventHandlerParams } from './context';
 import type { AttachmentHandler } from '../attachments';
-import type { ContentHandlers } from '../content';
 import type { TurnHandlers } from './opening';
 import type { AbortHandlers } from './abort';
 import type { StepHandlers } from '../step';
@@ -18,7 +17,6 @@ import {
 import { buildRecoveryPreset, shouldResetSubagentAtomsOnConversationChange } from '../../../core';
 import { submissionStartFamily } from '../../generation';
 import { useAttachmentHandler } from '../attachments';
-import { useContentHandler } from '../content';
 import { useStepHandler } from '../step';
 import { useStreamHost } from '../host';
 import useTurnHandlers from './opening';
@@ -32,6 +30,8 @@ const getSkillQueryKeys = (): readonly QueryKeys[] => [
   QueryKeys.skill,
   QueryKeys.skillFiles,
   QueryKeys.skillFileContent,
+  QueryKeys.skillRevisions,
+  QueryKeys.skillSuggestions,
   QueryKeys.skillTree,
   QueryKeys.skillNodeContent,
 ];
@@ -46,16 +46,15 @@ export type EventHandlers = Pick<
   | 'cancelPendingDeltaFlush'
   | 'flushPendingDeltas'
 > &
-  ContentHandlers &
   Pick<TurnHandlers, 'messageHandler' | 'syncHandler' | 'createdHandler' | 'titleHandler'> &
-  Pick<AbortHandlers, 'errorHandler' | 'abortConversation'> & {
+  Pick<AbortHandlers, 'errorHandler'> & {
     finalHandler: FinalHandler;
     attachmentHandler: AttachmentHandler;
   };
 
 /**
  * The handlers one pane's stream events run through. App writes (conversation lists, drafts,
- * route, focus, templates, files, the Assistants abort) go through the host's event services.
+ * route, focus, templates, and files) go through the host's event services.
  */
 export function useEventHandlers({
   setMessages,
@@ -70,7 +69,7 @@ export function useEventHandlers({
 }: EventHandlerParams): EventHandlers {
   const queryClient = useQueryClient();
   const reasoningStore = useStore();
-  const services = useStreamHost().useEventServices({ setConversation });
+  const services = useStreamHost().useEventServices({ runIndex, setConversation });
   const { announce: announcePolite } = services.focus;
   const reconcileFailedCode = services.templates.reconcileFailedCode;
   /** Cleared on every terminal path below: the elapsed anchor must not outlive
@@ -86,11 +85,14 @@ export function useEventHandlers({
     [isAddedRequest, reconcileFailedCode],
   );
 
+  const recoverApproval = services.drafts.recoverApproval;
   const recoverConversation = useCallback(
     (conversationId: string, submission: EventSubmission) => {
       if (!newConversation) {
         return;
       }
+      const mode = recoverApproval?.(submission, conversationId);
+      if (mode === false) return;
       const cachedConvo = queryClient.getQueryData<TConversation>([
         QueryKeys.conversation,
         conversationId,
@@ -101,18 +103,26 @@ export function useEventHandlers({
         conversationId,
         submission,
       );
+      if (mode != null) preset.codeApprovalMode = mode;
+      /** The send's project stays on the rebuilt chat: a new chat that drops it no longer matches
+       *  its `?projectId` address, and the route would start it over, discarding the failed turn. */
+      const chatProjectId = submission.conversation?.chatProjectId;
       newConversation({
         // Endpoint preset parsing omits code decisions. Carry them on the conversation template
         // too, so rebuilding after a first-turn stream failure cannot discard the implicit pick.
         template: {
           conversationId,
+          ...(chatProjectId != null && { chatProjectId }),
+          ...(mode != null && { codeApprovalMode: mode }),
           codeEnvironmentMode: preset.codeEnvironmentMode,
           codeWorkspaces: preset.codeWorkspaces,
         },
         preset,
+        /** A comparison pane stays, so a retry reaches both models. */
+        keepAddedConvos: true,
       });
     },
-    [newConversation, queryClient],
+    [newConversation, queryClient, recoverApproval],
   );
 
   /** Re-stage request context when an early abort restores the draft, so a
@@ -136,11 +146,6 @@ export function useEventHandlers({
   const lastAnnouncementTimeRef = useRef(Date.now());
   const paramId = services.navigation.conversationId;
 
-  const { contentHandler, resetContentHandler } = useContentHandler({
-    setMessages,
-    getMessages,
-    onImageFile: services.files.onImageFile,
-  });
   /** `refetchType: 'all'` so cached-but-unmounted skill queries refresh too:
    *  they opt out of `refetchOnMount`, so a plain invalidation would leave
    *  the Skills panel stale until a manual refresh. */
@@ -171,6 +176,7 @@ export function useEventHandlers({
     lastAnnouncementTimeRef,
     onSkillAuthoringComplete,
     onSubagentIndexChange,
+    onArtifactVersion: services.artifacts?.onVersion,
   });
   const attachmentHandler = useAttachmentHandler(services.files.onAttachment);
 
@@ -248,7 +254,7 @@ export function useEventHandlers({
   };
   const { messageHandler, syncHandler, createdHandler, titleHandler } = useTurnHandlers(ctx);
   const finalHandler = useFinalHandler(ctx);
-  const { errorHandler, abortConversation } = useAbortHandlers(ctx, finalHandler);
+  const { errorHandler } = useAbortHandlers(ctx);
 
   return {
     stepHandler,
@@ -257,7 +263,6 @@ export function useEventHandlers({
     errorHandler,
     clearStepMaps,
     messageHandler,
-    contentHandler,
     createdHandler,
     titleHandler,
     syncStepMessage,
@@ -265,7 +270,5 @@ export function useEventHandlers({
     cancelPendingDeltaFlush,
     flushPendingDeltas,
     attachmentHandler,
-    abortConversation,
-    resetContentHandler,
   };
 }

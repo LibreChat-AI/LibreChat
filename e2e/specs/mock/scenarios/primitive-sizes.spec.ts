@@ -70,8 +70,8 @@ const REFERENCE_SIZE_THEME = {
   version: 1,
   name: 'e2e-size-reference',
   modes: {
-    light: { appearance: { iconSize: '1.25rem', minTargetSize: '1rem' } },
-    dark: { appearance: { iconSize: '1.25rem', minTargetSize: '1rem' } },
+    light: { appearance: { iconSize: '1.25rem', minTargetSize: '1rem', tabMinWidth: '0' } },
+    dark: { appearance: { iconSize: '1.25rem', minTargetSize: '1rem', tabMinWidth: '0' } },
   },
 } as const;
 
@@ -124,7 +124,7 @@ test.describe('primitive size roles', () => {
         'size-theme-button': '32px',
         'size-theme-icon-button-sm': '24px',
         'select-item': '4px',
-        'min-w-theme-tab': '0px',
+        'min-w-theme-tab': '24px',
         'min-w-theme-list': '0px',
         /** `none`: no cap of its own, so outside a Select's popper only the viewport bounds it. */
         'max-h-theme-list': `${modePage.viewportSize()?.height}px`,
@@ -169,5 +169,18 @@ test.describe('primitive size roles', () => {
     expect(await probeStyle(page, 'min-h-theme-target', 'min-height')).toBe('24px');
     expect(await probeStyle(page, 'min-w-theme-target', 'min-width')).toBe('24px');
     expect(await probeStyle(page, 'h-theme-target', 'height')).toBe('24px');
+
+    await page.locator('html').evaluate((root) => {
+      root.style.fontSize = '10px';
+    });
+    expect(await probeStyle(page, 'min-w-theme-tab', 'min-width')).toBe('24px');
+    expect(await probeStyle(page, 'size-theme-icon-button-xs', 'width')).toBe('24px');
+    expect(await probeStyle(page, 'h-theme-button-xs', 'height')).toBe('24px');
+    expect(await probeStyle(page, 'size-theme-icon-button-sm', 'width')).toBe('24px');
+
+    await page.locator('html').evaluate((root) => {
+      root.style.fontSize = '20px';
+    });
+    expect(await probeStyle(page, 'size-theme-icon-button-xs', 'width')).toBe('30px');
   });
 });

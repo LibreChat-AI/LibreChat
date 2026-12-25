@@ -1,4 +1,13 @@
-import { Constants, splitToolCallName } from 'librechat-data-provider';
+import {
+  Constants,
+  LIST_SCHEDULES,
+  CREATE_SCHEDULE,
+  CANCEL_SCHEDULE,
+  SUBSCRIBE,
+  UNSUBSCRIBE,
+  FIND_SUBSCRIPTIONS,
+  splitToolCallName,
+} from 'librechat-data-provider';
 
 /**
  * Shared tool-name parsing + friendly-label mapping used by the main
@@ -12,6 +21,8 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_code'
   | 'com_ui_background_tasks'
   | 'com_ui_tool_name_web_search'
+  | 'com_ui_tool_name_save_files'
+  | 'com_ui_tool_name_a2a_step'
   | 'com_ui_tool_name_image_gen'
   | 'com_ui_tool_name_image_edit'
   | 'com_ui_tool_name_file_search'
@@ -22,6 +33,18 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_edit_file'
   | 'com_ui_tool_name_delete_memory'
   | 'com_ui_skill'
+  | 'com_ui_tool_name_create_artifact'
+  | 'com_ui_tool_name_update_artifact'
+  | 'com_ui_tool_name_read_artifact'
+  | 'com_ui_tool_name_list_artifacts'
+  | 'com_ui_tool_name_inspect_artifact'
+  | 'com_ui_tool_name_artifact_guide'
+  | 'com_ui_tool_name_create_schedule'
+  | 'com_ui_tool_name_list_schedules'
+  | 'com_ui_tool_name_cancel_schedule'
+  | 'com_ui_tool_name_find_subscriptions'
+  | 'com_ui_tool_name_subscribe'
+  | 'com_ui_tool_name_unsubscribe'
   | 'com_ui_tool_name_read_file';
 
 let toolFriendlyNameKeys: Readonly<Record<string, ToolFriendlyNameKey>> | undefined;
@@ -29,6 +52,8 @@ let toolFriendlyNameKeys: Readonly<Record<string, ToolFriendlyNameKey>> | undefi
 /** Native tool id → translation key for a user-readable short name, built on first use. */
 export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyNameKey>> {
   toolFriendlyNameKeys ??= {
+    a2a_files: 'com_ui_tool_name_save_files',
+    a2a_step: 'com_ui_tool_name_a2a_step',
     execute_code: 'com_ui_tool_name_code',
     run_tools_with_code: 'com_ui_tool_name_code',
     run_tools_with_bash: 'com_ui_tool_name_code',
@@ -48,6 +73,18 @@ export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyN
     delete_memory: 'com_ui_tool_name_delete_memory',
     skill: 'com_ui_skill',
     read_file: 'com_ui_tool_name_read_file',
+    create_artifact: 'com_ui_tool_name_create_artifact',
+    update_artifact: 'com_ui_tool_name_update_artifact',
+    read_artifact: 'com_ui_tool_name_read_artifact',
+    list_artifacts: 'com_ui_tool_name_list_artifacts',
+    inspect_artifact: 'com_ui_tool_name_inspect_artifact',
+    artifact_guide: 'com_ui_tool_name_artifact_guide',
+    [CREATE_SCHEDULE]: 'com_ui_tool_name_create_schedule',
+    [LIST_SCHEDULES]: 'com_ui_tool_name_list_schedules',
+    [CANCEL_SCHEDULE]: 'com_ui_tool_name_cancel_schedule',
+    [FIND_SUBSCRIPTIONS]: 'com_ui_tool_name_find_subscriptions',
+    [SUBSCRIBE]: 'com_ui_tool_name_subscribe',
+    [UNSUBSCRIBE]: 'com_ui_tool_name_unsubscribe',
   };
   return toolFriendlyNameKeys;
 }

@@ -4,7 +4,9 @@ import { act, renderHook } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { Constants, ReasoningEffort } from 'librechat-data-provider';
 import {
+  replyDraftsByConvoId,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
   filesFamily,
@@ -74,6 +76,10 @@ describe('useClearStates', () => {
     jotaiStore.set(pendingQuotesByConvoId(Constants.NEW_CONVO), ['quote']);
     jotaiStore.set(pendingManualSkillsByConvoId(Constants.NEW_CONVO), ['writer']);
     jotaiStore.set(pendingQuotesByConvoId('unmounted-conversation'), ['quote']);
+    jotaiStore.set(pendingRepliesByConvoId('unmounted-conversation'), [
+      { quote: 'quote', reply: 'reply' },
+    ]);
+    jotaiStore.set(replyDraftsByConvoId('unmounted-conversation'), new Map([['quote', 'draft']]));
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <JotaiProvider store={jotaiStore}>
         <RecoilRoot>{children}</RecoilRoot>
@@ -86,6 +92,8 @@ describe('useClearStates', () => {
     });
 
     expect(Array.from(pendingQuotesByConvoId.getParams())).toEqual([]);
+    expect(Array.from(pendingRepliesByConvoId.getParams())).toEqual([]);
+    expect(Array.from(replyDraftsByConvoId.getParams())).toEqual([]);
     expect(Array.from(pendingManualSkillsByConvoId.getParams())).toEqual([]);
     expect(jotaiStore.get(pendingQuotesByConvoId(Constants.NEW_CONVO))).toEqual([]);
     expect(jotaiStore.get(pendingManualSkillsByConvoId(Constants.NEW_CONVO))).toEqual([]);

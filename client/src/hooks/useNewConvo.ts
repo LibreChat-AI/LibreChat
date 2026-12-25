@@ -1,9 +1,9 @@
 import { useCallback, useMemo } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue, useRecoilCallback } from 'recoil';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { filesFamily, submissionByIndex } from '@librechat/chat/react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { filesFamily, isSubmittingFamily, submissionByIndex } from '@librechat/chat/react';
 import {
   Constants,
   QueryKeys,
@@ -16,7 +16,7 @@ import {
   isAgentsEndpoint,
   LocalStorageKeys,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   getDefaultParamsEndpoint,
 } from 'librechat-data-provider';
 import type {
@@ -31,6 +31,7 @@ import type {
 import type { NewConversationOptions } from './Chat/contract';
 import {
   getLocalStorageItems,
+  getPinnedNewChatPreset,
   isNotFoundError,
   getDefaultModelSpec,
   getDefaultEndpoint,
@@ -52,13 +53,14 @@ import {
   retainFileDeletion,
   failedFileIdsFrom,
   logger,
-  setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { clearUploadRecovery } from './Files/useFileHandling';
+import { getCachedVisibleAgentMap } from './Agents/specs';
 import { useApplyModelSpecEffects } from './Agents';
 import { usePauseGlobalAudio } from './Audio';
 import { useHasAccess } from '~/hooks';
@@ -83,12 +85,7 @@ function restoreRememberedTarget(
   endpoint: EModelEndpoint,
   index: number,
 ): TConversation {
-  if (
-    conversation.spec ||
-    conversation.model ||
-    conversation.agent_id ||
-    conversation.assistant_id
-  ) {
+  if (conversation.spec || conversation.model || conversation.agent_id) {
     return conversation;
   }
   if (isAgentsEndpoint(endpoint)) {
@@ -97,36 +94,22 @@ function restoreRememberedTarget(
       ? { ...conversation, endpoint, agent_id: agentId }
       : conversation;
   }
-  if (!isAssistantsEndpoint(endpoint)) return conversation;
-  const assistantId = localStorage.getItem(`${LocalStorageKeys.ASST_ID_PREFIX}${index}${endpoint}`);
-  if (!assistantId) return conversation;
-  const stored = localStorage.getItem(`${LocalStorageKeys.LAST_CONVO_SETUP}_${index}`);
-  let model: string | null | undefined;
-  try {
-    const setup = stored ? (JSON.parse(stored) as Partial<TConversation>) : undefined;
-    if (setup?.endpoint === endpoint) {
-      if (setup.assistant_id === assistantId) model = setup.model;
-    } else {
-      const models = localStorage.getItem(LocalStorageKeys.LAST_MODEL);
-      model = models
-        ? (JSON.parse(models) as Record<string, string | undefined>)[endpoint]
-        : undefined;
-    }
-  } catch {
-    // The remembered ID can still be resolved without a saved setup.
-  }
-  return { ...conversation, endpoint, assistant_id: assistantId, model };
+  return conversation;
 }
 
-const useNewConvo = (index = 0) => {
+const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const queuedPromptId =
+    location?.pathname === `/c/${Constants.NEW_CONVO}` ? location.state?.queuedPromptId : undefined;
   const { data: startupConfig } = useGetStartupConfig();
   const getConversation = useGetConversation(index);
   const applyModelSpecEffects = useApplyModelSpecEffects();
   const clearAllConversations = store.useClearConvoState();
   const defaultPreset = useRecoilValue(store.defaultPreset);
   const { setConversation } = store.useSetConversationAtom(index);
+  const jotaiStore = useStore();
   const [files, setFiles] = useAtom(filesFamily(index));
   const setSubmission = useSetAtom(submissionByIndex(index));
   const { data: endpointsConfig = {} as TEndpointsConfig } = useGetEndpointsQuery();
@@ -166,25 +149,28 @@ const useNewConvo = (index = 0) => {
         keepAddedConvos?: boolean,
         disableFocus?: boolean,
         _disableParams?: boolean,
-        replaceNavigation = false,
+        replaceNavigation?: boolean,
       ) => {
         const { endpoint = null } = conversation;
-        const buildDefaultConversation = (endpoint === null || buildDefault) ?? false;
+        const readOnly =
+          conversation.conversationId !== Constants.NEW_CONVO &&
+          (isRetiredEndpoint(endpoint) || isRetiredEndpoint(conversation.endpointType));
+        const buildDefaultConversation = !readOnly && (endpoint === null || buildDefault === true);
         const hasExplicitChatProjectId = Object.prototype.hasOwnProperty.call(
           conversation,
           'chatProjectId',
         );
         const explicitChatProjectId = conversation.chatProjectId;
+        const pinnedAgentsMap = defaultPreset?.presetId
+          ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+          : undefined;
+        const pinnedDefault =
+          !preset && buildDefaultConversation && !hasModelSelection(conversation)
+            ? getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap)
+            : undefined;
         const activePreset =
-          // use default preset only when it's defined,
-          // preset is not provided,
-          // endpoint matches or is null (to allow endpoint change),
-          // and buildDefaultConversation is true
-          defaultPreset &&
-          !preset &&
-          (defaultPreset.endpoint === endpoint || !endpoint) &&
-          buildDefaultConversation
-            ? defaultPreset
+          pinnedDefault && (pinnedDefault.endpoint === endpoint || !endpoint)
+            ? pinnedDefault
             : preset;
 
         const disableParams =
@@ -241,10 +227,6 @@ const useNewConvo = (index = 0) => {
             conversation.endpointType = undefined;
           }
 
-          if (!isAssistantsEndpoint(defaultEndpoint)) {
-            conversation.assistant_id = undefined;
-          }
-
           if (!activePreset && conversation.conversationId === Constants.NEW_CONVO) {
             conversation = restoreRememberedTarget(conversation, defaultEndpoint, index);
           }
@@ -294,10 +276,16 @@ const useNewConvo = (index = 0) => {
           setConversation(conversation);
         }
         setSubmission({} as TSubmission);
-        if (isCancelled) {
+        if (isCancelled || !routed) {
           return;
         }
 
+        const queueState =
+          conversation.conversationId === Constants.NEW_CONVO &&
+          typeof queuedPromptId === 'number' &&
+          searchParams.has('prompt')
+            ? { queuedPromptId }
+            : undefined;
         const getParams = (nextConversation: TConversation) => {
           const nextParams = new URLSearchParams(searchParams);
           nextParams.delete('projectId');
@@ -317,10 +305,6 @@ const useNewConvo = (index = 0) => {
           !modelsData &&
           !replaceNavigation
         ) {
-          const appTitle = localStorage.getItem(LocalStorageKeys.APP_TITLE) ?? '';
-          if (appTitle) {
-            setDocumentTitle(appTitle, true);
-          }
           const path = `/c/${Constants.NEW_CONVO}${getParams(conversation)}`;
           /** Honor disableFocus here too: the transient focus intent survives
            * follow-up navigations (unlike the old location.state), so e.g.
@@ -328,34 +312,76 @@ const useNewConvo = (index = 0) => {
           if (!disableFocus) {
             requestChatFocus();
           }
-          navigate(path);
+          /** A switch of model, preset or agent made on the new chat stays in that chat, so
+           * the chat route must not take the new entry for a request to start over. */
+          const inPlace = window.location.pathname.endsWith(`/c/${Constants.NEW_CONVO}`);
+          navigate(path, { state: { inPlace } });
           return;
         }
 
         const path = `/c/${conversation.conversationId}${getParams(conversation)}`;
         if (!disableFocus) {
-          requestChatFocus();
+          requestChatFocus({ yields: replaceNavigation });
         }
-        navigate(path, { replace: true });
+        navigate(path, { replace: true, ...(queueState && { state: queueState }) });
       },
-    [index, endpointsConfig, defaultPreset, queryClient, hasAgentAccess, searchParams],
+    [
+      index,
+      routed,
+      endpointsConfig,
+      defaultPreset,
+      startupConfig,
+      queryClient,
+      hasAgentAccess,
+      searchParams,
+      queuedPromptId,
+    ],
   );
 
   const newConversation = useCallback(
-    function createNewConvo({
-      template: _template = {},
-      preset: _preset,
-      modelsData,
-      disableFocus,
-      buildDefault = true,
-      keepAddedConvos = false,
-      keepComposerState = false,
-      disableParams,
-    }: NewConversationOptions = {}) {
+    function createNewConvo(options: NewConversationOptions = {}) {
+      const {
+        template: _template = {},
+        preset: _preset,
+        modelsData,
+        disableFocus,
+        buildDefault = true,
+        keepAddedConvos = false,
+        keepComposerState = false,
+        retarget = false,
+        disableParams,
+      } = options;
       const nextConversationId = _template.conversationId ?? '';
+      if (!routed) {
+        const held = getConversation()?.conversationId ?? '';
+        if (held === '' || held === Constants.NEW_CONVO || nextConversationId !== held) {
+          return;
+        }
+      }
+      // Route hydration passes its saved record as both template and preset.
+      const changesPreset = _preset != null && _preset !== _template;
+      if (
+        routed &&
+        jotaiStore.set(
+          guardPlaygroundNavigation,
+          retarget || changesPreset ? null : nextConversationId,
+          () => createNewConvo(options),
+        )
+      )
+        return;
+      const prevConversation = getConversation();
+      /** A selection made in the unsent chat changes what that chat is sent to, and the user stays
+       * in its composer, so the attachments stay with it, as an open conversation's do through the
+       * same switch. Once a run is in flight the chat is no longer unsent, so it starts over. */
+      const keepsComposer =
+        keepComposerState ||
+        (retarget &&
+          (!prevConversation?.conversationId ||
+            prevConversation.conversationId === Constants.NEW_CONVO) &&
+          !jotaiStore.get(isSubmittingFamily(index)));
       const keepsExistingDraft =
         modelsData != null ||
-        keepComposerState ||
+        keepsComposer ||
         (nextConversationId !== '' &&
           nextConversationId !== Constants.NEW_CONVO &&
           !nextConversationId.startsWith('_'));
@@ -382,7 +408,15 @@ const useNewConvo = (index = 0) => {
         updatedAt: '',
       };
 
-      let preset = _preset;
+      /** A bare new chat starts from the user's pinned preset before any spec default. */
+      const pinnedAgentsMap = defaultPreset?.presetId
+        ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+        : undefined;
+      let preset =
+        _preset ??
+        (hasModelSelection(_template)
+          ? undefined
+          : getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap));
       const result = getDefaultModelSpec(startupConfig, endpointsConfig, agentsMap);
       const defaultModelSpec = result?.default ?? result?.last ?? result?.softDefault;
       const shouldApplyModelSpec =
@@ -390,13 +424,13 @@ const useNewConvo = (index = 0) => {
           ? !hasModelSelection(_template)
           : startupConfig?.modelSpecs?.prioritize === true ||
             (startupConfig?.interface?.modelSelect ?? true) !== true ||
+            (result?.default != null && !hasModelSelection(_template)) ||
             (result?.last != null &&
               Object.keys(_template).filter((key) => key !== 'chatProjectId').length === 0);
       if (!preset && startupConfig && shouldApplyModelSpec && defaultModelSpec) {
         preset = getModelSpecPreset(defaultModelSpec);
       }
 
-      const prevConversation = getConversation();
       conversation = clearInheritedAgentWorkspace(conversation, prevConversation);
       applyModelSpecEffects({
         startupConfig,
@@ -406,11 +440,7 @@ const useNewConvo = (index = 0) => {
         prevSpecName: prevConversation?.spec,
       });
 
-      if (
-        conversation.conversationId === Constants.NEW_CONVO &&
-        !modelsData &&
-        !keepComposerState
-      ) {
+      if (conversation.conversationId === Constants.NEW_CONVO && !modelsData && !keepsComposer) {
         const sourceDraftId =
           !prevConversation?.conversationId ||
           prevConversation.conversationId === Constants.NEW_CONVO
@@ -541,7 +571,7 @@ const useNewConvo = (index = 0) => {
        * call already opened, such as agent metadata arriving late. The user did
        * not ask for anything there, so it must not cancel a conversation they
        * clicked while it was in flight. */
-      if (!keepComposerState) {
+      if (!keepComposerState && routed) {
         supersedeNavigation();
       }
 
@@ -559,11 +589,15 @@ const useNewConvo = (index = 0) => {
     [
       index,
       files,
+      routed,
       setFiles,
+      jotaiStore,
       agentsMap,
       saveDrafts,
       mutateAsync,
+      defaultPreset,
       startupConfig,
+      queryClient,
       endpointsConfig,
       getConversation,
       pauseGlobalAudio,

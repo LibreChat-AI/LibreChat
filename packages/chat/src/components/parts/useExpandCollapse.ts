@@ -2,8 +2,13 @@ import { useRef, useLayoutEffect, useMemo } from 'react';
 import { useMediaQuery } from '@librechat/client';
 import type { CSSProperties } from 'react';
 
+/**
+ * How every panel inside a message opens and closes. `.part-fold` and
+ * `.part-expand` in `@librechat/client` and the background task fold in
+ * `style.css` state the same time and curve, so change them together.
+ */
 export const EXPAND_TRANSITION =
-  'grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+  'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)';
 
 /**
  * Reduced motion shortens the duration instead of removing the transition.

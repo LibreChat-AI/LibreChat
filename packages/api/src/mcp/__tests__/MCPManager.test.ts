@@ -1,8 +1,16 @@
 import { Keyv } from 'keyv';
+import { RE2JS } from 're2js';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
+  CallToolRequestSchema,
   CallToolResultSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ReadResourceResultSchema,
   ListResourcesResultSchema,
   ListResourceTemplatesResultSchema,
@@ -27,17 +35,20 @@ import {
   resolveOboToken,
 } from '~/mcp/oauth';
 import { withToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
-import { executionFixture, readTool } from '~/schedules/authorization/execution.helper';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
+import { executionFixture, readTool } from '~/agents/authority/execution.helper';
 import { MCPServersInitializer } from '~/mcp/registry/MCPServersInitializer';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { attachScheduledMCPBearer } from '~/schedules/bearer';
+import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { getMCPToolApprovalAuthKind } from '~/mcp/approval';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { getMCPAgentConnectionKey } from '~/mcp/utils';
+import { createTurnUsage } from '~/insights/record';
 import { isMCPDomainAllowed } from '~/auth/domain';
 import * as toolsChanged from '~/mcp/toolsChanged';
 import { FlowStateManager } from '~/flow/manager';
@@ -609,6 +620,413 @@ describe('MCPManager', () => {
 
       expect(result).toBe('');
     });
+
+    it('should fall back to live user connection instructions when serverInstructions is true', async () => {
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        oauthServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          serverInstructions: true,
+        },
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      const mockConnection = {
+        client: {
+          getInstructions: jest.fn().mockReturnValue('Use OAuth MCP carefully'),
+        },
+      } as unknown as MCPConnection;
+      internals.userConnections.set(
+        'user-1',
+        new Map([[JSON.stringify(['oauthServer', 'standard']), mockConnection]]),
+      );
+
+      const result = await manager.formatInstructionsForContext(['oauthServer'], undefined, {
+        id: 'user-1',
+      } as unknown as Parameters<typeof manager.formatInstructionsForContext>[2]);
+
+      expect(result).toContain('## oauthServer MCP Server Instructions');
+      expect(result).toContain('Use OAuth MCP carefully');
+
+      const otherUserResult = await manager.formatInstructionsForContext(
+        ['oauthServer'],
+        undefined,
+        { id: 'user-2' } as unknown as Parameters<typeof manager.formatInstructionsForContext>[2],
+      );
+      expect(otherUserResult).toBe('');
+    });
+
+    it('supports apps profile, capabilityProfile filtering, and runtime user-placeholder servers', async () => {
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        runtimeServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: { 'X-User-Id': '{{LIBRECHAT_USER_ID}}' },
+          serverInstructions: 'true',
+        },
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      const appsConnection = {
+        getConnectionState: () => 'connected',
+        isStale: () => false,
+        client: {
+          getInstructions: jest.fn().mockReturnValue('Apps profile instructions'),
+        },
+      } as unknown as MCPConnection;
+      internals.userConnections.set(
+        'user-1',
+        new Map([
+          [getMCPConnectionPoolKey('runtimeServer', MCP_APPS_CAPABILITY_PROFILE), appsConnection],
+        ]),
+      );
+
+      const defaultLookup = await manager.formatInstructionsForContext(
+        ['runtimeServer'],
+        undefined,
+        {
+          id: 'user-1',
+        },
+      );
+      expect(defaultLookup).toContain('Apps profile instructions');
+
+      const standardOnly = await manager.formatInstructionsForContext(
+        ['runtimeServer'],
+        undefined,
+        { id: 'user-1' },
+        { capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE },
+      );
+      expect(standardOnly).toBe('');
+    });
+
+    it('skips stale, disconnected, config-mismatched, lease-lost, and rotated durable connections', async () => {
+      const serverConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://example.com/mcp',
+        serverInstructions: true,
+        updatedAt: 2_000,
+      };
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        oauthServer: serverConfig,
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+        toolConfigGenerations: WeakMap<MCPConnection, string>;
+        toolPublicationGenerations: WeakMap<MCPConnection, string>;
+        lostToolPublicationLeases: WeakSet<MCPConnection>;
+      };
+
+      const makeConnection = (overrides: Partial<Record<string, unknown>> = {}) =>
+        ({
+          getConnectionState: () => 'connected',
+          isStale: () => false,
+          client: { getInstructions: () => 'Sensitive live instructions' },
+          ...overrides,
+        }) as unknown as MCPConnection;
+
+      const setConnection = (conn: MCPConnection) => {
+        internals.userConnections.set(
+          'user-1',
+          new Map([
+            [getMCPConnectionPoolKey('oauthServer', STANDARD_MCP_CAPABILITY_PROFILE), conn],
+          ]),
+        );
+      };
+
+      // Stale relative to updatedAt
+      setConnection(makeConnection({ isStale: () => true }));
+      expect(
+        await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+
+      // Disconnected state
+      setConnection(makeConnection({ getConnectionState: () => 'disconnected' }));
+      expect(
+        await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+
+      // Config generation mismatch
+      const mismatchedConfigConn = makeConnection();
+      internals.toolConfigGenerations.set(
+        mismatchedConfigConn,
+        toolsChanged.getMCPAppToolsPublicationGeneration({
+          ...serverConfig,
+          url: 'https://other.example.com/mcp',
+        }),
+      );
+      setConnection(mismatchedConfigConn);
+      expect(
+        await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+
+      // Lost publication lease
+      const lostLeaseConn = makeConnection();
+      internals.lostToolPublicationLeases.add(lostLeaseConn);
+      setConnection(lostLeaseConn);
+      expect(
+        await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+
+      // Cross-replica rotated publication generation
+      const rotatedConn = makeConnection();
+      internals.toolPublicationGenerations.set(rotatedConn, 'gen-old');
+      setConnection(rotatedConn);
+      toolsChanged.setMCPToolsChangedGenerationHandler(async () => 'gen-new');
+      try {
+        expect(
+          await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+        ).toBe('');
+
+        // Matching config + publication generation succeeds
+        internals.toolConfigGenerations.set(
+          rotatedConn,
+          toolsChanged.getMCPAppToolsPublicationGeneration(serverConfig),
+        );
+        internals.toolPublicationGenerations.set(rotatedConn, 'gen-new');
+        expect(
+          await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+        ).toContain('Sensitive live instructions');
+      } finally {
+        toolsChanged.setMCPToolsChangedGenerationHandler(null);
+      }
+
+      // inspectionFailed skips live fallback
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        oauthServer: { ...serverConfig, inspectionFailed: true },
+      });
+      setConnection(makeConnection());
+      expect(
+        await manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+    });
+
+    it('reads request-scoped and agent-scoped instructions only from requestScopedConnections', async () => {
+      const agentConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://example.com/mcp',
+        headers: { 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' },
+        serverInstructions: true,
+      };
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        agentServer: agentConfig,
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+
+      // Durable user connection must never be consulted for a request-scoped config
+      const durableConn = {
+        getConnectionState: () => 'connected',
+        isStale: () => false,
+        client: { getInstructions: () => 'Durable leak' },
+      } as unknown as MCPConnection;
+      internals.userConnections.set(
+        'user-1',
+        new Map([
+          [getMCPConnectionPoolKey('agentServer', STANDARD_MCP_CAPABILITY_PROFILE), durableConn],
+        ]),
+      );
+
+      const requestStore = createMCPRequestContext();
+      const baseKey = getMCPUserConnectionPoolKey(
+        'user-1',
+        'agentServer',
+        STANDARD_MCP_CAPABILITY_PROFILE,
+      );
+      const rootKey = getMCPAgentConnectionKey(baseKey, agentConfig, { agentId: 'agent_root' });
+      const childKey = getMCPAgentConnectionKey(baseKey, agentConfig, { agentId: 'agent_child' });
+      requestStore.connections.set(rootKey, {
+        getConnectionState: () => 'connected',
+        isStale: () => false,
+        client: { getInstructions: () => 'Root agent instructions' },
+      });
+      requestStore.connections.set(childKey, {
+        getConnectionState: () => 'connected',
+        isStale: () => false,
+        client: { getInstructions: () => 'Child agent instructions' },
+      });
+
+      const rootResult = await manager.formatInstructionsForContext(
+        ['agentServer'],
+        undefined,
+        { id: 'user-1' },
+        { requestScopedConnections: requestStore, agentId: 'agent_root' },
+      );
+      expect(rootResult).toContain('Root agent instructions');
+      expect(rootResult).not.toContain('Child agent instructions');
+      expect(rootResult).not.toContain('Durable leak');
+
+      const childResult = await manager.formatInstructionsForContext(
+        ['agentServer'],
+        undefined,
+        { id: 'user-1' },
+        { requestScopedConnections: requestStore, agentId: 'agent_child' },
+      );
+      expect(childResult).toContain('Child agent instructions');
+      expect(childResult).not.toContain('Root agent instructions');
+
+      // Missing requestScopedConnections or unscoped agent does not leak durable or other agent instructions
+      expect(
+        await manager.formatInstructionsForContext(['agentServer'], undefined, { id: 'user-1' }),
+      ).toBe('');
+      expect(
+        await manager.formatInstructionsForContext(
+          ['agentServer'],
+          undefined,
+          { id: 'user-1' },
+          { requestScopedConnections: requestStore },
+        ),
+      ).toBe('');
+
+      // Closed request store fails closed
+      requestStore.cleanupStarted = true;
+      expect(
+        await manager.formatInstructionsForContext(
+          ['agentServer'],
+          undefined,
+          { id: 'user-1' },
+          { requestScopedConnections: requestStore, agentId: 'agent_root' },
+        ),
+      ).toBe('');
+    });
+
+    it('isolates scheduled-bearer runs from interactive durable user connections', async () => {
+      const bearerConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://example.com/mcp',
+        source: 'yaml',
+        headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+        serverInstructions: true,
+      };
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        bearerServer: bearerConfig,
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      internals.userConnections.set(
+        'user-1',
+        new Map([
+          [
+            getMCPConnectionPoolKey('bearerServer', STANDARD_MCP_CAPABILITY_PROFILE),
+            {
+              getConnectionState: () => 'connected',
+              isStale: () => false,
+              client: { getInstructions: () => 'Interactive session instructions' },
+            } as unknown as MCPConnection,
+          ],
+        ]),
+      );
+
+      const scheduledStore = createMCPRequestContext();
+      attachScheduledMCPBearer(scheduledStore, {
+        scheduleId: 'sched-1',
+        ownerId: 'user-1',
+        tenantId: 'tenant-1',
+        agentId: 'agent_root',
+        invocationMode: 'delegated',
+      });
+
+      // Scheduled run with no request-scoped connection must not leak interactive connection
+      expect(
+        await manager.formatInstructionsForContext(
+          ['bearerServer'],
+          undefined,
+          { id: 'user-1' },
+          { requestScopedConnections: scheduledStore },
+        ),
+      ).toBe('');
+
+      // Once scheduled connection exists in requestScopedConnections, its own instructions are used
+      const key = getMCPUserConnectionPoolKey(
+        'user-1',
+        'bearerServer',
+        STANDARD_MCP_CAPABILITY_PROFILE,
+      );
+      scheduledStore.connections.set(key, {
+        getConnectionState: () => 'connected',
+        isStale: () => false,
+        client: { getInstructions: () => 'Scheduled bearer instructions' },
+      });
+      const scheduledResult = await manager.formatInstructionsForContext(
+        ['bearerServer'],
+        undefined,
+        { id: 'user-1' },
+        { requestScopedConnections: scheduledStore },
+      );
+      expect(scheduledResult).toContain('Scheduled bearer instructions');
+      expect(scheduledResult).not.toContain('Interactive session instructions');
+    });
+
+    it('does not use live fallback when server is hidden or serverInstructions is disabled/static', async () => {
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        hiddenServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          serverInstructions: true,
+        },
+        disabledServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          serverInstructions: false,
+        },
+        staticServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          serverInstructions: 'Operator instructions',
+        },
+      });
+      (mockRegistryInstance.getUserHiddenServerNames as jest.Mock).mockResolvedValueOnce(
+        new Set(['hiddenServer']),
+      );
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      const conn = (text: string) =>
+        ({
+          getConnectionState: () => 'connected',
+          isStale: () => false,
+          client: { getInstructions: () => text },
+        }) as unknown as MCPConnection;
+      internals.userConnections.set(
+        'user-1',
+        new Map([
+          [
+            getMCPConnectionPoolKey('hiddenServer', STANDARD_MCP_CAPABILITY_PROFILE),
+            conn('Hidden'),
+          ],
+          [
+            getMCPConnectionPoolKey('disabledServer', STANDARD_MCP_CAPABILITY_PROFILE),
+            conn('Disabled'),
+          ],
+          [getMCPConnectionPoolKey('staticServer', STANDARD_MCP_CAPABILITY_PROFILE), conn('Live')],
+        ]),
+      );
+
+      const result = await manager.formatInstructionsForContext(
+        ['hiddenServer', 'disabledServer', 'staticServer'],
+        undefined,
+        { id: 'user-1' },
+      );
+      expect(result).toContain('Operator instructions');
+      expect(result).not.toContain('Hidden');
+      expect(result).not.toContain('Disabled');
+      expect(result).not.toContain('Live');
+    });
   });
 
   describe('getServerToolFunctions', () => {
@@ -885,6 +1303,46 @@ describe('MCPManager', () => {
       );
     });
 
+    it('counts dispatched errors and timeouts against the stored server but excludes a stop', async () => {
+      const manager = new MCPManager();
+      const connection = createConnection();
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      const failures: string[] = [];
+      const turnUsage = createTurnUsage({
+        enabled: true,
+        user: mockUser,
+        secret: 'test',
+        write: async (...uses) => {
+          for (const { itemId, failed } of uses) if (failed) failures.push(itemId);
+        },
+      });
+      const stop = new AbortController();
+      const invoke = () =>
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          serverConfig: { ...serverConfig, source: 'user', dbId: 'copy' },
+          toolName: 'test_tool',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+          turnUsage,
+          options: { signal: stop.signal },
+        });
+      jest
+        .mocked(connection.client.request)
+        .mockRejectedValueOnce(new Error('tool exception'))
+        .mockRejectedValueOnce(new McpError(ErrorCode.RequestTimeout, 'timed out'))
+        .mockImplementationOnce(async () => {
+          stop.abort();
+          throw stop.signal.reason;
+        });
+      await expect(invoke()).rejects.toThrow('tool exception');
+      await expect(invoke()).rejects.toThrow('timed out');
+      await expect(invoke()).rejects.toBeDefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(failures).toEqual(['copy', 'copy']);
+    });
+
     it('updates activity when a cached connection is replaced during an in-flight call', async () => {
       const manager = new MCPManager();
       const activeConnection = createConnection();
@@ -935,9 +1393,101 @@ describe('MCPManager', () => {
     });
   });
 
+  describe('callTool - toolFilter enforcement', () => {
+    const mockUser = { id: 'filter-user' } as IUser;
+    const mockFlowManager = {} as Parameters<MCPManager['callTool']>[0]['flowManager'];
+
+    beforeEach(() => {
+      (graphUtils.preProcessGraphTokens as jest.Mock).mockImplementation(
+        async (options) => options,
+      );
+    });
+
+    it('rejects a filtered-out tool before opening a connection', async () => {
+      const manager = new MCPManager();
+      const getConnection = jest.spyOn(manager, 'getConnection');
+      const filteredConfig: t.SSEOptions = {
+        type: 'sse',
+        url: 'https://api.example.com',
+        toolFilter: { include: ['allowed_tool'], exclude: ['blocked_tool'] },
+      };
+
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          serverConfig: filteredConfig,
+          toolName: 'blocked_tool',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+        }),
+      ).rejects.toThrow(/Tool "blocked_tool" is not allowed on server/);
+
+      expect(getConnection).not.toHaveBeenCalled();
+    });
+
+    it('rejects a filtered-out tool resolved from the registry before connecting', async () => {
+      const manager = new MCPManager();
+      const getConnection = jest.spyOn(manager, 'getConnection');
+      const filteredConfig: t.ParsedServerConfig = {
+        type: 'sse',
+        url: 'https://api.example.com',
+        toolFilter: { exclude: [{ regex: '^delete_' }] },
+      };
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue(filteredConfig);
+
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          toolName: 'delete_issue',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+        }),
+      ).rejects.toThrow(/Tool "delete_issue" is not allowed on server/);
+
+      expect(getConnection).not.toHaveBeenCalled();
+    });
+
+    it('allows a tool permitted by toolFilter to execute', async () => {
+      const manager = new MCPManager();
+      const request = jest.fn().mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+      });
+      const mockConn = {
+        capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        toolFilter: { include: [{ regex: '^read_' }] },
+        isConnected: jest.fn().mockResolvedValue(true),
+        setRequestHeaders: jest.fn(),
+        timeout: 30000,
+        client: { request },
+      } as unknown as MCPConnection;
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(mockConn);
+
+      await manager.callTool({
+        user: mockUser,
+        serverName,
+        serverConfig: {
+          type: 'sse',
+          url: 'https://api.example.com',
+          toolFilter: { include: [{ regex: '^read_' }] },
+        },
+        toolName: 'read_issue',
+        provider: 'openai',
+        flowManager: mockFlowManager,
+      });
+
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('callTool - scheduled authority boundary', () => {
-    async function setupScheduled(stage: 'invoke' | 'resume' = 'invoke') {
-      const fixture = await executionFixture(stage);
+    async function setupScheduled(
+      stage: 'invoke' | 'resume' = 'invoke',
+      choice?: Parameters<typeof executionFixture>[3],
+    ) {
+      const fixture = await executionFixture(stage, undefined, undefined, choice);
       const request = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'read' }] });
       const snapshot = jest.fn().mockResolvedValue({ tools: [readTool], complete: true });
       const connection = {
@@ -955,7 +1505,7 @@ describe('MCPManager', () => {
       );
       const call = (agentId = 'root') =>
         manager.callTool({
-          user: fixture.user,
+          user: fixture.caller,
           serverName: 'warehouse',
           serverConfig: fixture.config,
           toolName: 'query',
@@ -983,8 +1533,19 @@ describe('MCPManager', () => {
       },
     );
 
-    it('rejects misleading mutating metadata and changed definitions without reaching tools/call', async () => {
+    it.each([
+      ['no longer lists', []],
+      ['lists twice', [readTool, readTool]],
+    ])('rejects a tool the live catalog %s without reaching tools/call', async (_case, tools) => {
       const { request, snapshot, call } = await setupScheduled();
+      snapshot.mockResolvedValue({ tools, complete: true });
+      await expect(call()).rejects.toMatchObject({ failure: { reason: 'tool_policy_denied' } });
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('stops dispatching a tool whose definition changed after its first use', async () => {
+      const { request, snapshot, call } = await setupScheduled();
+      await call();
       snapshot.mockResolvedValue({
         tools: [
           {
@@ -996,8 +1557,34 @@ describe('MCPManager', () => {
         ],
         complete: true,
       });
-      await expect(call()).rejects.toMatchObject({ failure: { reason: 'tool_policy_denied' } });
+      await expect(call()).rejects.toMatchObject({
+        failure: { reason: 'binding_mismatch', automaticReplay: false },
+      });
+      snapshot.mockResolvedValue({ tools: [readTool], complete: true });
+      await expect(call('child')).rejects.toMatchObject({
+        failure: { reason: 'binding_mismatch' },
+      });
+      expect(request.mock.calls.filter(([input]) => input.method === 'tools/call')).toHaveLength(1);
+    });
+
+    it('dispatches a tool the owner approves call by call only for the approved call', async () => {
+      const { request, call } = await setupScheduled('resume', {
+        ask: ['query'],
+        approvedToolCalls: ['approved-call'],
+      });
+      const within = (id: string) =>
+        withToolApprovalExecution({ validateExecution: async () => {} }, () =>
+          withToolApprovalTransport({ toolCall: { id }, metadata: { agentId: 'root' } }, () =>
+            call(),
+          ),
+        );
+      const refused = { failure: { reason: 'approval_required', automaticReplay: false } };
+      await expect(within('other-call')).rejects.toMatchObject(refused);
+      // No approval session at all: nothing could have asked the owner.
+      await expect(call()).rejects.toMatchObject(refused);
       expect(request).not.toHaveBeenCalled();
+      await within('approved-call');
+      expect(request.mock.calls.filter(([input]) => input.method === 'tools/call')).toHaveLength(1);
     });
 
     it('fences consent revoked during live tools/list immediately before dispatch', async () => {
@@ -1033,6 +1620,60 @@ describe('MCPManager', () => {
       });
       expect(String(failure)).not.toContain('PRIVATE');
       expect(request).not.toHaveBeenCalled();
+    });
+
+    it("tells the run's subject when the server rejects the owner's sign-in, and not otherwise", async () => {
+      const { fixture, request } = await setupScheduled();
+      const rejected = jest.fn();
+      const manager = new MCPManager();
+      const connection = {
+        capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        isConnected: jest.fn().mockResolvedValue(true),
+        setRequestHeaders: jest.fn(),
+        fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools: [readTool], complete: true }),
+        timeout: 30_000,
+        client: fakeClient(request, { tools: {} }),
+      } as unknown as MCPConnection;
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      const call = () =>
+        manager.callTool({
+          user: fixture.caller,
+          serverName: 'warehouse',
+          serverConfig: fixture.config,
+          toolName: 'query',
+          provider: 'openai',
+          flowManager: {} as Parameters<MCPManager['callTool']>[0]['flowManager'],
+          scheduledMCPInvocation: { ...fixture.invocation('root'), rejected },
+        });
+      await call();
+      expect(rejected).not.toHaveBeenCalled();
+      request.mockRejectedValue(Object.assign(new Error('HTTP 401'), { status: 401 }));
+      await expect(call()).rejects.toMatchObject({ failure: { reason: 'credential_rejected' } });
+      expect(rejected).toHaveBeenCalledWith('warehouse');
+    });
+
+    it("tells the run's subject when an unattended call meets a sign-in prompt", async () => {
+      const { fixture } = await setupScheduled();
+      const rejected = jest.fn();
+      const manager = new MCPManager();
+      jest.spyOn(manager, 'getConnection').mockImplementation(async (options) => {
+        await options.oauthStart?.('https://resource.example/authorize');
+        options.signal?.throwIfAborted();
+        throw new Error('unreachable');
+      });
+      await expect(
+        manager.callTool({
+          user: fixture.caller,
+          serverName: 'warehouse',
+          serverConfig: fixture.config,
+          toolName: 'query',
+          provider: 'openai',
+          flowManager: {} as Parameters<MCPManager['callTool']>[0]['flowManager'],
+          scheduledMCPInvocation: { ...fixture.invocation('root'), rejected },
+          unattended: true,
+        }),
+      ).rejects.toThrow();
+      expect(rejected).toHaveBeenCalledWith('warehouse');
     });
 
     it('never automatically replays a protected call after resource bearer rejection', async () => {
@@ -1201,6 +1842,8 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
+        readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
       return manager.callTool({
@@ -1283,6 +1926,8 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
+        readScope: jest.fn(),
       });
       const request = jest.fn(async ({ method }: { method: string }) => {
         if (method === 'tools/call') return toolResult;
@@ -1437,6 +2082,8 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
+        readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
 
@@ -2127,7 +2774,28 @@ describe('MCPManager', () => {
       attachOAuthHandler();
       const manager = await createManager(connection);
 
-      await expect(callTool(manager)).resolves.toBeDefined();
+      const outcomes: boolean[] = [];
+      const turnUsage = createTurnUsage({
+        user: mockUser,
+        enabled: true,
+        secret: 'test',
+        write: async ({ failed }) => {
+          outcomes.push(failed === true);
+        },
+      });
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          toolName: 'oauth_tool',
+          provider: 'openai',
+          oauthStart: jest.fn(),
+          flowManager: mockFlowManager,
+          turnUsage,
+        }),
+      ).resolves.toBeDefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(outcomes).toEqual([false]);
 
       expect(connection.connect).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(2);
@@ -2143,7 +2811,7 @@ describe('MCPManager', () => {
           .mockRejectedValueOnce(new Error('Non-200 status code (401)'))
           .mockResolvedValueOnce(toolResult);
         const connection = createConnection(request);
-        connection.getOAuthCredentialSetId = () => epoch;
+        connection.getOAuthApprovalEpoch = () => epoch;
         attachOAuthHandler((active) => {
           if (replaceAccount) epoch = 'account-b';
           active.emit('oauthHandled');
@@ -2178,7 +2846,7 @@ describe('MCPManager', () => {
         let epoch = 'account-a';
         const request = jest.fn().mockResolvedValue(toolResult);
         const connection = createConnection(request);
-        connection.getOAuthCredentialSetId = () => epoch;
+        connection.getOAuthApprovalEpoch = () => epoch;
         const manager = await createManager(connection);
         const authorize = jest.fn(async () => {
           epoch = 'account-b';
@@ -5052,6 +5720,8 @@ describe('MCPManager', () => {
     const appBindingCodec = {
       create: jest.fn(() => 'binding'),
       verify: jest.fn(() => true),
+      identify: jest.fn(() => 'identity'),
+      readScope: jest.fn(),
     };
     const createAppManager = (configs: t.MCPServers) =>
       MCPManager.createInstance(configs, { appBindingCodec });
@@ -5277,6 +5947,59 @@ describe('MCPManager', () => {
         ListResourcesResultSchema,
         expect.any(Object),
       );
+    });
+
+    it('rejects appToolCall for tools disallowed by server toolFilter', async () => {
+      const request = jest.fn().mockResolvedValue({ content: [] });
+      const filteredConfig: t.ParsedServerConfig = {
+        source: 'yaml',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        toolFilter: { include: ['allowed_app_tool'] },
+      };
+      const appConnection = {
+        ...connection(request, [{ name: 'blocked_app_tool', _meta: {} }]),
+        toolFilter: filteredConfig.toolFilter,
+      } as unknown as MCPConnection;
+      const manager = await createAppManager(newMCPServersConfig());
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(appConnection);
+
+      await expect(
+        manager.appToolCall({
+          ...context('srv', filteredConfig),
+          toolName: 'blocked_app_tool',
+          toolArguments: {},
+        }),
+      ).rejects.toThrow(/Tool "blocked_app_tool" is not available on server "srv"/);
+
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown app tool before applying regex filters', async () => {
+      const request = jest.fn();
+      const filteredConfig: t.ParsedServerConfig = {
+        source: 'yaml',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        toolFilter: { include: [{ regex: '.*Jira.*' }] },
+      };
+      const manager = await createAppManager(newMCPServersConfig());
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection(request));
+      const match = jest.spyOn(RE2JS.prototype, 'test');
+      try {
+        await expect(
+          manager.appToolCall({
+            ...context('srv', filteredConfig),
+            toolName: 'unknown_tool',
+            toolArguments: {},
+          }),
+        ).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
+
+        expect(match).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+      } finally {
+        match.mockRestore();
+      }
     });
 
     it('uses the shared OAuth recovery owner and retries an App operation once', async () => {
@@ -5608,6 +6331,15 @@ describe('MCPManager', () => {
         type: 'sse',
         url: 'https://example.com/mcp',
       } as t.ParsedServerConfig;
+      const uses: string[] = [];
+      const turnUsage = createTurnUsage({
+        enabled: true,
+        user: { id: 'user' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          uses.push(itemId);
+        },
+      });
       const visibleRequest = jest.fn().mockResolvedValue({
         content: [{ type: 'text', text: 'done' }],
       });
@@ -5619,6 +6351,7 @@ describe('MCPManager', () => {
       await expect(
         manager.appToolCall({
           ...context('srv', config, { signal }),
+          turnUsage,
           toolName: 'do_thing',
           toolArguments: { value: 1 },
         }),
@@ -5639,10 +6372,13 @@ describe('MCPManager', () => {
       await expect(
         hiddenManager.appToolCall({
           ...context('srv', config),
+          turnUsage,
           toolName: 'do_thing',
           toolArguments: {},
         }),
       ).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uses).toEqual(['config:srv']);
       expect(hiddenRequest).not.toHaveBeenCalled();
     });
 
@@ -5695,6 +6431,205 @@ describe('MCPManager', () => {
         expect(request).toHaveBeenCalledTimes(2);
       },
     );
+
+    describe('for a user who reaches the server only through an agent', () => {
+      const appUri = 'ui://srv/app';
+      /** Refused by the scope; a binding that fails verification says something else. */
+      const REFUSED = /this agent|this App/;
+      const agentOnly = {
+        source: 'user',
+        dbId: 'db-1',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        consumeOnly: true,
+        conveyedBy: ['agent_a'],
+      } as t.ParsedServerConfig;
+      const tools = [
+        { name: 'open_app', _meta: { ui: { resourceUri: appUri } } },
+        { name: 'srv_search', _meta: {} },
+        { name: 'unselected', _meta: {} },
+        { name: 'refresh', _meta: { ui: { resourceUri: appUri, visibility: ['app'] } } },
+        {
+          name: 'other_refresh',
+          _meta: { ui: { resourceUri: 'ui://srv/b', visibility: ['app'] } },
+        },
+      ];
+      /** The operations that reached the server, after the App opened. */
+      const received: string[] = [];
+      const closers = [] as Array<() => Promise<void>>;
+
+      /** A real SDK client and server, so requests and answers take the path they take in use. */
+      const connect = async (serverConfig: t.ParsedServerConfig) => {
+        const server = new Server(
+          { name: 'srv', version: '1.0.0' },
+          { capabilities: { tools: {}, resources: {} } },
+        );
+        server.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: tools.map((tool) => ({ ...tool, inputSchema: { type: 'object' } })),
+        }));
+        server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+          received.push(params.name);
+          return { content: [{ type: 'text', text: 'done' }] };
+        });
+        server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+          received.push(params.uri);
+          return {
+            contents: [{ uri: params.uri, mimeType: 'text/html;profile=mcp-app', text: '<p/>' }],
+          };
+        });
+        server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+          resources: [
+            { uri: appUri, name: 'app' },
+            { uri: 'file://private', name: 'private' },
+          ],
+          nextCursor: 'next',
+        }));
+        server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+          resourceTemplates: [{ uriTemplate: 'file://{path}', name: 'files' }],
+        }));
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await server.connect(serverTransport);
+        const live = new MCPConnection({
+          serverName: 'srv',
+          serverConfig,
+          capabilityProfile: MCP_APPS_CAPABILITY_PROFILE,
+        });
+        await live.client.connect(clientTransport);
+        live.emit('connectionChange', 'connected');
+        closers.push(async () => {
+          live.removeAllListeners();
+          await live.client.close();
+          await server.close();
+        });
+        return live;
+      };
+
+      const agent = {
+        id: 'agent_a',
+        tools: { keys: ['open_app_mcp_srv', 'search_mcp_srv', 'web_search'], serverNames: ['srv'] },
+      };
+
+      const open = async (config: t.ParsedServerConfig, runner: typeof agent = agent) => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig(), {
+          appBindingCodec: createMCPAppBindingCodec('secret'),
+        });
+        jest.spyOn(manager, 'getConnection').mockResolvedValue(await connect(config));
+        const [, artifacts] = await manager.callTool({
+          user,
+          serverName: 'srv',
+          serverConfig: config,
+          toolName: 'open_app',
+          provider: 'openai',
+          flowManager,
+          agent: runner,
+          mcpApps: { enabled: true, legacyHtmlEnabled: true },
+        });
+        const serverBinding = artifacts?.ui_resources?.data?.[0]?.serverBinding;
+        if (!serverBinding) {
+          throw new Error('The tool opened no App');
+        }
+        received.length = 0;
+        return {
+          manager,
+          app: (live: t.ParsedServerConfig = config) => ({
+            ...context('srv', live, { serverBinding }),
+          }),
+        };
+      };
+
+      beforeEach(() => {
+        mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      });
+
+      afterEach(async () => {
+        await Promise.all(closers.splice(0).map((close) => close()));
+      });
+
+      it('keeps the App rendering', async () => {
+        const { manager, app } = await open(agentOnly);
+
+        await expect(manager.validateAppBinding(app())).resolves.toEqual({ valid: true });
+        await expect(manager.readResource({ ...app(), uri: appUri })).resolves.toMatchObject({
+          contents: [{ uri: appUri }],
+        });
+      });
+
+      it.each(['open_app', 'srv_search', 'refresh'])(
+        'lets the App call %s, which the agent or the App itself has',
+        async (toolName) => {
+          const { manager, app } = await open(agentOnly);
+
+          await expect(
+            manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
+          ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+          expect(received).toEqual([toolName]);
+        },
+      );
+
+      it.each(['unselected', 'other_refresh'])(
+        'refuses %s, which neither the agent nor the App has',
+        async (toolName) => {
+          const { manager, app } = await open(agentOnly);
+
+          await expect(
+            manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
+          ).rejects.toThrow(REFUSED);
+          expect(received).toEqual([]);
+        },
+      );
+
+      it('limits resources to the one the App was opened with', async () => {
+        const { manager, app } = await open(agentOnly);
+
+        await expect(manager.readResource({ ...app(), uri: 'file://private' })).rejects.toThrow(
+          REFUSED,
+        );
+        expect(received).toEqual([]);
+        await expect(manager.listResources(app())).resolves.toEqual({
+          resources: [{ uri: appUri, name: 'app' }],
+          nextCursor: 'next',
+        });
+        await expect(manager.listResourceTemplates(app())).resolves.toEqual({
+          resourceTemplates: [],
+        });
+      });
+
+      it('allows every tool when the agent selected the whole server', async () => {
+        const { manager, app } = await open(agentOnly, {
+          id: 'agent_a',
+          tools: { keys: ['sys__all__sys_mcp_srv'], serverNames: ['srv'] },
+        });
+
+        await expect(
+          manager.appToolCall({ ...app(), toolName: 'unselected', toolArguments: {} }),
+        ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+      });
+
+      it('refuses once another agent is the one that gives access', async () => {
+        const { manager, app } = await open(agentOnly);
+        const live = app({ ...agentOnly, conveyedBy: ['agent_b'] });
+
+        await expect(
+          manager.appToolCall({ ...live, toolName: 'open_app', toolArguments: {} }),
+        ).rejects.toThrow(REFUSED);
+        await expect(manager.readResource({ ...live, uri: appUri })).rejects.toThrow(REFUSED);
+      });
+
+      it('refuses an App opened without a scope, and limits nobody who has the server itself', async () => {
+        const direct = { ...agentOnly, consumeOnly: undefined, conveyedBy: undefined };
+        const { manager, app } = await open(direct);
+
+        await expect(
+          manager.appToolCall({ ...app(), toolName: 'unselected', toolArguments: {} }),
+        ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+        await expect(
+          manager.readResource({ ...app(), uri: 'file://private' }),
+        ).resolves.toBeDefined();
+        await expect(
+          manager.appToolCall({ ...app(agentOnly), toolName: 'open_app', toolArguments: {} }),
+        ).rejects.toThrow(REFUSED);
+      });
+    });
   });
 
   describe('getConnection', () => {
@@ -7235,6 +8170,208 @@ describe('MCPManager', () => {
       expect(original.dispose).toHaveBeenCalledTimes(1);
     });
 
+    it('resolves every concurrent caller when a rotated publication generation retires the pooled connection', async () => {
+      /** Parallel callers share the replacement attempt rather than retrying their own inputs. */
+      const generationSpy = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('generation-a');
+      const original = newUserConnection();
+      const replacement = newUserConnection();
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue({
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      });
+      (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(original);
+
+      try {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        await manager.getUserConnection({ serverName, user: mockUser });
+
+        generationSpy.mockResolvedValue('generation-b');
+        (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(replacement);
+        const results = await Promise.allSettled([
+          manager.getUserConnection({ serverName, user: mockUser }),
+          manager.getUserConnection({ serverName, user: mockUser }),
+          manager.getUserConnection({ serverName, user: mockUser }),
+        ]);
+
+        expect(results).toEqual([
+          { status: 'fulfilled', value: replacement },
+          { status: 'fulfilled', value: replacement },
+          { status: 'fulfilled', value: replacement },
+        ]);
+        expect(manager.getUserConnections(userId)?.get(serverName)).toBe(replacement);
+        expect(original.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        generationSpy.mockRestore();
+      }
+    });
+
+    it('rejects queued work and mismatched waiters after a remote credential rotation', async () => {
+      const generation = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('before');
+      const original = newUserConnection();
+      const replacement = newUserConnection();
+      const config: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      };
+      const opts = { serverName, user: mockUser, serverConfig: config };
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      jest.mocked(MCPConnectionFactory.create).mockResolvedValue(original);
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'old' } });
+
+      const read = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      generation.mockImplementationOnce(() => {
+        started.resolve();
+        return read.promise;
+      });
+      generation.mockResolvedValue('after');
+      jest.mocked(MCPConnectionFactory.create).mockResolvedValue(replacement);
+
+      const leader = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'new' } });
+      await started.promise;
+      const matching = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'new' } });
+      const mismatched = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'old' } });
+      const queued = manager.getUserConnection({
+        ...opts,
+        forceNew: true,
+        customUserVars: { API_KEY: 'old' },
+      });
+      const outcomes = Promise.allSettled([leader, matching, mismatched, queued]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      read.resolve('after');
+
+      const [created, joined, stale, forced] = await outcomes;
+      expect(created).toEqual({ status: 'fulfilled', value: replacement });
+      expect(joined).toEqual({ status: 'fulfilled', value: replacement });
+      for (const outcome of [stale, forced]) {
+        expect(outcome).toMatchObject({
+          status: 'rejected',
+          reason: { message: expect.stringContaining('Connection creation was cancelled') },
+        });
+      }
+      expect(MCPConnectionFactory.create).toHaveBeenCalledTimes(2);
+      expect(manager.getUserConnections(userId)?.get(serverName)).toBe(replacement);
+    });
+
+    it.each(['abort', 'mutation'] as const)(
+      'does not replay a late waiter’s inputs after a replacement is stopped by %s',
+      async (cause) => {
+        const generation = jest
+          .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+          .mockResolvedValue('before');
+        const original = newUserConnection();
+        const disposing = Promise.withResolvers<void>();
+        const disposed = Promise.withResolvers<void>();
+        jest.mocked(original.dispose).mockImplementation(() => {
+          disposing.resolve();
+          return disposed.promise;
+        });
+        mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+          source: 'user',
+          dbId: 'server-1',
+        };
+        const opts = { serverName, user: mockUser, serverConfig: config };
+        const factory = jest.mocked(MCPConnectionFactory.create).mockResolvedValue(original);
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        await manager.getUserConnection(opts);
+
+        const controller = new AbortController();
+        generation.mockResolvedValue('after');
+        factory.mockResolvedValue(newUserConnection());
+        const leader = manager.getUserConnection({ ...opts, signal: controller.signal });
+        await disposing.promise;
+        const waiter = manager.getUserConnection(opts);
+        const outcomes = Promise.allSettled([leader, waiter]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (cause === 'abort') {
+          controller.abort(new Error('leader stopped'));
+        } else {
+          await manager.disconnectUserConnection(userId, serverName);
+        }
+        disposed.resolve();
+
+        const [stopped, joined] = await outcomes;
+        const cancelled = expect.stringContaining('Connection creation was cancelled');
+        expect(stopped).toMatchObject({
+          status: 'rejected',
+          reason: { message: cause === 'abort' ? 'leader stopped' : cancelled },
+        });
+        expect(joined).toMatchObject({ status: 'rejected', reason: { message: cancelled } });
+        expect(factory).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('does not hand a delayed publication waiter a replacement that was retired again', async () => {
+      const generation = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('before');
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      const config: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      };
+      const opts = { serverName, user: mockUser, serverConfig: config };
+      const factory = jest
+        .mocked(MCPConnectionFactory.create)
+        .mockResolvedValue(newUserConnection());
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection(opts);
+
+      const read = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      generation.mockImplementationOnce(() => {
+        started.resolve();
+        return read.promise;
+      });
+      const replacement = newUserConnection();
+      factory.mockResolvedValue(replacement);
+      const leader = manager.getUserConnection(opts);
+      await started.promise;
+
+      const joined = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const add = OAuthLifecycleRelay.prototype.add;
+      jest.spyOn(OAuthLifecycleRelay.prototype, 'add').mockImplementationOnce(async function (
+        this: OAuthLifecycleRelay,
+        waiter,
+      ) {
+        joined.resolve();
+        await resume.promise;
+        return add.call(this, waiter);
+      });
+      const outcome = Promise.allSettled([manager.getUserConnection(opts)]);
+      await joined.promise;
+      read.resolve('after');
+      try {
+        await expect(leader).resolves.toBe(replacement);
+        await manager.disconnectUserConnection(userId, serverName, { reason: 'lifecycle' });
+        expect(replacement.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        resume.resolve();
+      }
+      expect(await outcome).toMatchObject([
+        {
+          status: 'rejected',
+          reason: { message: expect.stringContaining('Connection creation was cancelled') },
+        },
+      ]);
+    });
+
     it('tears down idle users with a lifecycle teardown', async () => {
       mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
       (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue({
@@ -7746,6 +8883,142 @@ describe('MCPManager', () => {
       }
     });
 
+    describe('during a catalog refresh', () => {
+      const serverConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'yaml',
+        startup: false,
+      };
+      const toolFunctions: t.LCAvailableTools = {
+        [`refreshed_mcp_${serverName}`]: {
+          type: 'function',
+          function: {
+            name: `refreshed_mcp_${serverName}`,
+            description: '',
+            parameters: { type: 'object' },
+          },
+        },
+      };
+      let generationSpy: jest.SpyInstance;
+
+      beforeEach(() => {
+        generationSpy = jest
+          .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+          .mockResolvedValue('generation-a');
+        mockAppConnections({
+          has: jest.fn().mockResolvedValue(false),
+          get: jest.fn().mockResolvedValue(null),
+        });
+        (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue(serverConfig);
+        (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(mockConnection);
+        (MCPServerInspector.getToolCatalog as jest.Mock).mockResolvedValue({
+          tools: toolFunctions,
+        });
+      });
+
+      afterEach(() => {
+        generationSpy.mockRestore();
+      });
+
+      it('reads the reconnected catalog instead of reporting a cold server', async () => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const release = manager.beginCatalogRefresh(userId, serverName);
+        let settled = false;
+        const snapshot = manager
+          .getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
+            deadlineMs: Date.now() + 3000,
+          })
+          .finally(() => {
+            settled = true;
+          });
+
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+
+        await manager.getUserConnection({ serverName, user: mockUser, forceNew: true });
+        release();
+
+        await expect(snapshot).resolves.toEqual({
+          tools: toolFunctions,
+          publicationGeneration: 'generation-a',
+        });
+        expect(MCPConnectionFactory.create).toHaveBeenCalledTimes(1);
+        expect(MCPServerInspector.getToolCatalog).toHaveBeenCalledWith(
+          serverName,
+          mockConnection,
+          expect.any(Number),
+          expect.any(AbortSignal),
+        );
+      });
+
+      it('waits for every overlapping refresh to release', async () => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const first = manager.beginCatalogRefresh(userId, serverName);
+        const second = manager.beginCatalogRefresh(userId, serverName);
+        let settled = false;
+        const snapshot = manager
+          .getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
+            deadlineMs: Date.now() + 3000,
+          })
+          .finally(() => {
+            settled = true;
+          });
+
+        first();
+        first();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+
+        second();
+        await expect(snapshot).resolves.toEqual({ tools: null });
+      });
+
+      it('reports a cold server once the refresh ends without a connection', async () => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const release = manager.beginCatalogRefresh(userId, serverName);
+        const snapshot = manager.getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
+          deadlineMs: Date.now() + 3000,
+        });
+        release();
+
+        await expect(snapshot).resolves.toEqual({ tools: null });
+        expect(MCPServerInspector.getToolCatalog).not.toHaveBeenCalled();
+      });
+
+      it('stops waiting when the caller cancels', async () => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const release = manager.beginCatalogRefresh(userId, serverName);
+        const controller = new AbortController();
+        const snapshot = manager.getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
+          deadlineMs: Date.now() + 3000,
+          signal: controller.signal,
+        });
+        controller.abort();
+
+        try {
+          await expect(snapshot).resolves.toEqual({ tools: null });
+        } finally {
+          release();
+        }
+      });
+
+      it('does not wait on a refresh for another server', async () => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const release = manager.beginCatalogRefresh(userId, 'other-server');
+
+        try {
+          await expect(
+            manager.getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
+              deadlineMs: Date.now() + 3000,
+            }),
+          ).resolves.toEqual({ tools: null });
+        } finally {
+          release();
+        }
+      });
+    });
+
     it('rejects a live snapshot after another replica rotates its publication generation', async () => {
       const generationSpy = jest
         .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
@@ -8176,6 +9449,7 @@ describe('MCPManager', () => {
         type: 'streamable-http',
         url: 'https://api.example.com/users/{{LIBRECHAT_USER_ID}}/mcp',
         source: 'yaml',
+        proxy: 'http://proxy.example.com:8080',
       };
       mockAppConnections({
         has: jest.fn().mockResolvedValue(false),
@@ -8205,6 +9479,7 @@ describe('MCPManager', () => {
         'https://api.example.com/users/test-user-123/mcp',
         null,
         null,
+        { proxyUrl: 'http://proxy.example.com:8080' },
       );
       expect(MCPConnectionFactory.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -8218,6 +9493,40 @@ describe('MCPManager', () => {
       expect(runtime.serverDefinition).toBe(runtimeUrlConfig);
       expect(getMCPToolApprovalAuthKind(runtime.serverDefinition)).toBeUndefined();
       expect(getMCPToolApprovalAuthKind(runtime.serverConfig)).toBe('oauth');
+    });
+
+    it('should not classify an obo server with runtime URL placeholders as interactive OAuth', async () => {
+      const oboConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/users/{{LIBRECHAT_USER_ID}}/mcp',
+        source: 'yaml',
+        obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
+      };
+      mockAppConnections({
+        has: jest.fn().mockResolvedValue(false),
+      });
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue(oboConfig);
+      mockProcessMCPEnv.mockImplementation(({ options, user }) => ({
+        ...options,
+        ...('url' in options && {
+          url: options.url?.replace('{{LIBRECHAT_USER_ID}}', user?.id ?? ''),
+        }),
+      }));
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: true,
+        method: 'protected-resource-metadata',
+      });
+      (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(mockConnection);
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection({
+        serverName,
+        user: mockUser,
+        flowManager: mockFlowManager as unknown as t.UserMCPConnectionOptions['flowManager'],
+      });
+
+      const runtime = (MCPConnectionFactory.create as jest.Mock).mock.calls[0][0];
+      expect(runtime.serverConfig.requiresOAuth).not.toBe(true);
     });
 
     it('should reject disallowed runtime URLs before OAuth detection probes them', async () => {

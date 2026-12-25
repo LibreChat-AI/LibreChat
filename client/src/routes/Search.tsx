@@ -1,15 +1,21 @@
-import { memo, useCallback, useEffect, useMemo, useRef, type FC } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { useAtomValue } from 'jotai';
 import throttle from 'lodash/throttle';
 import { useRecoilValue } from 'recoil';
 import { mergeMessageFile } from 'librechat-data-provider';
-import { Search as SearchIcon, SearchX } from 'lucide-react';
 import { getMessageRowWidthClass } from '@librechat/chat/components';
 import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
-import { EmptyState, Spinner, useRemScale, useToastContext } from '@librechat/client';
+import { Search as SearchIcon, SearchX, TriangleAlert } from 'lucide-react';
+import {
+  Spinner,
+  EmptyState,
+  useRemScale,
+  RetryableError,
+  useToastContext,
+} from '@librechat/client';
 import type { Index, ListRowProps } from 'react-virtualized';
 import type { TMessage } from 'librechat-data-provider';
-import { useElementSize, useLocalize, useAuthContext } from '~/hooks';
+import { useElementSize, useLocalize, useAuthContext, usePageTitle } from '~/hooks';
 import SearchMessage from '~/components/Chat/Messages/SearchMessage';
 import { useMessagesInfiniteQuery } from '~/data-provider';
 import { useFileMapContext } from '~/Providers';
@@ -85,6 +91,7 @@ MeasuredRow.displayName = 'SearchMeasuredRow';
 
 export default function Search() {
   const localize = useLocalize();
+  usePageTitle(localize('com_nav_search_placeholder'));
   const fileMap = useFileMapContext();
   const { showToast } = useToastContext();
   const { isAuthenticated } = useAuthContext();
@@ -97,6 +104,7 @@ export default function Search() {
     data: searchMessages,
     isLoading,
     isError,
+    refetch,
     fetchNextPage,
     isFetchingNextPage,
     hasNextPage,
@@ -106,15 +114,28 @@ export default function Search() {
     { enabled: isAuthenticated && !!searchQuery, staleTime: 30000, cacheTime: 300000 },
   );
 
+  /** React Query drops the previous pages when the next search fails, so the last loaded ones
+   *  are held here: a failed search keeps the results already on screen. */
+  const loadedRef = useRef(searchMessages?.pages);
+  if (!searchQuery) {
+    loadedRef.current = undefined;
+  } else if (searchMessages && !isPreviousData) {
+    loadedRef.current = searchMessages.pages;
+  }
+  const held = !searchMessages && (isError || isLoading) ? loadedRef.current : undefined;
+  const pages = searchMessages?.pages ?? held;
+  /** The search the reader asked to repeat, whose error stays up so Retry keeps focus. */
+  const [retried, setRetried] = useState<string>();
+
   /** Stale-results window: `isTyping` clears the moment the debounce publishes
    *  the new `debouncedQuery`, but `keepPreviousData` keeps the OLD pages mounted
    *  until the new request lands (`isPreviousData`). Both must gate the dimming
    *  and pagination, or the outgoing results look and page like the new search. */
-  const showingStale = search.isTyping || isPreviousData;
+  const showingStale = search.isTyping || isPreviousData || (held != null && !isError);
 
   const messages = useMemo(
     () =>
-      searchMessages?.pages.flatMap((page) =>
+      pages?.flatMap((page) =>
         page.messages.map((message) => {
           if (!message.files || !fileMap) {
             return message;
@@ -125,7 +146,7 @@ export default function Search() {
           };
         }),
       ) ?? [],
-    [fileMap, searchMessages?.pages],
+    [fileMap, pages],
   );
 
   /** keyMapper reads a ref so the cache is created once and heights stay keyed
@@ -272,9 +293,14 @@ export default function Search() {
 
   useEffect(() => {
     if (isError && searchQuery) {
-      showToast({ message: 'An error occurred during search', status: 'error' });
+      showToast({ message: localize('com_ui_search_error'), status: 'error' });
     }
-  }, [isError, searchQuery, showToast]);
+  }, [isError, searchQuery, showToast, localize]);
+
+  const retry = () => {
+    setRetried(searchQuery);
+    void refetch().finally(() => setRetried(undefined));
+  };
 
   const resultsCount = messages.length;
   const resultsAnnouncement = useMemo(() => {
@@ -293,7 +319,7 @@ export default function Search() {
 
   const loadingSpinner = (
     <div className="bg-surface-canvas absolute inset-0 flex items-center justify-center">
-      <Spinner tone="primary" />
+      <Spinner tone="primary" aria-label={localize('com_ui_loading')} />
     </div>
   );
 
@@ -318,6 +344,27 @@ export default function Search() {
   }
 
   const hasResults = resultsCount > 0;
+  const retrying = retried === searchQuery && !search.isTyping;
+
+  if (!hasResults && (retrying || (isError && !showingStale))) {
+    return (
+      <div className="bg-surface-canvas absolute inset-0 flex items-center justify-center">
+        <RetryableError
+          icon={TriangleAlert}
+          title={localize('com_ui_search_error')}
+          onRetry={retry}
+          isRetrying={retrying}
+          /** The request has already been repeated by the time this shows. */
+          autoRetry={false}
+          labels={{
+            retry: localize('com_ui_retry'),
+            retrying: localize('com_agents_error_retrying'),
+            countdown: () => '',
+          }}
+        />
+      </div>
+    );
+  }
 
   /** Spinner while there is nothing to show AND we're loading or the current
    *  results are stale — `showingStale` covers the case where the previous
@@ -334,7 +381,7 @@ export default function Search() {
           {resultsAnnouncement}
         </div>
         <div className="bg-surface-canvas absolute inset-0 flex items-center justify-center">
-          <EmptyState icon={SearchX} description={localize('com_ui_nothing_found')} />
+          <EmptyState icon={SearchX} title={localize('com_ui_nothing_found')} />
         </div>
       </>
     );
@@ -363,14 +410,14 @@ export default function Search() {
           overscanRowCount={10}
           aria-label={localize('com_nav_search_placeholder')}
           className={cn(
-            'focus-visible:ring-ring-primary outline-none focus-visible:ring-2 focus-visible:ring-inset',
+            'focus-visible:ring-focus-control outline-none focus-visible:ring-2 focus-visible:ring-inset',
             showingStale && 'opacity-70',
           )}
         />
       </div>
       {isFetchingNextPage && (
         <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex justify-center py-4">
-          <Spinner tone="primary" />
+          <Spinner tone="primary" aria-label={localize('com_ui_loading_more_data')} />
         </div>
       )}
       <div className="from-surface-canvas pointer-events-none absolute right-0 bottom-0 left-0 h-[5%] bg-gradient-to-t to-transparent" />

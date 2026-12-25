@@ -3,8 +3,8 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type { SearchResultData } from 'librechat-data-provider';
 import { Citation, CompositeCitation, HighlightedText } from '~/components/Web/Citation';
+import { MessagesViewContext, SearchContext } from '~/Providers';
 import { CitationContext } from '~/components/Web/Context';
-import { SearchContext } from '~/Providers';
 
 jest.mock('~/hooks', () => ({
   useLocalize:
@@ -44,20 +44,28 @@ jest.mock('~/components/Chat/Messages/Content/FilePreviewDialog', () => ({
     fileId,
     fileName,
     fileSource,
+    projectId,
   }: {
     open: boolean;
     fileId?: string;
     fileName: string;
     fileSource?: string;
+    projectId?: string | null;
   }) =>
     open ? (
-      <div data-testid="file-preview-dialog" data-file-id={fileId} data-file-source={fileSource}>
+      <div
+        data-testid="file-preview-dialog"
+        data-file-id={fileId}
+        data-file-source={fileSource}
+        data-project-id={projectId}
+      >
         {fileName}
       </div>
     ) : null,
 }));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Button: ({ children, onClick, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
     <button onClick={onClick} {...props}>
       {children}
@@ -142,6 +150,35 @@ describe('Citation', () => {
 
     expect(screen.getByTestId('file-preview-dialog')).toHaveAttribute('data-file-id', 'file-123');
     expect(screen.getByTestId('file-preview-dialog')).toHaveAttribute('data-file-source', 'text');
+  });
+
+  it.each([
+    { name: 'single', Component: Citation },
+    { name: 'composite', Component: CompositeCitation as typeof Citation },
+  ])('opens a $name file citation through the project of its own chat', ({ Component }) => {
+    const citation = { turn: 0, refType: 'file', index: 0 };
+    const view = { conversation: { chatProjectId: 'side-project' } } as React.ContextType<
+      typeof MessagesViewContext
+    >;
+    renderWithProviders(
+      <MessagesViewContext.Provider value={view}>
+        <Component
+          citationId="cite-1"
+          citationType="standalone"
+          node={{ properties: { citationId: 'cite-1', citation, citations: [citation] } }}
+        />
+      </MessagesViewContext.Provider>,
+      {
+        '0': { references: [{ type: 'file', fileId: 'f-1', title: 'Plan.pdf', link: '#f-1' }] },
+      } as unknown as Record<string, SearchResultData>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Plan.pdf' }));
+
+    expect(screen.getByTestId('file-preview-dialog')).toHaveAttribute(
+      'data-project-id',
+      'side-project',
+    );
   });
 
   it.each([

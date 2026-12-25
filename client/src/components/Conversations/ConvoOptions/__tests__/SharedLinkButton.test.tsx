@@ -23,6 +23,7 @@ jest.mock('@librechat/client', () => {
 });
 
 jest.mock('~/data-provider', () => ({
+  useGetConvoIdQuery: () => ({ data: { title: 'Launch notes' } }),
   useCreateSharedLinkMutation: () => ({ mutateAsync: mockCreate, isLoading: false }),
   useUpdateSharedLinkMutation: () => ({ mutateAsync: mockUpdate, isLoading: false }),
   useDeleteSharedLinkMutation: () => ({
@@ -42,7 +43,12 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/components/Sharing/GenericGrantAccessDialog', () => ({
   __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  default: ({ children, resourceName }: { children: React.ReactNode; resourceName?: string }) => (
+    <>
+      <span data-testid="access-resource">{resourceName}</span>
+      {children}
+    </>
+  ),
 }));
 
 const share = {
@@ -60,6 +66,7 @@ const renderActions = (overrides = {}) => {
     targetMessageId: 'message-1',
     showQR: true,
     setShowQR: jest.fn(),
+    qrCodeEnabled: true,
     sharedLink: 'http://example.test/share/share-old',
     setSharedLink: jest.fn(),
     snapshotFiles: true,
@@ -103,6 +110,47 @@ describe('SharedLinkButton', () => {
     const dialog = screen.getByRole('alertdialog');
     const confirmDelete = within(dialog).getByRole('button', { name: 'com_ui_delete_link' });
     expect(confirmDelete).toHaveClass('bg-surface-destructive');
+  });
+
+  it('names the chat, not the link, in the access window', () => {
+    renderActions();
+
+    expect(screen.getByTestId('access-resource')).toHaveTextContent('Launch notes');
+  });
+
+  it('omits the QR-code action when QR sharing is disabled', () => {
+    renderActions({ qrCodeEnabled: false });
+
+    expect(screen.queryByRole('button', { name: /com_ui_(hide|show)_qr/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_update_shared_link' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_delete_link' })).toBeInTheDocument();
+  });
+
+  it('sends the choice about artifacts with a new link and with an update', async () => {
+    mockCreate.mockResolvedValue({ shareId: 'share-new' });
+    mockUpdate.mockResolvedValue({ shareId: 'share-old' });
+    renderActions({ share: { success: false, shareId: null }, includeArtifacts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_create_link' }));
+    await waitFor(() =>
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ includeArtifacts: true })),
+    );
+
+    renderActions({ includeArtifacts: false });
+    expect(screen.queryByText(/com_ui_share_artifacts_update_confirm/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_update_shared_link' }));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ includeArtifacts: false })),
+    );
+  });
+
+  it('says before an update that artifacts are shared too', async () => {
+    renderActions({ includeArtifacts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'com_ui_share_artifacts_update_confirm',
+    );
   });
 
   it('updates the existing URL with the latest conversation state', async () => {

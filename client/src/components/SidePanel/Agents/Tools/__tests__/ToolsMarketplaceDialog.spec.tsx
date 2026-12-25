@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/extend-expect';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { AgentSubagentsConfig } from 'librechat-data-provider';
 import type { SVGProps } from 'react';
 import ToolsMarketplaceDialog from '../ToolsMarketplaceDialog';
 
@@ -9,7 +10,12 @@ let mockWatchedTools: string[] = [];
 let mockExecuteCode = false;
 let mockMcpServersMap = new Map<string, object>();
 let mockIsDesktop = true;
-let mockSubagents = { enabled: false, allowSelf: false, agent_ids: ['reviewer'] };
+let mockCapabilities = ['execute_code', 'tools', 'subagents'];
+let mockSubagents: AgentSubagentsConfig = {
+  enabled: false,
+  allowSelf: false,
+  agent_ids: ['reviewer'],
+};
 let mockEdges: Array<{ from: string; to: string; edgeType?: 'handoff' | 'direct' }> = [];
 
 jest.mock('react-hook-form', () => ({
@@ -38,7 +44,7 @@ jest.mock('react-hook-form', () => ({
 
 jest.mock('~/Providers', () => ({
   useAgentPanelContext: () => ({
-    agentsConfig: { capabilities: ['execute_code', 'tools', 'subagents'] },
+    agentsConfig: { capabilities: mockCapabilities },
     regularTools: [{ pluginKey: 'dalle', name: 'DALL-E', description: 'Images' }],
     mcpServersMap: mockMcpServersMap,
     actions: [],
@@ -50,6 +56,7 @@ let mockFavoriteKeys = new Set<string>();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useAgentCapabilities: () => ({ defaultDeferLoadingEnabled: false }),
   useHasAccess: () => true,
   useCategories: () => ({ categories: [] }),
   useAuthContext: () => ({ user: { id: 'u1' } }),
@@ -68,6 +75,7 @@ jest.mock('@ariakit/react/menu', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetToolFavoritesQuery: () => ({ data: [] }),
+  useGetStartupConfig: () => ({ data: undefined }),
 }));
 
 jest.mock('react-router-dom', () => ({
@@ -101,7 +109,18 @@ jest.mock('../hooks', () => {
         mcpServersMap: mcpServersMap ?? new Map(),
         skills: [],
         actions: agentActions,
-        permissions: { mcp: true, skills: false, webSearch: true, runCode: true, fileSearch: true },
+        permissions: {
+          mcp: true,
+          skills: false,
+          webSearch: true,
+          runCode: true,
+          fileSearch: true,
+          agentBuilder: true,
+          artifacts: true,
+          schedules: true,
+          events: true,
+        },
+        showMemory: mockCapabilities.includes('memory'),
       });
       const selected = deriveSelectedItems(
         {
@@ -120,6 +139,7 @@ jest.mock('../hooks', () => {
         },
         catalog,
         agentActions,
+        agentsConfig?.capabilities ?? [],
       );
       return { catalog, selected, tools };
     },
@@ -133,6 +153,7 @@ jest.mock('@librechat/client', () => {
     ({ children, asChild, ...rest }: any) =>
       React.createElement(asChild ? React.Fragment : tag, asChild ? null : rest, children);
   return {
+    EmptyState: jest.requireActual('@librechat/client').EmptyState,
     TooltipAnchor: ({ render }: any) => render,
     Button: ({ children, onClick, asChild, ...rest }: any) =>
       asChild
@@ -153,7 +174,10 @@ jest.mock('@librechat/client', () => {
       asChild
         ? React.createElement(React.Fragment, null, children)
         : React.createElement('button', { type: 'button' }, children),
-    VerifiedIcon: (props: SVGProps<SVGSVGElement>) => React.createElement('svg', props),
+    VerifiedIcon: ({
+      monochrome: _monochrome,
+      ...props
+    }: SVGProps<SVGSVGElement> & { monochrome?: boolean }) => React.createElement('svg', props),
     useMediaQuery: () => mockIsDesktop,
     useToastContext: () => ({ showToast: jest.fn() }),
   };
@@ -179,6 +203,7 @@ describe('ToolsMarketplaceDialog', () => {
     mockToggleFavorite.mockClear();
     mockFavoriteKeys = new Set<string>();
     mockIsDesktop = true;
+    mockCapabilities = ['execute_code', 'tools', 'subagents'];
     mockSubagents = { enabled: false, allowSelf: false, agent_ids: ['reviewer'] };
     mockEdges = [];
     mockFileEntries = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
@@ -241,6 +266,49 @@ describe('ToolsMarketplaceDialog', () => {
       },
       { shouldDirty: true },
     );
+  });
+
+  test.each([
+    ['com_ui_artifact_library', { tools: ['artifact_tools'], artifacts: '' }],
+    ['com_ui_artifacts', { tools: [], artifacts: 'default' }],
+  ])('turning on %s turns the other kind of artifacts off', (name, expected) => {
+    mockCapabilities = ['artifacts', 'artifact_tools'];
+    const isLibrary = name === 'com_ui_artifact_library';
+    const form: Record<string, unknown> = {
+      tools: isLibrary ? [] : ['artifact_tools'],
+      artifacts: isLibrary ? 'default' : '',
+    };
+    mockWatchedTools = isLibrary ? [] : ['artifact_tools'];
+    mockGetValues.mockImplementation((field: string) => form[field]);
+    mockSetValue.mockImplementation((field: string, value: unknown) => {
+      form[field] = value;
+    });
+
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}\\b(?!_)`) }));
+
+    expect(form).toEqual(expected);
+    mockSetValue.mockReset();
+  });
+
+  test.each([
+    ['none', null],
+    [undefined, undefined],
+    ['read', 'read'],
+  ])('adding memory to an agent with the choice %s leaves %s', (memory_access, expected) => {
+    mockCapabilities = ['memory'];
+    const form: Record<string, unknown> = { tools: [], memory_access };
+    mockGetValues.mockImplementation((field: string) => form[field]);
+    mockSetValue.mockImplementation((field: string, value: unknown) => {
+      form[field] = value;
+    });
+
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    fireEvent.click(screen.getByRole('button', { name: /^com_ui_memory/ }));
+
+    expect(form.memory).toBe(true);
+    expect(form.memory_access).toBe(expected);
+    mockSetValue.mockReset();
   });
 
   test('typing in search input filters the catalog', () => {
@@ -421,6 +489,7 @@ describe('ToolsMarketplaceDialog', () => {
 
 describe('native collaboration tools', () => {
   beforeEach(() => {
+    mockCapabilities = ['execute_code', 'tools', 'subagents'];
     mockSetValue.mockClear();
     mockGetValues.mockReset();
     mockGetValues.mockReturnValue([]);
@@ -461,6 +530,42 @@ describe('native collaboration tools', () => {
       ['subagents', { ...mockSubagents, enabled: true }, { shouldDirty: true }],
     ]);
   });
+
+  test.each([undefined, true])(
+    'graph-only deployments offer configuration for legacy teams and removal after explicit opt-in (%s)',
+    (graphsEnabled) => {
+      mockCapabilities = ['subagent_graphs'];
+      mockSubagents = {
+        enabled: true,
+        graphsEnabled,
+        graphs: [
+          {
+            type: 'team',
+            name: 'Team',
+            description: 'Work',
+            agent_ids: ['reviewer'],
+            entry_agent_id: 'reviewer',
+            result_agent_id: 'reviewer',
+            edges: [],
+          },
+        ],
+      };
+      mockGetValues.mockImplementation(() => mockSubagents);
+      render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+      const card = screen.getByRole('button', { name: /com_ui_agent_graphs/ });
+      expect(card).toHaveAttribute('aria-pressed', String(graphsEnabled === true));
+      fireEvent.click(card);
+      if (graphsEnabled === true) {
+        expect(mockSetValue.mock.calls).toEqual([
+          ['subagents', { ...mockSubagents, graphsEnabled: false }, { shouldDirty: true }],
+        ]);
+        expect(screen.queryByTestId('item-dialog')).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByTestId('item-dialog')).toBeInTheDocument();
+        expect(mockSetValue).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   test('adding handoffs opens only their destination dialog without mutating the form', () => {
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);

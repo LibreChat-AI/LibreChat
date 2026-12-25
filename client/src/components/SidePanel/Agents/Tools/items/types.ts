@@ -1,4 +1,5 @@
 import type { TPlugin, TSkillSummary, Action, AgentCapabilities } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { MCPServerInfo } from '~/common';
 
 export type AgentItemKind = 'builtin' | 'tool' | 'mcp' | 'skill' | 'action';
@@ -22,6 +23,12 @@ export type BuiltinId =
    * in `selectors.ts` / `mutations.ts`.
    */
   | 'ask_user_question'
+  /** Capability markers in `agent.tools`, toggled like `ask_user_question`. */
+  | `${AgentCapabilities.agent_builder}`
+  | `${AgentCapabilities.artifact_tools}`
+  | `${AgentCapabilities.schedule}`
+  | `${AgentCapabilities.subscribe}`
+  | `${AgentCapabilities.subagent_graphs}`
   | `${AgentCapabilities.subagents}`
   | 'handoffs';
 
@@ -51,6 +58,8 @@ export interface BuiltinItem extends ItemBase {
    * the card/row shows an info icon instead of a settings cog.
    */
   userProvidedAuth?: boolean;
+  /** The current choice, shown under the name in the agent's list. */
+  detail?: TranslationKeys;
 }
 
 export interface ToolItem extends ItemBase {
@@ -84,8 +93,9 @@ export type AgentItem = BuiltinItem | ToolItem | McpItem | SkillItem | ActionIte
 
 /** A live state shown beside an item, such as an MCP server's connection. */
 export interface ItemStatus {
-  label: string;
-  /** Semantic `bg-status-*` fill for the dot that accompanies the label. */
+  /** Visible status when the application has an observation to report. */
+  label?: string;
+  /** Semantic `bg-status-*` fill for the status dot. */
   tone: string;
 }
 

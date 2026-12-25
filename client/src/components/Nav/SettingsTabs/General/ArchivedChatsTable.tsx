@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
+import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import { useRecoilValue } from 'recoil';
 import { Link } from 'react-router-dom';
@@ -11,6 +12,7 @@ import {
   useMediaQuery,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
   useToastContext,
   OGDialogContent,
   VirtualizedDataTable,
@@ -23,9 +25,13 @@ import {
   useDeleteConversationMutation,
   useArchiveConvoMutation,
 } from '~/data-provider';
+import { formatDate, logger, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
+import TrashFiles from '~/components/Conversations/TrashFiles';
 import { NotificationSeverity } from '~/common';
-import { formatDate, logger } from '~/utils';
+import { LoadError } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -49,20 +55,26 @@ type ArchivedConversationRow = TConversation & Record<string, unknown>;
 
 export default function ArchivedChatsTable() {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const { showToast } = useToastContext();
   const searchState = useRecoilValue(store.search);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [trashFiles, setTrashFiles] = useState(false);
   const isSmallScreen = useMediaQuery('(max-width: 768px)');
   const [queryParams, setQueryParams] = useState<ConversationListParams>(DEFAULT_PARAMS);
   const [deleteConversation, setDeleteConversation] = useState<TConversation | null>(null);
 
+  const listQuery = useConversationsInfiniteQuery(queryParams, {
+    staleTime: 0,
+    cacheTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+  });
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isLoading, isFetching } =
-    useConversationsInfiniteQuery(queryParams, {
-      staleTime: 0,
-      cacheTime: 5 * 60 * 1000,
-      refetchOnWindowFocus: false,
-      refetchOnMount: false,
-    });
+    listQuery;
+  const loadError = useLoadFailure(listQuery);
+  const failed = loadError != null;
+  const staleError = useStaleFailure(listQuery);
 
   const handleFilterChange = useCallback((value: string) => {
     setQueryParams((prev) => ({
@@ -166,17 +178,20 @@ export default function ArchivedChatsTable() {
         header: localize('com_nav_archive_name'),
         cell: ({ row }) => {
           const { conversationId, title } = row.original;
+          const displayTitle = title?.trim() || localize('com_ui_untitled');
           const link = (
             <Link
               to={`/c/${conversationId ?? ''}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="group text-text-primary focus-visible:ring-text-primary flex min-w-0 items-center gap-1.5 truncate rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+              className="group text-text-primary focus-visible:ring-text-primary flex min-w-0 items-center gap-1.5 rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
               aria-label={localize('com_ui_open_archived_chat_new_tab_title', {
-                title: title ?? localize('com_ui_untitled'),
+                title: displayTitle,
               })}
             >
-              <span className="truncate">{title}</span>
+              <span dir="auto" className="truncate">
+                {displayTitle}
+              </span>
               <ExternalLink
                 className="text-text-tertiary group-hover:text-text-secondary size-3.5 shrink-0 transition-colors"
                 aria-hidden="true"
@@ -192,7 +207,12 @@ export default function ArchivedChatsTable() {
                   context="menu-item"
                 />
               </span>
-              {title ? <TooltipAnchor description={title} render={link} /> : link}
+              <TooltipAnchor
+                description={displayTitle}
+                showOnHover={showTooltipOnOverflow}
+                onFocusVisible={suppressUnclippedFocusTooltip}
+                render={link}
+              />
             </div>
           );
         },
@@ -212,7 +232,7 @@ export default function ArchivedChatsTable() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         cell: ({ row }) => {
           const conversation = row.original;
@@ -233,7 +253,11 @@ export default function ArchivedChatsTable() {
                     aria-label={localize('com_ui_unarchive_conversation')}
                     disabled={isUnarchiving}
                   >
-                    {isUnarchiving ? <Spinner /> : <ArchiveRestore className="size-4" />}
+                    {isUnarchiving ? (
+                      <Spinner aria-hidden="true" />
+                    ) : (
+                      <ArchiveRestore className="size-4" aria-hidden="true" />
+                    )}
                   </Button>
                 }
               />
@@ -245,11 +269,12 @@ export default function ArchivedChatsTable() {
                     size="icon-sm"
                     onClick={() => {
                       setDeleteConversation(row.original);
+                      setTrashFiles(false);
                       setIsDeleteOpen(true);
                     }}
                     aria-label={localize('com_ui_delete_conversation_tooltip')}
                   >
-                    <TrashIcon className="size-4" />
+                    <TrashIcon className="size-4" aria-hidden="true" />
                   </Button>
                 }
               />
@@ -268,18 +293,34 @@ export default function ArchivedChatsTable() {
     <>
       {/* The skeleton count matches the minimum height so the loading and loaded
           states are close in size, while a short list still collapses the box. */}
+      {staleError != null && (
+        <LoadError
+          beside
+          title={localize('com_ui_archived_chats_load_error')}
+          failure={staleError}
+        />
+      )}
       <VirtualizedDataTable
         columns={columns}
-        data={allConversations}
+        data={failed ? [] : allConversations}
         getRowId={getRowId}
         className="max-h-[60vh] min-h-80 scrollbar-gutter-stable"
         onFilterChange={handleFilterChange}
         filterValue={queryParams.search}
         fetchNextPage={handleFetchNextPage}
-        hasNextPage={hasNextPage}
+        hasNextPage={!failed && hasNextPage}
         isFetchingNextPage={isFetchingNextPage}
-        isFetching={isFetching}
-        isLoading={isLoading}
+        isFetching={!failed && isFetching}
+        isLoading={!failed && isLoading}
+        emptyState={
+          failed ? (
+            <LoadError
+              title={localize('com_ui_archived_chats_load_error')}
+              failure={loadError}
+              className="h-auto min-h-0 flex-1"
+            />
+          ) : undefined
+        }
         sorting={sorting}
         onSortingChange={handleSortingChange}
         config={{
@@ -295,12 +336,18 @@ export default function ArchivedChatsTable() {
             <OGDialogTitle>
               <Trans
                 i18nKey="com_ui_delete_confirm_strong"
-                values={{ title: deleteConversation?.title }}
-                components={{ strong: <strong /> }}
+                values={{ title: deleteConversation?.title?.trim() || localize('com_ui_untitled') }}
+                components={{ strong: <strong className="wrap-anywhere" /> }}
               />
             </OGDialogTitle>
           </OGDialogHeader>
-          <div className="flex justify-end gap-4 pt-4">
+          <TrashFiles
+            label={localize('com_ui_delete_chat_files')}
+            checked={trashFiles}
+            disabled={deleteMutation.isLoading}
+            onChange={setTrashFiles}
+          />
+          <OGDialogFooter>
             <Button
               aria-label={localize('com_ui_cancel')}
               variant="outline"
@@ -310,16 +357,34 @@ export default function ArchivedChatsTable() {
             </Button>
             <Button
               variant="destructive"
-              onClick={() =>
-                deleteMutation.mutate({
-                  conversationId: deleteConversation?.conversationId ?? '',
-                })
-              }
+              onClick={() => {
+                const conversationId = deleteConversation?.conversationId;
+                if (!conversationId) return;
+                const submit = () =>
+                  deleteMutation.mutate({ conversationId, ...(trashFiles && { trashFiles }) });
+                if (run(submit, conversationId)) {
+                  setIsDeleteOpen(false);
+                }
+              }}
               disabled={deleteMutation.isLoading}
+              aria-busy={deleteMutation.isLoading || undefined}
             >
-              {deleteMutation.isLoading ? <Spinner /> : localize('com_ui_delete')}
+              <span className="inline-grid place-items-center">
+                <span
+                  className={
+                    deleteMutation.isLoading
+                      ? 'col-start-1 row-start-1 opacity-0'
+                      : 'col-start-1 row-start-1'
+                  }
+                >
+                  {localize('com_ui_delete')}
+                </span>
+                {deleteMutation.isLoading && (
+                  <Spinner className="col-start-1 row-start-1 size-4" aria-hidden="true" />
+                )}
+              </span>
             </Button>
-          </div>
+          </OGDialogFooter>
         </OGDialogContent>
       </OGDialog>
     </>

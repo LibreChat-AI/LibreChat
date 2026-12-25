@@ -15,7 +15,8 @@ export default defineConfig({
   ...mockConfig,
   testDir: 'lighthouse',
   outputDir: 'lighthouse/.test-results',
-  timeout: 300_000,
+  // Covers the confirming batch an over-budget audit measures before it fails.
+  timeout: 600_000,
   retries: 0,
   reporter: [['line']],
   webServer: servers.map((server) => ({
@@ -25,7 +26,6 @@ export default defineConfig({
       CONFIG_PATH: path.resolve(__dirname, 'lighthouse/librechat.yaml'),
       ENDPOINTS: 'openAI',
       OPENAI_MODELS: 'gpt-4o-mini',
-      ASSISTANTS_API_KEY: '',
       E2E_USE_MEMORY_MONGO: 'true',
       E2E_LATENCY_MONGO_DELAY_MS: '250',
       NODE_OPTIONS: [

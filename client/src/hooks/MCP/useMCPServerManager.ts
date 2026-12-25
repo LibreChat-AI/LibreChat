@@ -1,5 +1,6 @@
 import { useCallback, useState, useMemo, useRef, useEffect } from 'react';
-import { useAtom } from 'jotai';
+import { v4 as uuidv4 } from 'uuid';
+import { useAtom, useStore } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -18,14 +19,16 @@ import {
   useGetAllEffectivePermissionsQuery,
 } from 'librechat-data-provider/react-query';
 import type {
-  TUpdateUserPlugins,
   TPlugin,
   MCPServersResponse,
+  MCPAuthValuesResponse,
   MCPConnectionStatusResponse,
   MCPOAuthStatusResponse,
+  SupportContact,
+  MCPServerOwnerContact,
 } from 'librechat-data-provider';
-import type { MCPServerInitState } from '~/store/mcp';
-import type { ConfigFieldDetail } from '~/common';
+import type { MCPServerInitState, MCPConnectResult, MCPFailure } from '~/store/mcp';
+import type { MCPConnectionView } from './connection';
 import {
   getMCPOAuthTimeout,
   getMCPOAuthPollingOutcome,
@@ -41,11 +44,20 @@ import {
   useHasAccess,
   useMCPSelect,
   useCatalogReady,
+  useAuthContext,
   useMCPConnectionStatus,
 } from '~/hooks';
+import {
+  getServerInitState,
+  mcpDialogServerAtom,
+  mcpConnectResultsAtom,
+  mcpServerInitStatesAtom,
+} from '~/store/mcp';
+import { getMCPConnectionView, getMCPConnectKey, reconcileMCPConnectResult } from './connection';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
-import { mcpServerInitStatesAtom, getServerInitState } from '~/store/mcp';
-import { getMCPReinitializeErrorMessage } from './errors';
+import { getMCPReinitializeErrorMessage, getMCPFailure } from './errors';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
+import useLoadFailure, { useStaleFailure } from '../useLoadFailure';
 import { openInNewTab } from '~/utils';
 
 export interface MCPServerDefinition {
@@ -54,6 +66,8 @@ export interface MCPServerDefinition {
   dbId?: string; // MongoDB ObjectId for database servers (used for permissions)
   effectivePermissions: number; // Permission bits (VIEW=1, EDIT=2, DELETE=4, SHARE=8)
   consumeOnly?: boolean;
+  support_contact?: SupportContact;
+  owner_contact?: MCPServerOwnerContact;
   /** True when chat request fields are required before the server can connect. */
   requestScoped?: boolean;
 }
@@ -98,6 +112,10 @@ export function useMCPServerManager({
   observeToolAuthorization?: boolean;
 } = {}) {
   const localize = useLocalize();
+  const sessionStore = useStore();
+  const { user } = useAuthContext();
+  const ownerKey = JSON.stringify([user?.id, user?.tenantId]);
+  const [connectResults, setConnectResults] = useAtom(mcpConnectResultsAtom);
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   /** Retained for `interface.mcpServers.placeholder` used by `placeholderText` below */
@@ -111,7 +129,12 @@ export function useMCPServerManager({
   const mcpServersReady = useCatalogReady('mcpServers');
   const mcpEnabled = canUseMcp && mcpServersReady;
 
-  const { data: loadedServers, isLoading } = useMCPServersQuery({ enabled: mcpEnabled });
+  const serversQuery = useMCPServersQuery({ enabled: mcpEnabled });
+  const { data: loadedServers, isLoading } = serversQuery;
+  /** Set when the server list could not be loaded, which is not the same as having none. */
+  const loadError = useLoadFailure(serversQuery);
+  /** Set when a refresh failed over servers already listed. */
+  const staleError = useStaleFailure(serversQuery);
   const mcpToolsReady = useCatalogReady('mcpTools');
   const { data: discoveredMCPTools } = useMCPToolsQuery({
     enabled:
@@ -121,20 +144,29 @@ export function useMCPServerManager({
       Object.keys(loadedServers ?? {}).length > 0,
   });
 
+  const contextRef = useRef({ servers: loadedServers, owner: ownerKey });
+  contextRef.current = { servers: loadedServers, owner: ownerKey };
+  /** For copy only: the key stays the identifier in requests, storage and logs. */
+  const titleOf = useCallback(
+    (serverName: string) => contextRef.current.servers?.[serverName]?.title?.trim() || serverName,
+    [],
+  );
+
   // Fetch effective permissions for all MCP servers
   const { data: permissionsMap } = useGetAllEffectivePermissionsQuery(ResourceType.MCPSERVER, {
     enabled: mcpEnabled,
   });
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
-  const [selectedToolForConfig, setSelectedToolForConfig] = useState<TPlugin | null>(null);
+  const [configServer, setConfigServer] = useState<string | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const availableMCPServers: MCPServerDefinition[] = useMemo<MCPServerDefinition[]>(() => {
     const definitions: MCPServerDefinition[] = [];
     if (loadedServers) {
       for (const [serverName, metadata] of Object.entries(loadedServers)) {
-        const { dbId, consumeOnly, requestScoped, ...config } = metadata;
+        const { dbId, consumeOnly, requestScoped, support_contact, owner_contact, ...config } =
+          metadata;
 
         // Get effective permissions from the permissions map using _id
         // Fall back to 1 (VIEW) for YAML-based servers without _id
@@ -145,11 +177,21 @@ export function useMCPServerManager({
           dbId,
           effectivePermissions,
           consumeOnly,
+          support_contact,
+          owner_contact,
           requestScoped,
-          config,
+          config: { ...config, support_contact },
         });
       }
     }
+    definitions.sort((a, b) =>
+      compareMCPServerNames(
+        a.config.title || a.serverName,
+        a.serverName,
+        b.config.title || b.serverName,
+        b.serverName,
+      ),
+    );
     return definitions;
   }, [loadedServers, permissionsMap]);
 
@@ -190,37 +232,7 @@ export function useMCPServerManager({
   const { mutateAsync: reinitializeServer } = useReinitializeMCPServerMutation();
   const { mutate: cancelMCPOAuth } = useCancelMCPOAuthMutation();
 
-  const { mutate: updateUserPlugins, isLoading: isUpdatingPlugins } = useUpdateUserPluginsMutation({
-    onSuccess: async (_data, variables) => {
-      const isRevoke = variables.action === 'uninstall';
-      const message = isRevoke
-        ? localize('com_nav_mcp_access_revoked')
-        : localize('com_nav_mcp_vars_updated');
-      showToast({ message, status: 'success' });
-
-      /** Deselect server from mcpValues when revoking access */
-      if (isRevoke && variables.pluginKey?.startsWith(Constants.mcp_prefix)) {
-        const serverName = variables.pluginKey.replace(Constants.mcp_prefix, '');
-        const currentValues = mcpValuesRef.current ?? [];
-        const filteredValues = currentValues.filter((name) => name !== serverName);
-        setMCPValues(filteredValues);
-      }
-
-      await Promise.all([
-        queryClient.invalidateQueries([QueryKeys.mcpServers]),
-        queryClient.invalidateQueries([QueryKeys.mcpTools]),
-        queryClient.invalidateQueries([QueryKeys.mcpAuthValues]),
-        queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]),
-      ]);
-    },
-    onError: (error: unknown) => {
-      console.error('Error updating MCP auth:', error);
-      showToast({
-        message: localize('com_nav_mcp_vars_update_error'),
-        status: 'error',
-      });
-    },
-  });
+  const { mutateAsync: updateUserPlugins } = useUpdateUserPluginsMutation();
 
   // Global atom for init states - shared across all useMCPServerManager instances
   // This enables canceling OAuth from both chat dropdown and settings panel
@@ -229,33 +241,72 @@ export function useMCPServerManager({
   // Poll intervals are kept local (not serializable)
   const pollIntervalsRef = useRef<PollIntervals>({});
 
-  const { connectionStatus: polledConnectionStatus } = useMCPConnectionStatus({
+  const { connectionStatus: polledConnectionStatus, readStartedAt } = useMCPConnectionStatus({
     enabled: observeToolAuthorization && !isLoading && availableMCPServers.length > 0,
   });
-  const connectionStatus = useMemo(() => {
-    if (!polledConnectionStatus) {
-      return applyPendingOAuthState(
-        applyMCPDiscoveryAuthorizationState(polledConnectionStatus, discoveredMCPTools),
-        serverInitStates,
+  // Keep server observations intact for polling and legacy consumers.
+  const connectionStatus = polledConnectionStatus;
+  const connectionViews = useMemo(() => {
+    const normalized = Object.fromEntries(
+      Object.entries(polledConnectionStatus ?? {}).map(([name, status]) => [
+        name,
+        loadedServers?.[name]?.requestScoped ? { ...status, requestScoped: true } : status,
+      ]),
+    );
+    const operations: Record<string, MCPConnectResult> = {};
+    const generations: Record<string, string> = {};
+    for (const [name, result] of Object.entries(connectResults)) {
+      if (loadedServers && !loadedServers[name]) continue;
+      const relevant = reconcileMCPConnectResult(
+        result,
+        normalized[name],
+        loadedServers?.[name],
+        ownerKey,
+        readStartedAt,
       );
+      if (!relevant) continue;
+      operations[name] = relevant;
+      if (relevant.authorizationGeneration) generations[name] = relevant.authorizationGeneration;
     }
-
-    let changed = false;
-    const nextStatus: MCPConnectionStatusResponse['connectionStatus'] = {};
-    for (const [serverName, status] of Object.entries(polledConnectionStatus)) {
-      if (status.requestScoped === true || loadedServers?.[serverName]?.requestScoped !== true) {
-        nextStatus[serverName] = status;
-        continue;
-      }
-      changed = true;
-      nextStatus[serverName] = { ...status, requestScoped: true };
-    }
-    const normalizedStatus = changed ? nextStatus : polledConnectionStatus;
-    return applyPendingOAuthState(
-      applyMCPDiscoveryAuthorizationState(normalizedStatus, discoveredMCPTools),
+    const readiness = applyPendingOAuthState(
+      applyMCPDiscoveryAuthorizationState(normalized, discoveredMCPTools, generations),
       serverInitStates,
     );
-  }, [polledConnectionStatus, loadedServers, discoveredMCPTools, serverInitStates]);
+    const names = new Set([
+      ...Object.keys(loadedServers ?? {}),
+      ...Object.keys(polledConnectionStatus ?? {}),
+      ...Object.keys(connectResults),
+    ]);
+    const views: Record<string, MCPConnectionView> = {};
+    for (const name of names) {
+      const result = operations[name];
+      const operation =
+        result && readiness?.[name] !== normalized[name]
+          ? reconcileMCPConnectResult(result, readiness?.[name], loadedServers?.[name], ownerKey)
+          : result;
+      views[name] = getMCPConnectionView(
+        polledConnectionStatus?.[name],
+        readiness?.[name],
+        operation,
+        {
+          initializing: serverInitStates[name]?.isInitializing,
+          configured: loadedServers ? loadedServers[name] != null : undefined,
+          readStartedAt,
+          requestScoped: loadedServers?.[name]?.requestScoped,
+          hasCustomUserVars: Object.keys(loadedServers?.[name]?.customUserVars ?? {}).length > 0,
+        },
+      );
+    }
+    return views;
+  }, [
+    polledConnectionStatus,
+    loadedServers,
+    discoveredMCPTools,
+    serverInitStates,
+    connectResults,
+    ownerKey,
+    readStartedAt,
+  ]);
 
   const updateServerInitState = useCallback(
     (serverName: string, updates: Partial<MCPServerInitState>) => {
@@ -270,6 +321,74 @@ export function useMCPServerManager({
     [setServerInitStates],
   );
 
+  /** Read from the store, so two presses in one render and other instances see the same entry. */
+  const readServer = useCallback(
+    (serverName: string) =>
+      getServerInitState(sessionStore.get(mcpServerInitStatesAtom), serverName),
+    [sessionStore],
+  );
+
+  /** An open dialog shows its server's outcomes, so only the others need a toast. */
+  const notify = useCallback(
+    (serverName: string, message: string, status: 'success' | 'warning' | 'error') => {
+      if (sessionStore.get(mcpDialogServerAtom) !== serverName) {
+        showToast({ message, status });
+      }
+    },
+    [sessionStore, showToast],
+  );
+
+  const fail = useCallback(
+    (serverName: string, failure: MCPFailure, message: string) => {
+      updateServerInitState(serverName, { failure });
+      notify(serverName, message, 'error');
+    },
+    [notify, updateServerInitState],
+  );
+
+  const refreshServers = useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries([QueryKeys.mcpServers]),
+        queryClient.invalidateQueries([QueryKeys.mcpTools]),
+        queryClient.invalidateQueries([QueryKeys.mcpAuthValues]),
+        queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]),
+      ]),
+    [queryClient],
+  );
+
+  useEffect(() => {
+    for (const [name, result] of Object.entries(connectResults)) {
+      if (
+        result.configKey === getMCPConnectKey(loadedServers?.[name], ownerKey) &&
+        (result.state === 'connecting' || connectionViews[name]?.operation)
+      ) {
+        continue;
+      }
+      setConnectResults((previous) => {
+        if (previous[name]?.id !== result.id) return previous;
+        const next = { ...previous };
+        delete next[name];
+        return next;
+      });
+      updateServerInitState(name, {
+        isInitializing: false,
+        oauthUrl: null,
+        oauthStartTime: null,
+        isCancellable: false,
+      });
+    }
+  }, [
+    loadedServers,
+    ownerKey,
+    connectResults,
+    setConnectResults,
+    updateServerInitState,
+    connectionViews,
+    polledConnectionStatus,
+    readStartedAt,
+  ]);
+
   const cleanupServerState = useCallback(
     (serverName: string) => {
       // Clear local poll interval
@@ -278,6 +397,12 @@ export function useMCPServerManager({
         clearTimeout(pollInterval);
         pollIntervalsRef.current[serverName] = null;
       }
+      setConnectResults((previous) => {
+        if (previous[serverName]?.state !== 'connecting') return previous;
+        const next = { ...previous };
+        delete next[serverName];
+        return next;
+      });
       // Reset global init state
       updateServerInitState(serverName, {
         isInitializing: false,
@@ -286,19 +411,30 @@ export function useMCPServerManager({
         isCancellable: false,
       });
     },
-    [updateServerInitState],
+    [updateServerInitState, setConnectResults],
   );
 
   const startServerPolling = useCallback(
-    (serverName: string, flowId?: string, initialOAuthTimeout?: number) => {
-      // Prevent duplicate polling for the same server
-      if (pollIntervalsRef.current[serverName]) {
-        console.debug(`[MCP Manager] Polling already active for ${serverName}, skipping duplicate`);
-        return;
-      }
-
+    (serverName: string, flowId?: string, initialOAuthTimeout?: number, connectId?: string) => {
+      const previous = pollIntervalsRef.current[serverName];
+      if (previous) clearTimeout(previous);
+      pollIntervalsRef.current[serverName] = null;
       let pollAttempts = 0;
       let timeoutId: NodeJS.Timeout | null = null;
+      const releaseLocalPoll = () => {
+        if (timeoutId) clearTimeout(timeoutId);
+        if (pollIntervalsRef.current[serverName] === timeoutId) {
+          pollIntervalsRef.current[serverName] = null;
+        }
+        timeoutId = null;
+      };
+      const isCurrent = () => {
+        const current =
+          connectId == null ||
+          sessionStore.get(mcpConnectResultsAtom)[serverName]?.id === connectId;
+        if (!current) releaseLocalPoll();
+        return current;
+      };
       const pollingStartedAt = Date.now();
 
       /** OAuth can take several minutes if the user steps away from the consent screen.
@@ -322,13 +458,15 @@ export function useMCPServerManager({
       // Backstop only; the elapsed-time guard governs. Sized above the worst-case poll count.
       let maxAttempts = Math.ceil(oauthTimeoutMs / 5000) + 5;
       const stopForOAuthTimeout = (elapsedTime: number) => {
+        if (!isCurrent()) return;
         console.warn(
           `[MCP Manager] OAuth timeout for ${serverName} after ${(elapsedTime / 1000).toFixed(0)}s (attempt ${pollAttempts})`,
         );
-        showToast({
-          message: localize('com_ui_mcp_oauth_timeout', { 0: serverName }),
-          status: 'error',
-        });
+        fail(
+          serverName,
+          'timeout',
+          localize('com_ui_mcp_oauth_timeout', { 0: titleOf(serverName) }),
+        );
         if (timeoutId) {
           clearTimeout(timeoutId);
         }
@@ -336,6 +474,7 @@ export function useMCPServerManager({
       };
 
       const pollOnce = async () => {
+        if (!isCurrent()) return;
         try {
           pollAttempts++;
           const elapsedTime = Date.now() - pollingStartedAt;
@@ -352,6 +491,7 @@ export function useMCPServerManager({
               terminalFlowError = true;
             }
           }
+          if (!isCurrent()) return;
           const flowOutcome = flowStatus ? getMCPOAuthPollingOutcome(flowStatus) : null;
           const canUseConnectionStatus = shouldUseMCPConnectionStatus(flowId, terminalFlowError);
           let isReady = false;
@@ -360,11 +500,13 @@ export function useMCPServerManager({
              * finished on this pod. Reinitialize once more through the normal API so the
              * selected server and its tools are usable before the UI reports success. */
             const readiness = await reinitializeServer(serverName);
+            if (!isCurrent()) return;
             if (!isMCPReadyAfterOAuth(readiness)) {
-              showToast({
-                message: getMCPReinitializeErrorMessage(readiness, localize),
-                status: 'error',
-              });
+              fail(
+                serverName,
+                getMCPFailure(readiness.failureReason),
+                getMCPReinitializeErrorMessage(readiness, localize, titleOf(serverName)),
+              );
               if (timeoutId) {
                 clearTimeout(timeoutId);
               }
@@ -379,6 +521,7 @@ export function useMCPServerManager({
             await queryClient.refetchQueries([QueryKeys.mcpConnectionStatus]);
           }
 
+          if (!isCurrent()) return;
           const freshConnectionData = queryClient.getQueryData<MCPConnectionStatusResponse>([
             QueryKeys.mcpConnectionStatus,
           ]);
@@ -406,33 +549,26 @@ export function useMCPServerManager({
               clearTimeout(timeoutId);
             }
 
+            /** Dialogs that only sign in close now, so the result is said outside them too. */
             showToast({
-              message: localize('com_ui_mcp_authenticated_success', { 0: serverName }),
+              message: localize('com_ui_mcp_authenticated_success', { 0: titleOf(serverName) }),
               status: 'success',
             });
 
             selectInitializedMCPServer(mcpValuesRef, setMCPValues, serverName);
 
-            await Promise.all([
-              queryClient.invalidateQueries([QueryKeys.mcpServers]),
-              queryClient.invalidateQueries([QueryKeys.mcpTools]),
-              queryClient.invalidateQueries([QueryKeys.mcpAuthValues]),
-              queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]),
-            ]);
+            await refreshServers();
 
             // This delay is to ensure UI has updated with new connection status before cleanup
             // Otherwise servers will show as disconnected for a second after OAuth flow completes
             setTimeout(() => {
-              cleanupServerState(serverName);
+              if (isCurrent()) cleanupServerState(serverName);
             }, 1000);
             return;
           }
 
           if (shouldFailMCPOAuthFallback(terminalFlowError, serverStatus)) {
-            showToast({
-              message: localize('com_ui_mcp_init_failed'),
-              status: 'error',
-            });
+            fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
             if (timeoutId) {
               clearTimeout(timeoutId);
             }
@@ -441,10 +577,7 @@ export function useMCPServerManager({
           }
 
           if (flowOutcome === 'failed') {
-            showToast({
-              message: localize('com_ui_mcp_init_failed'),
-              status: 'error',
-            });
+            fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
             if (timeoutId) {
               clearTimeout(timeoutId);
             }
@@ -464,10 +597,7 @@ export function useMCPServerManager({
             (serverStatus?.authorizationState === 'error' ||
               serverStatus?.connectionState === 'error')
           ) {
-            showToast({
-              message: localize('com_ui_mcp_init_failed'),
-              status: 'error',
-            });
+            fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
             if (timeoutId) {
               clearTimeout(timeoutId);
             }
@@ -488,6 +618,7 @@ export function useMCPServerManager({
           timeoutId = setTimeout(pollOnce, nextInterval);
           pollIntervalsRef.current[serverName] = timeoutId;
         } catch (error) {
+          if (!isCurrent()) return;
           console.warn(`[MCP Manager] Transient error polling server ${serverName}:`, error);
           const elapsedTime = Date.now() - pollingStartedAt;
           if (pollAttempts > maxAttempts || elapsedTime > oauthTimeoutMs) {
@@ -504,27 +635,95 @@ export function useMCPServerManager({
       timeoutId = setTimeout(pollOnce, getPollInterval(0));
       pollIntervalsRef.current[serverName] = timeoutId;
     },
-    [queryClient, showToast, localize, setMCPValues, cleanupServerState, reinitializeServer],
+    [
+      fail,
+      showToast,
+      queryClient,
+      localize,
+      setMCPValues,
+      refreshServers,
+      cleanupServerState,
+      reinitializeServer,
+      sessionStore,
+      titleOf,
+    ],
   );
 
   const initializeServer = useCallback(
     async (serverName: string, autoOpenOAuth: boolean = true) => {
+      /** A save connects on its own once the values are stored, and a removal has to finish. */
+      const { attempt, removing } = readServer(serverName);
+      if (attempt != null || removing != null) return;
+      const id = uuidv4();
+      const initialServer = contextRef.current.servers?.[serverName];
+      const configKey = getMCPConnectKey(initialServer, contextRef.current.owner);
+      const isCurrent = () =>
+        sessionStore.get(mcpConnectResultsAtom)[serverName]?.id === id &&
+        getMCPConnectKey(contextRef.current.servers?.[serverName], contextRef.current.owner) ===
+          configKey;
+      setConnectResults((previous) => ({
+        ...previous,
+        [serverName]: {
+          id,
+          configKey,
+          configurationUpdatedAt: initialServer?.updatedAt,
+          state: 'connecting',
+        },
+      }));
+      const settle = async (
+        state: 'connected' | 'error',
+        authorizationGeneration?: string,
+        configurationUpdatedAt = initialServer?.updatedAt,
+      ) => {
+        await queryClient.cancelQueries([QueryKeys.mcpConnectionStatus]);
+        if (!isCurrent()) return;
+        setConnectResults((previous) => ({
+          ...previous,
+          [serverName]: {
+            id,
+            configKey,
+            state,
+            authorizationGeneration,
+            requestedConfigurationUpdatedAt: initialServer?.updatedAt,
+            configurationUpdatedAt,
+            settledAt: performance.now(),
+          },
+        }));
+      };
       /** connectionDeferred is reset up front so a stale value from a previous
        * attempt can never be mistaken for this attempt's outcome. */
-      updateServerInitState(serverName, { isInitializing: true, connectionDeferred: false });
+      updateServerInitState(serverName, {
+        failure: null,
+        isInitializing: true,
+        connectionDeferred: false,
+      });
       try {
         const response = await reinitializeServer(serverName);
+        if (!isCurrent()) return response;
+        const currentRevision = contextRef.current.servers?.[serverName]?.updatedAt;
+        const usedRevision = response.configurationUpdatedAt ?? initialServer?.updatedAt;
+        if (
+          currentRevision != null &&
+          currentRevision !== initialServer?.updatedAt &&
+          currentRevision !== usedRevision
+        ) {
+          cleanupServerState(serverName);
+          return response;
+        }
         /** Record whether this attempt deferred to a chat turn (request-scoped
          * server) so consumers that didn't await this call (e.g. the agent
          * builder behind the customUserVars config dialog) can react to it. */
         updateServerInitState(serverName, {
           connectionDeferred: Boolean(response.connectionDeferred),
         });
-        if (!response.success) {
-          showToast({
-            message: getMCPReinitializeErrorMessage(response, localize),
-            status: 'error',
-          });
+        if (!response.success || (response.oauthRequired && !response.oauthUrl)) {
+          await settle('error', response.authorizationGeneration, response.configurationUpdatedAt);
+          if (!isCurrent()) return response;
+          fail(
+            serverName,
+            getMCPFailure(response.failureReason),
+            getMCPReinitializeErrorMessage(response, localize, titleOf(serverName)),
+          );
           cleanupServerState(serverName);
           return response;
         }
@@ -541,74 +740,96 @@ export function useMCPServerManager({
             openInNewTab(response.oauthUrl);
           }
 
-          startServerPolling(serverName, response.flowId, response.oauthTimeout);
+          startServerPolling(serverName, response.flowId, response.oauthTimeout, id);
         } else {
+          if (response.connectionDeferred) {
+            setConnectResults((previous) => {
+              const next = { ...previous };
+              delete next[serverName];
+              return next;
+            });
+          } else {
+            await settle(
+              'connected',
+              response.authorizationGeneration,
+              response.configurationUpdatedAt,
+            );
+            if (!isCurrent()) return response;
+          }
           cleanupServerState(serverName);
-          void Promise.all([
-            queryClient.invalidateQueries([QueryKeys.mcpServers]),
-            queryClient.invalidateQueries([QueryKeys.mcpTools]),
-            queryClient.invalidateQueries([QueryKeys.mcpAuthValues]),
-            queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]),
-          ]).catch((error) => {
+          void refreshServers().catch((error) => {
             console.error(`[MCP Manager] Failed to refresh queries for ${serverName}:`, error);
           });
 
-          showToast({
-            message: localize('com_ui_mcp_initialized_success', { 0: serverName }),
-            status: 'success',
-          });
+          notify(
+            serverName,
+            localize('com_ui_mcp_connected_success', { 0: titleOf(serverName) }),
+            'success',
+          );
 
           selectInitializedMCPServer(mcpValuesRef, setMCPValues, serverName);
         }
         return response;
       } catch (error) {
+        if (!isCurrent()) return;
+        await settle('error');
+        if (!isCurrent()) return;
         console.error(`[MCP Manager] Failed to initialize ${serverName}:`, error);
-        showToast({
-          message: localize('com_ui_mcp_init_failed', { 0: serverName }),
-          status: 'error',
-        });
+        fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
         cleanupServerState(serverName);
       }
     },
     [
+      fail,
+      notify,
+      readServer,
       updateServerInitState,
+      sessionStore,
+      setConnectResults,
       reinitializeServer,
+      refreshServers,
       startServerPolling,
       queryClient,
-      showToast,
       localize,
       cleanupServerState,
       setMCPValues,
+      titleOf,
     ],
   );
 
   const cancelOAuthFlow = useCallback(
     (serverName: string) => {
+      const cancelledId = sessionStore.get(mcpConnectResultsAtom)[serverName]?.id;
+      const isCurrent = () =>
+        sessionStore.get(mcpConnectResultsAtom)[serverName]?.id === cancelledId;
       cancelMCPOAuth(serverName, {
         onSuccess: () => {
+          if (!isCurrent()) return;
           cleanupServerState(serverName);
-          Promise.all([
-            queryClient.invalidateQueries([QueryKeys.mcpServers]),
-            queryClient.invalidateQueries([QueryKeys.mcpTools]),
-            queryClient.invalidateQueries([QueryKeys.mcpAuthValues]),
-            queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]),
-          ]);
-
-          showToast({
-            message: localize('com_ui_mcp_oauth_cancelled', { 0: serverName }),
-            status: 'warning',
-          });
+          void refreshServers();
+          notify(
+            serverName,
+            localize('com_ui_mcp_oauth_cancelled', { 0: titleOf(serverName) }),
+            'warning',
+          );
         },
         onError: (error) => {
+          if (!isCurrent()) return;
           console.error(`[MCP Manager] Failed to cancel OAuth for ${serverName}:`, error);
-          showToast({
-            message: localize('com_ui_mcp_init_failed', { 0: serverName }),
-            status: 'error',
-          });
+          fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
         },
       });
     },
-    [queryClient, cleanupServerState, showToast, localize, cancelMCPOAuth],
+    [
+      fail,
+      notify,
+      refreshServers,
+      cleanupServerState,
+      localize,
+      cancelMCPOAuth,
+      sessionStore,
+      titleOf,
+    ],
   );
 
   const isInitializing = useCallback(
@@ -673,62 +894,176 @@ export function useMCPServerManager({
     [mcpValues, setMCPValues, isInitializing],
   );
 
-  const handleConfigSave = useCallback(
-    (targetName: string, authData: Record<string, string>) => {
-      if (selectedToolForConfig && selectedToolForConfig.name === targetName) {
-        const payload: TUpdateUserPlugins = {
-          pluginKey: `${Constants.mcp_prefix}${targetName}`,
-          action: 'install',
-          auth: authData,
-        };
-        updateUserPlugins(payload);
-      }
+  const forgetConnectResult = useCallback(
+    (serverName: string) => {
+      cleanupServerState(serverName);
+      updateServerInitState(serverName, { failure: null, attempt: null });
+      setConnectResults((previous) => {
+        const next = { ...previous };
+        delete next[serverName];
+        return next;
+      });
     },
-    [selectedToolForConfig, updateUserPlugins],
+    [setConnectResults, cleanupServerState, updateServerInitState],
   );
 
-  const handleConfigRevoke = useCallback(
-    (targetName: string) => {
-      if (selectedToolForConfig && selectedToolForConfig.name === targetName) {
-        const payload: TUpdateUserPlugins = {
-          pluginKey: `${Constants.mcp_prefix}${targetName}`,
+  /** Writes what a mutation stored over the saved values, once no older read can replace it. */
+  const writeSaved = useCallback(
+    async (
+      serverName: string,
+      isCurrent: () => boolean,
+      update: (saved: MCPAuthValuesResponse) => MCPAuthValuesResponse,
+    ) => {
+      const key = [QueryKeys.mcpAuthValues, serverName];
+      await queryClient.cancelQueries(key);
+      if (isCurrent()) {
+        queryClient.setQueryData<MCPAuthValuesResponse>(key, (saved) => saved && update(saved));
+      }
+      void refreshServers();
+    },
+    [queryClient, refreshServers],
+  );
+
+  /**
+   * Stores the changed values, then connects. `auth` holds only the changes: a string replaces
+   * the saved value, `null` removes it, and nothing to change means nothing to save. A failed save
+   * never connects. Does nothing while the server is already busy.
+   */
+  const connectServer = useCallback(
+    async (serverName: string, auth: Record<string, string | null> = {}, onSaved?: () => void) => {
+      const current = readServer(serverName);
+      if (current.isInitializing || current.removing != null || current.attempt != null) return;
+      if (Object.keys(auth).length > 0) {
+        const attempt = uuidv4();
+        const isCurrent = () => readServer(serverName).attempt === attempt;
+        forgetConnectResult(serverName);
+        updateServerInitState(serverName, {
+          attempt,
+          isInitializing: true,
+          connectionDeferred: false,
+        });
+        try {
+          await updateUserPlugins({
+            pluginKey: `${Constants.mcp_prefix}${serverName}`,
+            action: 'install',
+            auth,
+          });
+        } catch (error) {
+          console.error(`[MCP Manager] Failed to save values for ${serverName}:`, error);
+          /** A batch can be stored in part, and any stored value ends the open connection. */
+          void refreshServers();
+          if (!isCurrent()) return;
+          updateServerInitState(serverName, { attempt: null, isInitializing: false });
+          fail(serverName, 'save', localize('com_ui_mcp_error_save'));
+          return;
+        }
+        await writeSaved(serverName, isCurrent, (saved) => {
+          const authValueFlags = { ...saved.authValueFlags };
+          const authValues = { ...saved.authValues };
+          const fields = contextRef.current.servers?.[serverName]?.customUserVars;
+          for (const [name, value] of Object.entries(auth)) {
+            authValueFlags[name] = value != null;
+            delete authValues[name];
+            if (value != null && fields?.[name]?.sensitive === false) authValues[name] = value;
+          }
+          return { ...saved, authValueFlags, authValues };
+        });
+        if (!isCurrent()) return;
+        onSaved?.();
+        updateServerInitState(serverName, { attempt: null });
+      }
+      return initializeServer(serverName, false);
+    },
+    [
+      fail,
+      localize,
+      readServer,
+      writeSaved,
+      refreshServers,
+      initializeServer,
+      updateUserPlugins,
+      forgetConnectResult,
+      updateServerInitState,
+    ],
+  );
+
+  /** Removes everything the user has stored for the server: its values and its sign-in. */
+  const disconnectServer = useCallback(
+    async (serverName: string, failure: 'disconnect' | 'remove' = 'disconnect') => {
+      const { attempt, removing } = readServer(serverName);
+      /** A save still on its way could be stored after the removal and bring the values back. */
+      if (removing != null || attempt != null) return;
+      const removal = uuidv4();
+      const isCurrent = () => readServer(serverName).removing === removal;
+      forgetConnectResult(serverName);
+      updateServerInitState(serverName, { removing: removal });
+      try {
+        await updateUserPlugins({
+          pluginKey: `${Constants.mcp_prefix}${serverName}`,
           action: 'uninstall',
           auth: {},
-        };
-        updateUserPlugins(payload);
-        /** Deselection is now handled centrally in the mutation's onSuccess */
+        });
+      } catch (error) {
+        console.error(`[MCP Manager] Failed to remove access to ${serverName}:`, error);
+        void refreshServers();
+        if (!isCurrent()) return;
+        updateServerInitState(serverName, { removing: null });
+        fail(
+          serverName,
+          failure,
+          localize(
+            failure === 'remove' ? 'com_ui_mcp_error_remove' : 'com_ui_mcp_error_disconnect',
+          ),
+        );
+        return;
       }
+      if (!isCurrent()) return;
+      setMCPValues((mcpValuesRef.current ?? []).filter((name) => name !== serverName));
+      await writeSaved(serverName, isCurrent, (saved) => ({
+        ...saved,
+        authValueFlags: {},
+        authValues: {},
+        signedIn: false,
+      }));
+      if (!isCurrent()) return;
+      updateServerInitState(serverName, { removing: null });
+      notify(
+        serverName,
+        localize('com_ui_mcp_disconnected_success', { 0: titleOf(serverName) }),
+        'success',
+      );
     },
-    [selectedToolForConfig, updateUserPlugins],
+    [
+      fail,
+      notify,
+      titleOf,
+      localize,
+      readServer,
+      writeSaved,
+      setMCPValues,
+      refreshServers,
+      updateUserPlugins,
+      forgetConnectResult,
+      updateServerInitState,
+    ],
   );
 
-  /** Standalone revoke function for OAuth servers - doesn't require selectedToolForConfig */
-  const revokeOAuthForServer = useCallback(
+  const isRemoving = useCallback(
+    (serverName: string) => getServerInitState(serverInitStates, serverName).removing != null,
+    [serverInitStates],
+  );
+
+  const getFailure = useCallback(
+    (serverName: string) => getServerInitState(serverInitStates, serverName).failure,
+    [serverInitStates],
+  );
+
+  const clearFailure = useCallback(
     (serverName: string) => {
-      const payload: TUpdateUserPlugins = {
-        pluginKey: `${Constants.mcp_prefix}${serverName}`,
-        action: 'uninstall',
-        auth: {},
-      };
-      updateUserPlugins(payload);
+      updateServerInitState(serverName, { failure: null });
     },
-    [updateUserPlugins],
+    [updateServerInitState],
   );
-
-  const handleSave = useCallback(
-    (authData: Record<string, string>) => {
-      if (selectedToolForConfig) {
-        handleConfigSave(selectedToolForConfig.name, authData);
-      }
-    },
-    [selectedToolForConfig, handleConfigSave],
-  );
-
-  const handleRevoke = useCallback(() => {
-    if (selectedToolForConfig) {
-      handleConfigRevoke(selectedToolForConfig.name);
-    }
-  }, [selectedToolForConfig, handleConfigRevoke]);
 
   const handleDialogOpenChange = useCallback((open: boolean) => {
     setIsConfigModalOpen(open);
@@ -758,23 +1093,7 @@ export function useMCPServerManager({
 
         previousFocusRef.current = document.activeElement as HTMLElement;
 
-        /** Minimal TPlugin object for the config dialog */
-        const configTool: TPlugin = {
-          name: serverName,
-          pluginKey: `${Constants.mcp_prefix}${serverName}`,
-          authConfig:
-            serverData?.authConfig ||
-            (serverConfig?.customUserVars
-              ? Object.entries(serverConfig.customUserVars).map(([key, config]) => ({
-                  authField: key,
-                  label: config.title,
-                  description: config.description,
-                  sensitive: config.sensitive,
-                }))
-              : []),
-          authenticated: serverData?.authenticated ?? false,
-        };
-        setSelectedToolForConfig(configTool);
+        setConfigServer(serverName);
         setIsConfigModalOpen(true);
       };
 
@@ -793,6 +1112,7 @@ export function useMCPServerManager({
       return {
         serverName,
         serverStatus,
+        view: connectionViews[serverName],
         tool: serverData
           ? ({
               name: serverName,
@@ -808,50 +1128,28 @@ export function useMCPServerManager({
         hasCustomUserVars,
       };
     },
-    [queryClient, isCancellable, isInitializing, cancelOAuthFlow, connectionStatus, loadedServers],
+    [
+      queryClient,
+      isCancellable,
+      isInitializing,
+      cancelOAuthFlow,
+      connectionStatus,
+      connectionViews,
+      loadedServers,
+    ],
   );
 
-  const getConfigDialogProps = useCallback(() => {
-    if (!selectedToolForConfig) return null;
-
-    const fieldsSchema: Record<string, ConfigFieldDetail> = {};
-    if (selectedToolForConfig?.authConfig) {
-      selectedToolForConfig.authConfig.forEach((field) => {
-        fieldsSchema[field.authField] = {
-          title: field.label || field.authField,
-          description: field.description,
-          sensitive: field.sensitive,
-        };
-      });
-    }
-
-    const initialValues: Record<string, string> = {};
-    if (selectedToolForConfig?.authConfig) {
-      selectedToolForConfig.authConfig.forEach((field) => {
-        initialValues[field.authField] = '';
-      });
-    }
-
-    return {
-      serverName: selectedToolForConfig.name,
-      serverStatus: connectionStatus?.[selectedToolForConfig.name],
-      isOpen: isConfigModalOpen,
-      onOpenChange: handleDialogOpenChange,
-      fieldsSchema,
-      initialValues,
-      onSave: handleSave,
-      onRevoke: handleRevoke,
-      isSubmitting: isUpdatingPlugins,
-    };
-  }, [
-    selectedToolForConfig,
-    connectionStatus,
-    isConfigModalOpen,
-    handleDialogOpenChange,
-    handleSave,
-    handleRevoke,
-    isUpdatingPlugins,
-  ]);
+  const getConfigDialogProps = useCallback(
+    () =>
+      configServer == null
+        ? null
+        : {
+            serverName: configServer,
+            isOpen: isConfigModalOpen,
+            onOpenChange: handleDialogOpenChange,
+          },
+    [configServer, isConfigModalOpen, handleDialogOpenChange],
+  );
 
   /* Memoized because `BadgeRowProvider` carries this straight into its context
      value: a fresh object here changed that value on every keystroke in the
@@ -863,7 +1161,10 @@ export function useMCPServerManager({
       selectableServers,
       availableMCPServersMap: loadedServers,
       isLoading,
+      loadError,
+      staleError,
       connectionStatus,
+      connectionViews,
       initializeServer,
       cancelOAuthFlow,
       isInitializing,
@@ -880,13 +1181,11 @@ export function useMCPServerManager({
       toggleServerSelection,
       localize,
 
-      isConfigModalOpen,
-      handleDialogOpenChange,
-      selectedToolForConfig,
-      setSelectedToolForConfig,
-      handleSave,
-      handleRevoke,
-      revokeOAuthForServer,
+      connectServer,
+      disconnectServer,
+      isRemoving,
+      getFailure,
+      clearFailure,
       getServerStatusIconProps,
       getConfigDialogProps,
       checkEffectivePermission,
@@ -896,7 +1195,10 @@ export function useMCPServerManager({
       selectableServers,
       loadedServers,
       isLoading,
+      loadError,
+      staleError,
       connectionStatus,
+      connectionViews,
       initializeServer,
       cancelOAuthFlow,
       isInitializing,
@@ -911,13 +1213,11 @@ export function useMCPServerManager({
       placeholderText,
       toggleServerSelection,
       localize,
-      isConfigModalOpen,
-      handleDialogOpenChange,
-      selectedToolForConfig,
-      setSelectedToolForConfig,
-      handleSave,
-      handleRevoke,
-      revokeOAuthForServer,
+      connectServer,
+      disconnectServer,
+      isRemoving,
+      getFailure,
+      clearFailure,
       getServerStatusIconProps,
       getConfigDialogProps,
       checkEffectivePermission,

@@ -10,9 +10,9 @@ import type { TAskUserQuestionConfig } from 'librechat-data-provider';
 import type { TokenCounter } from '@librechat/agents';
 import type { EncodingName } from '~/utils/tokenizer';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
+import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
 import { CLAUDE_TOKEN_CORRECTION } from '../client';
 import { getSafeErrorMetadata } from '~/utils';
-import Tokenizer from '~/utils/tokenizer';
 
 /** The projection a stored-row loader needs; nothing else is read. */
 export const RETAINED_ANSWER_ROW_FIELDS =
@@ -72,6 +72,7 @@ interface AskToolCallPart {
     args?: unknown;
     output?: unknown;
     inputValidationError?: unknown;
+    runStepStatus?: unknown;
   };
 }
 
@@ -171,15 +172,17 @@ function readAnswers(output: unknown, request: AskedRequest): RetainedAnswer[] {
   });
 }
 
-/** A call whose input failed schema validation persisted the validation error
- *  as its `output`; that text is not an answer. */
+/** A call that failed persisted its error as its `output`; that text is not an
+ *  answer. Web chat marks a call whose input was refused, and a reply of the
+ *  agent API keeps only that the call failed. */
 function readAskToolCall(part: unknown): RetainedAnswerSet | undefined {
   const candidate = part as AskToolCallPart | null | undefined;
   const toolCall = candidate?.tool_call;
   if (
     candidate?.type !== ContentTypes.TOOL_CALL ||
     toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME ||
-    toolCall.inputValidationError === true
+    toolCall.inputValidationError === true ||
+    toolCall.runStepStatus === 'failed'
   ) {
     return undefined;
   }
@@ -407,7 +410,7 @@ function resolveRowLoad(
   return () => loadBranchRows(getMessages, conversationId, userId);
 }
 
-export interface RetainedAnswersContextInput {
+interface BranchInput {
   /** The rows in memory, which may stop short of the branch root. */
   messages: readonly RetainedAnswerSource[];
   parentMessageId: string | null | undefined;
@@ -427,26 +430,24 @@ export interface RetainedAnswersContextInput {
   getMessages?: RetainedAnswerRowQuery;
   conversationId?: string | null;
   userId?: string | null;
-  config: TAskUserQuestionConfig | null | undefined;
-  countTokens: RetainedAnswerTokenCounter;
 }
 
-async function buildContext({
+type RetainedAnswersInput = (
+  | BranchInput
+  /** The branch itself, oldest first, from a caller that has walked it to its root. */
+  | { branch: readonly RetainedAnswerSource[] }
+) & { config: TAskUserQuestionConfig | null | undefined };
+
+async function readBranch({
   messages,
   parentMessageId,
   storedRows,
   getMessages,
   conversationId,
   userId,
-  config,
-  countTokens,
-}: RetainedAnswersContextInput): Promise<string | undefined> {
-  const resolved = resolveRetainedAnswersConfig(config);
-  if (!resolved.enabled) {
-    return undefined;
-  }
+}: BranchInput): Promise<readonly RetainedAnswerSource[]> {
   if (parentMessageId == null || parentMessageId === Constants.NO_PARENT) {
-    return undefined;
+    return [];
   }
   let branch = orderConversationBranch(
     storedRows == null ? messages : [...storedRows, ...messages],
@@ -459,20 +460,50 @@ async function buildContext({
       branch = orderConversationBranch([...stored, ...messages], parentMessageId);
     }
   }
-  const sets = collectRetainedAnswers(branch);
-  return renderRetainedAnswers(sets, resolved.maxTokens, countTokens);
+  return branch;
 }
+
+async function buildContext(
+  input: RetainedAnswersInput & { countTokens: RetainedAnswerTokenCounter },
+): Promise<string | undefined> {
+  const { enabled, maxTokens } = resolveRetainedAnswersConfig(input.config);
+  if (!enabled) {
+    return undefined;
+  }
+  const branch = 'branch' in input ? input.branch : await readBranch(input);
+  return renderRetainedAnswers(collectRetainedAnswers(branch), maxTokens, input.countTokens);
+}
+
+/** Bytes' worth of merge work one retained-answer text may cost to count exactly
+ *  (~30 ms of ordinary text); a block is measured several times per turn. Not a
+ *  config field: it changes no retention decision beyond the budgeting counter's
+ *  fraction-of-a-percent margin, and raising it only lets one answer stall the
+ *  server again. */
+const MAX_EXACT_ANSWER_COUNT_WORK = 1024 * 1024;
 
 /**
  * Exact counting is limited to retained context. The general prompt counter's
  * 4 KiB byte-estimate shortcut would discard answers that fit the token budget.
  * Initialize lazily so disabled retention and histories without answers cost no
  * tokenizer load. Runtime recounts use this same exact-counting implementation.
+ *
+ * An answer is user text, and one long unbroken run in it blocks the server each
+ * time the block is measured: the SDK hands this counter 8,192-character slices,
+ * and one slice of unbroken CJK text takes ~0.3 s to count whole. Text past
+ * {@link MAX_EXACT_ANSWER_COUNT_WORK} uses the warm budgeting counter instead: it
+ * runs in linear time and errs a fraction of a percent high, never dropping an
+ * answer that fits.
  */
 function countRetainedAnswerMessage(message: BaseMessage, encoding: EncodingName): number {
   const count = getTokenCountForMessage(
     message,
     (text) => {
+      if (
+        getExactCountWork(text, { limit: MAX_EXACT_ANSWER_COUNT_WORK, encoding }) >
+        MAX_EXACT_ANSWER_COUNT_WORK
+      ) {
+        return Tokenizer.getTokenCount(text, encoding);
+      }
       const tokens = Tokenizer.countExactTokens(text, encoding);
       if (tokens == null) {
         throw new Error('Retained-answer tokenizer unavailable');
@@ -547,7 +578,7 @@ export function withRetainedAnswerTokenCounter(
 
 /** The early admission count and the block share the final prompt's exact counter. */
 export async function prepareRetainedAnswers(
-  input: Omit<RetainedAnswersContextInput, 'countTokens'> & {
+  input: RetainedAnswersInput & {
     countTokens?: RetainedAnswerTokenCounter;
     encoding?: EncodingName;
   },

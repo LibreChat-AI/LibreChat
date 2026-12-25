@@ -1,5 +1,5 @@
-import { isCronCadence } from 'librechat-data-provider';
-import type { TScheduleCadence } from 'librechat-data-provider';
+import { lateMs, isCronCadence, isOnceCadence } from 'librechat-data-provider';
+import type { TScheduleCadence, TScheduleRunEntry } from 'librechat-data-provider';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
 
@@ -38,13 +38,33 @@ export const formatScheduleDayNarrow = (day: number, locale?: string): string =>
     new Date(SUNDAY_UTC + day * DAY_MS),
   );
 
+/** How late a run started, as when the server was down at its time; nothing for one on time. */
+export const describeLateness = (
+  { scheduledFor, firedAt }: Pick<TScheduleRunEntry, 'scheduledFor' | 'firedAt'>,
+  localize: LocalizeFunction,
+  locale?: string,
+): string | undefined => {
+  const minutes = Math.round((firedAt != null ? lateMs(scheduledFor, firedAt) : 0) / 60_000);
+  if (minutes === 0) return undefined;
+  const [value, unit] = minutes < 60 ? [minutes, 'minute'] : [Math.round(minutes / 60), 'hour'];
+  const time = new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' });
+  return localize('com_ui_schedule_ran_late', { time: time.format(value) });
+};
+
+/** `timezone` places the moment of a one-time schedule; a repeating one names no date. */
 export const describeCadence = (
   cadence: TScheduleCadence,
   localize: LocalizeFunction,
   locale?: string,
   hour12?: boolean,
   weekStartsOn: WeekStartDay = 0,
+  timezone?: string,
 ): string => {
+  if (isOnceCadence(cadence)) {
+    return localize('com_ui_schedule_runs_once', {
+      time: formatRunInstant(new Date(cadence.at), timezone, locale, hour12),
+    });
+  }
   if (isCronCadence(cadence)) {
     // Shown verbatim rather than translated into prose. A five-field expression can
     // say things no sentence template covers, and a wrong summary of the cadence a
@@ -82,7 +102,7 @@ export const describeCadence = (
 /** One previewed occurrence, in the schedule's own zone. */
 export const formatRunInstant = (
   date: Date,
-  timezone: string,
+  timezone: string | undefined,
   locale?: string,
   hour12?: boolean,
 ): string =>
@@ -95,6 +115,10 @@ export const formatRunInstant = (
     minute: '2-digit',
     hour12,
   }).format(date);
+
+/** The calendar day of an instant in a zone, as a date input holds it. */
+export const toDateValue = (at: Date, timezone: string): string =>
+  at.toLocaleDateString('sv-SE', { timeZone: timezone });
 
 export const resolveLocalTimezone = (): string =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || UTC_TIMEZONE;

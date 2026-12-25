@@ -33,8 +33,8 @@ jest.mock('@librechat/api', () => ({
   hasPersistableAbortContent: jest.requireActual('@librechat/api').hasPersistableAbortContent,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   abortOwnedGeneration: jest.requireActual('@librechat/api').abortOwnedGeneration,
+  omitProviderItemsFromEvent: jest.requireActual('@librechat/api').omitProviderItemsFromEvent,
   countTokens: jest.fn().mockResolvedValue(100),
-  isEnabled: jest.fn().mockReturnValue(false),
   sendEvent: jest.fn(),
   GenerationJobManager: {
     getJob: jest.fn(),
@@ -44,15 +44,14 @@ jest.mock('@librechat/api', () => ({
   getTransactionsConfig: (...args) => mockGetTransactionsConfig(...args),
   sanitizeMessageForTransmit: jest.fn((msg) => msg),
   buildAbortedResponseMetadata: jest.fn().mockReturnValue(null),
-  /** The Assistants stop request is enrolled in the account barrier; its own tests cover that. */
-  withAssistantRun: jest.fn((controller) => controller),
+  /** The app's error handler, which answers a stop that failed. */
+  ErrorController: jest.requireActual('@librechat/api').ErrorController,
 }));
 
 jest.mock('librechat-data-provider', () => ({
   /** Keep the module real: `@librechat/api` is partially un-mocked above and
    *  reads constants (`CacheKeys`, ...) from it at import time. */
   ...jest.requireActual('librechat-data-provider'),
-  isAssistantsEndpoint: jest.fn().mockReturnValue(false),
   ErrorTypes: { INVALID_REQUEST: 'INVALID_REQUEST', NO_SYSTEM_MESSAGES: 'NO_SYSTEM_MESSAGES' },
 }));
 
@@ -60,8 +59,6 @@ jest.mock('~/app/clients/prompts', () => ({
   truncateText: jest.fn((text) => text),
   smartTruncateText: jest.fn((text) => text),
 }));
-
-jest.mock('~/cache/clearPendingReq', () => jest.fn().mockResolvedValue());
 
 jest.mock('~/server/middleware/error', () => ({
   sendError: jest.fn(),
@@ -81,13 +78,11 @@ jest.mock('~/models', () => ({
   getCacheMultiplier: mockGetCacheMultiplier,
 }));
 
-jest.mock('./abortRun', () => ({
-  abortRun: jest.fn(),
-}));
-
+const express = require('express');
+const request = require('supertest');
 const { logger } = require('@librechat/data-schemas');
 const { sendError } = require('~/server/middleware/error');
-const { GenerationJobManager } = require('@librechat/api');
+const { GenerationJobManager, ErrorController } = require('@librechat/api');
 const db = require('~/models');
 const { handleAbort, handleAbortError } = require('./abortMiddleware');
 
@@ -329,6 +324,34 @@ describe('abortMiddleware - handleAbort billing', () => {
     expect(finalEvent.responseMessage.contextMeta).toEqual(contextMeta);
   });
 
+  it('keeps provider items and signed reasoning out of the aborted client response', async () => {
+    GenerationJobManager.abortJob.mockResolvedValue({
+      success: true,
+      jobData: buildJobData(),
+      content: [
+        {
+          type: 'think',
+          think: 'plan',
+          provider_replay: { anthropic: { blocks: [{ signature: 'SIG' }] } },
+        },
+        {
+          type: 'tool_call',
+          tool_call: { id: 'call_1', name: 'x', providerItems: { origin: 'o', items: [] } },
+        },
+      ],
+      text: 'partial',
+      collectedUsage: [],
+    });
+    const res = buildRes();
+
+    await handleAbort()(buildReq(), res);
+
+    const raw = res.send.mock.calls[0][0];
+    expect(raw).not.toContain('SIG');
+    expect(raw).not.toContain('providerItems');
+    expect(JSON.parse(raw).responseMessage.content[1].tool_call.id).toBe('call_1');
+  });
+
   it('unsets context meta on a stopped response when the job carries none', async () => {
     GenerationJobManager.abortJob.mockResolvedValue({
       success: true,
@@ -359,5 +382,52 @@ describe('abortMiddleware - handleAbort billing', () => {
     expect(mockRecordCollectedUsage).not.toHaveBeenCalled();
     expect(mockSpendTokens).not.toHaveBeenCalled();
     expect(db.saveMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('abortMiddleware - handleAbort failures', () => {
+  const buildApp = () => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.user = { id: 'user-123' };
+      next();
+    });
+    app.post('/abort', handleAbort());
+    app.use(ErrorController);
+    return app;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each([
+    [
+      'the stopped reply cannot be saved',
+      () => {
+        GenerationJobManager.getJob.mockResolvedValueOnce({
+          createdAt: 1,
+          metadata: { userId: 'user-123' },
+        });
+        GenerationJobManager.abortJob.mockResolvedValueOnce({
+          success: true,
+          jobData: { conversationId: 'convo-123', responseMessageId: 'msg-123' },
+          content: [],
+          text: 'partial',
+          collectedUsage: [],
+        });
+        db.saveMessage.mockRejectedValueOnce(new Error('write conflict on convo-123'));
+      },
+    ],
+  ])('answers a stop that fails because %s, without the error text', async (_case, fail) => {
+    fail();
+
+    const response = await request(buildApp())
+      .post('/abort')
+      .send({ abortKey: 'convo-123:msg-123' });
+
+    expect(response.status).toBe(500);
+    expect(response.text).toBe('An unknown error occurred.');
   });
 });

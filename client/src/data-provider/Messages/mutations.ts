@@ -3,6 +3,8 @@ import { dataService, QueryKeys, MutationKeys, Constants } from 'librechat-data-
 import type { UseMutationResult, UseMutationOptions } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 
+import { getResponseStatus } from '~/utils/errors';
+
 type EditArtifactContext = {
   previousMessages: Record<string, t.TMessage[] | undefined>;
   updatedConversationId: string | null;
@@ -44,6 +46,14 @@ export const useEditArtifact = (
     },
     onError: (error, vars, context) => {
       onError?.(error, vars, context);
+      if (getResponseStatus(error) === 409) {
+        void queryClient.invalidateQueries({
+          queryKey: [QueryKeys.messages],
+          predicate: (query) =>
+            Array.isArray(query.state.data) &&
+            query.state.data.some((message) => message?.messageId === vars.messageId),
+        });
+      }
     },
     /**
      * On success: Update with server response to ensure consistency
@@ -76,6 +86,7 @@ export const useEditArtifact = (
 
           newArray[targetIndex] = {
             ...newArray[targetIndex],
+            artifactRevisions: data.artifactRevisions,
             content: data.content,
             text: data.text,
           };

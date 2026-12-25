@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { ContentTypes } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
-import type { Response, ResponseAccounting, OutputItem } from './types';
-import type { StoredResponseOutputLayout } from './foreground';
-import type { StoredResponseMessage } from './persistence';
+import type { Response, ResponseAccounting, OutputItem, FunctionCallItem } from './types';
+import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
+import type { FindKeyAnswer } from '~/apiKeys/chats';
 import {
   createResponseContext,
   buildAggregatedResponse,
@@ -12,7 +12,9 @@ import {
 } from './service';
 import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
+import { getLimitedKeyId } from '~/apiKeys/chats';
 
 const count = z.number().int().nonnegative().safe();
 const totals = z.object({ input_tokens: count, output_tokens: count, total_tokens: count });
@@ -54,11 +56,35 @@ const accounting: z.ZodType<ResponseAccounting> = z.object({
     }),
   ),
 });
+const responseTools = z.array(
+  z.object({
+    type: z.literal('function'),
+    name: z.string(),
+    description: z.string().nullable(),
+    parameters: z.record(z.string(), z.unknown()),
+    strict: z.literal(false),
+  }),
+);
+
+function readTools(json?: string) {
+  if (!json) return [];
+  try {
+    const result = responseTools.safeParse(JSON.parse(json));
+    return result.success ? result.data : [];
+  } catch {
+    return [];
+  }
+}
 const receiptSchema = z.object({
+  toolsJson: z.string().optional().catch(undefined),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
   background: z.boolean().optional(),
+  incompleteDetails: z
+    .object({ reason: z.enum(['max_output_tokens', 'max_tool_calls', 'content_filter', 'other']) })
+    .optional()
+    .catch(undefined),
   error: z
     .object({
       type: z.enum([
@@ -87,9 +113,13 @@ const receiptSchema = z.object({
     .array(
       z.object({
         id: z.string(),
-        type: z.enum(['message', 'function_call', 'function_call_output']),
+        type: z.enum(['message', 'function_call', 'function_call_output', 'reasoning']),
+        privateReasoning: z.boolean().optional(),
+        encryptedContent: z.string().max(1024000).optional(),
         callId: z.string().optional(),
         textParts: count.optional(),
+        citations: z.unknown().optional(),
+        status: z.literal('incomplete').optional().catch(undefined),
       }),
     )
     .optional(),
@@ -98,14 +128,26 @@ const receiptSchema = z.object({
   completedAt: z.number().nullable(),
 });
 const backgroundReceiptSchema = z.object({ background: z.literal(true) });
+const pendingReceipt = z.object({
+  status: z.literal('completed'),
+  outputLayout: z.array(
+    z.object({
+      id: z.string(),
+      type: z.string(),
+      callId: z.string().optional(),
+      pendingClientTool: z.boolean().optional(),
+    }),
+  ),
+});
 const textPart = z.object({ type: z.literal(ContentTypes.TEXT), text: z.string() });
 const toolPart = z.object({
   type: z.literal(ContentTypes.TOOL_CALL),
   tool_call: z.object({
     id: z.string().min(1),
-    name: z.string(),
+    name: z.unknown(),
     args: z.unknown().optional(),
     output: z.unknown().optional(),
+    clientToolCall: z.unknown().optional(),
   }),
 });
 
@@ -126,6 +168,8 @@ function isBackgroundMessage(message: SavedMessage): boolean {
   return backgroundReceiptSchema.safeParse(message.metadata?.responseReceipt).success;
 }
 export interface StoredForegroundResponseDependencies {
+  /** Read for a key that reaches only its own chats. */
+  findKeyAnswer?: FindKeyAnswer;
   getMessage: (query: { user: string; messageId: string }) => Promise<SavedMessage | null>;
   getConvo: (userId: string, conversationId: string) => Promise<SavedConversation | null>;
   getMessages: (query: { user: string; conversationId: string }) => Promise<SavedMessage[] | null>;
@@ -133,7 +177,7 @@ export interface StoredForegroundResponseDependencies {
 }
 
 /** Project canonical message content rather than retaining an unredacted duplicate response body. */
-function output(message: SavedMessage): OutputItem[] {
+function output(message: SavedMessage, pending: ReadonlySet<string>): OutputItem[] {
   const items: OutputItem[] = [];
   for (const [index, part] of (message.content ?? []).entries()) {
     const text = textPart.safeParse(part);
@@ -148,8 +192,10 @@ function output(message: SavedMessage): OutputItem[] {
       continue;
     }
     const parsed = toolPart.safeParse(part);
-    if (!parsed.success || parsed.data.tool_call.output == null) continue;
+    if (!parsed.success) continue;
     const call = parsed.data.tool_call;
+    if (typeof call.name !== 'string') continue;
+    if (call.output == null && !pending.has(call.id)) continue;
     items.push({
       type: 'function_call',
       id: `fc_${message.messageId}_${index}`,
@@ -158,6 +204,7 @@ function output(message: SavedMessage): OutputItem[] {
       arguments: typeof call.args === 'string' ? call.args : JSON.stringify(call.args ?? {}),
       status: 'completed',
     });
+    if (call.output == null) continue;
     items.push({
       type: 'function_call_output',
       id: `fco_${message.messageId}_${index}`,
@@ -177,10 +224,62 @@ function output(message: SavedMessage): OutputItem[] {
   return items;
 }
 
+/** Only server-written terminal receipts can identify a resumable caller-tool batch. */
+export function storedClientToolCalls(message: SavedMessage): FunctionCallItem[] | null {
+  if (message.isCreatedByUser || message.isUserSubmitted) return [];
+  const receipt = pendingReceipt.safeParse(message.metadata?.responseReceipt);
+  if (!receipt.success) return [];
+  if (!receipt.data.outputLayout.some((entry) => entry.pendingClientTool)) return [];
+  const pending = new Map<string, string>();
+  const ids = new Map<string, number>();
+  const callIds = new Map<string, number>();
+  for (const entry of receipt.data.outputLayout) {
+    ids.set(entry.id, (ids.get(entry.id) ?? 0) + 1);
+    if (entry.callId) callIds.set(entry.callId, (callIds.get(entry.callId) ?? 0) + 1);
+    if (!entry.pendingClientTool) continue;
+    if (entry.type !== 'function_call' || !entry.callId || !entry.id || pending.has(entry.callId))
+      return null;
+    pending.set(entry.callId, entry.id);
+  }
+  if (pending.size === 0) return [];
+  const calls = new Map<string, FunctionCallItem>();
+  for (const part of message.content ?? []) {
+    const parsed = toolPart.safeParse(part);
+    if (!parsed.success) continue;
+    const call = parsed.data.tool_call;
+    const id = pending.get(call.id);
+    if (id == null) {
+      if (call.clientToolCall === true && call.output == null) return null;
+      continue;
+    }
+    if (
+      ids.get(id) !== 1 ||
+      callIds.get(call.id) !== 1 ||
+      calls.has(call.id) ||
+      call.clientToolCall !== true ||
+      call.output != null ||
+      typeof call.name !== 'string' ||
+      !call.name ||
+      typeof call.args !== 'string'
+    )
+      return null;
+    calls.set(call.id, {
+      type: 'function_call',
+      id,
+      call_id: call.id,
+      name: call.name,
+      arguments: call.args,
+      status: 'completed',
+    });
+  }
+  if (calls.size !== pending.size) return null;
+  return [...pending.keys()].map((id) => calls.get(id)!);
+}
+
 /** Identity/layout receipts contain no output text; content still comes from the privacy projection. */
 function restoreOutputIdentity(
   items: OutputItem[],
-  layout?: StoredResponseOutputLayout[],
+  layout?: Array<Omit<StoredResponseOutputLayout, 'citations'> & { citations?: unknown }>,
 ): OutputItem[] {
   if (!layout) return items;
   const tools = new Map(
@@ -195,24 +294,38 @@ function restoreOutputIdentity(
   const output: OutputItem[] = [];
   let textIndex = 0;
   for (const entry of layout) {
+    const status = entry.status ?? 'completed';
+    if (entry.type === 'reasoning') {
+      if (entry.encryptedContent?.startsWith('lc_reason_1.') && !entry.privateReasoning)
+        output.push({
+          type: 'reasoning',
+          id: entry.id,
+          status,
+          summary: [],
+          encrypted_content: entry.encryptedContent,
+        });
+      continue;
+    }
     if (entry.type === 'message') {
       const count = entry.textParts ?? 1;
       const messages = texts.slice(textIndex, textIndex + count);
       textIndex += count;
       for (const message of messages) consumed.add(message.id);
+      const content = messages.flatMap((message) => message.content);
+      restoreTextCitations(content, entry.citations);
       if (messages.length > 0 || count === 0)
         output.push({
           type: 'message',
           id: entry.id,
           role: 'assistant',
-          status: 'completed',
-          content: messages.flatMap((message) => message.content),
+          status,
+          content,
         });
       continue;
     }
     const item = tools.get(`${entry.type}:${entry.callId}`);
     if (item) {
-      output.push({ ...item, id: entry.id });
+      output.push({ ...item, id: entry.id, status });
       consumed.add(item.id);
       tools.delete(`${entry.type}:${entry.callId}`);
     }
@@ -226,7 +339,7 @@ export function createStoredForegroundResponseReader(
   deps: StoredForegroundResponseDependencies,
 ): RequestHandler {
   return async (req, res) => {
-    const responseId = req.params.id;
+    const { id } = req.params;
     const userId =
       req.user && 'id' in req.user && typeof req.user.id === 'string' ? req.user.id : undefined;
     const missing = () =>
@@ -237,11 +350,16 @@ export function createStoredForegroundResponseReader(
         'not_found',
         'response_not_found',
       );
-    if (!responseId || !userId) return missing();
+    if (!id || !userId) return missing();
     try {
-      const selected = responseId.startsWith('resp_')
-        ? await deps.getMessage({ user: userId, messageId: responseId })
-        : undefined;
+      const keyId = getLimitedKeyId(req);
+      const received = keyId && (await deps.findKeyAnswer?.({ user: userId, keyId, id }));
+      if (keyId && !received) return missing();
+      const responseId = received ? received.messageId : id;
+      const selected =
+        received || responseId.startsWith('resp_')
+          ? await deps.getMessage({ user: userId, messageId: responseId })
+          : undefined;
       if (
         selected &&
         (selected.isCreatedByUser ||
@@ -265,10 +383,11 @@ export function createStoredForegroundResponseReader(
         },
         message.messageId,
       );
+      if (receipt.success) context.tools = readTools(receipt.data.toolsJson);
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
       response.output = restoreOutputIdentity(
-        output(message),
+        output(message, new Set(storedClientToolCalls(message)?.map((call) => call.call_id))),
         receipt.success ? receipt.data.outputLayout : undefined,
       );
       const legacyTokens = count.safeParse(message.tokenCount);
@@ -290,6 +409,7 @@ export function createStoredForegroundResponseReader(
       if (receipt.success) {
         response.status = receipt.data.status ?? response.status;
         response.error = receipt.data.error ?? null;
+        response.incomplete_details = receipt.data.incompleteDetails ?? null;
       }
       response.previous_response_id = receipt.success ? receipt.data.previousResponseId : null;
       response.created_at = receipt.success

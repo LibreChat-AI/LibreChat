@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useMemo, useCallback, useRef } from 'react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
+import type { Artifact } from '~/common';
 
 /**
  * Mutation state context - for components that need to know about save/edit status
@@ -50,6 +51,9 @@ interface MutationContextType {
  * It outlives a session: the server's content does not change when the pane
  * closes.
  */
+type DraftBase = { original: string; revision: number; code: string };
+type DraftBases = Record<string, DraftBase | 'conflict' | undefined>;
+
 interface CodeContextType {
   currentCode?: string;
   codeArtifactId?: string;
@@ -59,6 +63,7 @@ interface CodeContextType {
   setRejectedCode: (code: string | undefined, artifactId?: string) => void;
   clearCode: (artifactId: string) => void;
   codeSession: { current: number };
+  draftBases: { current: DraftBases };
   endCodeSession: () => void;
   savedContent: SavedContentLedger;
 }
@@ -71,7 +76,12 @@ interface CodeContextType {
  * made elsewhere, which wins. `savedBuffer` is the buffer text that save wrote
  * until the buffer changes again: only that copy is known to be saved.
  */
-type SavedContent = { base: string; pending: string[]; savedBuffer: string | null };
+type SavedContent = {
+  revision?: number;
+  base: string;
+  pending: string[];
+  savedBuffer: string | null;
+};
 export type SavedContentLedger = { current: Record<string, SavedContent> };
 
 export function recordSave(
@@ -79,11 +89,13 @@ export function recordSave(
   artifactId: string,
   original: string,
   updated: string,
+  revision?: number,
 ): void {
   const previous = ledger.current[artifactId];
   ledger.current[artifactId] = {
+    revision,
     base: updated,
-    pending: [...(previous?.pending ?? []), original],
+    pending: revision == null ? [...(previous?.pending ?? []), original] : [original],
     savedBuffer: updated,
   };
 }
@@ -98,10 +110,20 @@ export function resolveServerContent(
   ledger: SavedContentLedger,
   artifactId: string,
   registry: string | undefined,
+  revision?: number,
 ): string | undefined {
   const entry = ledger.current[artifactId];
   if (entry == null || registry == null) {
     return registry ?? entry?.base;
+  }
+  if (entry.revision != null && revision != null) {
+    if (revision < entry.revision) {
+      return entry.base;
+    }
+    if (entry.pending.length > 0) {
+      ledger.current[artifactId] = { ...entry, pending: [] };
+    }
+    return registry;
   }
   const lagging = registry === entry.base ? -1 : entry.pending.indexOf(registry);
   if (lagging >= 0) {
@@ -138,6 +160,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
     retained: Record<string, string>;
   }>({ buffer: {}, retained: {} });
   const [rejectedCode, setRejectedState] = useState<Record<string, string>>({});
+  const draftBases = useRef<DraftBases>({});
   const codeSession = useRef(0);
   const savedContent = useRef<Record<string, SavedContent>>({});
 
@@ -195,6 +218,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const endCodeSession = useCallback(() => {
+    draftBases.current = {};
     codeSession.current += 1;
     setCodeState({ buffer: {}, retained: {} });
     setRejectedState({});
@@ -216,6 +240,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       setRejectedCode,
       clearCode,
       codeSession,
+      draftBases,
       endCodeSession,
       savedContent,
     }),
@@ -254,14 +279,17 @@ export function useCodeState() {
 }
 
 /**
- * The text an artifact's editing surface should show: its active buffer when
- * the artifact owns it, the copy retained when another artifact's edit
- * displaced it, and nothing when the artifact never had unsaved text. Every
- * consumer of the buffer (the editor, both tab hosts, download) resolves it
- * the same way, so the code tab, the preview and an export can never disagree
- * about which text is the artifact's own.
+ * The editor text that stands in for an artifact's content in the preview and in
+ * an export: its active buffer when the artifact owns it, or the copy retained
+ * when another artifact's edit displaced it. There is none when the artifact was
+ * never edited, or when that text is saved and the content has since changed
+ * elsewhere. Unsaved text always stands.
  */
-export function useArtifactCode(artifactId: string): string | undefined {
-  const { currentCode, codeArtifactId, retainedCode } = useCodeState();
-  return codeArtifactId === artifactId ? currentCode : retainedCode[artifactId];
+export function useArtifactCode({ id, content, revision }: Artifact): string | undefined {
+  const { currentCode, codeArtifactId, retainedCode, savedContent } = useCodeState();
+  const code = codeArtifactId === id ? currentCode : retainedCode[id];
+  if (code == null || !isSavedText(savedContent, id, code)) {
+    return code;
+  }
+  return resolveServerContent(savedContent, id, content, revision) === code ? code : undefined;
 }

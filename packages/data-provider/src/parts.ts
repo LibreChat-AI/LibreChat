@@ -1,10 +1,21 @@
-import type { TMessageContentParts, ContentMetadata, TextData, Text } from './types/content';
+import type {
+  StoredContentPart,
+  AskUserQuestionContentPart,
+  TMessageContentParts,
+  ContentMetadata,
+  TextData,
+  Text,
+} from './types/content';
 import type { TMessage, TAttachment } from './schemas';
 import type { Agents } from './types/agents';
 import type { TFile } from './types/files';
 import { ContentTypes, ToolCallTypes } from './types/runs';
+import { ASK_USER_QUESTION } from './types/content';
 import { isToolErrorOutput } from './errors';
 import { Tools } from './types/tools';
+
+export { ASK_USER_QUESTION } from './types/content';
+export type { AskUserQuestionContentPart, AskUserQuestionData } from './types/content';
 
 /**
  * A UI parts view of LibreChat message content, modelled on the AI SDK `UIMessage`.
@@ -27,10 +38,7 @@ export type TextDeltaContentPart = {
 } & ContentMetadata;
 
 /** Every content part the mapping accepts. */
-export type MappableContentPart =
-  | TMessageContentParts
-  | TextDeltaContentPart
-  | AskUserQuestionContentPart;
+export type MappableContentPart = StoredContentPart | TextDeltaContentPart;
 
 type ContentPartOf<T extends ContentTypes> = Extract<MappableContentPart, { type: T }>;
 type ToolCallContentPart = ContentPartOf<ContentTypes.TOOL_CALL>;
@@ -173,27 +181,6 @@ export type UIToolPart = {
 };
 
 type DataOf<T extends ContentTypes> = Omit<ContentPartOf<T>, 'type'>;
-
-/** The content part type of an `ask_user_question` pause, which `ContentTypes` does not list. */
-export const ASK_USER_QUESTION = 'ask_user_question' as const;
-
-/** The pending question an `ask_user_question` pause shows inline with the message content. */
-export type AskUserQuestionData = {
-  actionId: string;
-  question: Agents.AskUserQuestionRequest;
-  questions?: Agents.AskUserQuestionBatchItem[];
-  /** The ask tool call that raised the pause, when the server reported it. */
-  tool_call_id?: string;
-};
-
-/**
- * Client-written content part for an `ask_user_question` pause. It rides in the content array
- * under a type outside `ContentTypes`, so it occupies a slot like any other part.
- */
-export type AskUserQuestionContentPart = ContentMetadata & {
-  type: typeof ASK_USER_QUESTION;
-  [ASK_USER_QUESTION]: AskUserQuestionData;
-};
 
 /** Parts that map to a `data-*` part one to one through `ContentTypes`. */
 type ContentDataPart =
@@ -475,6 +462,17 @@ const resolveFailure = (
   const reason = context?.resolveToolFailure?.(toolCall, context.message);
   return reason ? { reason, detail: false } : undefined;
 };
+
+/** A resumed call can finish with empty output. Its recorded decision resolves the approval. */
+export function getPendingToolApproval<T>(call: { approval?: T; output?: unknown } | undefined) {
+  const approval = call?.approval;
+  if (approval == null || (typeof call?.output === 'string' && call.output.length > 0)) {
+    return undefined;
+  }
+  return typeof approval === 'object' && 'decision' in approval && approval.decision != null
+    ? undefined
+    : approval;
+}
 
 const approvingDecisions = new Set<Agents.ToolApprovalDecisionType>(['approve', 'edit']);
 
@@ -779,7 +777,7 @@ const fromToolPart = (part: UIToolPart): TMessageContentParts => {
  * A tool part restores the stored call as it was, so edits to `input`/`output` on a mapped
  * tool part are not written back; a tool part built by hand becomes an agents tool call.
  */
-export function fromUIPart(part: UIMessagePart): TMessageContentParts | undefined {
+export function fromUIPart(part: UIMessagePart): StoredContentPart | undefined {
   switch (part.type) {
     case 'text': {
       const { textObject, textAbsent, annotatedValue, ...rest } =
@@ -803,7 +801,7 @@ export function fromUIPart(part: UIMessagePart): TMessageContentParts | undefine
       return undefined;
   }
   if (part.type === 'data-ask-user-question') {
-    return { type: ASK_USER_QUESTION, ...part.data } as unknown as TMessageContentParts;
+    return { type: ASK_USER_QUESTION, ...part.data };
   }
   if (isUIDataPart(part)) {
     return { type: contentTypesByDataPart[part.type], ...part.data } as TMessageContentParts;
@@ -817,7 +815,7 @@ export function fromUIPart(part: UIMessagePart): TMessageContentParts | undefine
  * position in the view never shifts a step's index.
  */
 const createContentWriter = () => {
-  const content: TMessageContentParts[] = [];
+  const content: StoredContentPart[] = [];
   let slot = 0;
   const write = (part: UIMessagePart) => {
     const mapped = fromUIPart(part);
@@ -832,7 +830,7 @@ const createContentWriter = () => {
 };
 
 /** Maps UI parts back to a content array; `step-start` parts become holes again. */
-export function fromUIParts(parts: ReadonlyArray<UIMessagePart>): TMessageContentParts[] {
+export function fromUIParts(parts: ReadonlyArray<UIMessagePart>): StoredContentPart[] {
   const writer = createContentWriter();
   for (const part of parts) {
     writer.write(part);

@@ -85,7 +85,42 @@ describe('buildMinimalResumeSubmission', () => {
   });
 });
 
+describe('buildResumeEventSubmission', () => {
+  it('reuses the launch conversation only when its ID stays the same', () => {
+    const snapshot = resumeState();
+    const submission = buildSubmissionFromResumeState(snapshot, 'c-1', [user], 'c-1');
+
+    expect(buildResumeEventSubmission(submission, user, snapshot).conversation).toBe(
+      submission.conversation,
+    );
+    const different = buildResumeEventSubmission(
+      submission,
+      user,
+      resumeState({ conversationId: 'c-2' }),
+    );
+    expect(different.conversation).not.toBe(submission.conversation);
+    expect(different.conversation.conversationId).toBe('c-2');
+    expect(submission.conversation.conversationId).toBe('c-1');
+  });
+});
+
 describe('buildSubmissionFromResumeState', () => {
+  it('gives the row it rebuilds what the server recorded of what started the turn', () => {
+    const trigger = {
+      event: { type: 'subagent.completion', occurredAt: '2026-11-20T10:00:00.000Z' },
+    };
+    const started = resumeState({
+      userMessage: { messageId: 'wake', text: 'A task has settled.', trigger },
+    });
+
+    expect(buildSubmissionFromResumeState(started, 'c-1', [], 'c-1').userMessage.trigger).toEqual(
+      trigger,
+    );
+    expect(
+      buildSubmissionFromResumeState(resumeState(), 'c-1', [], 'c-1').userMessage,
+    ).not.toHaveProperty('trigger');
+  });
+
   it.each([undefined, 'in_progress', 'completed', 'failed', 'cancelled'] as const)(
     'restores a metadata-only summary from a %s run step',
     (status) => {

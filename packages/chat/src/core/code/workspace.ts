@@ -57,6 +57,32 @@ export interface CodeWorkspaceEnvironmentResult {
   selected?: CodeWorkspaceSelection;
 }
 
+/** Keep only the additional workspaces usable under a draft's new checkout mode. */
+export function reconcileDraftWorkspaceCheckout(
+  selection: CodeWorkspaceSelection,
+  target?: CodeWorkspaceEnvironmentResult,
+  inheritCheckout = true,
+): CodeWorkspaceSelection {
+  const previous = target?.selected;
+  const checkout = selection.checkout ?? (inheritCheckout ? previous?.checkout : undefined);
+  const { additionalWorkspaceIds: _previous, ...next } = selection;
+  if (checkout != null) next.checkout = checkout;
+  if (target == null || previous?.workspaceId !== selection.workspaceId) return next;
+
+  const additional = previous.additionalWorkspaceIds?.filter((id) => {
+    const workspace = target.workspaces.find((item) => item.id === id);
+    return (
+      workspace != null &&
+      isCodeWorkspaceCheckoutAvailable(
+        next,
+        workspace,
+        target.environment.configSchema?.workspaces?.allowCheckoutSelection === true,
+      )
+    );
+  });
+  return additional?.length ? { ...next, additionalWorkspaceIds: additional } : next;
+}
+
 /**
  * A change of a saved chat's sealed decision that its owner may make from the composer. The
  * decision stays sealed against implicit changes; only this explicit transition replaces it, and
@@ -158,6 +184,7 @@ export interface CodeWorkspaceSelectionInputs {
   addedAgent?: Agent;
   agentsMap?: TAgentsMap;
   reachableAgents: Agent[];
+  capabilities?: readonly string[];
 }
 
 export interface CodeWorkspaceSubmissionInputs {
@@ -172,6 +199,7 @@ export interface CodeWorkspaceSubmissionInputs {
 }
 
 export interface CodeWorkspaceStatus {
+  additionalWorkspaceDecision?: { conversationId: string; from: CodeWorkspaceSelection[] };
   state: CodeWorkspaceState;
   transition?: CodeWorkspaceTransition;
   visible: boolean;
@@ -193,6 +221,7 @@ export interface CodeWorkspaceInputs extends CodeWorkspaceAgents {
 }
 
 export interface CodeWorkspaceDerivation {
+  additionalWorkspaceDecision?: CodeWorkspaceStatus['additionalWorkspaceDecision'];
   required: boolean;
   supportsEnvironmentDecisions: boolean;
   locked: boolean;
@@ -322,6 +351,7 @@ export function resolveCodeWorkspaceMetadata({
   reachableAgents,
   supportsWorkspaceInheritance,
   undecided,
+  capabilities,
 }: {
   /** The root agent ids of the conversation and its added conversation. */
   agentId?: string | null;
@@ -336,6 +366,7 @@ export function resolveCodeWorkspaceMetadata({
   reachableAgents: Agent[];
   supportsWorkspaceInheritance: boolean;
   undecided: boolean;
+  capabilities?: readonly string[];
 }): CodeWorkspaceMetadata {
   const unique = new Map<string, TPublicCodeEnvironment>();
   const defaults = new Map<string, Set<string>>();
@@ -349,6 +380,7 @@ export function resolveCodeWorkspaceMetadata({
         allowEnvironmentSelection,
         selections,
         undecided,
+        capabilities,
       )
     : new Map<string, string>();
   /** A decision may still select the machine an inheriting subagent ran on before it followed
@@ -407,7 +439,12 @@ export function resolveCodeWorkspaceMetadata({
   ];
   for (const [rootAgent, rootAgentId] of roots) {
     if (!rootAgent || !rootAgentId) continue;
-    const rootReachable = collectReachableAgents([rootAgent], agentsMap, [rootAgentId]);
+    const rootReachable = collectReachableAgents(
+      [rootAgent],
+      agentsMap,
+      [rootAgentId],
+      capabilities,
+    );
     for (const agent of rootReachable.agents) {
       if (agent.stateful_code_sessions !== true || !agent.tools?.includes(Tools.execute_code)) {
         continue;
@@ -483,6 +520,7 @@ export function resolveCodeWorkspaceRequirement({
 export function resolveCodeWorkspaceEnvironments({
   conversation,
   metadata,
+  primaryAgent,
   statuses,
   attachedEnvironmentIds,
   undecided,
@@ -495,6 +533,7 @@ export function resolveCodeWorkspaceEnvironments({
 }: {
   conversation: TConversation | null;
   metadata: CodeWorkspaceMetadata;
+  primaryAgent?: Agent;
   statuses: ReadonlyArray<CodeEnvironmentStatusSnapshot | undefined>;
   attachedEnvironmentIds: ReadonlySet<string>;
   undecided: boolean;
@@ -565,7 +604,20 @@ export function resolveCodeWorkspaceEnvironments({
             .find((workspaceId) => workspaces.some(({ id }) => id === workspaceId));
         }
         if (preferred && (defaults.size > 0 || workspaces.some(({ id }) => id === preferred))) {
-          stored = { environmentId: environment.id, workspaceId: preferred };
+          const additional =
+            (conversation?.conversationId == null || conversation.conversationId === 'new') &&
+            primaryAgent?.code_environment_id === environment.id &&
+            primaryAgent.code_workspace_id === preferred &&
+            environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true
+              ? primaryAgent.code_additional_workspace_ids?.filter((id) =>
+                  workspaces.some((workspace) => workspace.id === id && id !== preferred),
+                )
+              : undefined;
+          stored = {
+            environmentId: environment.id,
+            workspaceId: preferred,
+            ...(additional?.length ? { additionalWorkspaceIds: additional } : {}),
+          };
         }
         conflictingDefaults = defaults.size > 1;
       }
@@ -637,6 +689,7 @@ export function resolveCodeWorkspaceSelections(
     addedAgent,
     agentsMap,
     reachableAgents,
+    capabilities,
   }: CodeWorkspaceSelectionInputs,
   selections?: CodeWorkspaceSelection[],
 ): CodeWorkspaceSelection[] | undefined {
@@ -679,6 +732,9 @@ export function resolveCodeWorkspaceSelections(
         workspaceId: requested.workspaceId,
         ...(requested.checkout == null ? {} : { checkout: requested.checkout }),
         ...(requested.agentIds == null ? {} : { agentIds: requested.agentIds }),
+        ...(requested.additionalWorkspaceIds == null
+          ? {}
+          : { additionalWorkspaceIds: requested.additionalWorkspaceIds }),
       });
       continue;
     }
@@ -696,6 +752,8 @@ export function resolveCodeWorkspaceSelections(
           statefulCodeSessions.environments,
           true,
           resolved,
+          false,
+          capabilities,
         )
       : undefined;
   if (
@@ -903,12 +961,27 @@ export function resolveCodeWorkspaceStatus({
     }
   }
   /** Keep explicit transitions visible without offering mutable picks for a sealed decision. */
+  const additionalWorkspaceDecision =
+    supportsEnvironmentMoves &&
+    locked &&
+    inferredMode === 'attached' &&
+    conversation?.conversationId &&
+    storedSelections?.length &&
+    environmentResults.some(
+      ({ environment, state, workspaces, selected }) =>
+        state === 'ready' &&
+        environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true &&
+        (workspaces.length > 1 || (selected?.additionalWorkspaceIds?.length ?? 0) > 0),
+    )
+      ? { conversationId: conversation.conversationId, from: storedSelections }
+      : undefined;
   const visible =
     recoveryPending ||
+    additionalWorkspaceDecision != null ||
     transition != null ||
     (required &&
       (!locked || !canSubmit || transition != null || inferredMode === 'without_attached'));
-  return { state, transition, visible };
+  return { state, transition, visible, additionalWorkspaceDecision };
 }
 
 /**
@@ -920,10 +993,12 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
   const { statefulCodeSessions, recoveryPending } = inputs;
   const protocol = resolveCodeWorkspaceProtocol(inputs.startupConfig);
   const { supportsEnvironmentDecisions, supportsWorkspaceInheritance } = protocol;
-  const reachable: ReachableAgents = collectReachableAgents([primaryAgent, addedAgent], agentsMap, [
-    conversation?.agent_id,
-    addedConversation?.agent_id,
-  ]);
+  const reachable: ReachableAgents = collectReachableAgents(
+    [primaryAgent, addedAgent],
+    agentsMap,
+    [conversation?.agent_id, addedConversation?.agent_id],
+    inputs.capabilities,
+  );
   const { isNewChat, locked, undecided } = resolveCodeWorkspaceLock(
     conversation,
     supportsEnvironmentDecisions,
@@ -940,6 +1015,7 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
     reachableAgents: reachable.agents,
     supportsWorkspaceInheritance,
     undecided,
+    capabilities: inputs.capabilities,
   });
   const requirement = resolveCodeWorkspaceRequirement({
     ...inputs,
@@ -951,6 +1027,7 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
   const environments = resolveCodeWorkspaceEnvironments({
     ...inputs,
     metadata,
+    primaryAgent,
     statuses: metadata.environments.map(({ id }) => inputs.statuses[id]),
     attachedEnvironmentIds,
     undecided,
@@ -1013,19 +1090,17 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
     statefulCodeSessions,
   });
   return {
+    ...status,
     required,
     supportsEnvironmentDecisions,
     locked,
     mode: inferredMode,
-    state: status.state,
     canSubmit,
-    visible: status.visible,
     environments: environments.environmentResults,
     machineOptions: environments.machineOptions,
     machineOptionGroups: environments.machineOptionGroups,
     machineChoiceOwners: environments.machineChoiceOwners,
     fixedMachineIds: environments.fixedMachineIds,
-    transition: status.transition,
     selections,
     preferenceAgentIds: metadata.preferenceAgentIds,
     resolveSelections,

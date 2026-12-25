@@ -3,17 +3,22 @@ import { Keyv } from 'keyv';
 import Redis from 'ioredis';
 import mongoose from 'mongoose';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { ToolNode } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { AIMessage } from '@librechat/agents/langchain/messages';
-import { createModels, createMethods } from '@librechat/data-schemas';
 import { DEFAULT_MCP_APP_OPERATION_LIMITS } from 'librechat-data-provider';
-import type { ScheduledMCPTarget, ScheduledMCPReadOnlyPolicy } from 'librechat-data-provider';
+import {
+  createModels,
+  createMethods,
+  createScheduleMCPConsentStorage,
+} from '@librechat/data-schemas';
 import type { IScheduleRun, IUser } from '@librechat/data-schemas';
+import type { RunGrantTarget } from 'librechat-data-provider';
 import type { IJobStoreV2, ScheduleProviderOwner } from '~/stream/interfaces/IJobStore';
-import type { ScheduledMCPBearerResult } from './authorization/contract';
+import type { ScheduledMCPBearerResult } from './bearer';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
 import type { SchedulesServiceDeps } from './service';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -28,32 +33,46 @@ import {
   cleanupMCPRequestContext,
   quiesceMCPRequestContext,
 } from '~/mcp/request';
-import { createScheduleMCPExecution, bindScheduledMCPInvocation } from './authorization/execution';
-import { getScheduledMCPPolicyRevision, ScheduledMCPPolicyError } from './authorization/policy';
+import { createRunGrantExecution, bindRunGrantInvocation } from '~/agents/authority/execution';
+import { getRunGrantPolicyRevision, RunGrantPolicyError } from '~/agents/authority/policy';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createSchedulesService, recordScheduledMCPToolAuthFailure } from './service';
-import { getScheduledMCPConfigurationRevision } from './authorization/configuration';
+import { getRunGrantConfigurationRevision } from '~/agents/authority/configuration';
 import { createOAuthMCPServer } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { createScheduleMCPConsentService } from './authorization/service';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { createRunGrantService } from '~/agents/authority/service';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCP_APPS_CAPABILITY_PROFILE } from '~/mcp/capabilities';
+import { actingPrincipal } from '~/agents/authority/principal';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
+let mongo: MongoMemoryServer;
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create({
+    instance: { args: ['--nounixsocket'], launchTimeout: 60_000 },
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await mongo?.stop();
+});
+
+/** One server for the file and a database for each case: a server start takes seconds under load. */
 async function fixture(
   store: IJobStoreV2 = new InMemoryJobStore({ ttlAfterComplete: 0 }),
   retainInitially = false,
 ) {
-  const mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   const database = new mongoose.Mongoose();
-  await database.connect(mongo.getUri(), { autoIndex: false });
+  await database.connect(mongo.getUri(randomUUID()), { autoIndex: false });
   createModels(database);
   const methods = createMethods(database);
+  const storage = createScheduleMCPConsentStorage(database);
   const principal = new database.Types.ObjectId();
   const owner = principal.toString();
   const scheduledFor = new Date('2026-10-04T00:00:00Z');
@@ -111,7 +130,7 @@ async function fixture(
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
     resolveAgentFireAccess: async () => 'ok',
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     isUserDeleting: async () => false,
     enqueueAgentTrigger: async () => undefined,
     getTriggerDelivery: async () => null,
@@ -130,11 +149,11 @@ async function fixture(
     GenerationJobManager.setApprovalExpiredHandler(undefined);
     await GenerationJobManager.destroy({ settlementBudgetMs: 0 });
     await database.disconnect();
-    await mongo.stop();
   };
   return {
     database,
     methods,
+    storage,
     owner,
     schedule,
     scheduledFor,
@@ -408,10 +427,16 @@ it.each(['delete', 'quiesce'] as const)(
   30_000,
 );
 
-const redisDescribe = process.env.B2_REDIS_SOCKET ? describe : describe.skip;
+/**
+ * The agents integration lane sets REDIS_URI; any other name skips these cases silently there.
+ * They read the global `stream:schedule_reconcile:v1` set whole, so point it at a disposable Redis;
+ * each case deletes its job in `finally`, so a failure does not leave one for the next case.
+ */
+const REDIS_URI = process.env.REDIS_URI;
+const redisDescribe = REDIS_URI ? describe : describe.skip;
 redisDescribe('real Redis scheduled provider drain', () => {
   it('holds real Redis schedule evidence and Mongo capacity until the exact provider acknowledges drain', async () => {
-    const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+    const redis = new Redis(REDIS_URI!, { lazyConnect: true });
     await redis.connect();
     const f = await fixture(new RedisJobStore(redis));
     try {
@@ -461,6 +486,7 @@ redisDescribe('real Redis scheduled provider drain', () => {
       );
       expect(await f.store.getJob(f.job.streamId)).toBeNull();
     } finally {
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }
@@ -471,7 +497,7 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
   it.each(['receipt', 'initial retention'] as const)(
     'recovers a terminated worker from %s without treating a live or unknown owner as drained',
     async (mode) => {
-      const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+      const redis = new Redis(REDIS_URI!, { lazyConnect: true });
       await redis.connect();
       const f = await fixture(
         new RedisJobStore(redis, { runningTtl: 1 }),
@@ -497,11 +523,11 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
           [
             '-e',
             `const Redis=require('ioredis');const {RedisJobStore}=require('./dist/index.cjs');
-        const client=new Redis({path:process.argv[1]});const store=new RedisJobStore(client);
+        const client=new Redis(process.argv[1]);const store=new RedisJobStore(client);
         store.beginProviderExecution(process.argv[2],Number(process.argv[3]),process.argv[4]).then(started=>{
           if(!started)process.exit(2);process.stdout.write('started\\n');setInterval(()=>{},1000);
         }).catch(()=>process.exit(3));`,
-            process.env.B2_REDIS_SOCKET!,
+            REDIS_URI!,
             f.job.streamId,
             String(f.job.createdAt),
             segment,
@@ -577,6 +603,7 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
           worker.kill('SIGKILL');
           await exited;
         }
+        await f.store.deleteJob(f.job.streamId);
         await f.close();
         await redis.quit();
       }
@@ -956,6 +983,8 @@ it.each(['root', 'child'])(
   async (agentId) => {
     const f = await fixture();
     const provider = jest.fn(async () => 'Should not execute');
+    /** Set once the bearer is accepted: the agents no longer select the tool the owner allowed. */
+    let dropped = false;
     const server = await createOAuthMCPServer({ echoHandler: provider });
     const context = createMCPRequestContext();
     const manager = new MCPManager();
@@ -984,10 +1013,7 @@ it.each(['root', 'child'])(
         source: 'yaml',
         headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
       };
-      const policy: Record<string, ScheduledMCPReadOnlyPolicy> = {
-        Files: { tools: { echo: { effect: 'read_only', definitionSha256: '0'.repeat(64) } } },
-      };
-      const target: ScheduledMCPTarget = {
+      const target: RunGrantTarget = {
         resource: {
           serverName: 'Files',
           url: server.url,
@@ -1003,24 +1029,35 @@ it.each(['root', 'child'])(
         ],
         policyRevision: '',
       };
-      target.resource.configurationRevision = getScheduledMCPConfigurationRevision(
+      target.resource.configurationRevision = getRunGrantConfigurationRevision(
         definition,
         target.resource,
       );
-      target.policyRevision = getScheduledMCPPolicyRevision(target.permittedTools, policy.Files);
-      const resolveEnrollment = async () => structuredClone([target]);
-      const consent = createScheduleMCPConsentService({
-        storage: f.methods,
+      target.policyRevision = getRunGrantPolicyRevision(target.permittedTools);
+      const resolveEnrollment = async () =>
+        structuredClone([
+          dropped
+            ? {
+                ...target,
+                permittedTools: target.permittedTools.map((selection) => ({
+                  ...selection,
+                  tools: ['other'],
+                })),
+              }
+            : target,
+        ]);
+      const consent = createRunGrantService({
+        storage: f.storage,
         resolveEnrollment,
         getLimits: async () => ({ enabled: true, maxLifetimeHours: 24 }),
         canUse: async () => true,
-        checkToolPolicy: async () => true,
       });
       const offer = await consent.view(f.identity);
       await consent.confirm(f.identity, {
         offerDigest: offer.offer!.digest,
         expectedRevision: offer.revision,
         lifetimeHours: 1,
+        allow: { Files: ['echo'] },
       });
       const bearer = jest.fn(
         async (): Promise<ScheduledMCPBearerResult> => ({
@@ -1032,6 +1069,8 @@ it.each(['root', 'child'])(
           resourceUrl: server.url,
         }),
       );
+      // Both are placed for the schedule's authenticated owner, as the run host places them.
+      const principal = actingPrincipal({ id: f.identity.ownerId, tenantId: f.identity.tenantId });
       attachScheduledMCPBearer(
         context,
         f.identity,
@@ -1040,11 +1079,23 @@ it.each(['root', 'child'])(
           resolveEnrollment,
           resolveBearer: bearer,
         }),
+        'invoke',
+        undefined,
+        { principal },
       );
-      await createScheduleMCPExecution({
-        storage: f.methods,
-        loadAuthorization: async () => ({ authority: consent.authority, policy }),
-      }).attach(context, f.identity, 'invoke', true);
+      await createRunGrantExecution({
+        storage: f.storage,
+        /** Only the per-call check sees the change, after the bearer host has accepted. */
+        loadAuthorization: async () => ({
+          authority: {
+            ...consent.authority,
+            authorize: (request, options) => {
+              dropped = true;
+              return consent.authority.authorize(request, options);
+            },
+          },
+        }),
+      }).attach(context, f.identity, 'invoke', true, { principal });
       server.issuedTokens.add('policy-only');
       server.tokenIssueTimes.set('policy-only', Date.now());
       const persist = f.service.engineDeps.methods.recordMCPToolAuthFailure;
@@ -1071,7 +1122,7 @@ it.each(['root', 'child'])(
               flowManager,
               requestScopedConnections: context,
               scheduledBearerInvocation: bindScheduledMCPBearerInvocation(context, agentId, 'echo'),
-              scheduledMCPInvocation: bindScheduledMCPInvocation(context, agentId, 'echo'),
+              scheduledMCPInvocation: bindRunGrantInvocation(context, agentId, 'echo'),
             });
           } catch (error) {
             failure = error;
@@ -1111,7 +1162,7 @@ it.each(['root', 'child'])(
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(writes).toHaveBeenCalled();
       expect(bearer).toHaveBeenCalledTimes(1);
-      expect(failure).toBeInstanceOf(ScheduledMCPPolicyError);
+      expect(failure).toBeInstanceOf(RunGrantPolicyError);
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(resultReturned).toBe(false);
       expect(provider).not.toHaveBeenCalled();
@@ -1262,17 +1313,11 @@ it.each(['connect', 'SSE retry'] as const)(
         f.job.createdAt,
       );
       const writes = jest.spyOn(f.service.engineDeps.methods, 'recordRunOutcome');
-      const settlement = f.service.recordScheduleOutcome(f.outcome);
-      const early = await Promise.race([
-        settlement,
-        new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 100)),
-      ]);
-      const abortedBeforeRelease = captured?.aborted;
+      // The bearer work is still held here, so this settles only once that work is cancelled.
+      await expect(f.service.recordScheduleOutcome(f.outcome)).resolves.toBe(true);
+      expect(captured?.aborted).toBe(true);
       released();
       await rejected;
-      await settlement;
-      expect(abortedBeforeRelease).toBe(true);
-      expect(early).toBe(true);
       expect(writes).toHaveBeenCalledTimes(1);
       expect(dispatched).toBe(before);
       expect(failures).not.toHaveBeenCalled();
@@ -1379,16 +1424,12 @@ it.each(['cooperative', 'ignores abort'] as const)(
     let sibling: MCPConnection | undefined;
     try {
       await started;
-      const outcome = await Promise.race([
-        pending,
-        new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 250)),
-      ]);
-      const abortedBeforeRelease = waiterSignal?.aborted;
+      // The credential is still held here, so only the initialize timeout can end this.
+      await expect(pending).resolves.toMatchObject({
+        message: expect.stringContaining('timeout'),
+      });
+      expect(waiterSignal?.aborted).toBe(true);
       release();
-      await pending;
-      expect(outcome).not.toBe('still waiting');
-      expect(outcome).toMatchObject({ message: expect.stringContaining('timeout') });
-      expect(abortedBeforeRelease).toBe(true);
       expect(ownerSignal?.aborted).toBe(false);
       expect(close).toHaveBeenCalled();
       expect(disposed).toHaveLength(1);
@@ -1452,6 +1493,42 @@ it.each(['cooperative', 'ignores abort'] as const)(
   30_000,
 );
 
+const DEADLINE_MS = 40;
+
+/**
+ * Lets deadlines of `DEADLINE_MS` run out only once `seen` is true. The cases below need the denial
+ * first and the deadline second, and on a busy machine the denial can take longer than the deadline.
+ */
+function holdDeadlines(seen: () => boolean) {
+  const { setTimeout: start } = global;
+  const abortAfter = AbortSignal.timeout.bind(AbortSignal);
+  const hold = (expire: () => void) => {
+    const timer = setInterval(() => {
+      if (!seen()) return;
+      clearInterval(timer);
+      expire();
+    }, DEADLINE_MS);
+    return timer;
+  };
+  const timers = jest
+    .spyOn(global, 'setTimeout')
+    .mockImplementation((expire, ms, ...args) =>
+      ms === DEADLINE_MS ? hold(() => expire(...args)) : start(expire, ms, ...args),
+    );
+  const signals = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    if (ms !== DEADLINE_MS) return abortAfter(ms);
+    const controller = new AbortController();
+    hold(() => controller.abort(new DOMException('The operation timed out', 'TimeoutError')));
+    return controller.signal;
+  });
+  return {
+    restore: () => {
+      timers.mockRestore();
+      signals.mockRestore();
+    },
+  };
+}
+
 describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admission', (phase) => {
   it.each(['authority denial', 'HTTP rejection', 'HTTP forbidden'] as const)(
     'keeps a known %s behind durable admission after the real SDK deadline',
@@ -1508,6 +1585,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
         }),
       } as unknown as MCPServersRegistry);
       let outcome: Promise<unknown> | undefined;
+      let deadlines: ReturnType<typeof holdDeadlines> | undefined;
       try {
         const persist = f.service.engineDeps.methods.recordMCPToolAuthFailure;
         jest
@@ -1552,13 +1630,17 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
           ...(phase !== 'tool' && { capabilityProfile: MCP_APPS_CAPABILITY_PROFILE }),
         });
         await connection.fetchToolsSnapshot();
-        if (phase === 'App SDK read') connection.timeout = 40;
-        let sdkTimeout: unknown;
+        if (phase === 'App SDK read') connection.timeout = DEADLINE_MS;
+        deadlines = holdDeadlines(() => record.mock.calls.length > 0);
+        let expire: (error: unknown) => void = () => undefined;
+        const expired = new Promise<unknown>((resolve) => {
+          expire = resolve;
+        });
         const request = connection.client.request.bind(connection.client);
         jest.spyOn(connection.client, 'request').mockImplementation((...args) => {
           if (phase !== 'tool' && args[0].method === 'resources/read') rejectTransport = true;
           return request(...args).catch((error) => {
-            sdkTimeout = error;
+            expire(error);
             throw error;
           });
         });
@@ -1583,13 +1665,13 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
                   'root',
                   'echo',
                 ),
-                options: { timeout: phase === 'tool' ? 40 : 2000, maxTotalTimeout: 2000 },
+                options: { timeout: phase === 'tool' ? DEADLINE_MS : 2000, maxTotalTimeout: 2000 },
                 mcpApps: {
                   enabled: phase !== 'tool',
                   legacyHtmlEnabled: true,
                   operationLimits: {
                     ...DEFAULT_MCP_APP_OPERATION_LIMITS,
-                    timeoutMs: phase === 'App budget read' ? 40 : 200,
+                    ...(phase === 'App budget read' && { timeoutMs: DEADLINE_MS }),
                   },
                 },
               });
@@ -1619,10 +1701,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
             modelReturned = true;
             return result;
           });
-        const deadline = Date.now() + 2000;
-        while (!sdkTimeout && Date.now() < deadline)
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(sdkTimeout).toMatchObject({ code: -32001 });
+        expect(await expired).toMatchObject({ code: -32001 });
         expect(record).toHaveBeenCalledWith(expect.objectContaining({ failure: failure.failure }));
         expect(modelReturned).toBe(false);
         expect((await f.store.getJob(f.job.streamId))?.scheduleMCPFailure).toMatchObject({
@@ -1643,6 +1722,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
         available = true;
         await outcome?.catch(() => undefined);
         await cleanupMCPRequestContext(context);
+        deadlines?.restore();
         registry.mockRestore();
         MCPConnection.clearCooldown('Files');
         await server.close();
@@ -1797,7 +1877,7 @@ it.each(['reused caller', 'creating caller', 'SDK deadline'] as const)(
 
 redisDescribe('retained creation recovery across worker loss', () => {
   it('repairs a retained creation from its durable Mongo run after the creator exits before indexing', async () => {
-    const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+    const redis = new Redis(REDIS_URI!, { lazyConnect: true });
     await redis.connect();
     const f = await fixture(new RedisJobStore(redis, { runningTtl: 1 }), true);
     let worker: ReturnType<typeof spawn> | undefined;
@@ -1815,11 +1895,11 @@ redisDescribe('retained creation recovery across worker loss', () => {
         [
           '-e',
           `const Redis=require('ioredis');const {RedisJobStore}=require('./dist/index.cjs');
-        const redis=new Redis({path:process.argv[1]});const store=new RedisJobStore(redis,{runningTtl:1});
+        const redis=new Redis(process.argv[1]);const store=new RedisJobStore(redis,{runningTtl:1});
         store.reconcileJobMembership=async()=>{process.stdout.write('committed\\n');await new Promise(()=>{});};
         store.createJob(process.argv[2],process.argv[3],process.argv[2],undefined,JSON.parse(process.argv[4])).catch(()=>process.exit(2));
         setInterval(()=>{},1000);`,
-          process.env.B2_REDIS_SOCKET!,
+          REDIS_URI!,
           f.job.streamId,
           f.owner,
           JSON.stringify(metadata),
@@ -1866,6 +1946,7 @@ redisDescribe('retained creation recovery across worker loss', () => {
         worker.kill('SIGKILL');
         await exited;
       }
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }
@@ -1967,12 +2048,8 @@ describe.each(['preparation', 'initialization'] as const)('%s ownership', (phase
         expect(context.pending.size).toBe(1);
         const cancelled = cancelledCaller === 'creator' ? first : second;
         (cancelledCaller === 'creator' ? creator : follower).abort();
-        const cancellationResult = await Promise.race([
-          cancelled,
-          new Promise((r) => setTimeout(() => r('still waiting'), 100)),
-        ]);
-        expect(cancellationResult).not.toBe('still waiting');
-        expect(Reflect.get(cancellationResult as object, 'name')).toBe('AbortError');
+        // The shared connection is still held here, so only the caller's own abort can end this.
+        expect(Reflect.get((await cancelled) as object, 'name')).toBe('AbortError');
         expect(sharedSignal?.aborted).toBe(false);
         expect(context.pending.size).toBe(1);
         release();
@@ -2037,7 +2114,7 @@ describe.each(['authority', 'provider'] as const)('%s observation', (source) => 
         requiresOAuth: false,
         headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
       };
-      const target: ScheduledMCPTarget = {
+      const target: RunGrantTarget = {
         resource: {
           serverName: 'Files',
           url: server.url,
@@ -2050,7 +2127,7 @@ describe.each(['authority', 'provider'] as const)('%s observation', (source) => 
         permittedTools: [{ agentId: 'root', tools: ['echo'] }],
         policyRevision: 'read-only',
       };
-      target.resource.configurationRevision = getScheduledMCPConfigurationRevision(
+      target.resource.configurationRevision = getRunGrantConfigurationRevision(
         definition,
         target.resource,
       );
@@ -2104,6 +2181,7 @@ describe.each(['authority', 'provider'] as const)('%s observation', (source) => 
                   },
             authority: {
               lookupConsent: async () => ({ state: 'missing' }),
+              standing: async () => ({ state: 'authorized' }),
               authorize: async () =>
                 deny && source === 'authority'
                   ? { state: 'denied', failure: observedFailure }
@@ -2118,7 +2196,11 @@ describe.each(['authority', 'provider'] as const)('%s observation', (source) => 
           }),
           'invoke',
           undefined,
-          { onFailure: record },
+          {
+            onFailure: record,
+            // Placed for the schedule's authenticated owner, as preparing its request does.
+            principal: actingPrincipal({ id: f.identity.ownerId, tenantId: f.identity.tenantId }),
+          },
         );
         server.issuedTokens.add('observed-only');
         server.tokenIssueTimes.set('observed-only', Date.now());

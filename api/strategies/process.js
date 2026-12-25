@@ -1,5 +1,10 @@
 const { FileSources } = require('librechat-data-provider');
-const { getBalanceConfig, provisionSocialUser } = require('@librechat/api');
+const {
+  getBalanceConfig,
+  importSocialAvatar,
+  provisionSocialUser,
+  deleteReplacedAvatar,
+} = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getAppConfig } = require('~/server/services/Config');
@@ -33,13 +38,12 @@ const handleExistingUser = async (oldUser, avatarUrl, appConfig, email) => {
   if (avatarUrl && isLocal && (!oldUser?.avatar || !hasManualFlag)) {
     updatedAvatar = avatarUrl;
   } else if (avatarUrl && !isLocal && (!oldUser?.avatar || !hasManualFlag)) {
-    const userId = oldUser._id;
-    const resizedBuffer = await resizeAvatar({
-      userId,
-      input: avatarUrl,
+    updatedAvatar = await importSocialAvatar({
+      avatarUrl,
+      resizeAvatar,
+      userId: oldUser._id,
+      processAvatar: (params) => getStrategyFunctions(fileStrategy).processAvatar(params),
     });
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    updatedAvatar = await processAvatar({ buffer: resizedBuffer, userId, manual: 'false' });
   }
 
   if (updatedAvatar) {
@@ -54,6 +58,15 @@ const handleExistingUser = async (oldUser, avatarUrl, appConfig, email) => {
   if (Object.keys(updates).length > 0) {
     await updateUser(oldUser._id, updates);
   }
+
+  await deleteReplacedAvatar({
+    previous: oldUser.avatar,
+    next: updates.avatar,
+    user: { id: String(oldUser._id), tenantId: oldUser.tenantId },
+    config: appConfig,
+    strategy: fileStrategy,
+    getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+  });
 };
 
 /**
@@ -70,17 +83,13 @@ const finishNewSocialUser = async (newUserId, avatarUrl, appConfig) => {
   const isLocal = fileStrategy === FileSources.local;
 
   if (avatarUrl && !isLocal) {
-    const resizedBuffer = await resizeAvatar({
+    await importSocialAvatar({
+      avatarUrl,
+      resizeAvatar,
       userId: newUserId,
-      input: avatarUrl,
+      processAvatar: (params) => getStrategyFunctions(fileStrategy).processAvatar(params),
+      save: (avatar) => updateUser(newUserId, { avatar }),
     });
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    const avatar = await processAvatar({
-      buffer: resizedBuffer,
-      userId: newUserId,
-      manual: 'false',
-    });
-    await updateUser(newUserId, { avatar });
   }
 
   return await getUserById(newUserId);
@@ -137,7 +146,12 @@ const createSocialUser = async ({
     findBalanceByUser,
     finishNewUser: (user, appConfig) => finishNewSocialUser(user._id, avatarUrl, appConfig),
     refreshExistingUser: (user, accountConfig) =>
-      handleExistingUser(user, avatarUrl, accountConfig, email),
+      handleExistingUser(
+        user,
+        avatarUrl,
+        accountConfig,
+        emailVerified === true ? email : undefined,
+      ),
   });
 
 module.exports = {

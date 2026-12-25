@@ -1,5 +1,5 @@
-import { ContentTypes } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import { ContentTypes, getPendingToolApproval } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import { findLiveAskUserQuestion } from '../ask';
 
 /** The message the pause predicates judge: the caller's resolved active-branch
@@ -41,14 +41,14 @@ export function hasLiveToolApproval(
   if (!Array.isArray(content)) {
     return false;
   }
-  return content.some((part: TMessageContentParts | undefined) => {
+  return content.some((part: StoredContentPart | undefined) => {
     if (part?.type !== ContentTypes.TOOL_CALL) {
       return false;
     }
     const toolCall = part[ContentTypes.TOOL_CALL] as
       | { approval?: unknown; output?: string | null }
       | undefined;
-    return toolCall?.approval != null && (toolCall.output?.length ?? 0) === 0;
+    return getPendingToolApproval(toolCall) != null;
   });
 }
 

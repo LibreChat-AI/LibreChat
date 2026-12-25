@@ -11,6 +11,15 @@ import type { UsageMetadata } from '../interfaces/IJobStore';
 /** Suppress winston Console transport output (survives jest.resetModules) */
 jest.spyOn(console, 'log').mockImplementation();
 
+/** Each test resets the module registry to load the code under test afresh, which also re-evaluated
+ * these packages every time. They hold no state, so one copy serves every load. */
+const mockDataProvider = jest.requireActual('librechat-data-provider');
+const mockDataSchemas = jest.requireActual('@librechat/data-schemas');
+const mockAgents = jest.requireActual('@librechat/agents');
+jest.mock('librechat-data-provider', () => mockDataProvider);
+jest.mock('@librechat/data-schemas', () => mockDataSchemas);
+jest.mock('@librechat/agents', () => mockAgents);
+
 describe('CollectedUsage - InMemoryJobStore', () => {
   beforeEach(() => {
     jest.resetModules();
@@ -401,6 +410,65 @@ describe('AbortJob - Text and CollectedUsage', () => {
           model: 'gpt-4.1',
         }),
       }),
+    );
+
+    await GenerationJobManager.destroy();
+  });
+
+  it('keeps what started a triggered turn on the job, for a resumed stream and a stopped turn', async () => {
+    const { GenerationJobManager } = await import('../GenerationJobManager');
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore(),
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+      cleanupOnComplete: false,
+    });
+    GenerationJobManager.initialize();
+
+    const trigger = {
+      event: { type: 'subagent.completion', occurredAt: '2026-11-20T10:00:00.000Z' },
+      subject: { kind: 'schedule', id: 'schedule-1' },
+    };
+    const start = async (streamId: string, extra: Record<string, unknown>) => {
+      await GenerationJobManager.createJob(streamId, 'user-1');
+      await GenerationJobManager.updateMetadata(streamId, { responseMessageId: `${streamId}-r` });
+      await GenerationJobManager.emitChunk(streamId, {
+        created: true,
+        streamId,
+        message: {
+          messageId: `${streamId}-u`,
+          parentMessageId: 'parent-message-1',
+          conversationId: streamId,
+          text: 'A task has settled.',
+          sender: 'User',
+          isCreatedByUser: true,
+          ...extra,
+        },
+      } as never);
+    };
+    const woken = `woken-${Date.now()}`;
+    const typed = `typed-${Date.now()}`;
+    await start(woken, { trigger });
+    await start(typed, {});
+
+    expect((await GenerationJobManager.getResumeState(woken))?.userMessage?.trigger).toEqual(
+      trigger,
+    );
+    expect((await GenerationJobManager.getResumeState(typed))?.userMessage).not.toHaveProperty(
+      'trigger',
+    );
+
+    const stopped = await GenerationJobManager.abortJob(woken);
+    const plain = await GenerationJobManager.abortJob(typed);
+
+    expect(stopped.finalEvent).toEqual(
+      expect.objectContaining({ requestMessage: expect.objectContaining({ trigger }) }),
+    );
+    expect((plain.finalEvent as { requestMessage?: object }).requestMessage).not.toHaveProperty(
+      'trigger',
     );
 
     await GenerationJobManager.destroy();

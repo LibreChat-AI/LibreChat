@@ -1,6 +1,59 @@
-import { Providers } from '@librechat/agents';
-import { mbToBytes } from 'librechat-data-provider';
-import { validatePdf, validateBedrockDocument, validateVideo, validateAudio } from './validation';
+import { logger } from '@librechat/data-schemas';
+import { Providers, StandardGraph } from '@librechat/agents';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
+import { mbToBytes, pdfPageCountSchema } from 'librechat-data-provider';
+import type { ServerRequest } from '~/types';
+import {
+  validatePdf,
+  validateVideo,
+  validateAudio,
+  validateBedrockDocument,
+  getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit,
+} from './validation';
+import { countFormattedMessageTokens, createCachedTokenCounter } from '~/agents/client';
+import { encodeAndFormatDocuments } from './encode/document';
+import * as parser from './pdf-process';
+
+/** Builds a valid PDF with `pages` real pages and optional incremental-update page rewrites. */
+function createValidPdf(pages: number, incrementalRewrites = 0, tag = ''): Buffer {
+  const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>', ''];
+  const kids: string[] = [];
+  for (let page = 1; page <= pages; page++) {
+    const index = objects.length;
+    kids.push(`${index} 0 R`);
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>');
+  }
+  objects[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>`;
+  let pdf = `%PDF-1.7\n${tag ? `% ${tag}\n` : ''}`;
+  const offsets = [0];
+  for (let i = 1; i < objects.length; i++) {
+    offsets.push(pdf.length);
+    pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const startXref = pdf.length;
+  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  pdf += offsets
+    .slice(1)
+    .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
+    .join('');
+  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${startXref}\n%%EOF\n`;
+
+  if (incrementalRewrites > 0) {
+    const updates: Array<[number, number]> = [];
+    for (let i = 0; i < incrementalRewrites; i++) {
+      const objNum = 3 + i;
+      updates.push([objNum, pdf.length]);
+      pdf += `${objNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 0 >>\nendobj\n`;
+    }
+    const incXref = pdf.length;
+    pdf += `xref\n3 ${incrementalRewrites}\n`;
+    pdf += updates.map(([, offset]) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+    pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R /Prev ${startXref} >>\nstartxref\n${incXref}\n%%EOF\n`;
+  }
+
+  return Buffer.from(pdf, 'ascii');
+}
 
 describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
   /** Helper to create a PDF buffer with valid header */
@@ -23,12 +76,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(12);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('12MB');
-      expect(result.error).toContain('10MB');
+      expect(result.error).toContain('52MB');
+      expect(result.error).toContain('50MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -42,8 +95,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = 50 * 1024 * 1024; // 50MB (higher than 10MB provider default)
-      const pdfBuffer = createMockPdfBuffer(12); // Between provider default and configured limit
+      const configuredLimit = 100 * 1024 * 1024; // 100MB (higher than 50MB provider default)
+      const pdfBuffer = createMockPdfBuffer(60); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -81,6 +134,53 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
   describe('validatePdf - Anthropic provider', () => {
     const provider = Providers.ANTHROPIC;
 
+    it.each([false, true])(
+      'budgets a large one-page PDF by page count (shared: %s)',
+      async (shared) => {
+        const pdf = createValidPdf(1, 0, 'x'.repeat(1_000_000));
+        const file = {
+          filename: 'scan.pdf',
+          filepath: 'scan.pdf',
+          file_id: 'scan',
+          source: 'local',
+          type: 'application/pdf',
+          bytes: pdf.length,
+        };
+        const { documents } = await encodeAndFormatDocuments(
+          {} as ServerRequest,
+          [file],
+          {
+            provider,
+            recipients: shared ? [{ provider: Providers.GOOGLE }] : [],
+            inlineContent: new Map([[file, pdf.toString('base64')]]),
+          },
+          jest.fn(),
+        );
+        const counter = await createCachedTokenCounter('claude');
+        const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
+        const tokens = countFormattedMessageTokens({ role: 'user', content: documents }, 'claude');
+        expect(tokens).toBeGreaterThanOrEqual(2200);
+        expect(tokens).toBeLessThan(2300);
+        expect(counter(message) - counter(new HumanMessage({ content: [] }))).toBe(2310);
+
+        const graph = new StandardGraph({
+          runId: 'pdf-budget',
+          agents: [
+            { agentId: 'primary', provider, maxContextTokens: 8000, summarizationEnabled: false },
+          ],
+          tokenCounter: counter,
+          indexTokenCountMap: { 0: tokens },
+        });
+        graph.overrideTestModel(['Read the scan.']);
+        await graph
+          .createAgentNode('primary')
+          .invoke(
+            { messages: [message] },
+            { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
+          );
+      },
+    );
+
     it('should accept PDF within provider limit when no config provided', async () => {
       const pdfBuffer = createMockPdfBuffer(20);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
@@ -90,12 +190,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(35);
+      const pdfBuffer = createMockPdfBuffer(98);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('35MB');
-      expect(result.error).toContain('32MB');
+      expect(result.error).toContain('98MB');
+      expect(result.error).toContain('96MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -109,8 +209,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = mbToBytes(50); // 50MB (higher than 32MB provider default)
-      const pdfBuffer = createMockPdfBuffer(35); // Between provider default and configured limit
+      const configuredLimit = mbToBytes(200); // 200MB (higher than 96MB provider default)
+      const pdfBuffer = createMockPdfBuffer(100); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -142,6 +242,180 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
 
       expect(result.isValid).toBe(false);
       expect(result.error).toContain('too small');
+    });
+  });
+
+  describe('validatePdf - Anthropic page limit', () => {
+    const provider = Providers.ANTHROPIC;
+
+    it('should use the parsed page count, not raw /Type /Page matches', async () => {
+      // An incremental update leaves 20 superseded page objects in the file (106 raw matches for 86 real pages).
+      const resaved = createValidPdf(86, 20, 'resaved-86');
+      expect(resaved.toString('binary').match(/\/Type[\s]*\/Page[^s]/g)).toHaveLength(106);
+      const spy = jest.spyOn(parser, 'parsePdfInProcess');
+
+      const result = await validatePdf(resaved, resaved.length, provider);
+
+      expect(result.isValid).toBe(true);
+      expect(spy).toHaveBeenCalledWith(resaved, pdfPageCountSchema.parse({}));
+    });
+
+    it('should reject more than 100 pages on a 200k-context model', async () => {
+      const pdf101 = createValidPdf(101, 0, 'reject-200k');
+      const result = await validatePdf(
+        pdf101,
+        pdf101.length,
+        provider,
+        undefined,
+        'claude-haiku-4-5',
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.error).toBe("PDF has 101 pages, exceeding Anthropic's 100-page limit");
+    });
+
+    it('should apply the 100-page limit when the model is unknown', async () => {
+      const pdf101 = createValidPdf(101, 0, 'unknown-model');
+      const result = await validatePdf(pdf101, pdf101.length, provider);
+
+      expect(result.isValid).toBe(false);
+      expect(result.error).toContain('100-page limit');
+    });
+
+    it('should accept up to 600 pages on a 1M-context model', async () => {
+      const pdf600 = createValidPdf(600, 0, 'accept-1m');
+      const result = await validatePdf(
+        pdf600,
+        pdf600.length,
+        provider,
+        undefined,
+        'claude-opus-5-5',
+      );
+
+      expect(result.isValid).toBe(true);
+    });
+
+    it('should accept up to 600 pages on a Vertex-formatted 1M-context model ID', async () => {
+      expect(getAnthropicPdfPageLimit('claude-opus-5-5@20260901')).toBe(600);
+      const pdf600 = createValidPdf(600, 0, 'accept-vertex-1m');
+      const result = await validatePdf(
+        pdf600,
+        pdf600.length,
+        provider,
+        undefined,
+        'claude-opus-5-5@20260901',
+      );
+
+      expect(result.isValid).toBe(true);
+    });
+
+    it('should reject more than 600 pages on a 1M-context model', async () => {
+      const pdf601 = createValidPdf(601, 0, 'reject-1m');
+      const result = await validatePdf(
+        pdf601,
+        pdf601.length,
+        provider,
+        undefined,
+        'claude-opus-5-5',
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.error).toBe("PDF has 601 pages, exceeding Anthropic's 600-page limit");
+    });
+
+    it('should parse each PDF only once across repeated validations and model switches', async () => {
+      const pdf150 = createValidPdf(150, 0, 'cached-150');
+      const spy = jest.spyOn(parser, 'parsePdfInProcess');
+
+      const allowed = await validatePdf(
+        pdf150,
+        pdf150.length,
+        provider,
+        undefined,
+        'claude-opus-5-5',
+      );
+      const rejected = await validatePdf(
+        pdf150,
+        pdf150.length,
+        provider,
+        undefined,
+        'claude-haiku-4-5',
+      );
+
+      expect(allowed.isValid).toBe(true);
+      expect(rejected.isValid).toBe(false);
+      expect(rejected.error).toBe("PDF has 150 pages, exceeding Anthropic's 100-page limit");
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the deployment limits and scopes cached results to those limits', async () => {
+      const pdf = createValidPdf(2, 0, 'configured-limits');
+      const spy = jest.spyOn(parser, 'parsePdfInProcess');
+      const limits = { timeoutMs: 5_000, maxMemoryMiB: 300 };
+
+      await validatePdf(pdf, pdf.length, provider, undefined, undefined, limits);
+      await validatePdf(pdf, pdf.length, provider, undefined, undefined, limits);
+      await validatePdf(pdf, pdf.length, provider);
+
+      expect(spy).toHaveBeenNthCalledWith(1, pdf, limits);
+      expect(spy).toHaveBeenNthCalledWith(2, pdf, pdfPageCountSchema.parse({}));
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('should deduplicate concurrent page counts for the same PDF bytes', async () => {
+      const pdf150 = createValidPdf(150, 0, 'concurrent-150');
+      const parse = parser.parsePdfInProcess;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const spy = jest
+        .spyOn(parser, 'parsePdfInProcess')
+        .mockImplementation(async (input, limits) => {
+          signalStarted();
+          await gate;
+          return parse(input, limits);
+        });
+
+      const first = validatePdf(pdf150, pdf150.length, provider, undefined, 'claude-opus-5-5');
+      await started;
+      const second = validatePdf(pdf150, pdf150.length, provider, undefined, 'claude-haiku-4-5');
+
+      releaseGate();
+      const [allowed, rejected] = await Promise.all([first, second]);
+
+      expect(allowed.isValid).toBe(true);
+      expect(rejected.isValid).toBe(false);
+      expect(rejected.error).toBe("PDF has 150 pages, exceeding Anthropic's 100-page limit");
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('terminates a parser that runs past the deadline and frees the slot for the next file', async () => {
+      const input = createValidPdf(2, 0, 'parser-deadline');
+
+      const limits = pdfPageCountSchema.parse({});
+      await expect(
+        parser.parsePdfInProcess(input, { ...limits, timeoutMs: 1 }),
+      ).resolves.toBeNull();
+      await expect(parser.parsePdfInProcess(input, limits)).resolves.toBe(2);
+    });
+
+    it('should leave the page limit to the provider when the PDF cannot be parsed', async () => {
+      const malformed = Buffer.from('%PDF-1.7\nnot a valid pdf structure\n', 'latin1');
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+
+      const result = await validatePdf(malformed, malformed.length, provider);
+
+      expect(result.isValid).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'Could not count PDF pages, leaving the page limit to the provider',
+      );
+      warn.mockRestore();
     });
   });
 
@@ -380,6 +654,21 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
   });
 
+  describe('getBedrockDocumentLimit', () => {
+    const claude4 = 'anthropic.claude-sonnet-4-20250514-v1:0';
+
+    it('is 4.5MB by default and 32MB for a type the model exempts', () => {
+      expect(getBedrockDocumentLimit('text/csv')).toBe(mbToBytes(4.5));
+      expect(getBedrockDocumentLimit('application/pdf', undefined, claude4)).toBe(mbToBytes(32));
+      expect(getBedrockDocumentLimit('text/csv', undefined, claude4)).toBe(mbToBytes(4.5));
+    });
+
+    it('gives way to a limit the operator set, lower or higher', () => {
+      expect(getBedrockDocumentLimit('text/csv', mbToBytes(2))).toBe(mbToBytes(2));
+      expect(getBedrockDocumentLimit('text/csv', mbToBytes(10))).toBe(mbToBytes(10));
+    });
+  });
+
   describe('validateBedrockDocument - non-PDF types', () => {
     it('should accept CSV within 4.5MB limit', async () => {
       const fileSize = 2 * 1024 * 1024;
@@ -483,12 +772,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(25);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('25MB');
-      expect(result.error).toContain('20MB');
+      expect(result.error).toContain('52MB');
+      expect(result.error).toContain('50MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -502,8 +791,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = 50 * 1024 * 1024; // 50MB (higher than 20MB provider default)
-      const pdfBuffer = createMockPdfBuffer(25); // Between provider default and configured limit
+      const configuredLimit = 100 * 1024 * 1024; // 100MB (higher than 50MB provider default)
+      const pdfBuffer = createMockPdfBuffer(60); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -603,11 +892,11 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should use provider limit when configured limit is undefined', async () => {
-      const pdfBuffer = createMockPdfBuffer(12);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, Providers.OPENAI, undefined);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('10MB');
+      expect(result.error).toContain('50MB');
     });
   });
 
@@ -699,12 +988,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject video exceeding provider limit when no config provided', async () => {
-        const videoBuffer = createMockMediaBuffer(25);
+        const videoBuffer = createMockMediaBuffer(77);
         const result = await validateVideo(videoBuffer, videoBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('25MB');
-        expect(result.error).toContain('20MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -723,8 +1012,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(50); // 50MB (higher than 20MB provider default)
-        const videoBuffer = createMockMediaBuffer(25); // Between provider default and configured limit
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
+        const videoBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateVideo(
           videoBuffer,
           videoBuffer.length,
@@ -771,12 +1060,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject audio exceeding provider limit when no config provided', async () => {
-        const audioBuffer = createMockMediaBuffer(25);
+        const audioBuffer = createMockMediaBuffer(77);
         const result = await validateAudio(audioBuffer, audioBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('25MB');
-        expect(result.error).toContain('20MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -795,8 +1084,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(50); // 50MB (higher than 20MB provider default)
-        const audioBuffer = createMockMediaBuffer(25); // Between provider default and configured limit
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
+        const audioBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateAudio(
           audioBuffer,
           audioBuffer.length,

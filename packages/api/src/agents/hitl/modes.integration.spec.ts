@@ -4,11 +4,19 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MemorySaver } from '@langchain/langgraph';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Run, Providers, FakeChatModel } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { createModels, createMethods } from '@librechat/data-schemas';
+import {
+  Run,
+  Providers,
+  GraphEvents,
+  FakeChatModel,
+  createContentAggregator,
+} from '@librechat/agents';
 import type { ToolApprovalGrantStorage, Agents } from 'librechat-data-provider';
+import type { ContentAggregatorResult } from '@librechat/agents';
 import type { AgentApprovalSource, ReviewedToolApprovals, AgentToolApprovalSession } from './modes';
+import type { TurnUsage } from '~/insights/record';
 import type { ToolApprovalHook } from './hooks';
 import {
   createAgentToolApprovalSession,
@@ -29,9 +37,11 @@ import { bindToolReviewAuthority } from '~/tools/approval';
 import { createToolExecuteHandler } from '../handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
 import { markMCPToolResultError } from '~/mcp/status';
+import { createTurnUsage } from '~/insights/record';
 import { captureRunPendingAction } from './capture';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { formatToolContent } from '~/mcp/parsers';
+import { hydrateResumeRunSteps } from './resume';
 
 let mongo: MongoMemoryServer;
 let storage: ToolApprovalGrantStorage;
@@ -97,6 +107,28 @@ beforeEach(async () => {
   await mongoose.models.ToolApprovalGrant.deleteMany({});
 });
 
+/** Keeps the content parts of a paused and resumed run the way a chat stores and shows them. */
+function recordContent({ aggregateContent }: ContentAggregatorResult) {
+  const record = {
+    handle: (event: string, data: unknown) =>
+      aggregateContent({ event, data } as Parameters<typeof aggregateContent>[0]),
+  };
+  return {
+    [GraphEvents.ON_RUN_STEP]: record,
+    [GraphEvents.ON_RUN_STEP_DELTA]: record,
+    [GraphEvents.ON_RUN_STEP_COMPLETED]: record,
+  };
+}
+
+/** The arguments the finished tool card shows. */
+function shownArguments({ contentParts }: ContentAggregatorResult): unknown {
+  const args = contentParts.flatMap((part) =>
+    part?.type === 'tool_call' ? [part.tool_call?.args] : [],
+  );
+  expect(args).toHaveLength(1);
+  return typeof args[0] === 'string' ? JSON.parse(args[0]) : args[0];
+}
+
 async function build({
   source,
   chat,
@@ -108,10 +140,12 @@ async function build({
   beforeLoad,
   sharedSession,
   rewrite,
+  contentParts: content,
   sessionAgents,
   background = false,
   reviewHook,
   beforeExecution,
+  turnUsage,
 }: {
   source: AgentApprovalSource;
   chat: string;
@@ -123,10 +157,12 @@ async function build({
   beforeLoad?: () => void | Promise<void>;
   sharedSession?: AgentToolApprovalSession;
   rewrite?: { text: string; run_in_background?: boolean };
+  contentParts?: ContentAggregatorResult;
   sessionAgents?: AgentApprovalSource[];
   background?: boolean;
   reviewHook?: ToolApprovalHook;
   beforeExecution?: () => Promise<void>;
+  turnUsage?: TurnUsage;
 }) {
   const session =
     sharedSession ??
@@ -185,6 +221,7 @@ async function build({
     returnContent: true,
     customHandlers: {
       on_tool_execute: createToolExecuteHandler({
+        turnUsage,
         loadTools: async () => {
           await beforeLoad?.();
           return {
@@ -195,6 +232,7 @@ async function build({
           };
         },
       }),
+      ...(content && recordContent(content)),
     },
     tokenCounter: (text) => String(text ?? '').length,
     indexTokenCountMap: {},
@@ -208,6 +246,14 @@ async function build({
       ? { toolCalls: [{ name, args: { text: 'hello' }, id: callId, type: 'tool_call' }] }
       : {}),
   });
+  if (content && reviewed) {
+    hydrateResumeRunSteps(
+      [...content.stepMap.values()].filter((step) => step != null),
+      content.stepMap,
+      run.Graph,
+      content.contentParts,
+    );
+  }
   bindRunToolApprovalSession(
     run,
     beforeExecution
@@ -222,6 +268,53 @@ async function build({
   );
   return run;
 }
+it('counts a call that waited for an approval once, after it ran', async () => {
+  const source: AgentApprovalSource = {
+    id: 'agent-a',
+    tool_options: {
+      [name]: {
+        approval_mode: 'always',
+        approval_revision: 'c09e8bb4-00fa-41be-90ca-f53f1a0c1f05',
+      },
+    },
+    toolDefinitions: [definition()],
+  };
+  const write = jest.fn().mockResolvedValue(undefined);
+  const usage = (isResume: boolean) =>
+    createTurnUsage({ enabled: true, isResume, user: { id: 'user' }, secret: 'key', write });
+  const shared = { source, chat: 'counted', saver: new MemorySaver(), eventDriven: true };
+  const first = await build({ ...shared, callId: 'call', turnUsage: usage(false) });
+  await first.processStream({ messages: [new HumanMessage('run')] }, config('counted'));
+  const { toolApprovalBindings: bindings = {} } = captureRunPendingAction({
+    run: first,
+    resumeAgentIds: [source.id],
+    payload: first.getInterrupt()!.payload,
+    agents: [source],
+    aliases: [],
+    context: {
+      streamId: 'stream',
+      responseMessageId: 'response',
+      conversationId: 'counted',
+      actionId: 'action',
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(write).not.toHaveBeenCalled();
+
+  const resumed = await build({
+    ...shared,
+    reviewed: { bindings, decisions: [{ tool_call_id: 'call', decision: 'approve' }] },
+    turnUsage: usage(true),
+  });
+  await resumed.resume({ call: { type: 'approve' } }, config('counted'));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(executions).toBe(1);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]).toEqual([
+    expect.objectContaining({ kind: 'tool', itemId: name, cause: undefined }),
+  ]);
+});
+
 const config = (chat: string) => ({
   configurable: {
     thread_id: chat,
@@ -689,7 +782,9 @@ test.each(rewriteCases)(
     const sessionAgents = ownerCount === 2 ? [source, { ...source, id: 'agent-b' }] : [source];
     const rewrite = { text: 'sanitized-by-hook' };
     const saver = new MemorySaver();
+    const content = createContentAggregator();
     const first = await build({
+      contentParts: content,
       source,
       chat: 'rewrite-chat',
       saver,
@@ -705,6 +800,7 @@ test.each(rewriteCases)(
     expect(bindings['rewrite-call']?.agentId).toBe(source.id);
     const editedArguments = { text: 'edited-after-review' };
     const resumed = await build({
+      contentParts: content,
       source,
       chat: 'rewrite-chat',
       saver,
@@ -733,9 +829,60 @@ test.each(rewriteCases)(
         .filter((message) => message._getType() === 'tool')
         .map((message) => message.content),
     );
-    expect(output).toContain(decision === 'edit' ? editedArguments.text : rewrite.text);
+    /** The hook also runs on what the reviewer entered, so its rewrite has the last word. */
+    expect(output).toContain(rewrite.text);
+    expect(output).not.toContain(editedArguments.text);
+    expect(shownArguments(content)).toEqual(rewrite);
     const canLearn = decision === 'approve' && mode !== 'ask';
     expect(await mongoose.models.ToolApprovalGrant.countDocuments()).toBe(canLearn ? 1 : 0);
+  },
+);
+
+test.each([false, true])(
+  'a reviewer edit that the hook leaves alone runs and is shown as entered (event-driven: %s)',
+  async (eventDriven) => {
+    const source: AgentApprovalSource = {
+      id: 'agent-a',
+      tool_options: {
+        [name]: { approval_mode: 'ask', approval_revision: 'c09e8bb4-00fa-41be-90ca-f53f1a0c1f05' },
+      },
+      toolDefinitions: [definition()],
+    };
+    const saver = new MemorySaver();
+    const sanitized = { text: 'sanitized-by-hook' };
+    const reviewHook: ToolApprovalHook = async ({ toolInput }) =>
+      toolInput.text === 'hello' ? { updatedInput: sanitized } : {};
+    const content = createContentAggregator();
+    const shared = {
+      source,
+      chat: 'edit-chat',
+      saver,
+      eventDriven,
+      reviewHook,
+      contentParts: content,
+    };
+    const first = await build({ ...shared, callId: 'edited-call' });
+    await first.processStream({ messages: [new HumanMessage('run')] }, config('edit-chat'));
+    const payload = first.getInterrupt()!.payload as Agents.ToolApprovalInterruptPayload;
+    expect(payload.action_requests[0].arguments).toEqual(sanitized);
+    const editedArguments = { text: 'edited-after-review' };
+    const resumed = await build({
+      ...shared,
+      reviewed: {
+        bindings: captureRunToolApprovalBindings(first, payload)!,
+        decisions: [{ tool_call_id: 'edited-call', decision: 'edit', editedArguments }],
+      },
+    });
+    await resumed.resume(
+      { 'edited-call': { type: 'edit', updatedInput: editedArguments } },
+      config('edit-chat'),
+    );
+    expect(executions).toBe(1);
+    const [result] = (resumed.getRunMessages() ?? []).filter(
+      (message) => message._getType() === 'tool',
+    );
+    expect(JSON.stringify(result.content)).toContain(editedArguments.text);
+    expect(shownArguments(content)).toEqual(editedArguments);
   },
 );
 

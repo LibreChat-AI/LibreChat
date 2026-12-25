@@ -1,14 +1,15 @@
-import type { TMessage } from 'librechat-data-provider';
 import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
   restoreLiveStatus,
   handoffToReplacement,
+  settleOptimisticConversation,
   clearPendingApprovalForTerminal,
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
 import { completedResponseMessageId } from './messages';
+import { readTerminalHistory } from './history';
 import { getRecoverySteerId } from './start';
 
 /**
@@ -94,28 +95,13 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
   // The status endpoint proved the job terminal. Reconcile persisted
   // content before recovering leftovers, just like the 404 path.
   run.cancelSteerRetryFrames();
-  let persistedMessages: TMessage[] | undefined;
-  try {
-    await host.cache.invalidateMessages(recoveryConvoId, 'none');
-    if (!sub.isCurrent()) {
-      return;
-    }
-    const fetched = await host.cache.fetchMessages(recoveryConvoId);
-    if (!sub.isCurrent()) {
-      return;
-    }
-    if (Array.isArray(fetched)) {
-      persistedMessages = fetched;
-    }
-  } catch (error) {
-    if (!sub.isCurrent()) {
-      return;
-    }
-    host.logger.warn('ResumableSSE', 'Could not reconcile terminal messages after disconnect', {
-      conversationId: recoveryConvoId,
-      error,
-    });
-  }
+  const history = await readTerminalHistory(ctx, recoveryConvoId, {
+    fallback: true,
+    retry: status.status === 'complete' || status.terminalOutcome?.status === 'complete',
+    epoch: status.createdAt ?? status.terminalOutcome?.createdAt ?? generationCreatedAt,
+  });
+  if (history.deferred || !sub.isCurrent()) return;
+  const persistedMessages = history.messages;
 
   const authoritativeValues = [
     ...(persistedMessages ?? []),
@@ -154,8 +140,11 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
   host.cache.removeActiveJob(currentStreamId);
   clearAttachedGenerationCreatedAt(ctx);
   clearPendingApprovalForTerminal(ctx, recoveryConvoId);
-  if (!run.createdStreamIds.has(currentStreamId) && run.optimisticStreamIds.has(currentStreamId)) {
-    host.cache.removeConversation(currentStreamId);
+  if (!(await settleOptimisticConversation(ctx, recoveryConvoId))) {
+    return;
+  }
+  if (persistedMessages) {
+    host.messages.set(persistedMessages);
   }
   sub.retired = true;
   host.pane.setIsSubmitting(false);

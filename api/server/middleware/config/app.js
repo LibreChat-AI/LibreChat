@@ -1,9 +1,10 @@
 const { logger } = require('@librechat/data-schemas');
 const {
   getSafeErrorMetadata,
-  resolveStrictAppConfig,
+  createStrictConfigMiddleware,
   getAppConfigOptionsFromUser,
   createStreamKeepaliveLoader,
+  createReplayConfigLoader,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -29,21 +30,7 @@ const configMiddleware = async (req, res, next) => {
   }
 };
 
-/** The same resolution, without the fallback; `resolveStrictAppConfig` owns that choice. */
-const strictConfigMiddleware = async (req, res, next) => {
-  try {
-    req.config = await resolveStrictAppConfig(getAppConfig, req.user);
-    next();
-  } catch (error) {
-    logger.error('Strict config middleware error:', {
-      error: getSafeErrorMetadata(error),
-      userRole: req.user?.role,
-      path: req.path,
-    });
-    next(error);
-  }
-};
-
 module.exports = configMiddleware;
-module.exports.strictConfigMiddleware = strictConfigMiddleware;
+module.exports.strictConfigMiddleware = createStrictConfigMiddleware(getAppConfig);
 module.exports.loadStreamKeepaliveMs = createStreamKeepaliveLoader(getAppConfig);
+module.exports.loadReplayConfig = createReplayConfigLoader(getAppConfig);

@@ -21,9 +21,9 @@ import { useMediaQuery, useLocalize } from '~/hooks';
 import { DataTableSearch } from './DataTableSearch';
 import useRemScale from '~/hooks/useRemScale';
 import { MorphIcon } from '../MorphIcon';
+import EmptyState from '../EmptyState';
 import { cn, logger } from '~/utils';
 import { Button } from '../Button';
-import { Label } from '../Label';
 import { Spinner } from '~/svgs';
 
 const MAX_AUTO_FILL_ATTEMPTS = 3;
@@ -38,8 +38,10 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
   data,
   getRowId: getRowIdProp,
   className = '',
+  surface = 'dialog',
   isLoading = false,
   isFetching = false,
+  emptyState,
   config,
   filterValue = '',
   onFilterChange,
@@ -67,6 +69,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       overscan = 10,
       minRows = 50,
       rowHeight: configuredRowHeight,
+      measureRows = false,
       fastOverscanMultiplier = 4,
     } = {},
   } = config || {};
@@ -326,6 +329,14 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
     rowVirtualizer.measure();
   }, [rowHeight, rowVirtualizer]);
 
+  /** Without measuring every row has the one height again. Turning it on has nothing to drop, and
+   *  would lose what the mounted rows just measured. */
+  const measuredRef = useRef(measureRows);
+  useEffect(() => {
+    if (measuredRef.current && !measureRows) rowVirtualizer.measure();
+    measuredRef.current = measureRows;
+  }, [measureRows, rowVirtualizer]);
+
   // Only read the virtualizer when active; the non-virtualized branch renders rows directly,
   // so engaging it for small tables is wasted render-phase work.
   const virtualRows = virtualizationActive ? rowVirtualizer.getVirtualItems() : [];
@@ -370,6 +381,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
           return (
             <MemoizedTableRow
               key={virtualRow.key}
+              ref={measureRows ? rowVirtualizer.measureElement : undefined}
               row={row as unknown as Row<Record<string, unknown>>}
               virtualIndex={virtualRow.index}
               selected={row.getIsSelected()}
@@ -611,7 +623,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       )}
       <div
         ref={tableContainerRef}
-        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain will-change-scroll"
+        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain"
         style={
           {
             /** Inherited by memoized cells and skeletons so one scaled breakpoint
@@ -683,7 +695,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                       <Button
                         type="button"
                         variant="ghost"
-                        className="group text-table-header-text hover:text-text-primary h-auto w-full justify-start gap-1 px-0 py-0 text-xs font-medium tracking-wide uppercase hover:bg-transparent md:gap-1.5"
+                        className="group text-table-header-text hover:text-text-primary h-auto w-full justify-start gap-1 px-0 py-0 text-sm font-medium hover:bg-transparent md:gap-1.5"
                         onClick={header.column.getToggleSortingHandler()}
                       >
                         {renderedHeader}
@@ -708,7 +720,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                     );
                   } else {
                     headerContent = (
-                      <div className="text-table-header-text flex items-center text-xs font-medium tracking-wide uppercase">
+                      <div className="text-table-header-text flex items-center text-sm font-medium">
                         {renderedHeader}
                       </div>
                     );
@@ -722,9 +734,10 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                       className={cn(
                         /* Stuck per cell rather than on <thead>, which does not stay
                            put once the table uses separated borders. The fill has to
-                           be opaque or virtualized rows show through it, so it is its
-                           own role, the dialog surface by default. */
-                        'border-border-light bg-table-header-fill sticky top-0 z-10 border-b px-3 md:px-4',
+                           be opaque or virtualized rows show through it, so it matches
+                           the surface behind the table. */
+                        'sticky top-0 z-10 px-3 md:px-4',
+                        surface === 'page' ? 'bg-surface-canvas' : 'bg-table-header-fill',
                         isSelectHeader && 'px-0 text-center',
                         canSort && 'cursor-pointer',
                         meta?.className,
@@ -763,24 +776,19 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
           </TableBody>
         </Table>
 
-        {!isLoading && !showSkeletons && rows.length === 0 && (
-          <div
-            className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12"
-            role="status"
-            aria-live="polite"
-          >
-            <span className="bg-surface-tertiary text-text-tertiary flex size-11 items-center justify-center rounded-full">
-              {searchTerm ? (
-                <SearchX className="size-5" aria-hidden="true" />
-              ) : (
-                <Inbox className="size-5" aria-hidden="true" />
-              )}
-            </span>
-            <Label className="text-text-secondary text-center text-sm">
-              {searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')}
-            </Label>
-          </div>
-        )}
+        {!isLoading &&
+          !showSkeletons &&
+          rows.length === 0 &&
+          (emptyState ?? (
+            <div className="flex flex-1 flex-col" role="status" aria-live="polite">
+              <EmptyState
+                icon={searchTerm ? SearchX : Inbox}
+                title={
+                  searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')
+                }
+              />
+            </div>
+          ))}
       </div>
     </div>
   );

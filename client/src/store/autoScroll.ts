@@ -8,3 +8,6 @@ const DEFAULT_AUTO_SCROLL = true;
  * preference survives the migration.
  */
 export const autoScrollAtom = createStorageAtom<boolean>('autoScroll', DEFAULT_AUTO_SCROLL);
+
+/** Whether the chat keeps scrolling to the newest text while a response is written. */
+export const followResponseAtom = createStorageAtom<boolean>('followResponse', true);

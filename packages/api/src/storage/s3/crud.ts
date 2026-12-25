@@ -5,6 +5,7 @@ import { FileSources } from 'librechat-data-provider';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   UploadPartCommand,
+  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -18,7 +19,7 @@ import type {
   GetObjectCommandInput,
   PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
-import type { TFile } from 'librechat-data-provider';
+import type { AgentAvatar, TFile } from 'librechat-data-provider';
 import type {
   UploadFileParams,
   SaveBufferParams,
@@ -32,12 +33,12 @@ import type {
   S3FileRef,
 } from '~/storage/types';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { StoredFileRef } from '~/storage/path';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
-  assertRemoteFileURL,
+  createRemoteFileDownloader,
   getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
   assertRemoteFileContentLength,
   createRemoteFileByteLimitTransform,
 } from '~/storage/url';
@@ -54,6 +55,7 @@ import {
 } from '~/storage/validation';
 import { dispatchFileDeletion } from '~/files/dispatch';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getInlineImageType } from '~/files/mime';
 import { initializeS3 } from '~/cdn/s3';
 import { deleteRagFile } from '~/files';
 import { s3Config } from './s3Config';
@@ -303,8 +305,9 @@ async function getS3URLForKey({
     const safeFilename = sanitizeContentDispositionFilename(customFilename);
     params.ResponseContentDisposition = `attachment; filename="${safeFilename}"`;
   }
-  if (contentType) {
-    params.ResponseContentType = contentType;
+  const responseType = contentType || getInlineImageType(key);
+  if (responseType) {
+    params.ResponseContentType = responseType;
   }
 
   try {
@@ -353,7 +356,8 @@ export async function saveBufferToS3({
   includeRegionInPath = false,
   useInlinePath,
   urlBuilder,
-}: SaveBufferParams & { urlBuilder?: UrlBuilder }): Promise<string> {
+  type,
+}: SaveBufferParams & { urlBuilder?: UrlBuilder; type?: string | null }): Promise<string> {
   const key = getS3Key({
     basePath,
     userId,
@@ -363,7 +367,12 @@ export async function saveBufferToS3({
     includeRegionInPath,
     useInlinePath,
   });
-  const params = { Bucket: bucketName, Key: key, Body: buffer };
+  const params: PutObjectCommandInput = {
+    Bucket: bucketName,
+    Key: key,
+    Body: buffer,
+    ContentType: getInlineImageType(fileName, type),
+  };
 
   try {
     const s3 = initializeS3();
@@ -435,9 +444,11 @@ async function saveReadableToS3({
   includeRegionInPath = false,
   useInlinePath,
   urlBuilder,
+  type,
 }: Omit<SaveBufferParams, 'buffer'> & {
   body: Readable;
   urlBuilder?: UrlBuilder;
+  type?: string | null;
 }): Promise<{ filepath: string; bytes: number; storageKey?: string; storageRegion?: string }> {
   const key = getS3Key({
     basePath,
@@ -448,6 +459,7 @@ async function saveReadableToS3({
     includeRegionInPath,
     useInlinePath,
   });
+  const ContentType = getInlineImageType(fileName, type);
   const pending: PendingUploadBuffers = { buffers: [], bytes: 0 };
   const completedParts: CompletedPart[] = [];
   let totalBytes = 0;
@@ -465,7 +477,7 @@ async function saveReadableToS3({
         return uploadId;
       }
       const response = await s3.send(
-        new CreateMultipartUploadCommand({ Bucket: bucketName, Key: key }),
+        new CreateMultipartUploadCommand({ Bucket: bucketName, Key: key, ContentType }),
       );
       if (!response.UploadId) {
         throw new Error('[saveReadableToS3] S3 did not return an upload ID');
@@ -503,7 +515,12 @@ async function saveReadableToS3({
     if (!uploadId) {
       const bodyBuffer =
         pending.bytes > 0 ? takePendingBytes(pending, pending.bytes) : Buffer.alloc(0);
-      const params: PutObjectCommandInput = { Bucket: bucketName, Key: key, Body: bodyBuffer };
+      const params: PutObjectCommandInput = {
+        Bucket: bucketName,
+        Key: key,
+        Body: bodyBuffer,
+        ContentType,
+      };
       await s3.send(new PutObjectCommand(params));
     } else {
       if (pending.bytes > 0) {
@@ -548,26 +565,41 @@ async function saveReadableToS3({
   }
 }
 
-export async function saveURLToS3WithMetadata({
-  userId,
-  URL,
-  fileName,
-  basePath = defaultBasePath,
-  tenantId = null,
-  storageRegion = null,
-  includeRegionInPath = false,
-  useInlinePath,
-  urlBuilder,
-}: SaveURLParams & { urlBuilder?: UrlBuilder }): Promise<SaveURLResult> {
+let defaultRemoteFiles: RemoteFileDownloader | undefined;
+
+/** Built on first use so importing this module does not touch undici. */
+function getDefaultRemoteFiles(): RemoteFileDownloader {
+  defaultRemoteFiles ??= createRemoteFileDownloader();
+  return defaultRemoteFiles;
+}
+
+export async function saveURLToS3WithMetadata(
+  {
+    userId,
+    URL,
+    fileName,
+    basePath = defaultBasePath,
+    tenantId = null,
+    storageRegion = null,
+    includeRegionInPath = false,
+    useInlinePath,
+    urlBuilder,
+  }: SaveURLParams & { urlBuilder?: UrlBuilder },
+  download: RemoteFileDownloader['fetchRemoteFile'] = getDefaultRemoteFiles().fetchRemoteFile,
+): Promise<SaveURLResult> {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await fetch(assertRemoteFileURL(URL), {
-      signal: AbortSignal.timeout(getRemoteFileFetchTimeoutMs()),
-    });
+    const response = await download(URL);
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
     }
-    assertRemoteFileContentLength(response.headers, maxBytes);
+    try {
+      assertRemoteFileContentLength(response.headers, maxBytes);
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
 
     const contentType = response.headers.get('content-type') ?? '';
     if (response.body) {
@@ -589,6 +621,7 @@ export async function saveURLToS3WithMetadata({
         includeRegionInPath,
         useInlinePath,
         urlBuilder,
+        type: contentType,
       });
       return {
         filepath: result.filepath,
@@ -615,6 +648,7 @@ export async function saveURLToS3WithMetadata({
       includeRegionInPath,
       useInlinePath,
       urlBuilder,
+      type: contentType,
     });
     const key = getS3Key({
       basePath,
@@ -720,7 +754,7 @@ export function extractKeyFromS3Url(fileUrlOrKey: string): string {
 }
 
 export async function deleteFileFromS3(
-  req: ServerRequest,
+  req: TurnCaller,
   file: TFile,
   _client?: unknown,
   onDelete?: FileStorageDeletionObserver,
@@ -831,19 +865,22 @@ export async function uploadFileToS3({
       useInlinePath,
     });
 
-    const stats = await fs.promises.stat(inputFilePath);
-    const bytes = stats.size;
-    const fileStream = fs.createReadStream(inputFilePath);
-
+    /* Before the stream: the catch below deletes the file, and a stream still opening it
+     * would then fail with no listener. */
     const s3 = initializeS3();
     if (!s3) {
       throw new Error('[uploadFileToS3] S3 not initialized');
     }
 
-    const uploadParams = {
+    const stats = await fs.promises.stat(inputFilePath);
+    const bytes = stats.size;
+    const fileStream = fs.createReadStream(inputFilePath);
+
+    const uploadParams: PutObjectCommandInput = {
       Bucket: bucketName,
       Key: key,
       Body: fileStream,
+      ContentType: getInlineImageType(fileName, file.mimetype),
     };
 
     await s3.send(new PutObjectCommand(uploadParams));
@@ -876,7 +913,7 @@ export async function uploadFileToS3({
 }
 
 export async function getS3FileStream(
-  _req: ServerRequest,
+  _req: TurnCaller,
   filePath: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Readable> {
@@ -1058,5 +1095,86 @@ export async function refreshS3Url(fileObj: S3FileRef, bufferSeconds = 3600): Pr
   } catch (error) {
     logger.error(`Error refreshing S3 URL: ${(error as Error).message}`);
     return fileObj.filepath;
+  }
+}
+
+/** The uploader can be an editor, so its user ID need not match the agent's author. */
+function getAgentS3AvatarKey(filepath: string, agentId: string, tenantId?: string | null) {
+  const storageKey = extractKeyFromS3Url(filepath);
+  const key = parseS3Key(storageKey);
+  const prefix = `agent-${agentId}-avatar-`;
+  if (
+    key?.basePath !== AVATAR_BASE_PATH ||
+    (key.tenantId ?? null) !== (tenantId ?? null) ||
+    !key.fileName.startsWith(prefix)
+  ) {
+    return undefined;
+  }
+
+  const suffix = key.fileName.slice(prefix.length);
+  return /^\d+\.[a-z0-9]+$/i.test(suffix) ? { storageKey, key, suffix } : undefined;
+}
+
+/** Renews only an object in the tenant's avatar namespace that was named for this agent. */
+export async function refreshAgentS3AvatarUrl(
+  avatar: S3FileRef,
+  bufferSeconds: number,
+  agentId: string,
+  tenantId?: string | null,
+): Promise<string | undefined> {
+  const source = getAgentS3AvatarKey(avatar.filepath, agentId, tenantId);
+  return source
+    ? refreshS3Url({ ...avatar, storageKey: source.storageKey }, bufferSeconds)
+    : undefined;
+}
+
+/** Persists a duplicate with its own verified avatar and cleans up storage on failure. */
+export async function persistAgentWithCopiedS3Avatar<T>(
+  {
+    avatar,
+    sourceAgentId,
+    agentId,
+    userId,
+    tenantId,
+  }: {
+    avatar?: AgentAvatar | null;
+    sourceAgentId: string;
+    agentId: string;
+    userId: string;
+    tenantId?: string | null;
+  },
+  persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
+): Promise<T> {
+  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return persist(avatar);
+
+  const source = getAgentS3AvatarKey(avatar.filepath, sourceAgentId, tenantId);
+  if (!source) return persist(avatar);
+  const s3 = initializeS3();
+  if (!s3) throw new Error('S3 is unavailable for agent avatar duplication.');
+  const key = getS3Key({
+    ...source.key,
+    userId,
+    fileName: `agent-${agentId}-avatar-${source.suffix}`,
+  });
+  const discard = async () => {
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
+    } catch (error) {
+      logger.warn(
+        '[persistAgentWithCopiedS3Avatar] Could not remove copied avatar',
+        getSafeErrorMetadata(error),
+      );
+    }
+  };
+  const copySource = [bucketName, ...source.storageKey.split('/')]
+    .map(encodeURIComponent)
+    .join('/');
+  try {
+    await s3.send(new CopyObjectCommand({ Bucket: bucketName, Key: key, CopySource: copySource }));
+    const filepath = await getS3URLForKey({ key });
+    return await persist({ ...avatar, filepath });
+  } catch (error) {
+    await discard();
+    throw error;
   }
 }

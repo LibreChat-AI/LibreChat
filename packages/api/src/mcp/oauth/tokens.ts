@@ -11,6 +11,7 @@ import type {
 import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
+import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
 import { getSafeOAuthError } from './errors';
@@ -203,6 +204,13 @@ function getTokenMetadata(tokenData: IToken | null | undefined): Record<string, 
 
 function getCredentialSetId(tokenData: IToken | null | undefined): string | undefined {
   const value = getTokenMetadata(tokenData).credential_set_id;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Pre-upgrade records bound consent to their last credential generation. */
+function getAuthorizationId(record: IToken): string | undefined {
+  const metadata = getTokenMetadata(record);
+  const value = metadata.authorization_id ?? metadata.credential_set_id;
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
@@ -626,7 +634,7 @@ export class MCPTokenStorage {
          */
         credentialSetId = validTokenCredentialSetId ?? randomUUID();
       }
-      const tokenMetadata = { credential_set_id: credentialSetId };
+      let authorizationId = credentialSetId;
 
       /**
        * Snapshot every record before the first write. Conditional updates below use these
@@ -669,12 +677,22 @@ export class MCPTokenStorage {
         if (!existingRefreshToken || !existingClientInfo) {
           throw new ReauthenticationRequiredError(serverName, 'binding');
         }
+        // Only a verified refresh can inherit consent from storage.
+        const prior = getAuthorizationId(existingRefreshToken);
+        if (!prior) {
+          throw new ReauthenticationRequiredError(serverName, 'binding');
+        }
+        authorizationId = prior;
         for (const currentRecord of [
           existingAccessToken,
           existingRefreshToken,
           existingClientInfo,
         ]) {
-          if (currentRecord && getCredentialSetId(currentRecord) !== expectedCredentialSetId) {
+          if (
+            currentRecord &&
+            (getCredentialSetId(currentRecord) !== expectedCredentialSetId ||
+              getAuthorizationId(currentRecord) !== authorizationId)
+          ) {
             throw new ReauthenticationRequiredError(serverName, 'binding');
           }
         }
@@ -691,6 +709,10 @@ export class MCPTokenStorage {
         throw new ReauthenticationRequiredError(serverName, 'binding');
       }
 
+      const tokenMetadata = {
+        credential_set_id: credentialSetId,
+        authorization_id: authorizationId,
+      };
       const updateIfCurrent = async (
         existingToken: IToken,
         type: string,
@@ -781,6 +803,7 @@ export class MCPTokenStorage {
 
       const defaultTTL = 365 * 24 * 60 * 60;
 
+      const expiresIn = normalizeExpiresIn(tokens.expires_in);
       let accessTokenExpiry: Date;
       let expiresInSeconds: number;
       // Zero is a stated lifetime, not an omitted one. Only unknown/invalid lifetimes
@@ -794,11 +817,11 @@ export class MCPTokenStorage {
         logger.debug(`${logPrefix} Using expires_at: ${tokens.expires_at}`);
         accessTokenExpiry = new Date(tokens.expires_at);
         expiresInSeconds = Math.floor((accessTokenExpiry.getTime() - Date.now()) / 1000);
-      } else if (typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)) {
+      } else if (expiresIn !== undefined) {
         /** Standard OAuthTokens format - use expires_in directly to avoid lossy Date round-trip */
-        logger.debug(`${logPrefix} Using expires_in: ${tokens.expires_in}`);
-        expiresInSeconds = tokens.expires_in;
-        accessTokenExpiry = new Date(Date.now() + tokens.expires_in * 1000);
+        logger.debug(`${logPrefix} Using expires_in: ${expiresIn}`);
+        expiresInSeconds = expiresIn;
+        accessTokenExpiry = new Date(Date.now() + expiresIn * 1000);
       } else {
         /**
          * RFC 6749 §5.1 makes `expires_in` only RECOMMENDED, so some providers
@@ -857,9 +880,9 @@ export class MCPTokenStorage {
           `${logPrefix} New refresh token received from OAuth server, will store/update`,
         );
         const encryptedRefreshToken = await encryptV2(tokens.refresh_token);
-        const extendedTokens = tokens as ExtendedOAuthTokens;
-        const refreshTokenExpiry = extendedTokens.refresh_token_expires_in
-          ? new Date(Date.now() + extendedTokens.refresh_token_expires_in * 1000)
+        const refreshLifetime = getRefreshTokenExpiresIn(tokens as ExtendedOAuthTokens);
+        const refreshTokenExpiry = refreshLifetime
+          ? new Date(Date.now() + refreshLifetime * 1000)
           : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // Default to 1 year
 
         /** Calculated expiresIn for refresh token */
@@ -911,7 +934,7 @@ export class MCPTokenStorage {
           identifier: `${identifier}:client`,
           token: encryptedClientInfo,
           expiresIn: 365 * 24 * 60 * 60,
-          metadata: { ...metadata, credential_set_id: credentialSetId },
+          metadata: { ...metadata, ...tokenMetadata },
         };
 
         plannedWrites.push({
@@ -963,9 +986,11 @@ export class MCPTokenStorage {
         }
       }
 
+      const { expires_in: _rawExpiresIn, ...restTokens } = tokens;
       const storedTokens: MCPOAuthTokens = {
-        ...tokens,
-        credential_set_id: credentialSetId,
+        ...restTokens,
+        ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
+        ...tokenMetadata,
         obtained_at:
           'obtained_at' in tokens && typeof tokens.obtained_at === 'number'
             ? tokens.obtained_at
@@ -1838,7 +1863,20 @@ export class MCPTokenStorage {
       logger.info(`${logPrefix} Successfully refreshed and stored OAuth tokens`);
       return storedTokens;
     } catch (refreshError) {
-      logger.error(`${logPrefix} Failed to refresh tokens`, getSafeErrorMetadata(refreshError));
+      const errorMessage =
+        refreshError instanceof Error ? refreshError.message : String(refreshError);
+      const normalizedErrorMessage = errorMessage.toLowerCase();
+      /** An expired or revoked grant is routine: the user authorizes again, so it is not an error. */
+      const reauthorize =
+        refreshError instanceof ReauthenticationRequiredError ||
+        (!(refreshError instanceof MCPTokenRefreshUnavailableError) &&
+          (normalizedErrorMessage.includes('unauthorized_client') ||
+            normalizedErrorMessage.includes('invalid_grant') ||
+            isInvalidClientMessage(errorMessage)));
+      logger[reauthorize ? 'warn' : 'error'](
+        `${logPrefix} Failed to refresh tokens`,
+        getSafeErrorMetadata(refreshError),
+      );
       if (
         refreshError instanceof ReauthenticationRequiredError ||
         refreshError instanceof MCPTokenRefreshUnavailableError
@@ -1852,9 +1890,6 @@ export class MCPTokenStorage {
         return null;
       }
       // Check if it's an unauthorized_client error (refresh not supported)
-      const errorMessage =
-        refreshError instanceof Error ? refreshError.message : String(refreshError);
-      const normalizedErrorMessage = errorMessage.toLowerCase();
       if (normalizedErrorMessage.includes('unauthorized_client')) {
         logger.info(
           `${logPrefix} Server does not support refresh tokens for this client. New authentication required.`,
@@ -2055,7 +2090,12 @@ export class MCPTokenStorage {
     });
     this.assertCredentialSetBinding(serverName, credentialSetId, getTokenMetadata(clientInfoData));
 
+    const authorizationId = getAuthorizationId(accessTokenData);
+    if (!authorizationId) {
+      throw new ReauthenticationRequiredError(serverName, 'binding');
+    }
     const tokens: MCPOAuthTokens = {
+      authorization_id: authorizationId,
       access_token: decryptedAccessToken,
       token_type: 'Bearer',
       credential_set_id: credentialSetId,

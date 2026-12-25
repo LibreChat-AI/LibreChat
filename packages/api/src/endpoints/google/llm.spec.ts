@@ -2,7 +2,23 @@ import { Providers } from '@librechat/agents';
 import { AuthKeys, ThinkingLevel } from 'librechat-data-provider';
 import type { GoogleClientOptions } from '@librechat/agents';
 import type * as t from '~/types';
-import { getGoogleConfig, getSafetySettings, knownGoogleParams } from './llm';
+import {
+  getGoogleConfig,
+  getGoogleInputTokenLimit,
+  getGoogleOutputReserve,
+  getSafetySettings,
+  knownGoogleParams,
+} from './llm';
+
+describe('getGoogleOutputReserve', () => {
+  it('reserves only one foreground segment for long-decode models', () => {
+    expect(getGoogleOutputReserve('gemini-4-carbon', 524288)).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 262144)).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 4096)).toBe(4096);
+    expect(getGoogleOutputReserve('gemini-4-carbon')).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 0)).toBe(65536);
+  });
+});
 
 describe('getGoogleConfig', () => {
   const originalEnv = process.env;
@@ -129,6 +145,42 @@ describe('getGoogleConfig', () => {
       },
     };
 
+    it('preserves Helium thinking levels and reserves the default foreground output', () => {
+      const model = 'gemini-helium';
+      const google = getGoogleConfig(credentials, {
+        modelOptions: { model, thinkingLevel: ThinkingLevel.minimal },
+      });
+      expect(google.llmConfig).toMatchObject({
+        maxOutputTokens: 65536,
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+      });
+      expect(getGoogleInputTokenLimit(model)).toBe(1048576 - 65536);
+      const vertex = getGoogleConfig(vertexCredentials, {
+        modelOptions: { model, thinkingLevel: ThinkingLevel.xhigh },
+      });
+      expect(vertex.llmConfig).toMatchObject({
+        location: 'global',
+        thinkingConfig: { thinkingLevel: 'XHIGH' },
+      });
+    });
+
+    it.each([
+      ['eu', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['europe-west1', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['us-central1', 'us', 'aiplatform.us.rep.googleapis.com'],
+      ['asia-northeast1', 'asia-northeast1', undefined],
+    ])(
+      'keeps Helium in the configured Vertex geography for %s',
+      (configured, location, endpoint) => {
+        process.env.GOOGLE_LOC = configured;
+        const { llmConfig } = getGoogleConfig(vertexCredentials, {
+          modelOptions: { model: 'gemini-helium' },
+        });
+        expect(llmConfig).toHaveProperty('location', location);
+        expect('endpoint' in llmConfig ? llmConfig.endpoint : undefined).toBe(endpoint);
+      },
+    );
+
     it('defaults current Gemini models to 65535 when unset', () => {
       const result = getGoogleConfig(credentials, {
         modelOptions: { model: 'gemini-2.5-pro' },
@@ -172,6 +224,13 @@ describe('getGoogleConfig', () => {
       expect(result.llmConfig).toHaveProperty('maxOutputTokens', 1024);
     });
 
+    it('uses the shared settings limit for Gemini 4 output budgets', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-4-neon', maxOutputTokens: 524289 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 524288);
+    });
+
     it('lets a configured defaultParams maxOutputTokens take precedence over the model default', () => {
       const result = getGoogleConfig(credentials, {
         modelOptions: { model: 'gemini-2.5-pro' },
@@ -195,6 +254,88 @@ describe('getGoogleConfig', () => {
       });
       expect(result.llmConfig).toHaveProperty('model', 'gemini-2.5-pro');
       expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+  });
+
+  describe('maxOutputTokens above the model limit', () => {
+    const credentials = {
+      [AuthKeys.GOOGLE_API_KEY]: 'test-api-key',
+    };
+    const vertexCredentials = {
+      [AuthKeys.GOOGLE_SERVICE_KEY]: {
+        project_id: 'test-project',
+        client_email: 'test@test-project.iam.gserviceaccount.com',
+        private_key: 'test-private-key',
+      },
+    };
+
+    it('caps an explicit value at the current Gemini limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 128000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('caps an explicit value at the image model limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-flash-image', maxOutputTokens: 65535 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 32768);
+    });
+
+    it('caps the value on Vertex AI', () => {
+      const result = getGoogleConfig(vertexCredentials, {
+        modelOptions: { model: 'gemini-2.5-flash', maxOutputTokens: 128000 },
+      });
+      expect(result.provider).toBe(Providers.VERTEXAI);
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('caps an addParams value', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro' },
+        addParams: { maxOutputTokens: 100000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('keeps a value above 8192 for a model name without a known limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-flash-latest', maxOutputTokens: 32000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 32000);
+    });
+
+    it('caps a model name without a known limit at 65535', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-flash-latest', maxOutputTokens: 128000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('caps a defaultParams value above the model limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro' },
+        defaultParams: { maxOutputTokens: 128000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('caps against the final model after an addParams model override', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 65535 },
+        addParams: { model: 'gemini-2.5-flash-image' },
+      });
+      expect(result.llmConfig).toHaveProperty('model', 'gemini-2.5-flash-image');
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 32768);
+    });
+
+    it('keeps maxOutputTokens omitted when dropParams excludes it even if above the limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 128000 },
+        dropParams: ['maxOutputTokens'],
+      });
+      expect(result.llmConfig).not.toHaveProperty('maxOutputTokens');
     });
   });
 

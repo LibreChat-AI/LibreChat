@@ -69,10 +69,6 @@ jest.mock('~/store', () => ({
   },
 }));
 
-jest.mock('~/Providers/AssistantsMapContext', () => ({
-  useAssistantsMapContext: jest.fn(() => ({})),
-}));
-
 jest.mock('~/hooks/Messages/useLatestMessage', () => ({
   useLatestMessageMeta: jest.fn(() => undefined),
 }));
@@ -151,8 +147,9 @@ const createPasteEvent = (files: File[] = []) => ({
   preventDefault: jest.fn(),
 });
 
-const renderTextareaHook = (initialAnswerModeActive = false) => {
+const renderTextareaHook = (initialAnswerModeActive = false, initialText = '') => {
   const textArea = document.createElement('textarea');
+  textArea.value = initialText;
   const submitButton = document.createElement('button');
   const setIsScrollable = jest.fn();
   let answerModeActive = initialAnswerModeActive;
@@ -507,35 +504,6 @@ describe('useTextarea long-paste fallback', () => {
 
     expect(mockInsertTextAtCursor).toHaveBeenCalledWith(textArea, pastedText);
     expect(insertOffset).toBe('draft at paste time'.length);
-  });
-
-  it('forwards upload recovery through the assistants route', async () => {
-    mockConversation = { endpoint: 'assistants' };
-    let uploadLifecycle: UploadLifecycleCallbacks | undefined;
-    mockRouteFiles.mockImplementationOnce(
-      (
-        _files: File[],
-        _toolResource: EToolResources | undefined,
-        lifecycle?: UploadLifecycleCallbacks,
-      ) => {
-        uploadLifecycle = lifecycle;
-        return Promise.resolve(true);
-      },
-    );
-    const { result, textArea } = renderTextareaHook();
-    const event = createPasteEvent();
-
-    act(() =>
-      result.current.handlePaste(event as unknown as React.ClipboardEvent<HTMLTextAreaElement>),
-    );
-
-    await waitFor(() => expect(uploadLifecycle).toBeDefined());
-    expect(mockRouteFiles).toHaveBeenCalledWith(expect.any(Array), undefined, uploadLifecycle);
-
-    act(() => uploadLifecycle?.onError?.('file-1'));
-
-    expect(mockInsertTextAtCursor).toHaveBeenCalledWith(textArea, pastedText);
-    expect(mockForceResize).toHaveBeenCalledWith(textArea);
   });
 
   it('does not restore a failed paste into a second unsaved draft', async () => {
@@ -1089,6 +1057,17 @@ describe('useTextarea composer handoff', () => {
     expect(mockForceResize).toHaveBeenCalledWith(textArea);
     expect(mockSetPendingComposerText).toHaveBeenCalledWith(undefined);
     expect(getDraft('convo-1')).toBe('');
+  });
+
+  /** A conversation moved here from beside the chat brings its unsent words by hand, and the
+   *  draft saved for it can have put the same words in the composer already. */
+  it('adds nothing when the composer already holds the words handed to it', () => {
+    mockPendingComposerText = 'Take this further.';
+    renderTextareaHook(false, 'Take this further.');
+
+    expect(mockSetValue).not.toHaveBeenCalled();
+    expect(mockInsertTextAtCursor).not.toHaveBeenCalled();
+    expect(mockSetPendingComposerText).toHaveBeenCalledWith(undefined);
   });
 
   it('leaves the composer alone when nothing was handed to this conversation', () => {

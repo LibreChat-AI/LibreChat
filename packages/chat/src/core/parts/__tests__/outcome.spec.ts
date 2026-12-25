@@ -1,6 +1,6 @@
-import { Tools, ContentTypes } from 'librechat-data-provider';
+import { Tools, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
-import { getOutcomeStatus, summarizeSpan } from '../outcome';
+import { getToolMeta, getOutcomeStatus, summarizeSpan } from '../outcome';
 
 const bashPart = (
   id: string,
@@ -22,6 +22,22 @@ const bashPart = (
   }) as unknown as TMessageContentParts;
 
 describe('getOutcomeStatus', () => {
+  it('does not count a client handoff as executed agent activity', () => {
+    const part: TMessageContentParts = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        type: 'tool_call',
+        id: 'client',
+        name: 'web_search',
+        args: '{}',
+        clientToolCall: true,
+      },
+    };
+    expect(getToolMeta(part)).toBeNull();
+    expect(
+      getToolMeta({ ...part, tool_call: { ...part.tool_call, runStepStatus: 'cancelled' } }),
+    ).toMatchObject({ cancelled: true });
+  });
   it('keeps identity glyphs for a span that contains both successful and failed calls', () => {
     expect(getOutcomeStatus({ failed: 1, cancelled: 0, total: 3 })).toBeUndefined();
   });
@@ -57,5 +73,41 @@ describe('summarizeSpan command exit status', () => {
   it('does not read exit trailers on tools other than bash', () => {
     const summary = summarizeSpan([bashPart('a', 'stdout:\nx\n\n[exit code: 1]', 'fetch_image')]);
     expect(summary.failed).toBe(0);
+  });
+});
+
+describe('the step of a remote agent', () => {
+  const step = (args: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: { type: ToolCallTypes.TOOL_CALL, id: 'a1', name: 'a2a_step', args, output: 'ok' },
+  });
+
+  it('is labeled with the name that the remote agent gave, also from a cut preview', () => {
+    const args = '{"tool":"get_weather","host":"agents.example.com","input":"';
+    expect(getToolMeta(step(args))).toMatchObject({ name: 'a2a_step', label: 'get_weather' });
+  });
+
+  it('has no label of its own without one', () => {
+    expect(getToolMeta(step('{"tool":"","input":""}'))).not.toHaveProperty('label');
+  });
+
+  it.each([
+    ['completed', undefined, true],
+    ['completed', '', undefined],
+    ['cancelled', undefined, undefined],
+    [undefined, undefined, undefined],
+  ] as const)('that is %s with the output %j is unreported: %s', (status, output, unreported) => {
+    const meta = getToolMeta({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        type: ToolCallTypes.TOOL_CALL,
+        id: 'a1',
+        name: 'a2a_step',
+        args: '{"tool":"look"}',
+        output,
+        runStepStatus: status,
+      },
+    });
+    expect(meta?.unreported).toBe(unreported);
   });
 });

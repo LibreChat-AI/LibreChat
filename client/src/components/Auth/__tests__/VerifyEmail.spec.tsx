@@ -81,7 +81,7 @@ describe('VerifyEmail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm email change' }));
     expect(
-      await screen.findByRole('heading', { name: 'Email change verification failed 😢' }),
+      await screen.findByRole('heading', { name: 'Email change verification failed' }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Redirecting in/i)).not.toBeInTheDocument();
   });
@@ -99,7 +99,7 @@ describe('VerifyEmail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm email change' }));
     const heading = await screen.findByRole('heading', {
-      name: 'Email change verification failed 😢',
+      name: 'Email change verification failed',
     });
     expect(heading).toHaveAttribute('aria-live', 'polite');
     expect(heading).toHaveAttribute('aria-atomic', 'true');
@@ -140,18 +140,39 @@ describe('VerifyEmail', () => {
 
     renderAt(verifyUrl);
 
-    expect(screen.getByRole('heading', { name: 'Verify your email address' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Confirm your email' })).toBeInTheDocument();
     expect(mutate).not.toHaveBeenCalled();
 
-    const button = screen.getByRole('button', { name: 'Verify email' });
+    const button = screen.getByRole('button', { name: 'Confirm email' });
     fireEvent.click(button);
     fireEvent.click(button);
 
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate).toHaveBeenCalledWith({ email: 'user@example.com', token: 'raw-token' });
-    expect(
-      screen.getByRole('heading', { name: 'Verifying your email, please wait' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Verifying your email' })).toBeInTheDocument();
+  });
+
+  it('keeps a link retryable when verification fails on its way, and expires it only on refusal', () => {
+    const statuses = [500, 400];
+    const mutate = jest.fn();
+    mockUseVerifyEmailMutation.mockImplementation((options) => ({
+      ...idleMutationState(),
+      mutate: mutate.mockImplementation((variables) => {
+        options?.onError?.({ response: { status: statuses.shift() } }, variables, undefined);
+      }),
+      mutateAsync: jest.fn(),
+    }));
+
+    renderAt(verifyUrl);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm email' }));
+
+    expect(screen.queryByRole('heading', { name: 'This link expired' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate).toHaveBeenLastCalledWith({ email: 'user@example.com', token: 'raw-token' });
+    expect(screen.getByRole('heading', { name: 'This link expired' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   });
 
   it('does not confirm an email change until the user confirms', () => {
@@ -181,9 +202,22 @@ describe('VerifyEmail', () => {
     renderAt('/verify?email=user%40example.com');
 
     expect(
-      screen.getByRole('heading', { name: 'Verification failed, token missing 😢' }),
+      screen.getByRole('heading', { name: 'Verification failed, token missing' }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Verify email' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Resend Email' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm email' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resend email' })).toBeInTheDocument();
+  });
+
+  it('wraps long unhyphenated emails inside a width-constrained container', () => {
+    const longEmail =
+      'bartholomew.fitzgerald.engineering.operations@northwindindustriesholdings.example.com';
+    renderAt(`/verify?email=${encodeURIComponent(longEmail)}&token=raw-token`);
+
+    const heading = screen.getByRole('heading', { name: 'Confirm your email' });
+    const description = screen.getByText((content) => content.includes(longEmail));
+
+    expect(heading.closest('.max-w-90')).not.toBeNull();
+    expect(heading).toHaveClass('wrap-anywhere');
+    expect(description).toHaveClass('wrap-anywhere');
   });
 });

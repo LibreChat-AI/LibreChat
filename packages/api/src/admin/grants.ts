@@ -27,6 +27,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { grantLeaseKey, withLease } from './lease';
 import { parsePagination } from './pagination';
 import { buildAuditContext } from './context';
+import { resolveAuditPolicy } from './audit';
 
 interface GrantRequestBody {
   principalType?: string;
@@ -136,20 +137,25 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
   const leaseOptions = (req: ServerRequest) => ({
     ttlMs: req.config?.config?.permissions?.leaseTtlMs,
     waitMs: req.config?.config?.permissions?.leaseWaitMs,
+    pollMs: req.config?.config?.permissions?.leasePollMs,
+    indexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
   });
 
-  async function emitAudit(args: {
-    action: AuditAction;
-    caller: { userId: string; actorName: string; role: string; tenantId?: string };
-    principalType: PrincipalType;
-    principalId: string;
-    capability: SystemCapability;
-    context?: AuditContext;
-    /** Never fail the caller on an audit failure, regardless of `auditFailClosed`. */
-    failOpen?: boolean;
-    outcome?: 'success' | 'failure';
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
+  async function emitAudit(
+    req: ServerRequest,
+    args: {
+      action: AuditAction;
+      caller: { userId: string; actorName: string; role: string; tenantId?: string };
+      principalType: PrincipalType;
+      principalId: string;
+      capability: SystemCapability;
+      context?: AuditContext;
+      /** Never fail the caller on an audit failure, regardless of `auditFailClosed`. */
+      failOpen?: boolean;
+      outcome?: 'success' | 'failure';
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<void> {
     if (!recordAuditEntry) return;
     /** The grants surface is ROLE-only today (see `MANAGE_CAPABILITY_BY_TYPE`),
      * and SystemGrant stores the human-readable role name in `principalId` for
@@ -165,7 +171,7 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
       context: args.context,
       tenantId: args.caller.tenantId,
     };
-    if (auditFailClosed && !args.failOpen) {
+    if (!args.failOpen && resolveAuditPolicy(req, auditFailClosed)) {
       /** Let the failure propagate to the handler (→ 5xx); see `auditFailClosed`. */
       await recordAuditEntry(input, { failClosed: true });
       return;
@@ -439,7 +445,7 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
             (existing) => existing.capability === capability && existing.tenantId == tenantId,
           );
           const auditAssignment = (outcome: 'success' | 'failure') =>
-            emitAudit({
+            emitAudit(req, {
               action: 'grant.assigned',
               caller,
               principalType,
@@ -545,7 +551,7 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
           // trail or the forensic record becomes misleading.
           if (revokeResult.deletedCount > 0) {
             try {
-              await emitAudit({
+              await emitAudit(req, {
                 action: 'grant.removed',
                 caller,
                 principalType: principalType as PrincipalType,
@@ -560,7 +566,7 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
               logger.error('[adminGrants] revokeGrant audit failed, revoke kept', {
                 ...getSafeErrorMetadata(auditErr),
               });
-              await emitAudit({
+              await emitAudit(req, {
                 action: 'grant.removed',
                 caller,
                 principalType: principalType as PrincipalType,

@@ -1,7 +1,11 @@
 import { createClient } from '@keyv/redis';
 import type { RedisClientType } from '@redis/client';
 import type { RespServer } from './resp.helper';
-import { createReadonlyRecovery, isReadonlyReplicaError } from '~/cache/recovery';
+import {
+  createReadonlyRecovery,
+  isReadonlyReplicaError,
+  reconnectOnReadonly,
+} from '~/cache/recovery';
 import { closeRedisClients } from './redisClients.helper';
 import { startRespServer, waitFor } from './resp.helper';
 
@@ -24,6 +28,14 @@ describe('isReadonlyReplicaError', () => {
     expect(isReadonlyReplicaError(READONLY_MESSAGE)).toBe(true);
     expect(isReadonlyReplicaError(new Error('ECONNRESET'))).toBe(false);
     expect(isReadonlyReplicaError(undefined)).toBe(false);
+  });
+});
+
+describe('reconnectOnReadonly', () => {
+  it('resends only the server’s pre-execution READONLY rejection', () => {
+    expect(reconnectOnReadonly(new Error(READONLY_MESSAGE))).toBe(2);
+    expect(reconnectOnReadonly(new Error(`ERR script failed: ${READONLY_MESSAGE}`))).toBe(false);
+    expect(reconnectOnReadonly(new Error('Connection is closed.'))).toBe(false);
   });
 });
 

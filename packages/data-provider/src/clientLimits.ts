@@ -8,7 +8,9 @@ export const clientLimitsSchema = z
     refreshMs: timeoutMs,
     ttsMs: timeoutMs,
     sharepointMs: timeoutMs,
+    sharepointPickerMs: timeoutMs,
     cloudfrontMs: timeoutMs,
+    logoutRetryMs: timeoutMs,
     uploadConcurrency: z.number().int().min(1).max(10).optional(),
   })
   .strict();
@@ -19,7 +21,9 @@ export const DEFAULT_CLIENT_LIMITS: Required<TClientLimits> = {
   refreshMs: 30_000,
   ttsMs: 60_000,
   sharepointMs: 5 * 60_000,
+  sharepointPickerMs: 20_000,
   cloudfrontMs: 15_000,
+  logoutRetryMs: 3_000,
   uploadConcurrency: 3,
 };
 

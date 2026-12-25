@@ -1,6 +1,8 @@
 /**
  * @jest-environment jsdom
  */
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { renderHook } from '@testing-library/react';
 import useExpandCollapse, {
   EXPAND_TRANSITION,
@@ -27,14 +29,34 @@ describe('useExpandCollapse', () => {
     window.matchMedia = original;
   });
 
-  test('animates the disclosure by default', () => {
+  test('tightens the disclosure transition to 200ms ease-out by default', () => {
     stubReducedMotion(false);
 
     const { result } = renderHook(() => useExpandCollapse(true));
 
     expect(result.current.style.transition).toBe(EXPAND_TRANSITION);
+    expect(result.current.style.transition).toContain(
+      'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1)',
+    );
+    expect(result.current.style.transition).toContain(
+      'opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)',
+    );
     expect(result.current.style.gridTemplateRows).toBe('1fr');
     expect(result.current.style.opacity).toBe(1);
+  });
+
+  /** A panel that jumps to its height beside ones that glide is what a reader notices. */
+  test.each([
+    ['.part-fold', '../../../../../client/src/theme/parts.css'],
+    ['.part-expand', '../../../../../client/src/theme/parts.css'],
+    ['[data-background-task-fold]', '../../../style.css'],
+  ])('moves %s, whose motion is in a stylesheet, the same way', (selector, file) => {
+    const css = readFileSync(join(__dirname, file), 'utf8');
+    const start = css.indexOf(`\n${selector} {`);
+    const rule = css.slice(start, css.indexOf('}', start));
+    expect(/transition:([^;]+);/.exec(rule)?.[1].replace(/\s+/g, ' ').trim()).toBe(
+      EXPAND_TRANSITION,
+    );
   });
 
   /** The transition is an inline style, so it cannot carry a media query.

@@ -1,3 +1,16 @@
+/**
+ * Mirror `config/jest.setup.logging.cjs`: keep logs silent by default while
+ * allowing `TEST_VERBOSE_LOGS=true` to forward calls to the console without
+ * breaking Jest mock assertions.
+ */
+function mockLogMethod(level) {
+  return jest.fn((...args) => {
+    if (process.env.TEST_VERBOSE_LOGS === 'true') {
+      (console[level] ?? console.log)(...args);
+    }
+  });
+}
+
 jest.mock('winston', () => {
   // Real `winston.format(fn)` returns a Format constructor whose instances
   // expose a `.transform(info, opts)` method that winston's pipeline calls.
@@ -19,12 +32,13 @@ jest.mock('winston', () => {
   mockFormatFunction.json = jest.fn();
   return {
     format: mockFormatFunction,
-    createLogger: jest.fn().mockReturnValue({
-      info: jest.fn(),
-      warn: jest.fn(),
-      debug: jest.fn(),
-      error: jest.fn(),
-    }),
+    createLogger: jest.fn(() => ({
+      info: mockLogMethod('info'),
+      warn: mockLogMethod('warn'),
+      debug: mockLogMethod('debug'),
+      error: mockLogMethod('error'),
+      write: mockLogMethod('log'),
+    })),
     transports: {
       Console: jest.fn(),
       DailyRotateFile: jest.fn(),
@@ -51,10 +65,10 @@ jest.mock('winston-daily-rotate-file', () => {
 jest.mock('~/config', () => {
   return {
     logger: {
-      info: jest.fn(),
-      warn: jest.fn(),
-      debug: jest.fn(),
-      error: jest.fn(),
+      info: mockLogMethod('info'),
+      warn: mockLogMethod('warn'),
+      debug: mockLogMethod('debug'),
+      error: mockLogMethod('error'),
     },
   };
 });

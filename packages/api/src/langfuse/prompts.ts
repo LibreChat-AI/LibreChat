@@ -294,6 +294,10 @@ export async function getLangfuseTextPrompt(
   selector: LangfuseTextPromptSelector,
   { timeoutMs }: { timeoutMs: number },
 ): Promise<LangfuseTextPromptResult> {
+  /** URL parsing resolves these away, which would request another path than the prompt's. */
+  if (name === '' || name === '.' || name === '..') {
+    return { ok: false, error: { code: 'not_found' } };
+  }
   const params = new URLSearchParams();
   if ('label' in selector) {
     params.set('label', selector.label);

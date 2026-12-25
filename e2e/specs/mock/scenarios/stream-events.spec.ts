@@ -20,7 +20,7 @@ import { openSidebar } from './sidebar';
 async function selectTitledEndpoint(page: Page) {
   const trigger = modelSelectorTrigger(page);
   await trigger.click();
-  await page.getByRole('option', { name: 'Mock Titles immediate' }).click();
+  await page.getByRole('treeitem', { name: 'Mock Titles immediate' }).click();
   await page
     .getByRole('option')
     .filter({ hasText: /^mock-titles-immediate$/ })

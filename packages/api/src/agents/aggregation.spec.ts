@@ -1,0 +1,312 @@
+import { createContentAggregator } from '@librechat/agents';
+import { Constants, ContentTypes } from 'librechat-data-provider';
+import type { TMessageContentParts } from 'librechat-data-provider';
+import type { SubagentActivityUpdateEvent } from './subagentActivity';
+import type { SubagentBuffer } from './aggregation';
+import {
+  stampSkillId,
+  attachSubagentContent,
+  feedSubagentAggregator,
+  restoreSubagentContent,
+} from './aggregation';
+
+type Call = {
+  id: string;
+  name: string;
+  subagentIdentity?: SubagentBuffer['subagentIdentity'];
+  subagent_content?: TMessageContentParts[];
+};
+
+const call = (id: string, name: string = Constants.SUBAGENT) =>
+  ({ type: ContentTypes.TOOL_CALL, tool_call: { id, name } }) as unknown as TMessageContentParts;
+const text = (value: string) =>
+  ({ type: ContentTypes.TEXT, text: value }) as unknown as TMessageContentParts;
+const callOf = (part: TMessageContentParts | undefined) =>
+  (part as unknown as { tool_call: Call }).tool_call;
+const buffer = (
+  parts: (TMessageContentParts | undefined)[],
+  subagentAgentId?: string,
+): SubagentBuffer => ({
+  contentParts: parts as SubagentBuffer['contentParts'],
+  ...(subagentAgentId && { subagentIdentity: { subagentKind: 'agent', subagentAgentId } }),
+});
+
+describe('attachSubagentContent', () => {
+  it('attaches a child to the call that started it and leaves other calls alone', () => {
+    const content = [call('other'), call('outer'), call('outer', 'calculator')];
+    const buffers = new Map([['outer', buffer([text('child answer')], 'agent_child')]]);
+
+    attachSubagentContent(content, buffers);
+
+    expect(callOf(content[0]).subagent_content).toBeUndefined();
+    expect(callOf(content[1])).toMatchObject({
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
+      subagent_content: [text('child answer')],
+    });
+    expect(callOf(content[2]).subagent_content).toBeUndefined();
+    expect(buffers.size).toBe(0);
+  });
+
+  it('attaches a child to a call made from inside another child, at any depth', () => {
+    const content = [call('outer')];
+    const buffers = new Map([
+      ['deepest', buffer([text('grandchild answer')], 'agent_grandchild')],
+      ['inner', buffer([call('deepest'), text('child answer')], 'agent_child')],
+      ['outer', buffer([call('inner'), text('copy answer')], 'agent_parent')],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    const inner = callOf(callOf(content[0]).subagent_content?.[0]);
+    expect(inner.subagentIdentity).toEqual({
+      subagentKind: 'agent',
+      subagentAgentId: 'agent_child',
+    });
+    const deepest = callOf(inner.subagent_content?.[0]);
+    expect(deepest).toMatchObject({
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_grandchild' },
+      subagent_content: [text('grandchild answer')],
+    });
+    expect(buffers.size).toBe(0);
+  });
+
+  it('keeps identity for a child that produced no content and drops the holes of one that did', () => {
+    const content = [call('silent'), call('sparse')];
+    const buffers = new Map([
+      ['silent', buffer([], 'agent_silent')],
+      ['sparse', buffer([undefined, text('kept'), undefined])],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    expect(callOf(content[0]).subagentIdentity?.subagentAgentId).toBe('agent_silent');
+    expect(callOf(content[0]).subagent_content).toBeUndefined();
+    expect(callOf(content[1]).subagent_content).toEqual([text('kept')]);
+  });
+
+  it('goes on after a pause with what the child had done, at any depth', () => {
+    const asked = { id: 'ask', name: 'ask_user_question', args: '"Day?"', output: 'Monday' };
+    const part = (tool_call: object) =>
+      ({ type: ContentTypes.TOOL_CALL, tool_call }) as unknown as TMessageContentParts;
+    const inner = { ...callOf(call('inner')), subagent_content: [text('looked'), part(asked)] };
+    const outer = { ...callOf(call('outer')), subagent_content: [text('started'), part(inner)] };
+    const content = [part(outer)];
+    const buffers = new Map([
+      ['inner', buffer([part({ id: 'ask', name: 'ask_user_question', args: '' }), text('booked')])],
+      ['outer', buffer([part({ ...callOf(call('inner')), output: 'booked' }), text('done')])],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    expect(callOf(content[0]).subagent_content).toEqual([
+      text('started'),
+      part({
+        ...callOf(call('inner')),
+        output: 'booked',
+        subagent_content: [text('looked'), part(asked), text('booked')],
+      }),
+      text('done'),
+    ]);
+    attachSubagentContent(content, new Map([['inner', buffer([text('later')])]]));
+    const [, below] = callOf(content[0]).subagent_content ?? [];
+    expect(callOf(below).subagent_content).toHaveLength(4);
+  });
+
+  it('takes the activity from before a pause when the result has replaced the call', () => {
+    const paused = [call('done'), call('open')];
+    const buffers = new Map([
+      ['done', buffer([text('all of it')], 'agent_done')],
+      ['open', buffer([text('looked')], 'agent_open')],
+    ]);
+    attachSubagentContent(paused, buffers);
+    const content = [call('done'), call('open')];
+
+    attachSubagentContent(
+      content,
+      new Map([['open', buffer([text('booked')])]]),
+      undefined,
+      paused,
+    );
+
+    expect(content.map((part) => callOf(part))).toEqual([
+      expect.objectContaining({
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_done' },
+        subagent_content: [text('all of it')],
+      }),
+      expect.objectContaining({
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_open' },
+        subagent_content: [text('looked'), text('booked')],
+      }),
+    ]);
+  });
+
+  it('keeps a call that was open at a pause and finished in the run that went on', () => {
+    const asked = { id: 'ask', name: 'ask_user_question', args: '"Day?"', output: 'Monday' };
+    const child: SubagentBuffer & ReturnType<typeof createContentAggregator> =
+      createContentAggregator();
+    const feed = (phase: SubagentActivityUpdateEvent['phase'], data: unknown) =>
+      feedSubagentAggregator(child, { phase, data } as SubagentActivityUpdateEvent, () => {});
+    feed('run_step_completed', { result: { id: 'before', index: 0, tool_call: asked } });
+    feed('run_step', {
+      id: 'after',
+      index: 2,
+      type: 'message_creation',
+      stepDetails: { type: 'message_creation', message_creation: { message_id: 'm' } },
+    });
+    feed('message_delta', { id: 'after', delta: { content: [text('booked')] } });
+    const content = [call('outer')];
+
+    attachSubagentContent(content, new Map([['outer', child]]));
+
+    expect(callOf(content[0]).subagent_content).toEqual([
+      { type: ContentTypes.TOOL_CALL, tool_call: asked },
+      expect.objectContaining({ type: ContentTypes.TEXT, text: 'booked' }),
+    ]);
+  });
+
+  it('attaches a buffer once when a transcript names its own call, and drops what has no call', () => {
+    const content = [call('outer')];
+    const buffers = new Map([
+      ['outer', buffer([call('outer'), text('answer')], 'agent_parent')],
+      ['orphan', buffer([text('nobody called me')])],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    const repeated = callOf(callOf(content[0]).subagent_content?.[0]);
+    expect(repeated.subagent_content).toBeUndefined();
+    expect(buffers.size).toBe(0);
+  });
+
+  it('reports a child it could not attach and goes on to the next', () => {
+    const content = [call('broken'), call('fine')];
+    const broken = {
+      get contentParts(): SubagentBuffer['contentParts'] {
+        throw new Error('unreadable');
+      },
+    } as SubagentBuffer;
+    const buffers = new Map([
+      ['broken', broken],
+      ['fine', buffer([text('answer')])],
+    ]);
+    const failed: string[] = [];
+
+    attachSubagentContent(content, buffers, (id) => failed.push(id));
+
+    expect(failed).toEqual(['broken']);
+    expect(callOf(content[1]).subagent_content).toEqual([text('answer')]);
+  });
+
+  it('does nothing without content or buffers', () => {
+    const buffers = new Map([['outer', buffer([text('answer')])]]);
+    attachSubagentContent(undefined, buffers);
+    expect(buffers.size).toBe(1);
+    expect(() => attachSubagentContent([call('outer')], undefined)).not.toThrow();
+  });
+});
+
+describe('restoreSubagentContent', () => {
+  const answer = { messageId: 'answer', conversationId: 'chat', user: 'user' };
+  const withChild = (id: string, ...parts: TMessageContentParts[]) => {
+    const part = call(id);
+    attachSubagentContent([part], new Map([[id, buffer(parts, `agent_${id}`)]]));
+    return part;
+  };
+
+  it('puts the saved activity on the calls that lack it, and changes nothing else', async () => {
+    const saved = [
+      withChild('one', withChild('nested', text('deep'))),
+      withChild('two', text('old')),
+    ];
+    const getMessages = jest.fn().mockResolvedValue([{ content: saved }]);
+    const state = {
+      runSteps: ['step'],
+      aggregatedContent: [text('Hi'), undefined, call('one'), withChild('two', text('live'))],
+    };
+    const before = structuredClone(state);
+
+    const restored = await restoreSubagentContent(state, answer, getMessages);
+
+    expect(restored).toEqual({
+      runSteps: ['step'],
+      aggregatedContent: [text('Hi'), undefined, saved[0], withChild('two', text('live'))],
+    });
+    expect(state).toEqual(before);
+    expect(getMessages.mock.calls).toEqual([[answer, 'content']]);
+  });
+
+  it.each([
+    ['no subagent was called', [text('Hi'), call('one', 'calculator')], 'answer'],
+    ['every call has its activity', [withChild('one', text('live'))], 'answer'],
+    ['the run saved no answer', [call('one')], undefined],
+  ])('reads nothing when %s', async (_case, aggregatedContent, messageId) => {
+    const getMessages = jest.fn();
+    const state = { aggregatedContent };
+    await expect(
+      restoreSubagentContent(state, { ...answer, messageId }, getMessages),
+    ).resolves.toBe(state);
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cannot be read', jest.fn().mockRejectedValue(new Error('down'))],
+    ['is gone', jest.fn().mockResolvedValue([])],
+    ['has no activity', jest.fn().mockResolvedValue([{ content: [call('one')] }])],
+    ['is of another call', jest.fn().mockResolvedValue([{ content: [withChild('x', text('x'))] }])],
+  ])('goes on with what there is when the saved answer %s', async (_case, getMessages) => {
+    const state = { aggregatedContent: [call('one')] };
+    await expect(restoreSubagentContent(state, answer, getMessages)).resolves.toEqual(state);
+  });
+
+  it('keeps the text from before the pause once the call has its result', async () => {
+    const getMessages = async () => [{ content: [withChild('one', text('before'))] }];
+    const restored = await restoreSubagentContent(
+      { aggregatedContent: [call('one')] },
+      answer,
+      getMessages,
+    );
+    const content = [call('one')];
+    attachSubagentContent(
+      content,
+      new Map([['one', buffer([text('after')])]]),
+      undefined,
+      restored?.aggregatedContent,
+    );
+    expect(callOf(content[0])).toMatchObject({
+      subagentIdentity: { subagentAgentId: 'agent_one' },
+      subagent_content: [text('before'), text('after')],
+    });
+  });
+});
+
+describe('stampSkillId', () => {
+  const SKILL_ID = '6650f0c2a1b2c3d4e5f60718';
+  const skillCalls = new Map([['skill-2', { stepId: 'step-1', skillId: SKILL_ID }]]);
+
+  it('stamps the call where its step keeps it, not the step’s first call', () => {
+    const parts = [call('skill-1', 'skill'), call('skill-2', 'skill')];
+    const result: { id: string; tool_call: { id: string; skillId?: string } } = {
+      id: 'step-1',
+      tool_call: { id: 'skill-2' },
+    };
+
+    stampSkillId(skillCalls, result, parts, 0);
+
+    expect(result.tool_call.skillId).toBe(SKILL_ID);
+    expect(callOf(parts[0])).not.toHaveProperty('skillId');
+    expect(callOf(parts[1])).toMatchObject({ id: 'skill-2', skillId: SKILL_ID });
+  });
+
+  it('leaves a call alone when its record came from another step', () => {
+    const parts = [call('skill-2', 'skill')];
+    const result: { id: string; tool_call: { id: string; skillId?: string } } = {
+      id: 'step-9',
+      tool_call: { id: 'skill-2' },
+    };
+
+    stampSkillId(skillCalls, result, parts, 0);
+
+    expect(result.tool_call).not.toHaveProperty('skillId');
+    expect(callOf(parts[0])).not.toHaveProperty('skillId');
+  });
+});

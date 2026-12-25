@@ -4,6 +4,7 @@ const {
   preAuthTenantMiddleware,
   createRequireApiKeyAuth,
   createRemoteAgentAuth,
+  createRemoteAgentKeyAuth,
   createAgentManagementAuth,
   createCheckAgentTriggerAccess,
   createCheckRemoteAgentAccess,
@@ -31,10 +32,24 @@ const requireRemoteAgentAuth = createRemoteAgentAuth({
   recordAuditEntry: db.recordAuditEntry,
 });
 
-const requireAgentManagementAuth = createAgentManagementAuth({
+/** Takes personal agent API keys only: without `authorizeBinding`, the key of a channel is refused. */
+const requireAgentKeyAuth = createRemoteAgentKeyAuth({
+  apiKeyMiddleware: createRequireApiKeyAuth({
+    validateAgentApiKey: db.validateAgentApiKey,
+    findUser: db.findUser,
+    isPrincipalActive: db.isAgentTriggerPrincipalActive,
+  }),
+  getAppConfig,
+});
+
+const managementAuthDeps = {
   findUser: db.findUser,
   isPrincipalActive: db.isAgentTriggerPrincipalActive,
   getAppConfig,
+};
+const requireAgentManagementAuth = createAgentManagementAuth(managementAuthDeps);
+const requireConversationReadAuth = createAgentManagementAuth(managementAuthDeps, {
+  requireConversationRead: true,
 });
 
 const checkRemoteAgentsFeature = generateCheckAccess({
@@ -56,6 +71,8 @@ module.exports = {
   checkAgentTriggerPermission,
   preAuthTenantMiddleware,
   requireRemoteAgentAuth,
+  requireAgentKeyAuth,
   requireAgentManagementAuth,
+  requireConversationReadAuth,
   checkRemoteAgentsFeature,
 };

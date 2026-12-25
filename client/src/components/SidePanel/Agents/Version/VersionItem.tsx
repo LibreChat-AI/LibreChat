@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { Check, RotateCcw, Circle } from 'lucide-react';
 import {
-  Label,
   Button,
   OGDialog,
   OGDialogTrigger,
@@ -171,10 +170,10 @@ export default function VersionItem({
                   side={inlineSide(direction, 'start')}
                   render={
                     <Button
-                      variant="quiet"
-                      size="icon"
+                      variant="row-action-reveal"
+                      size="icon-xs"
+                      data-open={open || undefined}
                       aria-label={localize('com_ui_agent_version_restore')}
-                      className="border-border-light hover:border-border-medium size-7 shrink-0 border opacity-0 transition-all group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                     </Button>
@@ -186,9 +185,9 @@ export default function VersionItem({
                 className="max-w-[28.125rem]"
                 main={
                   <div className="flex w-full flex-col gap-3 text-sm">
-                    <Label className="text-start font-medium">
+                    <p className="text-text-primary text-start font-medium">
                       {localize('com_ui_agent_version_restore_description')}
-                    </Label>
+                    </p>
                     <div className="border-border-light bg-surface-secondary rounded-lg border px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-text-primary text-sm font-semibold">

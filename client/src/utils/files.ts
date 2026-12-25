@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { isInlineablePastedText } from '@librechat/chat';
 import {
   Tools,
@@ -25,6 +26,8 @@ import type {
   RegexLike,
 } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
+import type { TOptions } from 'i18next';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { ExtendedFile } from '~/common';
 
 export { hydrateFileDeliveryMetadata, usesImagePreview } from '@librechat/chat';
@@ -39,46 +42,59 @@ export function hasIncompleteFiles(files: Map<string, ExtendedFile>): boolean {
   return false;
 }
 
+const FULL_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+};
+
+const COMPACT_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'numeric',
+  day: 'numeric',
+  year: '2-digit',
+};
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDateFormatter(locale: string | undefined, isSmallScreen: boolean): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${isSmallScreen ? '1' : '0'}`;
+  const cached = dateFormatterCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const options = isSmallScreen ? COMPACT_DATE_OPTIONS : FULL_DATE_OPTIONS;
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat(locale, options);
+  } catch {
+    formatter = new Intl.DateTimeFormat(undefined, options);
+  }
+
+  if (dateFormatterCache.size >= 32) {
+    dateFormatterCache.clear();
+  }
+  dateFormatterCache.set(key, formatter);
+  return formatter;
+}
+
 /**
- * Format a date string to a human readable format
+ * Format a date string to a localized human-readable format.
  * @example
- * formatDate('2020-01-01T00:00:00.000Z') // '1 Jan 2020'
+ * formatDate('2020-01-01T12:00:00.000Z', false, 'de') // '1. Jan. 2020'
  */
-export function formatDate(dateString: string, isSmallScreen = false) {
+export function formatDate(dateString: string, isSmallScreen = false, locale?: string): string {
   if (!dateString) {
     return '';
   }
 
   const date = new Date(dateString);
-
-  if (isSmallScreen) {
-    return date.toLocaleDateString('en-US', {
-      month: 'numeric',
-      day: 'numeric',
-      year: '2-digit',
-    });
+  if (Number.isNaN(date.getTime())) {
+    return '';
   }
 
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
-  const day = date.getDate();
-  const month = months[date.getMonth()];
-  const year = date.getFullYear();
-
-  return `${day} ${month} ${year}`;
+  const resolvedLocale = locale || i18n.resolvedLanguage || i18n.language || undefined;
+  return getDateFormatter(resolvedLocale, isSmallScreen).format(date);
 }
 
 /**
@@ -95,8 +111,29 @@ export const isRecentFilesQueryKey = (queryKey: readonly unknown[]): boolean =>
  */
 export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   queryClient.invalidateQueries({
-    predicate: (query) => isRecentFilesQueryKey(query.queryKey),
+    predicate: (query) =>
+      isRecentFilesQueryKey(query.queryKey) ||
+      query.queryKey[0] === QueryKeys.fileCatalog ||
+      query.queryKey[0] === QueryKeys.filesPage,
   });
+};
+
+/** When to look again for a move to Trash that outlasts the request that started it. */
+const PENDING_REFRESH_MS = [10_000, 60_000];
+
+/**
+ * After the server moved files to Trash on its own. The file list does not refetch on mount, so it
+ * is refetched even while the Files panel is closed, and again later while the move is `pending`.
+ */
+export const refreshFileLists = (queryClient: QueryClient, pending = false): void => {
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.files], refetchType: 'all' });
+  invalidateRecentFiles(queryClient);
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles], refetchType: 'all' });
+  if (pending) {
+    for (const delay of PENDING_REFRESH_MS) {
+      setTimeout(() => refreshFileLists(queryClient), delay);
+    }
+  }
 };
 
 /**
@@ -155,10 +192,13 @@ export function formatFileSize(bytes: number): string {
 
 const { checkType } = defaultFileConfig;
 
+/** Receives a validation failure as a translation key and its values; the caller localizes it. */
+export type FileErrorReporter = (key: TranslationKeys, values?: TOptions) => void;
+
 type FileSizeValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
 };
 
@@ -173,6 +213,29 @@ const getFileSignature = (
 const getFileSizeLimit = ({ fileSizeLimit }: EndpointFileConfig): number | null =>
   fileSizeLimit != null && fileSizeLimit > 0 ? fileSizeLimit : null;
 
+/** The allowlist a file's MIME type is checked against: the endpoint's list, or the text/OCR/STT
+ * routes when the upload targets the context tool resource. Falls back to `defaultFileConfig` when
+ * the server config has not loaded yet, matching `getEndpointFileConfig`. */
+const getMimeTypesToCheck = ({
+  supportedMimeTypes,
+  fileConfig,
+  toolResource,
+}: {
+  supportedMimeTypes?: RegexLike[];
+  fileConfig: FileConfig | null;
+  toolResource?: string;
+}): RegexLike[] | undefined => {
+  if (toolResource === EToolResources.context) {
+    const config = fileConfig ?? defaultFileConfig;
+    return [
+      ...(config.text?.supportedMimeTypes || []),
+      ...(config.ocr?.supportedMimeTypes || []),
+      ...(config.stt?.supportedMimeTypes || []),
+    ];
+  }
+  return supportedMimeTypes;
+};
+
 export const validateFileSizes = ({
   files,
   fileList,
@@ -183,11 +246,13 @@ export const validateFileSizes = ({
   const fileSizeLimit = getFileSizeLimit(endpointFileConfig);
 
   if (fileSizeLimit != null) {
-    for (const file of fileList) {
-      if (file.size >= fileSizeLimit) {
-        setError(`File size limit exceeded: ${fileSizeLimit / megabyte} MB`);
-        return false;
-      }
+    const oversized = fileList.filter((file) => file.size >= fileSizeLimit);
+    if (oversized.length > 0) {
+      setError('com_error_files_size_limit', {
+        0: `${fileSizeLimit / megabyte}`,
+        1: oversized.map((file) => file.name).join(', '),
+      });
+      return false;
     }
   }
 
@@ -198,7 +263,7 @@ export const validateFileSizes = ({
     );
     const incomingTotalSize = fileList.reduce((total, file) => total + file.size, 0);
     if (currentTotalSize + incomingTotalSize > totalSizeLimit) {
-      setError(`Total file size limit exceeded: ${totalSizeLimit / megabyte} MB`);
+      setError('com_error_files_total_size_limit', { 0: `${totalSizeLimit / megabyte}` });
       return false;
     }
   }
@@ -214,13 +279,13 @@ export const validateFileLimit = ({
 }: FileSizeValidationParams): boolean => {
   const { fileLimit } = endpointFileConfig;
   if (fileLimit && fileList.length + files.size > fileLimit) {
-    setError(`File limit reached: ${fileLimit} files`);
+    setError('com_error_files_limit', { count: fileLimit });
     return false;
   }
   return true;
 };
 
-export type UploadSkipReason = 'duplicate' | 'fileSize';
+export type UploadSkipReason = 'duplicate' | 'fileSize' | 'unsupportedType';
 
 export type SkippedUpload = {
   /** Position in the `fileList` handed to `partitionUploads`, so callers can map back to their own parallel arrays */
@@ -237,22 +302,33 @@ export type UploadPartition = {
 /**
  * Splits a selection into the files that may be uploaded and the ones that cannot, so a single
  * offender no longer rejects everything picked alongside it. Duplicates are matched against files
- * already attached and against earlier entries in the same selection. Only per-file rules belong
- * here: `totalSizeLimit` is a property of the batch as a whole, so callers still run
- * `validateFileSizes` over whatever survives.
+ * already attached and against earlier entries in the same selection. Unsupported types are a
+ * per-file verdict too: they drop out here under the `unsupportedType` reason instead of failing
+ * the whole batch in `validateFiles`. Only per-file rules belong here: `totalSizeLimit` is a
+ * property of the batch as a whole, so callers still run `validateFileSizes` over whatever
+ * survives.
  */
 export const partitionUploads = ({
   files,
   fileList,
   endpointFileConfig,
+  fileConfig = null,
+  toolResource,
   skipSizeValidation = false,
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
   endpointFileConfig: EndpointFileConfig;
+  fileConfig?: FileConfig | null;
+  toolResource?: string;
   skipSizeValidation?: boolean;
 }): UploadPartition => {
   const fileSizeLimit = skipSizeValidation ? null : getFileSizeLimit(endpointFileConfig);
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
   const keptIndices: number[] = [];
   const skipped: SkippedUpload[] = [];
 
@@ -269,7 +345,13 @@ export const partitionUploads = ({
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
-    const signature = getFileSignature(file.name, file.size, file.type);
+    const fileType = inferMimeType(file.name, file.type);
+    if (!fileType || !checkType(fileType, mimeTypesToCheck)) {
+      skipped.push({ index: i, file, reason: 'unsupportedType' });
+      continue;
+    }
+
+    const signature = getFileSignature(file.name, file.size, fileType);
     if (signatures.has(signature)) {
       skipped.push({ index: i, file, reason: 'duplicate' });
       continue;
@@ -290,7 +372,7 @@ export const partitionUploads = ({
 type FileDuplicateValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
 };
 
 export const validateFileDuplicates = ({
@@ -329,7 +411,7 @@ export const validateFiles = ({
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
   toolResource?: string;
   fileConfig: FileConfig | null;
@@ -355,13 +437,23 @@ export const validateFiles = ({
     return false;
   }
 
+  /* Unified mode routes by MIME type but does not widen what may be uploaded: the
+   * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
+   * accepting extraction-capable types beyond it only turns a preflight message into
+   * a failed request. */
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
+
   for (let i = 0; i < fileList.length; i++) {
     let originalFile = fileList[i];
     const fileType = inferMimeType(originalFile.name, originalFile.type);
 
     // Check if the file type is still empty after the extension check
     if (!fileType) {
-      setError('Unable to determine file type for: ' + originalFile.name);
+      setError('com_error_files_type_unknown', { 0: originalFile.name });
       return false;
     }
 
@@ -372,21 +464,8 @@ export const validateFiles = ({
       fileList[i] = newFile;
     }
 
-    /* Unified mode routes by MIME type but does not widen what may be uploaded: the
-     * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
-     * accepting extraction-capable types beyond it only turns a preflight message into
-     * a failed request. */
-    let mimeTypesToCheck = supportedMimeTypes;
-    if (toolResource === EToolResources.context) {
-      mimeTypesToCheck = [
-        ...(fileConfig?.text?.supportedMimeTypes || []),
-        ...(fileConfig?.ocr?.supportedMimeTypes || []),
-        ...(fileConfig?.stt?.supportedMimeTypes || []),
-      ];
-    }
-
     if (!checkType(originalFile.type, mimeTypesToCheck)) {
-      setError(`Unsupported file type: ${originalFile.type}`);
+      setError('com_error_files_unsupported_type', { 0: originalFile.type });
       return false;
     }
   }
@@ -996,7 +1075,6 @@ export type PasteAsFileContext = {
   /** The user's `pasteLongTextAsFile` preference. */
   enabled: boolean;
   uploadsDisabled: boolean;
-  isAssistants: boolean;
   /** Names already attached to the composer, used to keep successive pastes distinct. */
   attachedFilenames: Set<string>;
   /** The file config the destination check reads has not arrived yet. */
@@ -1021,7 +1099,6 @@ export const nextPastedTextFilename = (taken: Set<string>): string => {
 
 export type PastedTextAttachment = {
   file: File;
-  /** Context for non-assistant attachments; assistants resolve their destination on upload. */
   toolResource?: EToolResources;
 };
 
@@ -1041,11 +1118,7 @@ export const resolvePastedTextFile = (
 
   const name = nextPastedTextFilename(ctx.attachedFilenames);
   const file = new File([text], name, { type: 'text/plain' });
-  if (ctx.isAssistants) {
-    return { file };
-  }
-
-  /** `context` is the only automatic non-assistant destination because retrieval-based routes
+  /** `context` is the only automatic destination because retrieval-based routes
    * can change what the model sees. Pasting text must never pop a destination picker.
    *
    * That check reads MIME lists that arrive with the file config, so declining while the config

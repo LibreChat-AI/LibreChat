@@ -136,15 +136,41 @@ export default function MemoryEditDialog({
     }
   };
 
-  // Calculate memory-specific usage: available = tokenLimit - (totalTokens - thisMemoryTokens)
+  // Calculate memory-specific usage within the memory's own pool (personal or agent partition).
   const memoryUsage = useMemo(() => {
     if (!memory?.tokenCount || !memData?.tokenLimit) {
       return null;
     }
-    const availableForMemory = memData.tokenLimit - (memData.totalTokens ?? 0) + memory.tokenCount;
-    const percentage = Math.round((memory.tokenCount / availableForMemory) * 100);
+    let otherTokens = 0;
+    if (memData.memories && memData.memories.length > 0) {
+      otherTokens = memData.memories.reduce((sum, item) => {
+        if ((item.agentId ?? undefined) !== (memory.agentId ?? undefined)) {
+          return sum;
+        }
+        const isCurrent =
+          memory._id != null && item._id != null
+            ? item._id === memory._id
+            : item.key === memory.key;
+        return isCurrent ? sum : sum + (item.tokenCount || 0);
+      }, 0);
+    } else if (memory.agentId == null) {
+      otherTokens = Math.max(0, (memData.totalTokens ?? 0) - memory.tokenCount);
+    }
+    const availableForMemory = Math.max(0, memData.tokenLimit - otherTokens);
+    const percentage =
+      availableForMemory > 0
+        ? Math.min(100, Math.round((memory.tokenCount / availableForMemory) * 100))
+        : 100;
     return { availableForMemory, percentage };
-  }, [memory?.tokenCount, memData?.tokenLimit, memData?.totalTokens]);
+  }, [
+    memory?._id,
+    memory?.key,
+    memory?.agentId,
+    memory?.tokenCount,
+    memData?.memories,
+    memData?.tokenLimit,
+    memData?.totalTokens,
+  ]);
 
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
@@ -183,7 +209,7 @@ export default function MemoryEditDialog({
 
             {/* Key input */}
             <div className="space-y-2">
-              <Label htmlFor="memory-key" className="text-sm font-medium">
+              <Label variant="field" htmlFor="memory-key">
                 {localize('com_ui_key')}
               </Label>
               <Input
@@ -208,7 +234,7 @@ export default function MemoryEditDialog({
 
             {/* Value textarea */}
             <div className="space-y-2">
-              <Label htmlFor="memory-value" className="text-sm font-medium">
+              <Label variant="field" htmlFor="memory-value">
                 {localize('com_ui_value')}
               </Label>
               <Textarea
@@ -241,7 +267,11 @@ export default function MemoryEditDialog({
               aria-label={localize('com_ui_save')}
               disabled={isLoading || !memoryAddress || hasErrors}
             >
-              {isLoading ? <Spinner className="size-4" /> : localize('com_ui_save')}
+              {isLoading ? (
+                <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+              ) : (
+                localize('com_ui_save')
+              )}
             </Button>
           ) : null
         }

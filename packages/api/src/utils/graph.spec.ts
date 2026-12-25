@@ -4,8 +4,7 @@ import {
   containsGraphTokenPlaceholder,
   recordContainsGraphTokenPlaceholder,
   mcpOptionsContainGraphTokenPlaceholder,
-  resolveGraphTokenPlaceholder,
-  resolveGraphTokensInRecord,
+  findGraphTokens,
   preProcessGraphTokens,
 } from './graph';
 
@@ -19,8 +18,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 // Mock the oidc module
 jest.mock('./oidc', () => ({
-  GRAPH_TOKEN_PLACEHOLDER: '{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}',
-  DEFAULT_GRAPH_SCOPES: 'https://graph.microsoft.com/.default',
+  ...jest.requireActual('./oidc'),
   extractOpenIDTokenInfo: jest.fn(),
   isOpenIDTokenValid: jest.fn(),
 }));
@@ -140,215 +138,6 @@ describe('Graph Token Utilities', () => {
     });
   });
 
-  describe('resolveGraphTokenPlaceholder', () => {
-    const mockUser: Partial<IUser> = {
-      id: 'user-123',
-      provider: 'openid',
-      openidId: 'oidc-sub-456',
-    };
-
-    const mockGraphTokenResolver: GraphTokenResolver = jest.fn().mockResolvedValue({
-      access_token: 'resolved-graph-token',
-      token_type: 'Bearer',
-      expires_in: 3600,
-      scope: 'https://graph.microsoft.com/.default',
-    });
-
-    it('should return original value when no placeholder is present', async () => {
-      const value = 'Bearer static-token';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe('Bearer static-token');
-    });
-
-    it('should return original value when user is not provided', async () => {
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should return original value when graphTokenResolver is not provided', async () => {
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should return original value when token info is invalid', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue(null);
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should return original value when token is not valid', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(false);
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should return original value when access token is missing', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ userId: 'user-123' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should resolve placeholder with graph token', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe('Bearer resolved-graph-token');
-    });
-
-    it('should resolve multiple placeholders in a string', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-
-      const value =
-        'Primary: {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}, Secondary: {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-      });
-      expect(result).toBe('Primary: resolved-graph-token, Secondary: resolved-graph-token');
-    });
-
-    it('should return original value when graph token exchange fails', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-      const failingResolver: GraphTokenResolver = jest
-        .fn()
-        .mockRejectedValue(new Error('Exchange failed'));
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: failingResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should return original value when graph token response has no access_token', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-      const emptyResolver: GraphTokenResolver = jest.fn().mockResolvedValue({});
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      const result = await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: emptyResolver,
-      });
-      expect(result).toBe(value);
-    });
-
-    it('should use provided scopes', async () => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-
-      const value = 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
-      await resolveGraphTokenPlaceholder(value, {
-        user: mockUser as Partial<IUser> as IUser,
-        graphTokenResolver: mockGraphTokenResolver,
-        scopes: 'custom-scope',
-      });
-
-      expect(mockGraphTokenResolver).toHaveBeenCalledWith(
-        mockUser,
-        'access-token',
-        'custom-scope',
-        true,
-      );
-    });
-  });
-
-  describe('resolveGraphTokensInRecord', () => {
-    const mockUser: Partial<IUser> = {
-      id: 'user-123',
-      provider: 'openid',
-    };
-
-    const mockGraphTokenResolver: GraphTokenResolver = jest.fn().mockResolvedValue({
-      access_token: 'resolved-graph-token',
-      token_type: 'Bearer',
-      expires_in: 3600,
-      scope: 'https://graph.microsoft.com/.default',
-    });
-
-    const options: GraphTokenOptions = {
-      user: mockUser as Partial<IUser> as IUser,
-      graphTokenResolver: mockGraphTokenResolver,
-    };
-
-    beforeEach(() => {
-      mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
-      mockIsOpenIDTokenValid.mockReturnValue(true);
-    });
-
-    it('should return undefined for undefined record', async () => {
-      const result = await resolveGraphTokensInRecord(undefined, options);
-      expect(result).toBeUndefined();
-    });
-
-    it('should return record unchanged when no placeholders present', async () => {
-      const record = {
-        Authorization: 'Bearer static-token',
-        'Content-Type': 'application/json',
-      };
-      const result = await resolveGraphTokensInRecord(record, options);
-      expect(result).toEqual(record);
-    });
-
-    it('should resolve placeholders in record values', async () => {
-      const record = {
-        Authorization: 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}',
-        'Content-Type': 'application/json',
-      };
-      const result = await resolveGraphTokensInRecord(record, options);
-      expect(result).toEqual({
-        Authorization: 'Bearer resolved-graph-token',
-        'Content-Type': 'application/json',
-      });
-    });
-
-    it('should handle non-string values gracefully', async () => {
-      const record = {
-        Authorization: 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}',
-        numericValue: 123 as unknown as string,
-      };
-      const result = await resolveGraphTokensInRecord(record, options);
-      expect(result).toEqual({
-        Authorization: 'Bearer resolved-graph-token',
-        numericValue: 123,
-      });
-    });
-  });
-
   describe('preProcessGraphTokens', () => {
     const mockUser: Partial<IUser> = {
       id: 'user-123',
@@ -464,6 +253,68 @@ describe('Graph Token Utilities', () => {
       expect(result.customProperty).toBe('custom-value');
       expect(result.anotherProperty).toBe(42);
       expect(result.url).toBe('https://api.example.com?token=resolved-graph-token');
+    });
+
+    it('makes one token for all places, with the scopes of the caller', async () => {
+      const options = {
+        args: ['--one={{LIBRECHAT_GRAPH_ACCESS_TOKEN}}', '--two={{LIBRECHAT_GRAPH_ACCESS_TOKEN}}'],
+        headers: {
+          both: '{{LIBRECHAT_GRAPH_ACCESS_TOKEN}} {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}',
+          number: 123 as unknown as string,
+        },
+      };
+      jest.mocked(mockGraphTokenResolver).mockClear();
+      const result = await preProcessGraphTokens(options, { ...graphOptions, scopes: 'Mail.Read' });
+      expect(result).toEqual({
+        args: ['--one=resolved-graph-token', '--two=resolved-graph-token'],
+        headers: { both: 'resolved-graph-token resolved-graph-token', number: 123 },
+      });
+      expect(jest.mocked(mockGraphTokenResolver).mock.calls).toEqual([
+        [mockUser, 'access-token', 'Mail.Read', true, undefined],
+      ]);
+    });
+
+    const token = 'x {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
+    const password: GraphTokenOptions = { ...graphOptions, user: { provider: 'local' } as IUser };
+
+    it.each<[string, GraphTokenOptions]>([
+      ['has a password account', password],
+      ['is nobody', { graphTokenResolver: mockGraphTokenResolver }],
+    ])('leaves the headers out when the person %s', async (_who, who) => {
+      jest.mocked(mockGraphTokenResolver).mockClear();
+      const headers = { graph: token, other: 'stays' };
+      expect(await preProcessGraphTokens({ headers, oauth_headers: headers }, who)).toEqual({
+        headers: { other: 'stays' },
+        oauth_headers: { other: 'stays' },
+      });
+      expect(mockGraphTokenResolver).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['address', { url: token }],
+      ['argument', { args: [token] }],
+      ['variable of a process', { env: { TOKEN: token } }],
+      ['field of a sign-in', { oauth: { client_secret: token } }],
+      ['list of a sign-in', { oauth: { scopes: [token] } }],
+    ])('stops for a password account when it belongs in an %s', async (_place, options) => {
+      const stopped = { reason: 'missing_upstream_token', retryable: false };
+      await expect(preProcessGraphTokens(options, password)).rejects.toMatchObject(stopped);
+      expect(await findGraphTokens(options, password)).toBeUndefined();
+    });
+
+    it('does not take a failure of another kind for a missing token', async () => {
+      const upstreamTokenProvider = () =>
+        Promise.reject(Object.assign(new Error('stopped'), { name: 'AbortError' }));
+      await expect(
+        findGraphTokens({ url: token }, { ...graphOptions, upstreamTokenProvider }),
+      ).rejects.toThrow('stopped');
+    });
+
+    it('leaves the configuration of a plugin alone', async () => {
+      jest.mocked(mockGraphTokenResolver).mockClear();
+      const options = { source: 'plugin', headers: { graph: token } };
+      expect(await preProcessGraphTokens(options, graphOptions)).toBe(options);
+      expect(mockGraphTokenResolver).not.toHaveBeenCalled();
     });
   });
 });

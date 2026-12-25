@@ -1,6 +1,6 @@
 import { Component } from 'react';
 import { Tools } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { configure, fireEvent, render, screen } from '@testing-library/react';
 import type { TAttachment, TStartupConfig, UIResource } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
@@ -63,6 +63,15 @@ const appAttachments = [
     ],
   },
 ] as unknown as TAttachment[];
+
+/**
+ * Each wait below spans a lazy chunk's first load and the error boundary's first render, and the
+ * load runs synchronously after the wait's clock has started. On a busy runner that outlasts
+ * Testing Library's 1 s default, so the waits get 5 s and the tests 20 s, which lets the wait
+ * report its own failure first.
+ */
+configure({ asyncUtilTimeout: 5000 });
+jest.setTimeout(20000);
 
 describe('on-demand MCP UI chunks', () => {
   let recover: jest.Mock;

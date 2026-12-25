@@ -87,6 +87,17 @@ const promptGroupSchema: Schema<IPromptGroupDocument> = new Schema<IPromptGroupD
         return this.source === PromptGroupSources.langfuse;
       },
     },
+    /** Set on a Marketplace copy; `disabled` is a takedown that the runtime honors. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     tenantId: {
       type: String,
       index: true,
@@ -98,6 +109,11 @@ const promptGroupSchema: Schema<IPromptGroupDocument> = new Schema<IPromptGroupD
 );
 
 promptGroupSchema.index({ numberOfGenerations: -1, updatedAt: -1, _id: 1 });
+/** Takedown finds a listing's copies by id order. */
+promptGroupSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 promptGroupSchema.index(
   { tenantId: 1, sourceDestination: 1, sourceProjectId: 1, sourcePromptName: 1 },
   {

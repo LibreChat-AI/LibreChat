@@ -26,6 +26,7 @@ import {
   DIRECTORY_VERIFICATION_UNAVAILABLE,
 } from './codes';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { InvalidPrincipalError } from './principals';
 import { userPrincipalsCache } from '~/cache';
 
 type BulkPrincipal = Omit<TPrincipal, 'id'> & {
@@ -90,6 +91,19 @@ export const permissionErrorCode = (error: unknown): { code: string } | undefine
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && APPROVED_ERROR_CODES.has(code) ? { code } : undefined;
 };
+
+/**
+ * What the HTTP body may say about a failed permission update: the approved code, and the text only
+ * of errors whose messages are fixed. Any other message can carry ids, queries or host names.
+ */
+export function permissionErrorBody(error: unknown): { code?: string; details?: string } {
+  const approved = permissionErrorCode(error);
+  const details =
+    error instanceof InvalidPrincipalError || (approved && error instanceof Error)
+      ? error.message
+      : undefined;
+  return { ...(details && { details }), ...approved };
+}
 
 const snapshotOf = (
   entry?: Pick<IAclEntry, 'permBits' | 'roleId'> | null,
@@ -186,7 +200,7 @@ export class AccessControlService {
         throw new Error(`Invalid resource ID: ${resourceId}`);
       }
 
-      this.validateResourceType(resourceType as ResourceType);
+      this.validateResourceType(resourceType);
 
       // Get the role to determine permission bits
       const role = await this._dbMethods.findRoleByIdentifier(accessRoleId);
@@ -291,7 +305,7 @@ export class AccessControlService {
         throw new Error('requiredPermissions must be a positive number');
       }
 
-      this.validateResourceType(resourceType as ResourceType);
+      this.validateResourceType(resourceType);
 
       if (principalsList.length === 0) {
         return [];
@@ -490,6 +504,8 @@ export class AccessControlService {
     maxWriteAttempts,
     leaseTtlMs = RESOURCE_LOCK_TTL_MS,
     leaseWaitMs = RESOURCE_LOCK_WAIT_MS,
+    leasePollMs = RESOURCE_LOCK_POLL_MS,
+    leaseIndexBuildWaitMs,
     beforeWrite,
     afterWrite,
   }: {
@@ -504,6 +520,8 @@ export class AccessControlService {
     leaseTtlMs?: number;
     /** Longest wait for a contended lease, from `permissions.leaseWaitMs`. */
     leaseWaitMs?: number;
+    leasePollMs?: number;
+    leaseIndexBuildWaitMs?: number;
     /** Called with the computed changes before any ACL write; a throw leaves the ACL untouched. */
     beforeWrite?: (plan: PermissionPlan) => Promise<void>;
     /** Runs after the write while the resource lease is still held; its failure never fails the update. */
@@ -551,6 +569,7 @@ export class AccessControlService {
             .acquireResourceLock({
               ...lock,
               ttlMs: leaseTtlMs,
+              indexBuildWaitMs: leaseIndexBuildWaitMs,
               readyWaitMs: Math.max(0, deadline - Date.now()),
             })
             .catch((error) => {
@@ -563,7 +582,9 @@ export class AccessControlService {
           if (Date.now() >= deadline) {
             throw new ResourcePermissionsBusyError();
           }
-          await new Promise((resolve) => setTimeout(resolve, RESOURCE_LOCK_POLL_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(leasePollMs, Math.max(0, deadline - Date.now()))),
+          );
         }
       }
       if (lockHeld) {
@@ -595,7 +616,7 @@ export class AccessControlService {
         return new Types.ObjectId(id);
       };
       const affectedPrincipals: Array<{
-        principalType: string;
+        principalType: PrincipalType;
         principalId?: string | Types.ObjectId;
       }> = [];
       for (const principal of [...updatedPrincipals, ...revokedPrincipals]) {
@@ -612,6 +633,7 @@ export class AccessControlService {
         }
       }
       const loadRoles = () => this._dbMethods.findRolesByResourceType(resourceType, localSession);
+      /** Includes expired rows: a revoke must delete them, or renewing the share would revive them. */
       const loadEntries = () =>
         affectedPrincipals.length > 0
           ? this._dbMethods.findEntriesByPrincipalsAndResource(
@@ -619,6 +641,7 @@ export class AccessControlService {
               resourceType,
               resourceId,
               localSession,
+              true,
               true,
             )
           : Promise.resolve([]);
@@ -875,6 +898,10 @@ export class AccessControlService {
 
       if (beforeWrite && (results.aclChanges.length > 0 || results.insightsChanges.length > 0)) {
         await beforeWrite({
+          ...(lockHeld &&
+            resourceType === ResourceType.LISTING && {
+              lease: { ownerId: lock.ownerId, ttlMs: leaseTtlMs },
+            }),
           aclChanges: results.aclChanges,
           insightsChanges: results.insightsChanges,
         });
@@ -1063,9 +1090,9 @@ export class AccessControlService {
    * @param {string} resourceType - The resource type to validate
    * @throws {Error} If resourceType is not valid
    */
-  private validateResourceType(resourceType: ResourceType): void {
+  private validateResourceType(resourceType: string): asserts resourceType is ResourceType {
     const validTypes = Object.values(ResourceType);
-    if (!validTypes.includes(resourceType)) {
+    if (!validTypes.some((valid) => valid === resourceType)) {
       throw new Error(
         `Invalid resourceType: ${resourceType}. Valid types: ${validTypes.join(', ')}`,
       );

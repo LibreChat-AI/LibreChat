@@ -14,6 +14,7 @@ import type {
   AnthropicModelOptions,
   ProviderInitializeParams,
 } from '~/types';
+import { assertStoredAddress, getEndpointURLs, isStoredEndpoint } from '~/endpoints/address';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { extractDefaultParams } from '~/endpoints/openai/llm';
@@ -34,6 +35,9 @@ function getTenantTokenScope(tenantId?: string | null): string {
   const normalizedTenantId = typeof tenantId === 'string' ? tenantId.trim() : '';
   return normalizedTenantId;
 }
+
+/** How long a failed token config fetch is remembered. */
+const TOKEN_CONFIG_FAILURE_TTL_MS = 30_000;
 
 /**
  * Cache key for an endpoint's fetched token config. User-scoped when the
@@ -68,6 +72,40 @@ export function getTokenConfigKey(
   return tenantScope ? getScopedTokenConfigKey('tenant', [tenantScope, endpoint]) : endpoint;
 }
 
+const FREE_TOKEN_RATES = {
+  prompt: 0,
+  completion: 0,
+  write: 0,
+  read: 0,
+  write1h: 0,
+  write12h: 0,
+  cacheWrite: 0,
+  cacheRead: 0,
+  cacheWrite1h: 0,
+} as const;
+
+/**
+ * Builds an {@link EndpointTokenConfig} with zero billing and advertised rates
+ * for every model while preserving per-model `context` limits from a static
+ * `tokenConfig` or fetched cache without mutating `base`. The wildcard entry
+ * omits `context` so unlisted models continue to resolve built-in limits.
+ */
+export function toFreeTokenConfig(base?: EndpointTokenConfig): EndpointTokenConfig {
+  const result: EndpointTokenConfig = {};
+  if (base != null) {
+    for (const [model, config] of Object.entries(base)) {
+      if (model === '*') {
+        continue;
+      }
+      if (config?.context != null) {
+        result[model] = { ...FREE_TOKEN_RATES, context: config.context };
+      }
+    }
+  }
+  result['*'] = { ...FREE_TOKEN_RATES };
+  return result;
+}
+
 /**
  * Maps an admin-facing static `tokenConfig` to the billing shape: the UI uses
  * `cacheWrite`/`cacheWrite1h`/`cacheRead`, but `getCacheMultiplier` indexes
@@ -75,7 +113,7 @@ export function getTokenConfigKey(
  * Adds those keys (preserving the originals) so cache tokens bill at the
  * configured rate instead of the prompt-rate fallback.
  */
-function toBillingTokenConfig(
+export function toBillingTokenConfig(
   tokenConfig: Record<string, Record<string, number>>,
 ): EndpointTokenConfig {
   const result: EndpointTokenConfig = {};
@@ -116,6 +154,9 @@ function buildCustomOptions(
     titleMessageRole: endpointConfig.titleMessageRole,
     streamRate: endpointConfig.streamRate,
     endpointTokenConfig,
+    /** Honored only for api.x.ai: `getOpenAILLMConfig` ignores them on every other host. */
+    promptCacheKeyEnabled: endpointConfig.promptCacheKey,
+    promptCacheScope: endpointConfig.promptCacheScope,
   };
 
   if (forwardHeaders) {
@@ -126,6 +167,8 @@ function buildCustomOptions(
   if (allConfig?.streamRate != null) {
     customOptions.streamRate = allConfig.streamRate;
   }
+  customOptions.promptCacheKeyEnabled ??= allConfig?.promptCacheKey;
+  customOptions.promptCacheScope ??= allConfig?.promptCacheScope;
 
   return customOptions;
 }
@@ -144,6 +187,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters,
   endpointConfig,
   userProvidesURL,
+  storedEndpoint,
   allowedAddresses,
 }: {
   apiKey: string;
@@ -152,6 +196,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters?: Record<string, unknown>;
   endpointConfig: Partial<TEndpoint>;
   userProvidesURL: boolean;
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
 }): InitializeResultBase {
   const result = getAnthropicLLMConfig(apiKey, {
@@ -160,10 +205,12 @@ function buildAnthropicCustomConfig({
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL,
     baseURLIsUserProvided: userProvidesURL,
+    storedEndpoint,
     allowedAddresses,
     headers: userProvidesURL ? undefined : endpointConfig.headers,
     addParams: endpointConfig.addParams,
     dropParams: endpointConfig.dropParams,
+    bearerAuth: endpointConfig.bearerAuth === true,
     /** Apply admin `customParams.paramDefinitions` defaults (e.g. promptCache,
      *  web_search, thinking) the OpenAI-compatible path gets via `getOpenAIConfig`. */
     defaultParams: extractDefaultParams(endpointConfig.customParams?.paramDefinitions),
@@ -257,9 +304,15 @@ export async function initializeCustom(
     throw new Error(`${endpoint} Base URL not provided.`);
   }
 
+  const allowedAddresses = appConfig?.endpoints?.allowedAddresses;
   if (userProvidesURL) {
-    await validateEndpointURL(baseURL, endpoint, appConfig?.endpoints?.allowedAddresses);
+    await validateEndpointURL(baseURL, endpoint, allowedAddresses);
   }
+  const isStored = isStoredEndpoint(appConfig, configuredEndpoint);
+  if (isStored) {
+    await assertStoredAddress(endpoint, getEndpointURLs(configuredEndpoint), allowedAddresses);
+  }
+  const storedEndpoint = isStored && !userProvidesURL ? endpoint : undefined;
 
   let endpointTokenConfig: EndpointTokenConfig | undefined;
 
@@ -299,27 +352,34 @@ export async function initializeCustom(
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
   }
 
+  /** A recent failed fetch is not retried on every turn; a success fills `tokenKey` itself. */
+  const failureKey = `${tokenKey}:failed`;
   if (
     FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
     endpointConfig &&
     endpointConfig.models?.fetch &&
-    !endpointTokenConfig
+    !endpointTokenConfig &&
+    !(await cache.get(failureKey))
   ) {
     await fetchModels({
+      signal: params.signal,
       apiKey,
       provider: endpointConfig.provider,
+      bearerAuth: endpointConfig.bearerAuth === true,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      baseURLIsStored: storedEndpoint != null,
+      allowedAddresses,
       name: endpoint,
       user: userId,
       tokenKey,
       userObject: user,
       // Mirror the security guard in `loadConfigModels`: never forward
-      // header overrides when the base URL is user-supplied — configured
+      // header overrides when the base URL is user-supplied - configured
       // templates like {{LIBRECHAT_OPENID_ID_TOKEN}} would otherwise resolve
       // and leak the user's identity token to a destination the user controls.
       headers: userProvidesURL ? undefined : endpointConfig.headers,
+      timeout: endpointConfig.models.fetchTimeoutMs,
       // Note: when both `headers` and `userObject` are supplied below, the
       // MODEL_QUERIES cache inside `fetchModels` is automatically skipped,
       // which prevents a per-user filtered model list from leaking across
@@ -327,6 +387,13 @@ export async function initializeCustom(
       // above when these headers will be forwarded.
     });
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
+    if (!endpointTokenConfig) {
+      await cache.set(failureKey, true, TOKEN_CONFIG_FAILURE_TTL_MS);
+    }
+  }
+
+  if (endpointConfig.freeOfCharge === true) {
+    endpointTokenConfig = toFreeTokenConfig(endpointTokenConfig);
   }
 
   const customOptions = buildCustomOptions(
@@ -339,7 +406,8 @@ export async function initializeCustom(
   const clientOptions: Record<string, unknown> = {
     reverseProxyUrl: baseURL ?? null,
     baseURLIsUserProvided: userProvidesURL,
-    allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+    storedEndpoint,
+    allowedAddresses,
     transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     proxy: PROXY ?? null,
     ...customOptions,
@@ -359,7 +427,8 @@ export async function initializeCustom(
       inferenceParameters,
       endpointConfig,
       userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      storedEndpoint,
+      allowedAddresses,
     });
     options.endpointTokenConfig = endpointTokenConfig;
   } else {

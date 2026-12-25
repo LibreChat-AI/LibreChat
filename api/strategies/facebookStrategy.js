@@ -3,12 +3,12 @@ const { createOAuthStateStore } = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 const getProfileDetails = ({ profile }) => ({
-  email: profile.emails[0]?.value,
+  email: profile.emails?.[0]?.value,
   id: profile.id,
-  avatarUrl: profile.photos[0]?.value,
+  avatarUrl: profile.photos?.[0]?.value,
   username: profile.displayName,
   name: profile.name?.givenName + ' ' + profile.name?.familyName,
-  emailVerified: true,
+  emailVerified: false, // The Graph profile email has no address-specific verification claim.
 });
 
 const facebookLogin = socialLogin('facebook', getProfileDetails);

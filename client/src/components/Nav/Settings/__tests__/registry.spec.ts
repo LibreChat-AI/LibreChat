@@ -2,6 +2,7 @@ import { isValidElementType } from 'react-is';
 import { SettingsTabValues, isTwoFactorPolicyProvider } from 'librechat-data-provider';
 import type { SettingsContextValue } from '../types';
 import en from '~/locales/en/translation.json';
+import { filterSettings } from '../search';
 import { registry } from '../registry';
 import { TABS } from '../types';
 
@@ -11,6 +12,7 @@ const settingsContext: SettingsContextValue = {
   balanceEnabled: false,
   hasAnyPersonalizationFeature: false,
   hasMemoryOptOut: false,
+  hasMemoryAccess: false,
   hasStatefulCodeSessions: false,
   hasRemoteAgents: false,
   hasUserProvidedEndpoints: false,
@@ -18,14 +20,18 @@ const settingsContext: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   emailEnabled: true,
+  allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
+  hasEventConnections: false,
   hasPullRequestConnect: false,
   isTwoFactorPolicyProvider: true,
   twoFactorEnabled: false,
   allowAccountDeletion: true,
   aboutEnabled: false,
   mascotAllowed: true,
+  sessionRailAutoOpenAllowed: true,
+  engineSTT: 'browser',
   engineTTS: 'browser',
   langfuseConnectionAccess: false,
   adminPanelURL: '',
@@ -69,10 +75,49 @@ describe('settings registry', () => {
     }
   });
 
+  it('offers display name editing only when enabled', () => {
+    const entry = registry.find((setting) => setting.id === 'displayName');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, allowNameChange: false })).toBe(false);
+  });
+
   it('offers the analytics consent toggle only when GTM is configured', () => {
     const entry = registry.find((e) => e.id === 'analyticsConsent');
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, analyticsConfigured: true })).toBe(true);
+  });
+
+  it('offers the session rail switch only where the deployment lets the rail show itself', () => {
+    const entry = registry.find((e) => e.id === 'sessionRailAutoOpen');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, sessionRailAutoOpenAllowed: false })).toBe(false);
+  });
+
+  describe('setting applicability', () => {
+    it.each(['usernameDisplay', 'saveBadgesState', 'advancedPrompts'])(
+      'does not offer the obsolete %s control',
+      (id) => {
+        expect(registry.find((entry) => entry.id === id)).toBeUndefined();
+      },
+    );
+
+    it.each(['alwaysMakeProd', 'autoSendPrompts'])('offers %s only with prompt access', (id) => {
+      const entry = registry.find((setting) => setting.id === id);
+      expect(entry?.show?.(settingsContext)).toBe(false);
+      expect(entry?.show?.({ ...settingsContext, hasPrompts: true })).toBe(true);
+    });
+
+    it.each(['playbackRate', 'cacheTTS'])('offers %s only for external speech synthesis', (id) => {
+      const entry = registry.find((setting) => setting.id === id);
+      expect(entry?.show?.(settingsContext)).toBe(false);
+      expect(entry?.show?.({ ...settingsContext, engineTTS: 'external' })).toBe(true);
+    });
+
+    it('offers silence sensitivity only for external speech recognition', () => {
+      const entry = registry.find((setting) => setting.id === 'decibelValue');
+      expect(entry?.show?.(settingsContext)).toBe(false);
+      expect(entry?.show?.({ ...settingsContext, engineSTT: 'external' })).toBe(true);
+    });
   });
 
   describe('two-factor security visibility', () => {
@@ -118,52 +163,17 @@ describe('settings registry', () => {
     );
   });
 
-  describe('Langfuse connection visibility', () => {
-    const langfuseEntry = registry.find((entry) => entry.id === 'langfuseConnection');
-
-    it('places the connection in the Langfuse tab', () => {
-      expect(langfuseEntry).toMatchObject({
-        tab: SettingsTabValues.LANGFUSE,
-        section: 'langfuse',
-      });
-    });
-
-    it('shows the connection when the user can manage it', () => {
-      expect(
-        langfuseEntry?.show?.({
-          ...settingsContext,
-          langfuseConnectionAccess: true,
-        }),
-      ).toBe(true);
-    });
-
-    it('shows prompt settings without connection access', () => {
-      expect(
-        langfuseEntry?.show?.({
-          ...settingsContext,
-          langfuseConnectionAccess: false,
-          langfusePromptSyncAccess: true,
-        }),
-      ).toBe(true);
-    });
-
-    it('hides the connection without Langfuse config access', () => {
-      expect(
-        langfuseEntry?.show?.({
-          ...settingsContext,
-          langfuseConnectionAccess: false,
-        }),
-      ).toBe(false);
-    });
-
-    it('shows the connection in single-tenant mode without fanout', () => {
-      expect(
-        langfuseEntry?.show?.({
-          ...settingsContext,
-          langfuseConnectionAccess: true,
-        }),
-      ).toBe(true);
-    });
+  it('finds moved settings in Integrations only with the relevant access', () => {
+    const find = (term: string, ctx = settingsContext) =>
+      filterSettings(registry, term, ctx, (key) => en[key]).map(({ entry }) => entry.tab);
+    expect(find('langfuse')).toEqual([]);
+    expect(find('langfuse', { ...settingsContext, langfuseConnectionAccess: true })).toEqual([
+      SettingsTabValues.INTEGRATIONS,
+    ]);
+    expect(find('prompt sync', { ...settingsContext, langfusePromptSyncAccess: true })).toContain(
+      SettingsTabValues.INTEGRATIONS,
+    );
+    expect(find('account links')).toContain(SettingsTabValues.INTEGRATIONS);
   });
 
   describe('stateful workspace default visibility', () => {

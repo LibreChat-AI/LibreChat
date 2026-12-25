@@ -24,6 +24,7 @@ import {
   REDIRECT_PARAM,
   persistRedirectToSession,
 } from '~/utils/redirect';
+import { clearLogoutPending, waitForLogoutRetry } from '~/utils/logout';
 import { useRegisterPasskeyMutation } from '~/data-provider';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
@@ -127,6 +128,7 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
 
   const complete = useCallback(
     async (credential: TPasskeyAuthenticationResponse, sessionId: string) => {
+      await waitForLogoutRetry();
       const result = await dataService.verifyPasskeyLogin({ credential, sessionId });
       clearTwoFactorSetupToken();
       if (result.twoFASetupRequired === true && result.tempToken != null) {
@@ -142,6 +144,7 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
         navigate(`/login/2fa?tempToken=${encodeURIComponent(result.tempToken)}`, { replace: true });
         return;
       }
+      clearLogoutPending();
       window.location.href = resolvePostLoginHref();
     },
     [navigate],

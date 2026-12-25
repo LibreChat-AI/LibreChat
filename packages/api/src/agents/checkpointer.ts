@@ -20,17 +20,17 @@ import type {
   CheckpointGeneration,
   CheckpointReference,
 } from '@librechat/data-schemas';
-import type { MongoDBSaverParams } from '@langchain/langgraph-checkpoint-mongodb';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import type { OwnedCheckpointSaverOptions } from './checkpoints/saver';
+import type { MongoCheckpointSaverOptions, OwnedCheckpointSaverOptions } from './checkpoints/saver';
 import type { ResolvedCheckpointerConfig } from './checkpoints/config';
 import {
   OwnedMongoSaver,
   LIBRECHAT_CHECKPOINT_OWNER_KEY,
   LIBRECHAT_LEGACY_CHECKPOINT_KEY,
 } from './checkpoints/saver';
+import { LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './checkpoints/storage';
 import { resolveCheckpointerConfig } from './checkpoints/config';
 
 export {
@@ -224,7 +224,7 @@ function hasResumableWrite(writes: PendingWrite[]): boolean {
  * This saver skips it.
  *
  * **How it tells them apart** (verified empirically with throwaway runnable probes against
- * `@langchain/langgraph@1.4`, not source-reading): under `durability: 'exit'` LangGraph
+ * `@langchain/langgraph` 1.4 and 1.7, not source-reading): under `durability: 'exit'` LangGraph
  * calls `putWrites` for a checkpoint BEFORE the `put` that creates it, with `config.checkpoint_id`
  * equal to that `put`'s `checkpoint.id`. An interrupt records an `INTERRUPT` ("__interrupt__")
  * write; a delta-channel graph records its delta writes on a real (non-`__`-prefixed) channel.
@@ -278,6 +278,8 @@ interface BufferedWriteBatch {
  * exercise the guard at small sizes; production always uses the defaults.
  */
 interface LazyCheckpointLimits {
+  /** Only on a dedicated run saver, never the shared Mongo reader. */
+  stopContinuation?: boolean;
   /** Trusted root conversation for child payload cleanup, never derived from child IDs. */
   conversationId?: string;
   /** Soft warn threshold in bytes. Defaults to {@link CHECKPOINT_WARN_BYTES}. */
@@ -286,9 +288,11 @@ interface LazyCheckpointLimits {
   hardLimitBytes?: number;
 }
 
-export type LazyMongoSaverOptions = MongoDBSaverParams & LazyCheckpointLimits;
+export type LazyMongoSaverOptions = MongoCheckpointSaverOptions & LazyCheckpointLimits;
 
 export class LazyMongoSaver extends OwnedMongoSaver {
+  private readonly stopContinuation: boolean;
+  private completed?: CheckpointTuple;
   /** checkpoint id → time the resumable `putWrites` anchoring it arrived; consumed by `put`. */
   private readonly writeAnchorIds = new Map<string, number>();
   /** checkpoint id → time its anchored `put` persisted it, so a bookkeeping batch that lands
@@ -305,8 +309,9 @@ export class LazyMongoSaver extends OwnedMongoSaver {
   constructor(options: OwnedCheckpointSaverOptions & LazyCheckpointLimits);
   constructor(options: LazyMongoSaverOptions);
   constructor(options: OwnedCheckpointSaverOptions & LazyCheckpointLimits) {
-    const { warnBytes, hardLimitBytes, ...mongoOptions } = options;
+    const { warnBytes, hardLimitBytes, stopContinuation, ...mongoOptions } = options;
     super(mongoOptions);
+    this.stopContinuation = stopContinuation === true;
     this.warnBytes = warnBytes ?? CHECKPOINT_WARN_BYTES;
     this.hardLimitBytes = hardLimitBytes ?? CHECKPOINT_HARD_LIMIT_BYTES;
   }
@@ -319,6 +324,22 @@ export class LazyMongoSaver extends OwnedMongoSaver {
    * `thread_id` while making replacement generations physically disjoint.
    */
   override async getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
+    const saved = this.completed?.config.configurable;
+    const requested = config.configurable;
+    if (
+      saved &&
+      requested &&
+      !retainsEveryCheckpoint(config) &&
+      saved.thread_id === requested.thread_id &&
+      (requested.checkpoint_ns ?? '') === '' &&
+      saved[LIBRECHAT_CHECKPOINT_NAMESPACE_KEY] === requested[LIBRECHAT_CHECKPOINT_NAMESPACE_KEY] &&
+      saved[LIBRECHAT_CHECKPOINT_OWNER_KEY] === requested[LIBRECHAT_CHECKPOINT_OWNER_KEY] &&
+      saved[LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY] ===
+        requested[LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY] &&
+      (requested.checkpoint_id == null || requested.checkpoint_id === saved.checkpoint_id)
+    ) {
+      return this.completed;
+    }
     const tuple = await super.getTuple(toStorageCheckpointConfig(config));
     return tuple ? fromStorageCheckpointTuple(tuple, config) : undefined;
   }
@@ -408,6 +429,8 @@ export class LazyMongoSaver extends OwnedMongoSaver {
       );
       return fromStorageCheckpointConfig(persisted, config);
     }
+    const root = this.stopContinuation && (config.configurable?.checkpoint_ns ?? '') === '';
+    if (root) this.completed = undefined;
     if (this.writeAnchorIds.delete(checkpoint.id)) {
       // Carries a resumable write (interrupt / real-channel delta anchor) — persist so resume
       // can read it, and remember the id briefly so any bookkeeping batch dispatched after
@@ -433,6 +456,26 @@ export class LazyMongoSaver extends OwnedMongoSaver {
     // collection. Return the config LangGraph expects (pointing at the checkpoint it believes
     // was saved) so the run finishes normally; nothing durable is written.
     this.bufferedBookkeeping.delete(checkpoint.id);
+    // A blocking Stop reads the completed root twice, first as latest and then by ID.
+    // Keep only that segment in the run, without retaining callbacks or other run config.
+    const scope = config.configurable;
+    if (root && scope?.thread_id) {
+      this.completed = {
+        checkpoint,
+        metadata,
+        pendingWrites: [],
+        config: {
+          configurable: {
+            thread_id: scope.thread_id,
+            checkpoint_ns: '',
+            checkpoint_id: checkpoint.id,
+            [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: scope[LIBRECHAT_CHECKPOINT_NAMESPACE_KEY],
+            [LIBRECHAT_CHECKPOINT_OWNER_KEY]: scope[LIBRECHAT_CHECKPOINT_OWNER_KEY],
+            [LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY]: scope[LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY],
+          },
+        },
+      };
+    }
     return {
       ...config,
       configurable: {
@@ -609,11 +652,14 @@ export async function hasDurableAgentInterruptCheckpoint(
 }
 
 /**
- * One saver per process, built lazily on first use so `setup()` (index creation)
- * runs exactly once. Keyed by the resolved settings so a config change rebuilds.
+ * One saver per process, warmed during server startup before readiness so
+ * `setup()` (index creation) runs off the first chat turn, and keyed by the
+ * resolved settings so a config change rebuilds.
  */
 let saverPromise: Promise<LazyMongoSaver | undefined> | undefined;
 let cachedKey: string | undefined;
+/** Savers whose setup gave up on a pending index build, for a later call to set up again. */
+const unindexed = new WeakSet<LazyMongoSaver>();
 
 function settingsKey(resolved: ResolvedCheckpointerConfig): string {
   return `${resolved.checkpointCollectionName}|${resolved.checkpointWritesCollectionName}|${resolved.ttlSeconds}`;
@@ -630,6 +676,7 @@ function settingsKey(resolved: ResolvedCheckpointerConfig): string {
 export async function getAgentCheckpointer(
   cfg: TCheckpointerConfig | undefined,
   conversationId?: string,
+  stopContinuation = false,
 ): Promise<LazyMongoSaver | undefined> {
   const resolved = resolveCheckpointerConfig(cfg);
   if (resolved.type === 'memory') {
@@ -643,12 +690,21 @@ export async function getAgentCheckpointer(
   }
 
   const key = settingsKey(resolved);
-  if (!saverPromise || cachedKey !== key) {
+  const cached = saverPromise != null && cachedKey === key;
+  if (!cached) {
     cachedKey = key;
     saverPromise = buildMongoSaver(resolved);
   }
   const saver = await saverPromise;
-  return saver && conversationId ? createMongoSaver(resolved, conversationId) : saver;
+  if (cached && saver && unindexed.delete(saver)) {
+    /** Not awaited: this call goes on with the saver it has. */
+    void indexMongoSaver(saver).catch((error: unknown) => {
+      logger.warn('[checkpointer] Failed to retry the checkpoint indexes:', error);
+    });
+  }
+  return saver && (conversationId || stopContinuation)
+    ? createMongoSaver(resolved, conversationId, stopContinuation)
+    : saver;
 }
 
 export type AgentEventCheckpointReference = CheckpointReference;
@@ -812,8 +868,28 @@ function checkpointRepository(resolved: ResolvedCheckpointerConfig): CheckpointR
 function createMongoSaver(
   resolved: ResolvedCheckpointerConfig,
   conversationId?: string,
+  stopContinuation = false,
 ): LazyMongoSaver {
-  return new LazyMongoSaver({ conversationId, repository: checkpointRepository(resolved) });
+  return new LazyMongoSaver({
+    conversationId,
+    stopContinuation,
+    repository: checkpointRepository(resolved),
+  });
+}
+
+async function indexMongoSaver(saver: LazyMongoSaver): Promise<void> {
+  const errors = await setupCheckpointIndexes(saver);
+  if (errors.length === 0) {
+    return;
+  }
+  logger.warn(
+    '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
+    errors,
+  );
+  /** Only a pending build is tried again: one the database refuses would fail every time. */
+  if (errors.some((error) => (error as { code?: string }).code === 'INDEXES_NOT_READY')) {
+    unindexed.add(saver);
+  }
 }
 
 async function buildMongoSaver(
@@ -821,13 +897,7 @@ async function buildMongoSaver(
 ): Promise<LazyMongoSaver | undefined> {
   try {
     const saver = createMongoSaver(resolved);
-    const errors = await setupCheckpointIndexes(saver);
-    if (errors.length > 0) {
-      logger.warn(
-        '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
-        errors,
-      );
-    }
+    await indexMongoSaver(saver);
     await saver.repository.setupOwnershipIndexes();
     logger.info('[checkpointer] Durable Mongo checkpointer ready for agent continuation');
     return saver;

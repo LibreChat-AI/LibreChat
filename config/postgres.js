@@ -6,6 +6,7 @@ require('module-alias').addAlias('~', path.resolve(__dirname, '../api'));
 const { runPostgresCommand } = require('@librechat/api');
 const mongoose = require('mongoose');
 const { createMongoFavoriteStore, createPostgresDatabase } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 const loadCustomConfig = require('~/server/services/Config/loadCustomConfig');
 runPostgresCommand({
   favorites: createMongoFavoriteStore(mongoose),
@@ -15,7 +16,9 @@ runPostgresCommand({
   loadCustomConfig,
   args: process.argv.slice(2),
   env: process.env,
-}).catch(() => {
-  console.error('PostgreSQL operation failed. No automatic storage cutover was performed.');
-  process.exitCode = 1;
-});
+})
+  .catch(() => {
+    console.error('PostgreSQL operation failed. No automatic storage cutover was performed.');
+    process.exitCode = 1;
+  })
+  .finally(exitWhenFlushed);

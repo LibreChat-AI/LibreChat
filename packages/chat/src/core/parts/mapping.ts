@@ -1,7 +1,6 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, isMemoryTool, isMemoryFailureOutput } from 'librechat-data-provider';
 import type { TMessage, TAttachment, UIMappingOptions } from 'librechat-data-provider';
 import { mapAttachments, mergeAttachments } from '../attachments';
-import { isMemoryFailureOutput } from './memory';
 import { getToolMeta } from './outcome';
 
 type ToolContext = {
@@ -53,11 +52,6 @@ const getToolContext = (message: TMessage, live: TAttachment[] | undefined): Too
   toolContexts.set(message, context);
   return context;
 };
-
-type MemoryToolName = Parameters<typeof isMemoryFailureOutput>[0];
-
-const isMemoryTool = (name: string | undefined): name is MemoryToolName =>
-  name === 'set_memory' || name === 'delete_memory';
 
 type StoredToolCall = Parameters<NonNullable<UIMappingOptions['resolveToolFailure']>>[0];
 

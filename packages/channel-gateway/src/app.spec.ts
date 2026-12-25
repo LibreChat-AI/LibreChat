@@ -5,6 +5,7 @@ import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
 import type { ChannelBundle } from './types';
 import { loadConfig, resolveGatewayConfig } from './config';
+import { buildAskShortcutModal } from './shortcuts';
 import { ChannelClient } from './client';
 import { connectSocket } from './socket';
 import { SlackClient } from './slack';
@@ -94,6 +95,24 @@ function setup(env: NodeJS.ProcessEnv = {}) {
     app.bindSocketApp(currentBundle.channel.slack.appId);
   return { app, backend, slack, log, config, bundle: currentBundle };
 }
+function askSubmission(channelId: string) {
+  const modal = buildAskShortcutModal(
+    { channelId, messageTs: '1.000001', threadTs: '1.000001' },
+    'LibreChat',
+  );
+  return {
+    type: 'view_submission',
+    team: { id: 'T1' },
+    api_app_id: 'A1',
+    user: { id: 'U1' },
+    view: {
+      id: 'V1',
+      callback_id: modal.callback_id,
+      private_metadata: modal.private_metadata,
+      state: { values: { ask_prompt: { question: { value: 'What happened?' } } } },
+    },
+  };
+}
 async function serve(app: GatewayApp, check: (base: string) => Promise<void>) {
   const server = createServer((request, response) => {
     void app.http(request, response);
@@ -171,6 +190,24 @@ describe('durable Slack ingress', () => {
     });
   });
 
+  test('native Stop from an organization reaches the run of its workspace', async () => {
+    const { app, backend, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await app.dispatch(
+      { ...stop, team_id: 'E1', authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }] },
+      false,
+    );
+    expect(String(backend.mock.calls[1][0])).toContain('/runs/stop-thread');
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toMatchObject({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+    });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
   test('native Stop remains available when native emission is disabled', async () => {
     const { app, backend } = setup();
     await app.dispatch(
@@ -202,7 +239,7 @@ describe('durable Slack ingress', () => {
     );
     if (status === 400) await expect(dispatch).rejects.toThrow();
     else await dispatch;
-    expect(log.warn.mock.calls).toEqual([
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
       [status === 400 ? 'native_stop_invalid_request' : 'native_stop_forbidden'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private');
@@ -220,12 +257,43 @@ describe('durable Slack ingress', () => {
     await expect(
       app.dispatch(envelope({ type: 'agent_session_stopped', event_ts: '1793000001.1' }), false),
     ).rejects.toThrow();
-    expect(log.warn.mock.calls).toEqual([
-      ['native_stop_binding_rejected'],
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'other', contextTeam: 'missing', authorizedTeam: 'missing' },
+      ],
       ['native_stop_envelope_rejected'],
       ['native_stop_event_rejected'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('foreign');
+  });
+
+  test('a rejected native Stop says how its workspace was named, without any ID', async () => {
+    const { app, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await expect(
+      app.dispatch(
+        {
+          ...stop,
+          team_id: 'E0ORG',
+          context_team_id: 'T1',
+          authorizations: [{ enterprise_id: 'E0ORG', team_id: 'T0AWAY' }],
+        },
+        false,
+      ),
+    ).rejects.toThrow();
+    expect(log.warn.mock.calls).toEqual([
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'organization', contextTeam: 'match', authorizedTeam: 'other' },
+      ],
+      ['slack_event', { type: 'agent_session_stopped', app: 'A1', decision: 'failed' }],
+    ]);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/E0ORG|T0AWAY/);
   });
 
   test.each(['1793000000.1', '1793000010.1'])(
@@ -299,24 +367,156 @@ describe('durable Slack ingress', () => {
     controller.abort();
   });
 
-  test('only explicit link_required invokes private linking', async () => {
+  test('asks the sender alone to sign in again and runs nothing', async () => {
     const { app, backend, slack } = setup();
-    backend.mockImplementation(async (url) => {
-      if (String(url).includes('/service/slack/')) return json(bundle);
-      if (String(url).endsWith('/runs')) return json({ error: 'channel_link_required' }, 403);
-      if (String(url).endsWith('/identity/U1')) return json({ ok: true, value: null });
-      return json({
-        ok: true,
-        value: {
-          url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
-          expiresAtMs: Date.now() + 60000,
-        },
-      });
-    });
+    const url = 'https://chat.example/background-sign-in';
+    backend.mockImplementation(async (target) =>
+      String(target).includes('/service/slack/')
+        ? json(bundle)
+        : json({ error: 'channel_sign_in_required', url }, 403),
+    );
     await app.dispatch(envelope(), false);
+
     expect(slack).toHaveBeenCalledTimes(1);
     expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    expect(decodeURIComponent(String(slack.mock.calls[0][1]?.body))).toContain(url);
+    expect(backend.mock.calls.some(([target]) => String(target).includes('/identity/'))).toBe(
+      false,
+    );
   });
+
+  test.each(['http://evil.test/x', 'javascript:alert(1)', undefined])(
+    'never shows a sign-in address it cannot trust: %s',
+    async (url) => {
+      const { app, backend, slack } = setup();
+      backend.mockImplementation(async (target) =>
+        String(target).includes('/service/slack/')
+          ? json(bundle)
+          : json({ error: 'channel_sign_in_required', url }, 403),
+      );
+
+      await expect(app.dispatch(envelope(), false)).rejects.toThrow();
+      expect(slack).not.toHaveBeenCalled();
+    },
+  );
+
+  const hostedFile = {
+    id: 'F1',
+    name: 'growth.csv',
+    mimetype: 'text/csv',
+    size: 42,
+    url_private_download: 'https://files.slack.com/files-pri/T1-F1/growth.csv',
+  };
+
+  describe('a message with a file', () => {
+    const shared = (text: string, files: unknown[] = [hostedFile]) =>
+      envelope({
+        type: 'message',
+        channel_type: 'im',
+        subtype: 'file_share',
+        thread_ts: '1792999999.5',
+        files,
+        text,
+      });
+    const admissions = (backend: ReturnType<typeof setup>['backend']) =>
+      backend.mock.calls.filter(([url]) => String(url).endsWith('/runs'));
+
+    test('admits Slack-hosted files on both text and file-only messages without pre-admit notice', async () => {
+      const { app, backend, slack } = setup();
+      await app.dispatch(shared('Which month was best?'), false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(JSON.parse(String(admissions(backend)[0][1]?.body))).toMatchObject({
+        input: 'Which month was best?',
+        files: [expect.objectContaining({ externalFileId: 'F1', filename: 'growth.csv' })],
+      });
+      expect(slack).not.toHaveBeenCalled();
+
+      await app.dispatch(shared(''), false);
+      expect(admissions(backend)).toHaveLength(2);
+      expect(JSON.parse(String(admissions(backend)[1][1]?.body))).toMatchObject({
+        input: '',
+        files: [expect.objectContaining({ externalFileId: 'F1' })],
+      });
+      expect(slack).not.toHaveBeenCalled();
+    });
+
+    test('runs text and notifies sender once when only external/unreadable attachments are present', async () => {
+      const { app, backend, slack } = setup();
+      const external = shared('Which month was best?', [{ id: 'F1', mode: 'external' }]);
+      await app.dispatch(external, false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+      const sent = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+      expect(sent.get('thread_ts')).toBe('1792999999.5');
+      expect(sent.get('text')).toContain('only your message');
+      backend.mockImplementation(async (url) =>
+        String(url).includes('/service/slack/')
+          ? json(bundle)
+          : json({ runId: 'run', duplicate: true }),
+      );
+      await app.dispatch(external, false);
+      expect(slack).toHaveBeenCalledTimes(1);
+    });
+
+    test('without text and only external attachments starts no run and sends notice', async () => {
+      const { app, backend, slack } = setup();
+      const message = shared('', [{ id: 'F1', mode: 'external' }]);
+      await app.dispatch({ ...message, event: { ...message.event, thread_ts: undefined } }, false);
+      expect(String(slack.mock.calls[0][1]?.body)).not.toContain('thread_ts');
+      expect(admissions(backend)).toHaveLength(0);
+      expect(slack).toHaveBeenCalledTimes(1);
+    });
+
+    test('is acknowledged when only the notice failed', async () => {
+      const { app, backend, slack, log } = setup();
+      slack.mockImplementation(async () => json({ ok: false, error: 'channel_not_found' }));
+      await app.dispatch(shared('Which month was best?', [{ id: 'F1', mode: 'external' }]), false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(log.warn.mock.calls).toEqual([
+        ['slack_private_reply_refused', { reason: 'channel_not_found' }],
+        ['slack_notice_undelivered', { reason: 'channel_not_found' }],
+      ]);
+    });
+  });
+
+  test.each([
+    { text: 'hello', files: [], attachments: false },
+    { text: 'hello', files: [{ id: 'F1', mode: 'external' }], attachments: true },
+    { text: 'hello', files: [hostedFile], attachments: true },
+    { text: '', files: [hostedFile], attachments: true },
+  ])(
+    'link_required offers only nonempty text for replay %#',
+    async ({ text, files, attachments }) => {
+      const { app, backend, slack } = setup();
+      backend.mockImplementation(async (url) => {
+        if (String(url).includes('/service/slack/')) return json(bundle);
+        if (String(url).endsWith('/runs')) return json({ error: 'channel_link_required' }, 403);
+        if (String(url).endsWith('/identity/U1')) return json({ ok: true, value: null });
+        return json({
+          ok: true,
+          value: {
+            url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+            expiresAtMs: Date.now() + 60000,
+          },
+        });
+      });
+      await app.dispatch(envelope({ text: '<@B1> ' + text, files }), false);
+      const ephemerals = slack.mock.calls.filter(([url]) =>
+        String(url).includes('chat.postEphemeral'),
+      );
+      expect(ephemerals).toHaveLength(1);
+      const ticketCall = backend.mock.calls.find(([url]) => String(url).endsWith('/ticket'));
+      const ticket = JSON.parse(String(ticketCall?.[1]?.body));
+      expect(ticket.originExternalChannelId).toBe('C1');
+      if (!text) {
+        expect(ticket.pendingPrompt).toBeUndefined();
+        return;
+      }
+      expect(ticket.pendingPrompt).toMatchObject({ externalChannelId: 'C1', input: text });
+      expect(ticket.pendingPrompt.attachments).toBe(attachments || undefined);
+      expect(ticket.pendingPrompt.files).toBeUndefined();
+    },
+  );
 
   test.each([{ error: 'forbidden' }, { error: 'expired' }, { message: 'channel_link_required' }])(
     'does not reinterpret arbitrary 403 as linking %p',
@@ -368,6 +568,64 @@ describe('durable Slack ingress', () => {
     expect(slack).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    ['the message', { message: { thread_ts: '1793000000.000001' } }, 'r1'],
+    ['its container', { container: { channel_id: 'C1', thread_ts: '1793000000.000001' } }, 'r1'],
+    ['the message, for a stale button', { message: { thread_ts: '1793000000.000001' } }, 'old'],
+  ])('answers a Stop in the thread named by %s', async (_source, where, revision) => {
+    const { app, backend, slack } = setup();
+    backend.mockImplementation(async (url) =>
+      json(String(url).includes('/service/slack/') ? bundle : { cancellationRequested: true }),
+    );
+    const value = JSON.stringify({ runId: 'run', revision });
+    await app.dispatch({ ...callback('channel_run_cancel', value), ...where }, true);
+    const [[url, init]] = slack.mock.calls;
+    expect(String(url)).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('thread_ts')).toBe('1793000000.000001');
+    expect(body.get('text')).toContain('this thread');
+  });
+
+  test('answers a button outside a thread in the conversation itself', async () => {
+    const { app, slack } = setup();
+    await app.dispatch(
+      callback('channel_run_cancel', JSON.stringify({ runId: 'run', revision: 'old' })),
+      true,
+    );
+    const body = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(body.has('thread_ts')).toBe(false);
+  });
+
+  test('retries a failed run through the service endpoint and reports duplicate clicks privately in thread', async () => {
+    const { app, backend, slack } = setup();
+    backend
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: false }, 201))
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: true }, 200));
+    const retryAction = {
+      ...callback('channel_run_retry', JSON.stringify({ runId: 'run-1', revision: 'r1' })),
+      message: { thread_ts: '1793000000.000001' },
+    };
+    await app.dispatch(retryAction, true);
+    await app.dispatch(retryAction, true);
+    const retryCalls = backend.mock.calls.filter(([url]) =>
+      String(url).endsWith('/runs/run-1/retry'),
+    );
+    expect(retryCalls).toHaveLength(2);
+    expect(JSON.parse(String(retryCalls[0][1]?.body))).toEqual({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      revision: 'r1',
+      externalChannelId: 'C1',
+    });
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('text')),
+    ).toEqual(['Retrying your request.', 'This request is already being retried.']);
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('thread_ts')),
+    ).toEqual(['1793000000.000001', '1793000000.000001']);
+  });
+
   test('keeps overload unacknowledged rather than queueing memory', async () => {
     const { app, backend } = setup();
     let release: (response: Response) => void = () => {};
@@ -386,6 +644,76 @@ describe('durable Slack ingress', () => {
     await expect(app.dispatch(envelope({ bot_id: 'bot' }), false)).resolves.toBeUndefined();
   });
 });
+
+test.each([
+  ['a direct chat of two other people, to link', 'D9', { error: 'channel_link_required' }],
+  [
+    'a direct chat of two other people, to sign in',
+    'D9',
+    { error: 'channel_sign_in_required', url: 'https://chat.example/sign-in' },
+  ],
+  ['a channel the app is not in, to link', 'C9', { error: 'channel_link_required' }],
+])('shows in the Ask window that Slack refused the notice: %s', async (_name, channel, refused) => {
+  const { app, backend, slack, bundle } = setup();
+  const ticket = {
+    linkId: 'link',
+    attempt: 'b'.repeat(64),
+    url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+    expiresAtMs: Date.now() + 60_000,
+  };
+  backend.mockImplementation(async (url) => {
+    const target = String(url);
+    if (target.includes('/service/slack/')) return json(bundle);
+    if (target.endsWith('/runs')) return json(refused, 403);
+    return json({ ok: true, value: target.endsWith('/ticket') ? ticket : null });
+  });
+  slack.mockImplementation(async (url) => {
+    if (String(url).includes('conversations.open'))
+      return json({ ok: true, channel: { id: 'D1' } });
+    return json(
+      String(url).includes('chat.post') ? { ok: false, error: 'channel_not_found' } : { ok: true },
+    );
+  });
+  const submission = askSubmission(channel);
+  const shown = {
+    response_action: 'errors',
+    errors: { ask_prompt: expect.stringContaining('direct message') },
+  };
+  const submit = () => app.dispatch(submission, true, undefined, bundle);
+  await expect(Promise.all([submit(), submit()])).resolves.toEqual([shown, shown]);
+  // The window stays open, so its next submit is answered the same way.
+  await expect(app.dispatch(submission, true, undefined, bundle)).resolves.toEqual(shown);
+});
+
+test.each(['D9', 'C9'])(
+  'answers an Ask from %s, where the app is not, in the own chat with the app',
+  async (channel) => {
+    const { app, backend, slack, bundle } = setup();
+    backend.mockImplementation(async (url) => {
+      const target = String(url);
+      if (target.includes('/service/slack/')) return json(bundle);
+      if (target.endsWith('/runs'))
+        return json({ error: 'channel_sign_in_required', url: 'https://chat.example/in' }, 403);
+      return json({ ok: true, value: null });
+    });
+    slack.mockImplementation(async (url, init) => {
+      if (String(url).includes('conversations.open'))
+        return json({ ok: true, channel: { id: 'D1' } });
+      const to = new URLSearchParams(String(init?.body)).get('channel');
+      return json(
+        to === 'D1'
+          ? { ok: true, channel: to, ts: '2.000002' }
+          : { ok: false, error: 'channel_not_found' },
+      );
+    });
+    await expect(app.dispatch(askSubmission(channel), true, undefined, bundle)).resolves.toBe(
+      undefined,
+    );
+    const sent = new URLSearchParams(String(slack.mock.calls.at(-1)?.[1]?.body));
+    expect(sent.get('channel')).toBe('D1');
+    expect(sent.get('blocks')).toContain('channel_sign_in_open');
+  },
+);
 
 describe('signed webhook boundary', () => {
   test('a Socket process cannot replace its authenticated app binding in place', () => {
@@ -719,3 +1047,63 @@ test.each([false, true])(
     ).resolves.toBeUndefined();
   },
 );
+
+test('dispatches assistant_thread_started to set suggested prompts only when authorized and skips prompts on context_changed', async () => {
+  const { app, backend, slack } = setup();
+  const started = {
+    type: 'event_callback',
+    event_id: 'E-assist-started',
+    team_id: 'T1',
+    api_app_id: 'A1',
+    event: {
+      type: 'assistant_thread_started',
+      event_ts: '1793000001.000100',
+      assistant_thread: {
+        user_id: 'U1',
+        channel_id: 'D1',
+        thread_ts: '1793000001.000100',
+        context: { channel_id: 'C100', team_id: 'T1' },
+      },
+    },
+  };
+  const nativeBundle = { ...bundle, gateway: { ...bundle.gateway, nativeSessions: true } };
+
+  backend.mockResolvedValueOnce(
+    json({
+      authorized: true,
+      agentName: 'Helper',
+      suggestedPrompts: [{ title: 'Check alerts', message: 'Check alerts' }],
+    }),
+  );
+  slack.mockResolvedValueOnce(json({ ok: true }));
+  await app.dispatch(started, false, undefined, nativeBundle);
+  expect(String(backend.mock.calls[0][0])).toContain('/assistant/thread');
+  expect(slack).toHaveBeenCalledTimes(1);
+  expect(String(slack.mock.calls[0][0])).toContain('assistant.threads.setSuggestedPrompts');
+
+  // Unauthorized actor receives no suggested prompts and triggers zero Slack writes.
+  backend.mockResolvedValueOnce(json({ authorized: false }));
+  await app.dispatch(started, false, undefined, nativeBundle);
+  expect(slack).toHaveBeenCalledTimes(1);
+
+  // context_changed updates backend context without calling setSuggestedPrompts.
+  backend.mockResolvedValueOnce(json({ authorized: true }));
+  await app.dispatch(
+    {
+      ...started,
+      event_id: 'E-assist-ctx',
+      event: {
+        ...started.event,
+        type: 'assistant_thread_context_changed',
+        assistant_thread: {
+          ...started.event.assistant_thread,
+          context: { channel_id: 'C200', team_id: 'T1' },
+        },
+      },
+    },
+    false,
+    undefined,
+    nativeBundle,
+  );
+  expect(slack).toHaveBeenCalledTimes(1);
+});

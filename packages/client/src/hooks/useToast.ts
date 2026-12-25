@@ -1,87 +1,125 @@
-import { useRef, useEffect } from 'react';
-import { useAtom } from 'jotai';
+import { useRef, useEffect, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
+import type { ToastOwner, ToastState } from '~/store';
 import type { TShowToast } from '~/common';
-import { toastState, type ToastState } from '~/store';
 import { NotificationSeverity } from '~/common';
+import { toastsAtom } from '~/store';
 
-/** A persistent error stays until the user dismisses it, so only another error may replace it. */
-const isPersistentError = (duration: number, severity: NotificationSeverity): boolean =>
-  duration === Infinity && severity === NotificationSeverity.ERROR;
+type Toasts = readonly ToastState[];
+
+const DEFAULT_DURATION = 3000;
+
+/** Numbers every request in the page, so its caller can take it back. */
+let calls = 0;
+/** Numbers every toast as it appears, so toasts from different callers still have one order. */
+let arrivals = 0;
+/** Requests that have not appeared yet, page-wide so an update replaces one from any caller. */
+const waiting = new Map<number, { id?: string; timer: number }>();
+
+function cancel(call: number): boolean {
+  window.clearTimeout(waiting.get(call)?.timer);
+  return waiting.delete(call);
+}
+
+function own(toast: ToastState, owners: ToastState['owners']): ToastState {
+  if (owners.length === 0) {
+    return { ...toast, owners, open: false };
+  }
+  return { ...toast, owners, duration: Math.max(...owners.map(({ duration }) => duration)) };
+}
+
+/**
+ * Puts a toast in the list. It updates the open toast with the same id, or else the one that
+ * already says the same thing, so a message is never on screen twice. Work under different ids can
+ * share a card while its message is the same, and leaves it for a card of its own once it differs.
+ */
+function present(
+  toasts: Toasts,
+  owner: ToastOwner,
+  next: Omit<ToastState, 'key' | 'open' | 'owners' | 'duration'>,
+): Toasts {
+  const { id, duration } = owner;
+  const others = ({ owners }: ToastState) =>
+    id == null ? owners : owners.filter((entry) => entry.id !== id);
+  const repeats = (toast: ToastState) =>
+    toast.open && toast.message === next.message && toast.severity === next.severity;
+
+  const named = toasts.find((toast) => toast.open && others(toast).length < toast.owners.length);
+  const renamed = named != null && others(named).length === 0 ? named : undefined;
+  const current = renamed ?? toasts.find(repeats);
+  const merged = toasts.filter((toast) => repeats(toast) && toast !== renamed);
+
+  const shown = own(
+    { ...next, duration, key: current?.key ?? next.shown, open: true, owners: [] },
+    [...merged.flatMap(others), owner],
+  );
+  const rest = toasts
+    .filter((toast) => toast === current || !merged.includes(toast))
+    .map((toast) => {
+      if (toast === current) {
+        return shown;
+      }
+      return toast === named ? own(toast, others(toast)) : toast;
+    });
+  return current == null ? [...rest, shown] : rest;
+}
+
+function dismiss(toasts: Toasts, call: number): Toasts {
+  return toasts.map((toast) => {
+    const owners = toast.owners.filter((owner) => owner.call !== call);
+    return owners.length === toast.owners.length ? toast : own(toast, owners);
+  });
+}
 
 export default function useToast(showDelay = 100): {
-  toast: ToastState;
-  onOpenChange: (open: boolean, id: number) => void;
-  showToast: ({ message, severity, showIcon, duration, status }: TShowToast) => void;
+  showToast: (options: TShowToast) => (() => void) | undefined;
 } {
-  const [toast, setToast] = useAtom(toastState);
-  const showTimerRef = useRef<number | null>(null);
-  /** Whether the show waiting on `showTimerRef` is a persistent error. */
-  const pendingPersistentErrorRef = useRef(false);
+  const setToasts = useSetAtom(toastsAtom);
+  const requested = useRef(new Set<number>());
 
   useEffect(() => {
-    return () => {
-      if (showTimerRef.current !== null) {
-        clearTimeout(showTimerRef.current);
-      }
-    };
+    const mine = requested.current;
+    return () => mine.forEach(cancel);
   }, []);
 
-  const showToast = ({
-    message,
-    severity = NotificationSeverity.SUCCESS,
-    showIcon = true,
-    duration = 3000, // default duration for the toast to be visible
-    status,
-  }: TShowToast): void => {
-    const closeAfter = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
-    const nextSeverity = (status as NotificationSeverity) ?? severity;
+  const showToast = useCallback(
+    ({
+      id,
+      message,
+      status,
+      severity = NotificationSeverity.SUCCESS,
+      showIcon = true,
+      duration,
+    }: TShowToast): (() => void) => {
+      const nextSeverity = (status as NotificationSeverity) ?? severity;
+      const wanted =
+        duration ?? (nextSeverity === NotificationSeverity.LOADING ? Infinity : DEFAULT_DURATION);
+      const call = ++calls;
+      const owner = { call, id, duration: wanted > 0 ? wanted : Infinity };
 
-    /** Cancelling the pending show below would drop a persistent error that no one has seen
-     *  yet, so it holds against a non-error toast the same way an open one does. */
-    if (pendingPersistentErrorRef.current && nextSeverity !== NotificationSeverity.ERROR) {
-      return;
-    }
+      if (id != null) {
+        waiting.forEach((request, earlier) => request.id === id && cancel(earlier));
+      }
 
-    // Clear a pending show that has not fired yet
-    if (showTimerRef.current !== null) {
-      clearTimeout(showTimerRef.current);
-    }
+      const timer = window.setTimeout(() => {
+        waiting.delete(call);
+        requested.current.delete(call);
+        const shown = ++arrivals;
+        setToasts((toasts) =>
+          present(toasts, owner, { shown, message, showIcon, severity: nextSeverity }),
+        );
+      }, showDelay);
+      waiting.set(call, { id, timer });
+      requested.current.add(call);
 
-    pendingPersistentErrorRef.current = isPersistentError(closeAfter, nextSeverity);
-
-    // Timeout to show the toast
-    showTimerRef.current = window.setTimeout(() => {
-      pendingPersistentErrorRef.current = false;
-      /** A new `id` gives the toast its own Radix lifecycle, so its close deadline
-       *  starts now even when it replaces a toast that is still open. */
-      setToast((prevToast: ToastState) => {
-        if (
-          nextSeverity !== NotificationSeverity.ERROR &&
-          prevToast.open &&
-          isPersistentError(prevToast.duration, prevToast.severity)
-        ) {
-          return prevToast;
+      return () => {
+        if (!cancel(call)) {
+          setToasts((toasts) => dismiss(toasts, call));
         }
-        return {
-          open: true,
-          message,
-          severity: nextSeverity,
-          showIcon,
-          duration: closeAfter,
-          id: prevToast.id + 1,
-        };
-      });
-    }, showDelay);
-  };
+      };
+    },
+    [setToasts, showDelay],
+  );
 
-  return {
-    toast,
-    /** Radix keeps a superseded toast's close timer alive past unmount, so it can
-     *  otherwise close the toast that replaced it; the id makes that a no-op. */
-    onOpenChange: (open: boolean, id: number): void =>
-      setToast((prevToast: ToastState) =>
-        prevToast.id === id ? { ...prevToast, open } : prevToast,
-      ),
-    showToast,
-  };
+  return { showToast };
 }

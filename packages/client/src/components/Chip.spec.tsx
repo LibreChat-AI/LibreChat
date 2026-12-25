@@ -3,30 +3,13 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { Chip } from './Chip';
 
 describe('Chip', () => {
-  it('renders a theme-aware surface tone for non-status context', () => {
-    render(<Chip tone="surface">Context</Chip>);
+  it('renders an outline tone that stands apart from a surface-secondary card', () => {
+    render(<Chip tone="outline">Step</Chip>);
 
-    expect(screen.getByText('Context').parentElement).toHaveClass(
-      'border-border-chrome',
-      'bg-surface-secondary',
-      'text-text-secondary',
-    );
-  });
-
-  it('renders semantic tone classes', () => {
-    render(<Chip tone="info">Search result</Chip>);
-
-    expect(screen.getByText('Search result').parentElement).toHaveClass(
-      'bg-status-info-subtle',
-      'text-status-info',
-    );
-  });
-
-  it('renders the merged tone as purple text on the plain surface', () => {
-    render(<Chip tone="merged">Merged</Chip>);
-
-    const chip = screen.getByText('Merged').parentElement;
-    expect(chip).toHaveClass('text-brand-purple', 'bg-transparent');
+    const chip = screen.getByText('Step').parentElement;
+    expect(chip).toHaveClass('border-border-medium', 'bg-surface-primary', 'text-text-primary');
+    // Not the card's own background, which made the chip vanish into it in dark mode.
+    expect(chip).not.toHaveClass('bg-surface-secondary');
   });
 
   it('does not tint the merged tone, which would drop its dark-theme text contrast below 4.5:1', () => {
@@ -53,21 +36,27 @@ describe('Chip', () => {
     expect(onParentClick).not.toHaveBeenCalled();
   });
 
-  it('exposes theme-owned shape and density recipes', () => {
-    render(
-      <Chip size="theme" shape="theme" onRemove={jest.fn()} removeLabel="Remove theme">
-        Themeable
+  it('uses a concentric inner radius for theme-shaped removable chips and keeps round chips circular', () => {
+    const { rerender } = render(
+      <Chip shape="theme" size="md" onRemove={jest.fn()} removeLabel="Remove skill">
+        cloudflare-one-migrations
       </Chip>,
     );
 
-    expect(screen.getByText('Themeable').parentElement).toHaveClass(
-      'h-theme-control',
-      'rounded-theme-control',
-      'gap-theme-control-gap',
-      'px-theme-control-x',
+    const chip = screen.getByText('cloudflare-one-migrations').closest('[data-chip-size]');
+    const removeButton = screen.getByRole('button', { name: 'Remove skill' });
+    expect(chip).toHaveAttribute('data-chip-size', 'md');
+    expect(removeButton).toHaveClass('rounded-theme-control-inset', '-me-1.5');
+    expect(removeButton).not.toHaveClass('rounded-theme-control-round', 'rounded-full');
+
+    rerender(
+      <Chip shape="round" size="sm" onRemove={jest.fn()} removeLabel="Remove skill">
+        cloudflare-one-migrations
+      </Chip>,
     );
-    expect(screen.getByRole('button', { name: 'Remove theme' })).toHaveClass(
-      'rounded-theme-control-round',
+    expect(screen.getByRole('button', { name: 'Remove skill' })).toHaveClass(
+      'rounded-full',
+      '-me-1',
     );
   });
 });

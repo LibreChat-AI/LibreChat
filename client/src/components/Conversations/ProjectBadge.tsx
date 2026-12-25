@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Folder } from 'lucide-react';
+import { ProjectIcon } from '~/components/Projects/icon';
 import { useProjectName } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -16,7 +16,7 @@ function ProjectBadge({ projectId, labelId }: { projectId: string; labelId: stri
       title={label}
       data-testid="convo-project-badge"
     >
-      <Folder className="icon-sm" aria-hidden="true" />
+      <ProjectIcon className="icon-sm" aria-hidden="true" />
       <span id={labelId} className="sr-only">
         {label}
       </span>

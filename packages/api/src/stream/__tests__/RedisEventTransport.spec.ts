@@ -1,6 +1,16 @@
-import { logger } from '@librechat/data-schemas';
+import { ContentTypes } from 'librechat-data-provider';
+import {
+  getProtectedTelemetryScope,
+  logger,
+  withProtectedTelemetryScope,
+} from '@librechat/data-schemas';
 import type { Redis } from 'ioredis';
-import { emitChunkWithReceipt, emitObservedChunk } from '~/stream/internal/chunkPublication';
+import {
+  emitObservedChunk,
+  readChunkEmission,
+  stampChunkEmission,
+  emitChunkWithReceipt,
+} from '~/stream/internal/chunkPublication';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { GenerationPublicationFencedError } from '~/stream/interfaces/IJobStore';
@@ -1069,6 +1079,63 @@ describe('RedisEventTransport', () => {
 
     subscription.unsubscribe();
     transport.destroy();
+  });
+
+  it('protects buffered gaps across shared Redis delivery and restores ordinary diagnostics after detach', async () => {
+    jest.useFakeTimers();
+    const publisher = createMockPublisher();
+    const subscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      publisher as unknown as Redis,
+      subscriber as unknown as Redis,
+    );
+    const receive = getMessageHandler(subscriber);
+    const scopes = new Map<string, boolean>();
+    const warn = logger.warn.bind(logger);
+    const warning = jest.spyOn(logger, 'warn').mockImplementation((message: string | object) => {
+      if (typeof message !== 'string') return warn(message);
+      scopes.set(message, getProtectedTelemetryScope() != null);
+      return warn(message);
+    });
+    const onChunk = jest.fn();
+    const ordinary = transport.subscribe('ordinary', { onChunk });
+    const first = transport.subscribe('replay', { onChunk });
+    const gap = { type: 'chunk', seq: 1, data: { value: 'synthetic' } } as const;
+    // The pending timeout may predate the protected viewer on a shared channel.
+    deliverSequencedMessage(receive, 'replay', gap);
+    const protectedViewer = withProtectedTelemetryScope({ tenantId: 'tenant-a' }, () =>
+      transport.subscribe('replay', { onChunk }),
+    );
+    try {
+      deliverSequencedMessage(receive, 'ordinary', gap);
+      await jest.advanceTimersByTimeAsync(501);
+      expect(onChunk).toHaveBeenCalledTimes(3);
+      expect([...scopes].filter(([message]) => message.includes('Stream replay:'))).toEqual([
+        [expect.stringContaining('timeout waiting'), true],
+        [expect.stringContaining('skipping'), true],
+      ]);
+      expect([...scopes].filter(([message]) => message.includes('Stream ordinary:'))).toEqual([
+        [expect.stringContaining('timeout waiting'), false],
+        [expect.stringContaining('skipping'), false],
+      ]);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+      protectedViewer.unsubscribe();
+      first.unsubscribe();
+      const recovered = transport.subscribe('replay', { onChunk });
+      scopes.clear();
+      deliverSequencedMessage(receive, 'replay', gap);
+      await jest.advanceTimersByTimeAsync(501);
+      expect(onChunk).toHaveBeenCalledTimes(4);
+      expect([...scopes.values()]).toEqual([false, false]);
+      recovered.unsubscribe();
+    } finally {
+      protectedViewer.unsubscribe();
+      first.unsubscribe();
+      ordinary.unsubscribe();
+      transport.destroy();
+      warning.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it('keeps the attachment fence closed across reorder timeout and buffer pressure', async () => {
@@ -2160,6 +2227,7 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: { responseMessageId: 'reply-1' },
     };
     const publication = generatingManager.emitChunk(streamId, createdEvent);
     await publicationStarted;
@@ -2219,6 +2287,11 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: {
+        responseMessageId: 'reply-2',
+        sourceMessageId: 'reply-1',
+        editedContent: { index: 0, type: ContentTypes.TEXT as const, text: 'Edited' },
+      },
     };
     await generatingManager.emitChunk(streamId, createdEvent);
 
@@ -2460,6 +2533,90 @@ describe('RedisEventTransport', () => {
     expect(secondRunChunks.map((chunk) => (chunk as { index: number }).index)).toEqual([0]);
 
     disposeAbort();
+    transport.destroy();
+  });
+
+  it('hands a subscriber the emission a chunk was published with, per event and batched', async () => {
+    const mockPublisher = createMockPublisher();
+    const mockSubscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      mockPublisher as unknown as Redis,
+      mockSubscriber as unknown as Redis,
+    );
+    const streamId = 'redis-chunk-emission';
+    const received: unknown[] = [];
+    const subscription = transport.subscribe(streamId, {
+      onChunk: (event) => received.push(event),
+    });
+    const messageHandler = getMessageHandler(mockSubscriber);
+    mockPublisher.publish.mockImplementation(async (channel: string, payload: string) => {
+      messageHandler(channel, payload);
+      return 1;
+    });
+    await subscription.ready;
+
+    const single = { delta: 'single' };
+    const batched = { delta: 'batched' };
+    const unstamped = { delta: 'unstamped' };
+    stampChunkEmission(single, ['manager-a', 7]);
+    stampChunkEmission(batched, ['manager-a', 8]);
+    await emitChunkWithReceipt(transport, streamId, single, 101);
+    await emitChunkWithReceipt(transport, streamId, batched, 101, { coalesce: true });
+    await emitChunkWithReceipt(transport, streamId, unstamped, 101);
+
+    expect(received).toEqual([single, batched, unstamped]);
+    expect(received.map(readChunkEmission)).toEqual([
+      ['manager-a', 7],
+      ['manager-a', 8],
+      undefined,
+    ]);
+
+    subscription.unsubscribe();
+    transport.destroy();
+  });
+
+  it('drops a frame published before the start sequence that arrives after subscribing', () => {
+    const mockSubscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      mockSubscriber as unknown as Redis,
+    );
+    const streamId = 'redis-start-sequence';
+    const received: unknown[] = [];
+    transport.subscribe(
+      streamId,
+      { onChunk: (event) => received.push(event) },
+      { startSequence: 2 },
+    );
+    const messageHandler = getMessageHandler(mockSubscriber);
+    const channel = `stream:{${streamId}}:events`;
+
+    for (const seq of [0, 1, 2, 3]) {
+      messageHandler(channel, JSON.stringify({ type: 'chunk', seq, data: { seq } }));
+    }
+
+    expect(received).toEqual([{ seq: 2 }, { seq: 3 }]);
+    transport.destroy();
+  });
+
+  it('ignores an emission an older or foreign publisher shaped differently', () => {
+    const mockSubscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      mockSubscriber as unknown as Redis,
+    );
+    const streamId = 'redis-chunk-emission-malformed';
+    const received: unknown[] = [];
+    transport.subscribe(streamId, { onChunk: (event) => received.push(event) });
+    const messageHandler = getMessageHandler(mockSubscriber);
+    const channel = `stream:{${streamId}}:events`;
+
+    for (const [seq, emission] of [['manager-a'], 'manager-a:3', ['manager-a', '3']].entries()) {
+      messageHandler(channel, JSON.stringify({ type: 'chunk', seq, data: { seq }, emission }));
+    }
+
+    expect(received).toHaveLength(3);
+    expect(received.map(readChunkEmission)).toEqual([undefined, undefined, undefined]);
     transport.destroy();
   });
 });

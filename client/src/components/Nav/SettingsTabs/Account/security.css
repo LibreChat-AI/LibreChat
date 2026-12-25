@@ -1,0 +1,58 @@
+@keyframes settings-security-phase-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes settings-security-fade-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes settings-security-item-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+[data-settings-security-motion='phase'] {
+  animation: settings-security-phase-enter 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+[data-settings-security-motion='fade'] {
+  animation: settings-security-fade-enter 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+[data-settings-security-motion='item'] {
+  animation: settings-security-item-enter 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+[data-settings-security-step] {
+  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-settings-security-motion='phase'],
+  [data-settings-security-motion='fade'],
+  [data-settings-security-motion='item'] {
+    animation: none;
+  }
+
+  [data-settings-security-step] {
+    transition: none;
+  }
+}

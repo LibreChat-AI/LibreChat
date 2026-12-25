@@ -1,8 +1,9 @@
-const { EModelEndpoint, Providers, ViolationTypes } = require('librechat-data-provider');
-
-jest.mock('@librechat/api', () => ({
-  handleError: jest.fn(),
-}));
+const {
+  ErrorTypes,
+  EModelEndpoint,
+  Providers,
+  ViolationTypes,
+} = require('librechat-data-provider');
 
 jest.mock('~/server/controllers/ModelController', () => ({
   getModelsConfig: jest.fn(),
@@ -16,11 +17,16 @@ jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
 }));
 
-const { handleError } = require('@librechat/api');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getEndpointsConfig } = require('~/server/services/Config');
 const { logViolation } = require('~/cache');
 const validateModel = require('../validateModel');
+
+/** The SSE error the middleware sent, or undefined when it sent none. */
+const sentError = (res) => {
+  const chunk = res.write.mock.calls[0]?.[0];
+  return chunk && JSON.parse(chunk.replace(/^event: error\ndata: /, ''));
+};
 
 describe('validateModel', () => {
   let req, res, next;
@@ -28,7 +34,7 @@ describe('validateModel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     req = { body: { model: 'gpt-4o', endpoint: 'openAI' } };
-    res = {};
+    res = { write: jest.fn(), end: jest.fn() };
     next = jest.fn();
     getEndpointsConfig.mockResolvedValue({
       openAI: { userProvide: false },
@@ -38,37 +44,79 @@ describe('validateModel', () => {
     });
   });
 
+  describe('an endpoint with nothing to serve', () => {
+    /* A filtered list goes empty when the gateway stops offering the declared
+       models; banning the conversation's owner for that is what this exemption
+       prevents. */
+    it('rejects without logging a violation when a filter-managed endpoint has no models', async () => {
+      req.body.endpoint = 'Claude';
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            {
+              name: 'Claude',
+              apiKey: 'gateway-key',
+              baseURL: 'https://gateway.example.com/v1',
+              models: { default: ['claude-opus-5'], fetch: true, filter: true },
+            },
+          ],
+        },
+      };
+      getEndpointsConfig.mockResolvedValue({ Claude: { userProvide: false } });
+      getModelsConfig.mockResolvedValue({ Claude: [] });
+
+      await validateModel(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(logViolation).not.toHaveBeenCalled();
+      expect(JSON.parse(sentError(res).text)).toEqual({
+        type: ErrorTypes.ENDPOINT_MODELS_NOT_LOADED,
+        info: 'Claude',
+      });
+    });
+
+    /* Endpoints that do not filter keep the violation they have always logged. */
+    it('still logs a violation for an empty endpoint that does not filter', async () => {
+      getModelsConfig.mockResolvedValue({ openAI: [] });
+
+      await validateModel(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(logViolation).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('format validation', () => {
     it('rejects missing model', async () => {
       req.body.model = undefined;
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Model not provided' });
+      expect(sentError(res)).toEqual({ text: 'Model not provided' });
       expect(next).not.toHaveBeenCalled();
     });
 
     it('rejects non-string model', async () => {
       req.body.model = 12345;
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Model not provided' });
+      expect(sentError(res)).toEqual({ text: 'Model not provided' });
       expect(next).not.toHaveBeenCalled();
     });
 
     it('rejects model exceeding 256 chars', async () => {
       req.body.model = 'a'.repeat(257);
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Invalid model identifier' });
+      expect(sentError(res)).toEqual({ text: 'Invalid model identifier' });
     });
 
     it('rejects model with leading special character', async () => {
       req.body.model = '.bad-model';
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Invalid model identifier' });
+      expect(sentError(res)).toEqual({ text: 'Invalid model identifier' });
     });
 
     it('rejects model with script injection', async () => {
       req.body.model = '<script>alert(1)</script>';
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Invalid model identifier' });
+      expect(sentError(res)).toEqual({ text: 'Invalid model identifier' });
     });
 
     it('trims whitespace before validation', async () => {
@@ -76,13 +124,13 @@ describe('validateModel', () => {
       getModelsConfig.mockResolvedValue({ openAI: ['gpt-4o'] });
       await validateModel(req, res, next);
       expect(next).toHaveBeenCalled();
-      expect(handleError).not.toHaveBeenCalled();
+      expect(res.write).not.toHaveBeenCalled();
     });
 
     it('rejects model with spaces in the middle', async () => {
       req.body.model = 'gpt 4o';
       await validateModel(req, res, next);
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Invalid model identifier' });
+      expect(sentError(res)).toEqual({ text: 'Invalid model identifier' });
     });
 
     it('accepts standard model IDs', async () => {
@@ -102,7 +150,7 @@ describe('validateModel', () => {
 
         await validateModel(req, res, next);
         expect(next).toHaveBeenCalled();
-        expect(handleError).not.toHaveBeenCalled();
+        expect(res.write).not.toHaveBeenCalled();
       }
     });
   });
@@ -146,7 +194,7 @@ describe('validateModel', () => {
         expect.any(Object),
         expect.anything(),
       );
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Illegal model request' });
+      expect(sentError(res)).toEqual({ text: 'Illegal model request' });
       expect(next).not.toHaveBeenCalled();
     });
 
@@ -156,7 +204,7 @@ describe('validateModel', () => {
       await validateModel(req, res, next);
 
       expect(next).toHaveBeenCalled();
-      expect(handleError).not.toHaveBeenCalled();
+      expect(res.write).not.toHaveBeenCalled();
     });
 
     it('accepts a Vertex model from the shared Google catalog', async () => {
@@ -167,7 +215,7 @@ describe('validateModel', () => {
       await validateModel(req, res, next);
 
       expect(next).toHaveBeenCalled();
-      expect(handleError).not.toHaveBeenCalled();
+      expect(res.write).not.toHaveBeenCalled();
     });
 
     it('accepts a model from an exact Vertex AI catalog', async () => {
@@ -181,7 +229,7 @@ describe('validateModel', () => {
       await validateModel(req, res, next);
 
       expect(next).toHaveBeenCalled();
-      expect(handleError).not.toHaveBeenCalled();
+      expect(res.write).not.toHaveBeenCalled();
     });
 
     it('rejects a Vertex model absent from the shared Google catalog', async () => {
@@ -191,7 +239,7 @@ describe('validateModel', () => {
 
       await validateModel(req, res, next);
 
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Illegal model request' });
+      expect(sentError(res)).toEqual({ text: 'Illegal model request' });
       expect(next).not.toHaveBeenCalled();
     });
 
@@ -200,7 +248,7 @@ describe('validateModel', () => {
 
       await validateModel(req, res, next);
 
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Endpoint models not loaded' });
+      expect(sentError(res)).toEqual({ text: 'Endpoint models not loaded' });
     });
 
     it('rejects when modelsConfig is null', async () => {
@@ -208,7 +256,7 @@ describe('validateModel', () => {
 
       await validateModel(req, res, next);
 
-      expect(handleError).toHaveBeenCalledWith(res, { text: 'Models not loaded' });
+      expect(sentError(res)).toEqual({ text: 'Models not loaded' });
     });
   });
 });

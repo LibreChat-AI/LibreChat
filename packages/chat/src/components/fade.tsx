@@ -3,6 +3,7 @@ import { memo, useRef, Fragment, useLayoutEffect } from 'react';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import type { Root, Element, ElementContent } from 'hast';
 import type { Plugin } from 'unified';
+import { isSkippedElement } from '../core/markdown/prose';
 
 /** Must match the animation duration on `[data-lc-fade]` in @librechat/client theme/parts.css */
 export const FADE_DURATION_MS = 250;
@@ -219,33 +220,6 @@ export function classifyValue(run: FadeRun, value: string): FadeSegment[] {
   return segments;
 }
 
-const SKIP_TAGS = new Set([
-  'code',
-  'pre',
-  'svg',
-  'math',
-  'annotation',
-  'script',
-  'style',
-  'artifact',
-  'citation',
-  'composite-citation',
-  'highlighted-text',
-  'mcp-ui-resource',
-  'mcp-ui-carousel',
-]);
-
-function isSkippedElement(node: Element): boolean {
-  if (SKIP_TAGS.has(node.tagName)) {
-    return true;
-  }
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.some((name) => typeof name === 'string' && name.startsWith('katex'));
-  }
-  return typeof className === 'string' && className.startsWith('katex');
-}
-
 function toContent(segment: FadeSegment): ElementContent {
   if (!NON_WHITESPACE_REGEX.test(segment.value)) {
     return { type: 'text', value: segment.value };
@@ -265,7 +239,16 @@ function toContent(segment: FadeSegment): ElementContent {
   };
 }
 
-function transformElement(run: FadeRun, element: Element): void {
+function transformElement(run: FadeRun, element: Element, settled: number): void {
+  // Keep sibling span keys stable inside mixed or still-active elements.
+  const first = element.children[0];
+  if (element.children.length === 1 && first.type === 'text') {
+    const end = run.count + first.value.length;
+    if (end <= settled) {
+      run.count = end;
+      return;
+    }
+  }
   const next: ElementContent[] = [];
   for (const child of element.children) {
     if (child.type === 'text') {
@@ -275,7 +258,7 @@ function transformElement(run: FadeRun, element: Element): void {
       continue;
     }
     if (child.type === 'element' && !isSkippedElement(child)) {
-      transformElement(run, child);
+      transformElement(run, child, settled);
     }
     next.push(child);
   }
@@ -292,7 +275,7 @@ export type FadePlugin = {
  * Creates a per-renderer rehype plugin that wraps newly streamed words in
  * one-shot CSS fade spans (`[data-lc-fade]`). New-text detection uses
  * document-order character offsets held in the factory closure, so text that
- * was already visible in a previous render mounts as a bare span and never
+ * was already visible in a previous render stays static and never
  * re-animates, even when markdown re-parsing restructures the tree. Pass
  * `hydrated: true` for renderers created while previously accumulated content
  * is already showing (resumed stream, conversation switch, follow-up turn):
@@ -307,9 +290,15 @@ export function createFadePlugin(hydrated = false): FadePlugin {
   const plugin: Plugin<[], Root> = function rehypeFade() {
     return (tree: Root) => {
       const run = beginRun(state, hydrated && state.firstRun);
+      let settled = run.suppress ? Infinity : state.prevCount;
+      for (const [start, entry] of state.active) {
+        if (run.now - entry.at < entry.delay + FADE_DURATION_MS) {
+          settled = Math.min(settled, start);
+        }
+      }
       for (const child of tree.children) {
         if (child.type === 'element' && !isSkippedElement(child)) {
-          transformElement(run, child);
+          transformElement(run, child, settled);
         }
       }
       stageRun(run);

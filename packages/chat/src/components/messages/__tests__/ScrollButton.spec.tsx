@@ -4,12 +4,10 @@
 import { Provider, createStore } from 'jotai';
 import { act, render, screen } from '@testing-library/react';
 import { composerOverlayCountFamily } from '../../../react/overlay';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import ScrollButton from '../ScrollButton';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 const CONVO_ID = 'convo-1';
 /** `visibilityDebounceRate` in the component, plus the exit transition. */
@@ -50,7 +48,11 @@ class MockIntersectionObserver {
 const originalIO = global.IntersectionObserver;
 let jotaiStore = createStore();
 
-function renderButton({ enabled = true }: { enabled?: boolean } = {}) {
+function renderButton({
+  enabled = true,
+  isGliding,
+  onFocusLost,
+}: { enabled?: boolean; isGliding?: () => boolean; onFocusLost?: () => void } = {}) {
   const scrollable = document.createElement('div');
   const messagesEnd = document.createElement('div');
   scrollable.appendChild(messagesEnd);
@@ -64,6 +66,8 @@ function renderButton({ enabled = true }: { enabled?: boolean } = {}) {
         messagesEndRef={{ current: messagesEnd }}
         scrollHandler={jest.fn()}
         onNearBottomChange={jest.fn()}
+        isGliding={isGliding}
+        onFocusLost={onFocusLost}
         overlayHeight={0}
       />
     </Provider>,
@@ -87,7 +91,7 @@ const finishExit = () =>
     jest.advanceTimersByTime(EXIT_TRANSITION + 1);
   });
 
-const button = () => screen.queryByRole('button', { name: 'com_ui_scroll_to_bottom' });
+const button = () => screen.queryByRole('button', { name: 'Scroll to bottom' });
 
 describe('ScrollButton', () => {
   beforeEach(() => {
@@ -109,6 +113,31 @@ describe('ScrollButton', () => {
 
     scrollAway();
     expect(button()).toBeInTheDocument();
+  });
+
+  describe('while the reader is taken to the end', () => {
+    it('never appears when they arrive', () => {
+      let gliding = true;
+      renderButton({ isGliding: () => gliding });
+      scrollAway();
+      act(() => void jest.advanceTimersByTime(VISIBILITY_DEBOUNCE * 2));
+      expect(button()).toBeNull();
+      gliding = false;
+      act(() => {
+        MockIntersectionObserver.last().trigger(true);
+        jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+      });
+      expect(button()).toBeNull();
+    });
+
+    it('appears once they broke off on the way', () => {
+      let gliding = true;
+      renderButton({ isGliding: () => gliding });
+      scrollAway();
+      gliding = false;
+      act(() => void jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1));
+      expect(button()).toBeInTheDocument();
+    });
   });
 
   /* A pause panel floats up from the composer over the same corner; rather
@@ -147,6 +176,31 @@ describe('ScrollButton', () => {
     renderButton();
     scrollAway();
     expect(button()).toBeNull();
+  });
+
+  it('says when it goes with the focus, and only then', () => {
+    const onFocusLost = jest.fn();
+    renderButton({ onFocusLost });
+    const settle = () => act(() => void jest.advanceTimersByTime(ENTER_TRANSITION + 1));
+    const arrive = () =>
+      act(() => {
+        MockIntersectionObserver.last().trigger(true);
+        jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+      });
+    scrollAway();
+    settle();
+    arrive();
+    finishExit();
+    expect(onFocusLost).not.toHaveBeenCalled();
+
+    scrollAway();
+    settle();
+    act(() => button()?.focus());
+    expect(button()).toHaveFocus();
+    arrive();
+    expect(onFocusLost).toHaveBeenCalledTimes(1);
+    finishExit();
+    expect(onFocusLost).toHaveBeenCalledTimes(1);
   });
 
   it('stays hidden when the host preference turns it off', () => {

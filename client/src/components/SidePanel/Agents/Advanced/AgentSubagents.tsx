@@ -1,9 +1,17 @@
 import React, { useCallback, useMemo } from 'react';
-import { Switch } from '@librechat/client';
 import { Network, Users } from 'lucide-react';
+import { EmptyState, Switch } from '@librechat/client';
+import { isSubagentGraphsEnabled } from 'librechat-data-provider';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import { StaticAgentRow, AddAgentSelect, ListMeta, useSelectableAgents } from './AgentList';
+import {
+  ListMeta,
+  getRuntime,
+  AddAgentSelect,
+  StaticAgentRow,
+  useSelectableAgents,
+} from './AgentList';
+import { setSubagentsEnabled } from '../Tools/items/orchestration';
 import OrchestrationPattern from './OrchestrationPattern';
 import { useLocalize } from '~/hooks';
 import { ToggleSetting } from './ui';
@@ -13,6 +21,7 @@ interface AgentSubagentsProps {
   currentAgentId: string;
   maxSubagents: number;
   fileSharingEnabled?: boolean;
+  capabilities?: readonly string[];
 }
 
 const AgentSubagents: React.FC<AgentSubagentsProps> = ({
@@ -20,6 +29,7 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
   currentAgentId,
   maxSubagents,
   fileSharingEnabled = false,
+  capabilities,
 }) => {
   const localize = useLocalize();
 
@@ -28,9 +38,13 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
   const enabled = value.enabled === true;
   const allowSelf = value.allowSelf !== false;
   const agentIds = useMemo(() => value.agent_ids ?? [], [value.agent_ids]);
-  const graphCount = value.graphs?.length ?? 0;
+  const graphCount = isSubagentGraphsEnabled(value, capabilities) ? (value.graphs?.length ?? 0) : 0;
 
-  const { options, getAgent } = useSelectableAgents({ currentAgentId, exclude: agentIds });
+  const { options, getAgent } = useSelectableAgents({
+    currentAgentId,
+    exclude: agentIds,
+    a2a: true,
+  });
 
   const setEnabled = useCallback(
     (next: boolean) => {
@@ -41,14 +55,9 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
        * undefined would leave the server copy enabled. An explicit
        * `enabled: false` flows through as a real update.
        */
-      field.onChange({
-        ...value,
-        enabled: next,
-        allowSelf: value.allowSelf ?? true,
-        agent_ids: value.agent_ids ?? [],
-      });
+      field.onChange(setSubagentsEnabled(value, next, capabilities));
     },
-    [field, value],
+    [field, value, capabilities],
   );
 
   const setAllowSelf = useCallback(
@@ -160,6 +169,11 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
                   key={agentId}
                   agent={details}
                   name={details?.name ?? agentId}
+                  note={
+                    getRuntime(details) === 'a2a'
+                      ? localize('com_ui_agent_subagents_remote')
+                      : undefined
+                  }
                   onRemove={() => removeAgentAt(idx)}
                   removeLabel={localize('com_ui_agent_subagents_remove', {
                     0: details?.name ?? agentId,
@@ -185,10 +199,7 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
           </div>
 
           {nothingToSpawn && (
-            <p className="text-text-warning flex items-center gap-2 text-xs italic">
-              <Users size={14} aria-hidden="true" />
-              {localize('com_ui_agent_subagents_empty')}
-            </p>
+            <EmptyState icon={Users} title={localize('com_ui_agent_subagents_empty')} />
           )}
         </>
       )}

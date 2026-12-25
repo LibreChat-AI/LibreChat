@@ -4,12 +4,15 @@ import { Trans } from 'react-i18next';
 import { BookCopy } from 'lucide-react';
 import { presetFamily } from '@librechat/chat/react';
 import { tConvoUpdateSchema } from 'librechat-data-provider';
-import { Content, Portal, Root, Trigger } from '@radix-ui/react-popover';
 import {
   Button,
+  Popover,
   OGDialog,
   TooltipAnchor,
   OGDialogTitle,
+  PopoverPortal,
+  PopoverContent,
+  PopoverTrigger,
   OGDialogHeader,
   OGDialogContent,
 } from '@librechat/client';
@@ -61,10 +64,8 @@ const PresetsMenu: FC = () => {
   };
 
   return (
-    <Root>
-      {/* The open state belongs to the trigger, which stamps `data-state` on the
-       *  button it renders through, so its fill is set here rather than on the button. */}
-      <Trigger asChild className="data-[state=open]:bg-surface-active-alt">
+    <Popover>
+      <PopoverTrigger asChild>
         <TooltipAnchor
           ref={presetsMenuTriggerRef}
           description={localize('com_endpoint_examples')}
@@ -78,19 +79,19 @@ const PresetsMenu: FC = () => {
               aria-label={localize('com_endpoint_examples')}
               className="size-9 shrink-0"
             >
-              <BookCopy className="icon-md" aria-hidden="true" />
+              <BookCopy className="size-4" aria-hidden="true" />
             </Button>
           }
         ></TooltipAnchor>
-      </Trigger>
-      <Portal>
-        <Content
+      </PopoverTrigger>
+      <PopoverPortal>
+        <PopoverContent
           side="bottom"
           align="center"
           sideOffset={8}
           collisionPadding={16}
           aria-label={localize('com_endpoint_examples')}
-          className="rounded-theme-surface border-border-menu bg-surface-menu text-text-primary z-50 max-h-[min(30.9375rem,80vh)] overflow-x-hidden border shadow-lg md:min-w-[min(25rem,90vw)]"
+          className="max-h-[min(30.9375rem,80vh)] max-w-(--radix-popover-content-available-width) overflow-x-hidden md:min-w-[min(25rem,90vw)]"
         >
           <PresetItems
             presets={presetsQuery.data}
@@ -102,8 +103,8 @@ const PresetsMenu: FC = () => {
             onFileSelected={onFileSelected}
             onSaveAsPreset={conversation ? openSaveAsDialog : undefined}
           />
-        </Content>
-      </Portal>
+        </PopoverContent>
+      </PopoverPortal>
       {presetToSave && (
         <SaveAsPresetDialog
           open={saveAsDialogOpen}
@@ -135,7 +136,7 @@ const PresetsMenu: FC = () => {
                 components={{ strong: <strong /> }}
               />
             </div>
-            <div className="flex justify-end gap-4 pt-4">
+            <div className="flex justify-end gap-2 pt-4">
               <Button
                 aria-label="cancel"
                 variant="outline"
@@ -150,7 +151,7 @@ const PresetsMenu: FC = () => {
           </OGDialogContent>
         </OGDialog>
       )}
-    </Root>
+    </Popover>
   );
 };
 
