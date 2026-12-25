@@ -14,6 +14,14 @@ const DialogDepthContext = React.createContext(0);
 /** Current OGDialog nesting depth (0 when rendered outside any dialog). */
 export const useDialogDepth = (): number => React.useContext(DialogDepthContext);
 
+const DialogHostContext = React.createContext<HTMLElement | null>(null);
+
+/**
+ * The element inside the current dialog content for a portaled menu to render into, or `null`
+ * outside any dialog. On `document.body` the dialog's focus trap takes focus back from the menu.
+ */
+export const useDialogHost = (): HTMLElement | null => React.useContext(DialogHostContext);
+
 /** The stacking level of every dialog content currently mounted, and the batch it mounted in. */
 const dialogLevels = new Map<symbol, { level: number; batch: number }>();
 let mountBatch = 0;
@@ -531,6 +539,7 @@ const DialogContent: React.ForwardRefExoticComponent<
     const { level, attach } = useDialogLevel(React.useContext(DialogDepthContext));
     const contentZIndex = dialogZIndex(level).content;
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
+    const [host, setHost] = React.useState<HTMLDivElement | null>(null);
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
      * goes through a hidden `Dialog.Close`, which drives Radix's own close path
@@ -560,7 +569,12 @@ const DialogContent: React.ForwardRefExoticComponent<
           )}
           {...props}
         >
-          <DialogDepthContext.Provider value={level}>{children}</DialogDepthContext.Provider>
+          {/* Absolute, so it takes no row or gap from the content's layout. First, so the spacing
+              between the children that follow is unchanged. */}
+          <div ref={setHost} className="absolute" />
+          <DialogDepthContext.Provider value={level}>
+            <DialogHostContext.Provider value={host}>{children}</DialogHostContext.Provider>
+          </DialogDepthContext.Provider>
           <DialogPrimitive.Close
             ref={escapeFallbackRef}
             className="sr-only"

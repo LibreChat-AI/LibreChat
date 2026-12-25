@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
-import { usePopoverZIndex } from './OriginalDialog';
+import { useDialogHost, usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import useMenuEscape from '~/hooks/useMenuEscape';
 import { cn, disabledInkClasses } from '~/utils';
@@ -124,6 +124,13 @@ const Menu: React.FC<MenuProps> = ({
    *  its own scroll box, which would clip them. */
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const inherited = useContext(Ariakit.PortalContext);
+  /** A portaled menu inside a dialog stays in it: on `body` the dialog's focus trap takes focus
+   *  back, so the arrow keys never reach the rows. A target already in the dialog, such as a parent
+   *  menu's portal, is kept. A modal menu there is only portaled, as the dialog is already modal and
+   *  a second trap would take its role away. */
+  const dialogHost = useDialogHost();
+  const target =
+    dialogHost != null && !dialogHost.parentElement?.contains(inherited) ? dialogHost : inherited;
   const inline = !(portal ?? modal ?? false);
   const hostsSubmenus = inline && items.some(hasSubmenu);
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
@@ -234,9 +241,9 @@ const Menu: React.FC<MenuProps> = ({
       data-icon-motion-scope={motionScope}
       data-icon-motion={iconMotion}
       id={menuId}
-      modal={modal}
+      modal={dialogHost == null ? modal : false}
       gutter={gutter}
-      portal={portal}
+      portal={portal ?? modal}
       sameWidth={sameWidth}
       finalFocus={finalFocus}
       unmountOnHide={unmountOnHide}
@@ -272,7 +279,7 @@ const Menu: React.FC<MenuProps> = ({
    *  submenu appearing in the items does not remount the open menu. */
   return (
     <>
-      {popup}
+      <Ariakit.PortalContext.Provider value={target}>{popup}</Ariakit.PortalContext.Provider>
       {hostsSubmenus && <div ref={setHost} className="absolute" />}
     </>
   );
