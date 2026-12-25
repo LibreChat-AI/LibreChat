@@ -60,12 +60,18 @@ const waitingTexts = new Map([
   ],
 ]);
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
+/** Status failures that stay until an admin changes the app settings. Others depend on the channel. */
+const APP_SETTING_FAILURES = new Set([
+  'missing_agent_session_stopped_event_subscription',
+  'missing_scope',
+]);
 const fallbackStreamErrors = new Set([
   'message_not_in_streaming_state',
   'message_not_owned_by_app',
   'invalid_blocks',
   'invalid_attachments',
   'msg_blocks_too_long',
+  'msg_too_long',
   'invalid_arguments',
   'invalid_arg_name',
   'unknown_method',
@@ -617,8 +623,7 @@ export class ChannelWorker {
             this.slack.conditions.over('native_status_unavailable', appId, teamId);
           } catch (error) {
             sessionRetry = Date.now() + 60000;
-            const lasting = error instanceof SlackWriteError && error.outcome === 'permanent';
-            if (lasting && error.platform)
+            if (error instanceof SlackWriteError && APP_SETTING_FAILURES.has(error.platform))
               this.slack.conditions.holds(
                 'native_status_unavailable',
                 appId,
@@ -903,8 +908,7 @@ export class ChannelWorker {
     if (!terminalStates.has(run.state) || (deliveryFailed && run.state !== 'failed'))
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
-    if (deliveryFailed)
-      await this.reportUndelivered(run, token, bundle.gateway.nativeSessions, signal);
+    if (deliveryFailed) await this.reportUndelivered(run, token, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
@@ -1413,23 +1417,21 @@ export class ChannelWorker {
   }
 
   /**
-   * Says that a finished answer did not arrive: in the status message, or, since native sessions
-   * have none, in a short message in the thread.
+   * Says that a finished answer did not arrive: in the status message, or without one in a short
+   * message in the thread.
    */
   private async reportUndelivered(
     run: ChannelRunView,
     token: string,
-    native: boolean,
     signal: AbortSignal,
   ): Promise<void> {
-    const { progress } = run;
-    const key = progress?.externalMessageKey;
     if (run.snapshot?.status !== 'completed') return;
-    if (progress ? !key || progress.outcome !== 'confirmed' : !native) return;
+    const { progress } = run;
+    const key = progress?.outcome === 'confirmed' ? progress.externalMessageKey : undefined;
     const text = ':warning: The agent completed, but Slack could not deliver the reply.';
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]);
     try {
-      if (!progress) {
+      if (!key) {
         await this.slack.postMessage(token, { ...address(run), text }, bounded);
         return;
       }

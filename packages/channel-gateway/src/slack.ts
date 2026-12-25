@@ -159,6 +159,8 @@ const diagnosticCodes = new Set([
   'cannot_dm_bot',
   'user_disabled',
   'user_not_visible',
+  'users_not_found',
+  'invalid_users',
 ]);
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
@@ -185,23 +187,6 @@ const permanentRejections = new Set([
   'user_not_found',
   'unknown_method',
   'method_not_supported_for_channel_type',
-  'user_not_in_channel',
-  'messages_tab_disabled',
-  'restricted_action',
-  'restricted_action_read_only_channel',
-  'restricted_action_thread_only_channel',
-  'restricted_action_thread_locked',
-  'restricted_action_non_threadable_channel',
-  'cannot_reply_to_message',
-  'posting_to_channel_denied',
-  'app_access_restricted',
-  'ekm_access_denied',
-  'cannot_dm_bot',
-  'user_disabled',
-  'user_not_visible',
-  'msg_too_long',
-  'not_allowed_token_type',
-  'team_access_not_granted',
 ]);
 const permanentHttpRejections = new Set([400, 401, 403, 404, 405, 406, 410, 413, 414, 415, 422]);
 const mutedLogger = {
@@ -495,7 +480,9 @@ export class SlackClient {
         let reason = status ? 'http_error' : 'transport_error';
         if (boundedSignal.aborted) reason = 'cancelled';
         if (platform) reason = platform;
-        this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
+        // The status of a run is tried again and again; its missing scope is written once elsewhere.
+        if (operation !== 'agents.sessions.setStatus' || platform !== 'missing_scope')
+          this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
         const wait = retryAfterMs || 200 * 2 ** attempt;
         if (
           once ||

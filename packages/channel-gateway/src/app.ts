@@ -102,6 +102,7 @@ export const interactionSchema = z
         thread_ts: z.string().optional(),
         user: id.optional(),
         text: z.string().max(40_000).optional(),
+        blocks: z.unknown().optional(),
       })
       .optional(),
     actions: z
@@ -306,6 +307,7 @@ export class GatewayApp {
           threadTs: callback.message?.thread_ts ?? callback.container?.thread_ts,
           triggerId: callback.trigger_id,
           responseUrl: callback.response_url,
+          blocks: callback.message?.blocks,
           view: callback.view
             ? {
                 callbackId: callback.view.callback_id ?? '',

@@ -831,6 +831,76 @@ describe('one-click key-value HITL approval cards', () => {
     ]);
   });
 
+  const sections = (...lines: string[]) =>
+    lines.map((text) => ({ type: 'section', text: { type: 'plain_text', text } }));
+  const closed = 'This request is no longer open: it was answered or it ran out.';
+  const pressed = () => ({
+    ...interaction(),
+    channelId: 'D1',
+    responseUrl: 'https://hooks.slack.com/actions/T1/123/secret',
+    blocks: [...sections('Which one?'), { type: 'actions', elements: [] }],
+  });
+  const open = (expiresAt: number) =>
+    json({ actionId: 'action', pendingAction: question(expiresAt) });
+  const gone = () => new Response('{"error":"run_action_unavailable"}', { status: 409 });
+  const saved = (expiresAt: number) =>
+    json({
+      actionId: 'action',
+      pendingAction: question(expiresAt),
+      pendingDecision: { intentId: 'intent', decision: { actionId: 'action', answer: 'first' } },
+    });
+
+  test.each([
+    ['answered here', 60000, [open, receipt], ['Which one?', 'Your answer: Two']],
+    ['answered elsewhere', 60000, [gone], ['Which one?', closed]],
+    ['already decided', 60000, [saved], ['Which one?', closed]],
+    ['answered in between', 60000, [open, gone], ['Which one?', closed]],
+    ['run out', -1, [], ['Which one?', closed]],
+  ])('leaves no button on a question that is %s', async (_name, left, replies, lines) => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1', expiresAt: Date.now() + left };
+    for (const reply of replies) backend.mockResolvedValueOnce(reply(reference.expiresAt));
+    await flow.choice(JSON.stringify({ ...reference, choice: 1 }), pressed(), bundle);
+    expect(slack).toHaveBeenCalledTimes(1);
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced).toMatchObject({ replace_original: true, blocks: sections(...lines) });
+    expect(replaced.blocks).toHaveLength(lines.length);
+  });
+
+  test('closes the question when its written answer is asked for too late', async () => {
+    const { backend, slack, flow } = setup();
+    backend.mockResolvedValueOnce(gone());
+    await flow.control(
+      'channel_native_write',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      pressed(),
+      bundle,
+    );
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced.blocks).toEqual(sections('Which one?', closed));
+  });
+
+  test('confirms a decision made in the window where the direct chat keeps it', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1' };
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: question(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(receipt());
+    slack.mockImplementation(async () => json({ ok: true, channel: 'D1', ts: '2.000002' }));
+    const sent = {
+      ...submission(reference),
+      channelId: 'D1',
+    };
+    sent.view!.values = { question_0: { choice: { selected_option: { value: '1' } } } };
+    expect(await flow.submit(sent, bundle)).toEqual({ response_action: 'clear' });
+    await new Promise(setImmediate);
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postMessage',
+    ]);
+  });
+
   test('one-click session approval is rejected when live allow_always is absent', async () => {
     const { backend, slack, flow } = setup();
     const reference = ref();

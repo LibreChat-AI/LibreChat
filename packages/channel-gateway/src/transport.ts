@@ -143,6 +143,7 @@ export class ServiceClient {
           (response.status === 403 && name === 'channel_link_required') ||
           (response.status === 409 && name === 'trace_unavailable') ||
           (response.status === 409 && name === 'event_conflict') ||
+          (response.status === 409 && name === 'run_action_unavailable') ||
           (response.status === 429 && namedLimits.has(name)) ||
           (response.status < 500 && (namedRefusals.has(name) || ADMISSION_REFUSALS.has(name)))
         )

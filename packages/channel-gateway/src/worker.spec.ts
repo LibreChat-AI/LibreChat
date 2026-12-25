@@ -704,19 +704,36 @@ describe('durable Channels worker', () => {
     expect(f.paths().some((path) => path.endsWith('/commit'))).toBe(false);
   });
 
-  test('says in the thread that a reply was not delivered, without a progress message', async () => {
+  test.each([true, false])(
+    'says in the thread that a reply was not delivered (native %s)',
+    async (native) => {
+      const f = fixture();
+      f.bundle.gateway.nativeSessions = native;
+      f.savedPlan(false, 'answer');
+      f.hooks.slack = async (method, body) =>
+        method === 'chat.postMessage' && !body.get('text')?.includes('could not deliver')
+          ? json({ ok: false, error: 'channel_not_found' })
+          : slackOK({ channel: 'C1', ts: '123.789' });
+      await f.execute();
+      expect(f.state.state).toBe('failed');
+      const last = f.slackRequests.filter(({ method }) => method === 'chat.postMessage').at(-1)!;
+      expect(last.body.get('text')).toContain('Slack could not deliver the reply');
+      expect(last.body.get('thread_ts')).toBe('123.456');
+    },
+  );
+
+  test.each([
+    'ekm_access_denied',
+    'msg_too_long',
+    'restricted_action',
+    'team_access_not_granted',
+    'user_not_in_channel',
+  ])('does not write a finished answer off on %s', async (error) => {
     const f = fixture();
-    f.bundle.gateway.nativeSessions = true;
     f.savedPlan(false, 'answer');
-    f.hooks.slack = async (method, body) =>
-      method === 'chat.postMessage' && !body.get('text')?.includes('could not deliver')
-        ? json({ ok: false, error: 'channel_not_found' })
-        : slackOK({ channel: 'C1', ts: '123.789' });
-    await f.execute();
-    expect(f.state.state).toBe('failed');
-    const last = f.slackRequests.filter(({ method }) => method === 'chat.postMessage').at(-1)!;
-    expect(last.body.get('text')).toContain('Slack could not deliver the reply');
-    expect(last.body.get('thread_ts')).toBe('123.456');
+    f.hooks.slack = async () => json({ ok: false, error });
+    await expect(f.execute()).rejects.toThrow('Delivery not confirmed');
+    expect(f.state.state).not.toBe('failed');
   });
 
   test('writes a missing Stop subscription once, however often the status is tried', async () => {
@@ -798,7 +815,12 @@ describe('durable Channels worker', () => {
     expect(f.state.receipts[0]).toMatchObject({ attempts: 1, outcome: 'permanent_failure' });
     await f.execute();
     expect(f.state.state).toBe('failed');
-    expect(f.slackRequests.map((request) => request.method)).toEqual(['chat.postMessage']);
+    // The second is the short line that says the answer did not arrive.
+    expect(f.slackRequests.map((request) => request.method)).toEqual([
+      'chat.postMessage',
+      'chat.postMessage',
+    ]);
+    expect(f.slackRequests[1].body.get('text')).toContain('Slack could not deliver the reply');
     expect(f.paths().filter((path) => path.endsWith('/commit'))).toHaveLength(2);
     expect(f.state.receipts.slice(1).every((receipt) => receipt.outcome === 'planned')).toBe(true);
   });
@@ -2131,6 +2153,19 @@ describe('streamed preview of the answer so far', () => {
       outcome: 'confirmed',
       externalMessageKey: 'C1:123.800',
     });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('delivers the answer as a message when the stream ends as too long', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream') return json({ ok: false, error: 'msg_too_long' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    expect(calls(f, 'chat.postMessage').at(-1)?.body.get('text')).toContain('Hello world!');
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 

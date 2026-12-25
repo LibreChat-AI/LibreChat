@@ -265,7 +265,7 @@ export class IdentityFlow {
     return this.answer(
       channelId,
       actorId,
-      'This bot needs its own sign-in to act as you while you are not in LibreChat. Yours is missing or has ended. Sign in, then send your message again.',
+      `This bot needs its own sign-in to act as you while you are not in ${this.client.config.APP_TITLE}. Yours is missing or has ended. Sign in, then send your message again.`,
       bundle,
       { label: 'Sign in', action: 'channel_sign_in_open', url },
       signal,
@@ -284,7 +284,7 @@ export class IdentityFlow {
     return this.answer(
       channelId,
       actorId,
-      'LibreChat could not accept this message, so it was not run. Ask your LibreChat administrator to check this Slack connection.',
+      `${this.client.config.APP_TITLE} could not accept this message, so it was not run. Ask your ${this.client.config.APP_TITLE} administrator to check this Slack connection.`,
       bundle,
       undefined,
       signal,
@@ -421,13 +421,12 @@ export class IdentityFlow {
       if (!issued.ok) return unavailable();
       const ticket = issued.value;
       if (!safeIdentityTicket(ticket)) throw new Error('Invalid private account-link ticket');
-      let promptText = 'Connect your LibreChat account to use this bot.';
+      const connect = `Connect your ${this.client.config.APP_TITLE} account to use this bot.`;
+      let promptText = connect;
       if (options?.pendingPrompt && options.attachments) {
-        promptText =
-          'Connect your LibreChat account to use this bot. Your message text will run automatically once you confirm (attached Slack files are not read).';
+        promptText = `${connect} Your message text will run automatically once you confirm (attached Slack files are not read).`;
       } else if (options?.pendingPrompt) {
-        promptText =
-          'Connect your LibreChat account to use this bot. Your message will run automatically once you confirm.';
+        promptText = `${connect} Your message will run automatically once you confirm.`;
       }
       const sent = this.answer(
         channelId,

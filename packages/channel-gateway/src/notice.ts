@@ -33,9 +33,36 @@ export function isDirectMessage(channel: string): boolean {
   return channel.startsWith('D');
 }
 
+/**
+ * Answers of Slack that end a notice as well, though an answer to the person may still be tried
+ * again or delivered another way after them.
+ */
+const NOTICE_REFUSALS: ReadonlySet<string> = new Set([
+  'user_not_in_channel',
+  'messages_tab_disabled',
+  'restricted_action',
+  'restricted_action_read_only_channel',
+  'restricted_action_thread_only_channel',
+  'restricted_action_thread_locked',
+  'restricted_action_non_threadable_channel',
+  'cannot_reply_to_message',
+  'posting_to_channel_denied',
+  'app_access_restricted',
+  'ekm_access_denied',
+  'cannot_dm_bot',
+  'user_disabled',
+  'user_not_visible',
+  'users_not_found',
+  'invalid_users',
+  'msg_too_long',
+  'not_allowed_token_type',
+  'team_access_not_granted',
+]);
+
 function refusal(error: unknown): string | undefined {
-  if (!(error instanceof SlackWriteError) || error.outcome !== 'permanent') return undefined;
-  return error.platform || 'rejected';
+  if (!(error instanceof SlackWriteError)) return undefined;
+  if (error.outcome === 'permanent') return error.platform || 'rejected';
+  return NOTICE_REFUSALS.has(error.platform) ? error.platform : undefined;
 }
 
 /**
