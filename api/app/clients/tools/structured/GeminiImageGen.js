@@ -204,6 +204,9 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         inlineData: { mimeType, data: base64Data },
       });
     } catch (error) {
+      if (error instanceof ToolInputError) {
+        throw error;
+      }
       logger.error('[GeminiImageGen] Error processing image:', imageFile.file_id, error);
     }
   }

@@ -170,8 +170,12 @@ async function throughGate(setup: Setup, body: object): Promise<Outcome> {
   const sent: { code?: ImageEditErrorCode } = {};
   const gate = createImageAreaGate({
     getFiles,
-    getMessages: async ({ messageId }) =>
-      messageId === 'reply' ? [{ parentMessageId: 'm1' }] : [{ imageEdit: edit('mine') }],
+    getMessages: async ({ conversationId, messageId }) => {
+      if (conversationId !== 'c1') {
+        return [];
+      }
+      return messageId === 'reply' ? [{ parentMessageId: 'm1' }] : [{ imageEdit: edit('mine') }];
+    },
   });
   await gate(req, response(sent), () => {});
   return sent.code ?? atTool(req);
@@ -182,6 +186,12 @@ const replay = { conversationId: 'c1' };
 const ways: Record<string, (setup: Setup) => Promise<Outcome>> = {
   'a new message': (setup) => throughGate(setup, { imageEdit: edit('mine') }),
   'a regeneration': (setup) => throughGate(setup, { ...replay, overrideParentMessageId: 'm1' }),
+  'a regeneration naming its chat in overrideConvoId': (setup) =>
+    throughGate(setup, {
+      conversationId: 'new',
+      overrideConvoId: 'c1__0',
+      overrideParentMessageId: 'm1',
+    }),
   'an edited reply': (setup) =>
     throughGate(setup, { ...replay, responseMessageId: 'reply', editedContent: { index: 0 } }),
   'a continued reply': (setup) =>
