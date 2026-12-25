@@ -23,10 +23,7 @@ const own = {
   REDIS_PASSWORD: 'fixture-redis-password',
   ...Object.fromEntries(webSecrets.map((name) => [name, 'web'])),
 };
-const shared = {
-  AGENT_SIGNING_KEY: 'fixture-signing-key',
-  RAG_JWT_SECRET: 'fixture-rag-secret',
-};
+const shared = { AGENT_SIGNING_KEY: 'fixture-signing-key' };
 const logins = {
   MONGO_ROOT_PASSWORD: 'fixture-root-password',
   MONGO_APP_PASSWORD: 'fixture-app-password',
@@ -121,8 +118,6 @@ assert.equal(new URL(url).port, host.environment.PORT);
 assert.ok(services[new URL(url).hostname] && services[new URL(webUrl).hostname]);
 assert.equal(new URL(webUrl).port, String(api.ports[0].target));
 assert.equal(tokenFile, `/run/secrets/${host.secrets[0].source}`);
-
-assert.equal(services.rag_api.environment.RAG_JWT_SECRET, shared.RAG_JWT_SECRET);
 
 for (const name of [...Object.keys(logins), ...Object.keys(shared), 'REDIS_PASSWORD']) {
   assert.throws(() => configuration({ [name]: '' }), new RegExp(name));

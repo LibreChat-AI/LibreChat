@@ -19,11 +19,16 @@ This page is about Docker Compose. For Kubernetes see "Agent runs in their own p
 | Published port | yes                  | none                                                     |
 
 The login secrets are `JWT_SECRET`, `JWT_REFRESH_SECRET` and the client secrets of the identity
-providers. The run process does not start when it finds one of them, the mail password or a service
-token of a channel in its environment.
+providers. The run process does not start when it finds one of them, `RAG_JWT_SECRET`, the private
+key of the code sandbox (`CODEAPI_JWT_PRIVATE_KEY` and its other forms), the mail password or a
+service token of a channel in its environment. The web process signs a run in to the RAG API and
+the sandbox. The other `CODEAPI_JWT_*` settings go to both processes.
 
-The shared secrets are `AGENT_HOST_TOKEN`, `AGENT_SIGNING_KEY`, `RAG_JWT_SECRET`, `CREDS_KEY` and
-`CREDS_IV`. Both database logins can read and write the whole LibreChat database.
+`CREDS_KEY` and `CREDS_IV`, which open stored keys, also stay in the web process. The run process
+asks it for the keys of a run and does not start with either of the two.
+
+The shared secrets are `AGENT_HOST_TOKEN` and `AGENT_SIGNING_KEY`. Both database logins can read
+and write the whole LibreChat database.
 
 ## Set up
 
@@ -39,24 +44,16 @@ folder layout and does not work with it. The release has to contain
    LIBRECHAT_IMAGE_TAG=
    AGENT_HOST_TOKEN=
    AGENT_SIGNING_KEY=
-   RAG_JWT_SECRET=
    MONGO_ROOT_PASSWORD=
    MONGO_APP_PASSWORD=
    MONGO_AGENT_HOST_PASSWORD=
    REDIS_PASSWORD=
    ```
 
-   - `AGENT_SIGNING_KEY` signs what a run hands out and the web process checks later, such as the
-     sign-in links of actions. It needs 32 or more characters.
-   - `RAG_JWT_SECRET` signs the requests to the RAG API, which reads it from `.env` as well. It
-     needs [RAG API v0.10.0](https://github.com/LibreChat-AI/rag-api/releases/tag/v0.10.0) or
-     later; run `docker compose pull rag_api` first. An earlier version answers with 401.
-   - `CREDS_KEY` and `CREDS_IV` have to be set there too. If they are empty, LibreChat has
-     generated them in `.env.temp` of its data volume: copy them from there, since stored keys can
-     be opened only with the same values.
+   `AGENT_SIGNING_KEY` signs what a run hands out and the web process checks later, such as the
+   sign-in links of actions. It needs 32 or more characters.
 
-2. Copy `agent-host.env.example` to `.env.agent-host` and fill it in. Take `CREDS_KEY` and
-   `CREDS_IV` from `.env`.
+2. Copy `agent-host.env.example` to `.env.agent-host` and fill it in.
 
 3. Add to `librechat.yaml`:
 

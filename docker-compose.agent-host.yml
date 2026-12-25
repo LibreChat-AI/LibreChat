@@ -3,9 +3,8 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.agent-host.yml up -d
 #
-# It needs AGENT_HOST_TOKEN, AGENT_SIGNING_KEY, RAG_JWT_SECRET and the four passwords below in
-# .env, the run process's own variables in .env.agent-host, and `endpoints.agents.host` in
-# librechat.yaml.
+# It needs AGENT_HOST_TOKEN, AGENT_SIGNING_KEY and the four passwords below in .env, the run
+# process's own variables in .env.agent-host, and `endpoints.agents.host` in librechat.yaml.
 x-ready: &ready
   interval: 5s
   timeout: 5s
@@ -69,9 +68,8 @@ services:
       REDIS_KEY_PREFIX: librechat
       MEILI_HOST: http://meilisearch:7700
       RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
-      # The web process and the RAG API read the same values from .env.
+      # The web process reads the same value from .env.
       AGENT_SIGNING_KEY: ${AGENT_SIGNING_KEY:?Set AGENT_SIGNING_KEY in .env}
-      RAG_JWT_SECRET: ${RAG_JWT_SECRET:?Set RAG_JWT_SECRET in .env}
       PROXY: ${PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}

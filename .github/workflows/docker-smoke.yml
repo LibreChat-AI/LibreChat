@@ -170,10 +170,10 @@ jobs:
           cp .env.example .env
           mkdir -p data-node images uploads logs
           secret() { openssl rand -hex "$1"; }
-          shared=$(printf '%s\n' "CREDS_KEY=$(secret 32)" "CREDS_IV=$(secret 16)")
-          echo "$shared" > .env.agent-host
+          cp agent-host.env.example .env.agent-host
           cat >> .env <<EOF_ENV
-          $shared
+          CREDS_KEY=$(secret 32)
+          CREDS_IV=$(secret 16)
           JWT_SECRET=$(secret 32)
           JWT_REFRESH_SECRET=$(secret 32)
           UID=$(id -u)
@@ -182,7 +182,6 @@ jobs:
           LIBRECHAT_IMAGE_TAG=smoke
           AGENT_HOST_TOKEN=$(secret 32)
           AGENT_SIGNING_KEY=$(secret 32)
-          RAG_JWT_SECRET=$(secret 32)
           MONGO_ROOT_PASSWORD=$(secret 16)
           MONGO_APP_PASSWORD=$(secret 16)
           MONGO_AGENT_HOST_PASSWORD=$(secret 16)
@@ -228,8 +227,8 @@ jobs:
           done
           host=$(overlay ps -q agent-host)
           test -z "$(docker port "$host")"
-          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | contains '^JWT_(REFRESH_)?SECRET='; then
-            echo '::error::The run process has a login secret'
+          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | contains '^(JWT_(REFRESH_)?SECRET|CREDS_(KEY|IV))='; then
+            echo '::error::The run process has a secret of the web process'
             exit 1
           fi
           if overlay logs api | contains '\[credentials\] (Using|Generated)'; then

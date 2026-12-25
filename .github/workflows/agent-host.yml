@@ -54,7 +54,6 @@ jobs:
           GID=$(id -g)
           AGENT_HOST_TOKEN=$(openssl rand -hex 32)
           AGENT_SIGNING_KEY=$(openssl rand -hex 32)
-          RAG_JWT_SECRET=$(openssl rand -hex 32)
           MONGO_ROOT_PASSWORD=$(openssl rand -hex 16)
           MONGO_APP_PASSWORD=$(openssl rand -hex 16)
           MONGO_AGENT_HOST_PASSWORD=$(openssl rand -hex 16)
