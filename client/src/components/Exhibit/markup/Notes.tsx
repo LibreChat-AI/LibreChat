@@ -119,7 +119,7 @@ export default function Notes({
     );
   }
   return (
-    <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-1">
+    <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pt-1 pb-2">
       {marks.map((mark, i) => (
         <Row
           key={mark.id}

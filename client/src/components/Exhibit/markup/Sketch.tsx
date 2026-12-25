@@ -70,7 +70,13 @@ function Figure({
     <g className="text-text-destructive">
       {path && (
         <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-          <path d={path} stroke="var(--surface-primary)" strokeWidth={isChosen ? 8 : 6} />
+          {/* An edge in the opposite tone, to be seen on any page. */}
+          <path
+            d={path}
+            stroke="currentColor"
+            strokeWidth={isChosen ? 8 : 6}
+            className="text-text-inverted"
+          />
           <path d={path} stroke="currentColor" strokeWidth={isChosen ? 4 : 3} />
         </g>
       )}
@@ -80,12 +86,19 @@ function Figure({
         className="cursor-move"
       >
         <circle
-          r={isChosen ? BADGE + 2 : BADGE}
+          r={isChosen ? BADGE + 4 : BADGE + 2}
           fill="currentColor"
-          stroke="var(--surface-primary)"
-          strokeWidth={2}
+          className="text-text-inverted"
         />
-        <text dy=".35em" textAnchor="middle" fontSize={12} fill="var(--surface-primary)">
+        <circle r={isChosen ? BADGE + 2 : BADGE} fill="currentColor" />
+        <text
+          dy=".35em"
+          fontSize={12}
+          fontWeight={600}
+          textAnchor="middle"
+          fill="currentColor"
+          className="text-text-inverted"
+        >
           {number}
         </text>
       </g>
