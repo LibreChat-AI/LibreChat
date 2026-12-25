@@ -109,6 +109,7 @@ export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
 export * from './import/file';
+export { extractLibreChatMessages, flattenLibreChatMessages } from './import/json';
 export * from './import/importers';
 export * from './import/routes';
 /* Memory */
