@@ -2257,15 +2257,49 @@ function looksBinary(content: string): boolean {
  * sandbox failures; the rate-limit wording is the one `readSandboxImage`
  * throws when the Code API limiter turns a chunk away.
  */
-function buildImageReadError(filePath: string, reason: string): string {
-  const detail = reason.replace(/\.$/, '');
+type ImageReadFailureKind = 'missing' | 'rate_limit' | 'truncated' | 'failed';
+
+function classifyImageReadFailure(reason: string): ImageReadFailureKind {
   if (isMissingSandboxPathError(reason)) {
-    return `"${filePath}" was not found in the code-execution sandbox (${detail}). List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`;
+    return 'missing';
   }
   if (/rate limit/i.test(reason)) {
-    return `Could not read image "${filePath}": ${detail}. Wait for the sandbox to accept requests again, then read it once more.`;
+    return 'rate_limit';
   }
-  return `Could not read image "${filePath}" from the code-execution sandbox: ${detail}. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
+  return 'failed';
+}
+
+function isMissingStorageFileError(error: unknown): boolean {
+  if (error != null && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'ENOENT' || code === 'NoSuchKey' || code === 'NotFound') {
+      return true;
+    }
+    const status =
+      (error as { status?: unknown; statusCode?: unknown }).status ??
+      (error as { statusCode?: unknown }).statusCode;
+    if (status === 404) {
+      return true;
+    }
+  }
+  return isMissingSandboxPathError(getThrownValueMessage(error));
+}
+
+function buildImageReadError(
+  filePath: string,
+  kind: ImageReadFailureKind,
+  detail?: string,
+): string {
+  if (kind === 'missing') {
+    return `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`;
+  }
+  if (kind === 'rate_limit') {
+    return `Could not read image "${filePath}": sandbox rate limit reached. Wait for the sandbox to accept requests again, then read it once more.`;
+  }
+  if (kind === 'truncated' && detail) {
+    return `Could not read image "${filePath}" from the code-execution sandbox: ${detail}. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
+  }
+  return `Image "${filePath}" could not be read from the code-execution sandbox. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
 }
 
 /**
@@ -2300,11 +2334,11 @@ async function handleSandboxImageRead(
     content: '',
     errorMessage: buildBinaryFileError(filePath, ext),
   });
-  const readFailure = (reason: string): ToolExecuteResult => ({
+  const readFailure = (kind: ImageReadFailureKind, detail?: string): ToolExecuteResult => ({
     toolCallId: tc.id,
     status: 'error',
     content: '',
-    errorMessage: buildImageReadError(filePath, reason),
+    errorMessage: buildImageReadError(filePath, kind, detail),
   });
   if (!readSandboxImage) {
     return binaryHint();
@@ -2327,8 +2361,8 @@ async function handleSandboxImageRead(
     });
   } catch (error) {
     const message = getThrownValueMessage(error);
-    logger.warn(`[handleReadFileCall] Sandbox image read failed for "${filePath}": ${message}`);
-    return readFailure(message);
+    logger.warn('[handleReadFileCall] Sandbox image read failed', getSafeErrorMetadata(error));
+    return readFailure(classifyImageReadFailure(message));
   }
 
   if (!read) {
@@ -2361,6 +2395,7 @@ async function handleSandboxImageRead(
       `[handleReadFileCall] Sandbox image byte mismatch for "${filePath}" (decoded ${buffer.length} != reported ${read.bytes})`,
     );
     return readFailure(
+      'truncated',
       `the sandbox returned ${buffer.length} of ${read.bytes} bytes (truncated transfer)`,
     );
   }
@@ -2524,13 +2559,15 @@ async function handleSandboxFileFallback(
     };
   } catch (error) {
     if (signal?.aborted === true && isAbortError(error)) throw error;
-    const message = error instanceof Error ? error.message : String(error);
     logger.warn('[handleReadFileCall] Sandbox fallback failed', getSafeErrorMetadata(error));
+    const errorMessage = isMissingSandboxPathError(getThrownValueMessage(error))
+      ? `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`
+      : `"${filePath}" could not be read from the code-execution sandbox. Try \`bash_tool\` (e.g. \`cat ${filePath}\`).`;
     return {
       toolCallId: tc.id,
       status: 'error',
       content: '',
-      errorMessage: `Error reading "${filePath}" from the code-execution sandbox: ${message}. Try \`bash_tool\` (e.g. \`cat ${filePath}\`).`,
+      errorMessage,
     };
   }
 }
@@ -5638,11 +5675,14 @@ async function handleReadFileCall(
       `File: ${args.path} (${buffer.length} bytes)\n\n`,
     );
   } catch (error) {
+    logger.warn('[handleReadFileCall] Skill file read failed', getSafeErrorMetadata(error));
     return {
       toolCallId: tc.id,
       status: 'error',
       content: '',
-      errorMessage: `Failed to read file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      errorMessage: isMissingStorageFileError(error)
+        ? `File not found: "${relativePath}" in skill "${skillName}"`
+        : `"${args.path}" could not be read from skill storage.`,
     };
   }
 }
