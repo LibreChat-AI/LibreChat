@@ -17,6 +17,16 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     (theme) => localStorage.setItem('color-theme', theme),
     process.env.E2E_COLOR_THEME ?? 'light',
   );
+  /** The first tool list connects to the server by itself, so it ends before the test counts. */
+  let allowTools = () => {};
+  const toolsAllowed = new Promise<void>((resolve) => {
+    allowTools = resolve;
+  });
+  await page.route('**/api/mcp/tools', async (route) => {
+    await toolsAllowed;
+    await route.continue();
+  });
+  const firstTools = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/mcp/tools');
   await page.goto('/c/new');
   const token = await getAccessToken(page);
   const user = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).id;
@@ -36,6 +46,11 @@ test('Connect survives cold-replica status; tools survive the connecting replica
   });
   try {
     await page.request.post(control, { data: { mode: 'success' } });
+    allowTools();
+    expect((await firstTools).ok()).toBe(true);
+    const { initializations: listed } = await state();
+    const connections = async () => (await state()).initializations - listed;
+    evidence.push({ stage: 'first-tool-list', fixture: await state() });
     await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     /* The composer's active-server pill is also a listitem with this title once connected. */
     const card = page
@@ -100,16 +115,16 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await expect(card).not.toContainText(/Connected|Not connected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
-    expect((await state()).initializations).toBe(1);
+    expect(await connections()).toBe(1);
     evidence.push({ stage: 'reload-on-still-cold-B', fixture: await state() });
 
     const form = await openAgentBuilder(page, { navigate: false });
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agentName }).click();
     await form.getByRole('button', { name: 'Select Agent' }).click();
-    expect((await state()).initializations).toBe(1);
+    expect(await connections()).toBe(1);
     await sendMessageAndWaitForCompletion(page, 'E2E_REPLICA_TOOL: cold B');
-    expect((await state()).initializations).toBe(2);
+    expect(await connections()).toBe(2);
     await expect.poll(async () => (await state()).calls).toBe(1);
     evidence.push({ stage: 'tool-on-cold-B', fixture: await state() });
     const stopped = await page.request.post('/__e2e/replica', {

@@ -6,7 +6,8 @@ require('dotenv').config();
 
 const DEFAULT_MONGO_URI = 'mongodb://127.0.0.1:27017/LibreChat-e2e';
 const DEFAULT_RUNTIME_ENV_PATH = path.resolve(__dirname, '../specs/.test-results/runtime-env.json');
-const REDIS_STREAM_STARTUP_TIMEOUT_MS = 15_000;
+/** A loaded machine can take most of a minute. Below the 3 minutes that a golden server gets. */
+const STREAMS_TIMEOUT_MS = 150_000;
 const REDIS_PING_TIMEOUT_MS = 10_000;
 let mongoServer;
 let mongoServerPromise;
@@ -295,23 +296,43 @@ async function requireRedisStreams() {
   }
 }
 
-async function verifyRedisStreams() {
+/** Notes when the app chooses its generation streams. Called before the app is loaded. */
+function watchStreams() {
   if (process.env.E2E_REQUIRE_REDIS_STREAMS !== 'true') {
     return;
   }
+  const { GenerationJobManager } = require('@librechat/api');
+  const configure = GenerationJobManager.configure.bind(GenerationJobManager);
+  const streams = { configured: false };
+  GenerationJobManager.configure = (services) => {
+    configure(services);
+    streams.configured = true;
+  };
+  return streams;
+}
+
+async function verifyRedisStreams(streams) {
+  if (!streams) {
+    return;
+  }
   const { GenerationJobManager, isShutdownInProgress } = require('@librechat/api');
-  const deadline = Date.now() + REDIS_STREAM_STARTUP_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const deadline = Date.now() + STREAMS_TIMEOUT_MS;
+  while (!streams.configured) {
     if (isShutdownInProgress()) {
       return;
     }
-    if (GenerationJobManager.isRedis) {
-      console.log('[e2e] Verified Redis-backed generation streams');
-      return;
+    if (Date.now() >= deadline) {
+      const seconds = STREAMS_TIMEOUT_MS / 1000;
+      throw new Error(
+        `[e2e] Waited ${seconds} seconds for the app to configure its generation streams`,
+      );
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  throw new Error('[e2e] Redis stream mode was required but the server fell back to memory');
+  if (!GenerationJobManager.isRedis) {
+    throw new Error('[e2e] Redis stream mode was required but the server fell back to memory');
+  }
+  console.log('[e2e] Verified Redis-backed generation streams');
 }
 
 function gateFixedChatClaims() {
@@ -353,8 +374,9 @@ function startServer() {
     .then(async () => {
       if (isShutdownInProgress()) return;
       gateFixedChatClaims();
+      const streams = watchStreams();
       require(path.resolve(__dirname, '../../api/server/index.js'));
-      await verifyRedisStreams();
+      await verifyRedisStreams(streams);
     })
     .catch(async (error) => {
       console.error('[e2e] Failed to start test server:', error);
