@@ -1,6 +1,6 @@
 import { get } from 'node:http';
 import { test, expect } from '@playwright/test';
-import type { FrameLocator, Locator, Page } from '@playwright/test';
+import type { Frame, FrameLocator, Locator, Page, Request } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Listener } from './leaks.mts';
 import { carrierFixtures, placeFixtures } from './places.mts';
@@ -55,6 +55,27 @@ async function open(tab: Page, name: string, theme = 'light'): Promise<string[]>
   const id = `shelved-${name}-${count++ % COPIES}`;
   await tab.goto(`${server.url}/panel/?state=${id}&theme=${theme}`);
   return asked;
+}
+/** For a page that hangs: which place it is at, and what its frames and requests are waiting for. */
+function watch(tab: Page): () => Promise<string> {
+  const waiting = new Set<Request>();
+  tab.on('request', (request) => waiting.add(request));
+  tab.on('requestfinished', (request) => waiting.delete(request));
+  tab.on('requestfailed', (request) => waiting.delete(request));
+  const read = (frame: Frame) =>
+    Promise.race([
+      frame
+        .evaluate(() => `${document.readyState}, place ${document.body?.dataset.made ?? '-'}`)
+        .catch(String),
+      new Promise<string>((resolve) => setTimeout(resolve, 2_000, 'no answer')),
+    ]);
+  return async () => {
+    const frames = await Promise.all(
+      tab.frames().map(async (frame) => `${frame.url()}: ${await read(frame)}`),
+    );
+    const requests = [...waiting].map((request) => `waiting for ${request.url()}`);
+    return [...frames, ...requests].join('\n');
+  };
 }
 const page = (tab: Page): FrameLocator => tab.frameLocator('section iframe').frameLocator('iframe');
 const place = (tab: Page, name: string): FrameLocator =>
@@ -186,8 +207,13 @@ test(
 test('asks once for each place, whatever the page does', REAL, async ({ page: tab }) => {
   /** A hundred pages in one, which takes a slow machine a while. */
   test.slow();
+  const state = watch(tab);
   const asked = await open(tab, 'greedy');
-  await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 60_000 });
+  try {
+    await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 60_000 });
+  } catch (error) {
+    throw new Error(`The page has not come to its end:\n${await state()}`, { cause: error });
+  }
   await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
   expect(asked).toHaveLength(2);
   expect(asked.filter((ticket) => ticket.startsWith('made-up'))).toEqual([]);

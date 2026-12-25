@@ -134,6 +134,7 @@ export const placeFixtures: Record<string, Fixture> = {
       for (let i = 0; i < 100; i++) {
         const place = document.createElement('librechat-artifact');
         place.setAttribute('name', i % 2 ? 'note' : 'secret');
+        document.body.dataset.made = i + 1;
         main.append(place);
         if (i % 4) await new Promise((resolve) => frameOf(place).addEventListener('load', resolve));
         await pause();
