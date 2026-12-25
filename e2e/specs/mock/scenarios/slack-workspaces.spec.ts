@@ -226,9 +226,8 @@ for (const theme of ['light', 'dark'] as const) {
     ];
     await popup.goto(`${baseURL}/oauth/success?serverName=Slack&flow=attempt-2`);
     await expect(connecting).not.toBeVisible();
-    // The connected app now has its workspace, so Add workspace no longer offers it.
-    await expect(connectApp).toHaveCount(0);
-    await add.getByRole('button', { name: 'Back', exact: true }).click();
+    // A finished connection returns to the first page, where the new workspace is listed.
+    await expect(add).toHaveCount(0);
     const manageWorkspace = list.getByRole('button', {
       name: 'Manage Example engineering',
       exact: true,
