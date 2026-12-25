@@ -165,7 +165,7 @@ function ScheduleEditor({
   const saveLabel = localize(isNew ? 'com_ui_create' : 'com_ui_save');
   /** An authorization chosen alone is something to save, though no field of the form moved. */
   const pending = isDirty || (f.authorization.enabled && f.authorization.unsaved);
-  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
+  const saveDisabled = !f.filled || !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 

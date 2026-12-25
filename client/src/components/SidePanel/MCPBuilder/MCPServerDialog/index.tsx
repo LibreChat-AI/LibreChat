@@ -150,7 +150,7 @@ export default function MCPServerDialog({
               type="button"
               variant={isEditMode ? 'default' : 'submit'}
               onClick={onSubmit}
-              disabled={isSubmitting}
+              disabled={isSubmitting || !formHook.filled}
               aria-live="polite"
               aria-label={
                 isSubmitting

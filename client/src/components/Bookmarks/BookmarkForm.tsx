@@ -14,6 +14,8 @@ type TBookmarkFormProps = {
   bookmark?: TConversationTag;
   conversationId?: string;
   formRef: React.RefObject<HTMLFormElement>;
+  /** Whether the title holds something, so the dialog's Save waits for one. */
+  onFilled?: (filled: boolean) => void;
   mutation: ReturnType<typeof useConversationTagMutation>;
 };
 const BookmarkForm = ({
@@ -22,6 +24,7 @@ const BookmarkForm = ({
   mutation,
   conversationId,
   formRef,
+  onFilled,
 }: TBookmarkFormProps) => {
   const localize = useLocalize();
   const queryClient = useQueryClient();
@@ -33,6 +36,7 @@ const BookmarkForm = ({
     setValue,
     getValues,
     control,
+    watch,
     formState: { errors },
   } = useForm<TConversationTagRequest>({
     mode: 'onBlur',
@@ -44,6 +48,9 @@ const BookmarkForm = ({
       addToConversation: conversationId != null && conversationId ? true : false,
     },
   });
+
+  const filled = (watch('tag') ?? '').trim() !== '';
+  React.useEffect(() => onFilled?.(filled), [filled, onFilled]);
 
   const [prevBookmark, setPrevBookmark] = React.useState(bookmark);
 

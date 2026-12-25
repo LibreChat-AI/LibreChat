@@ -82,9 +82,10 @@ describe('MCPServerPage', () => {
     expect(screen.queryByRole('button', { name: /com_ui_delete_mcp_server_name/ })).toBeNull();
   });
 
-  it('puts validation errors on the label line and does not save', async () => {
+  it('keeps Create off while fields are empty, and names them when saved by shortcut', async () => {
     renderPage();
-    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    expect(screen.getAllByRole('button', { name: 'com_ui_create' })[0]).toBeDisabled();
+    await userEvent.keyboard('{Control>}s{/Control}');
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.length).toBeGreaterThan(0);
     expect(mockCreate).not.toHaveBeenCalled();
