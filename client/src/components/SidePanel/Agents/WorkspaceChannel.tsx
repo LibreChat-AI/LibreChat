@@ -28,6 +28,7 @@ import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import useNotify from '~/components/Channels/useNotify';
 import { ThreadContextSetting } from './ThreadContext';
+import { failedRead, useReload } from '~/utils/reload';
 import { useLocalize, useDebounce } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
 
@@ -91,7 +92,7 @@ export default function WorkspaceChannel({
   channel,
   userId,
   tenantId,
-  enabled,
+  verify,
   onClose,
 }: {
   agentId: string;
@@ -99,7 +100,8 @@ export default function WorkspaceChannel({
   channel: AgentChannel;
   userId: string;
   tenantId?: string;
-  enabled: boolean;
+  /** Rejects when a reload shows another connection than the one the action was chosen on. */
+  verify: () => Promise<void>;
   onClose: () => void;
 }) {
   const localize = useLocalize();
@@ -141,17 +143,16 @@ export default function WorkspaceChannel({
   const unavailable =
     status === 404 ||
     status === 410 ||
-    (!workspace.isError &&
-      workspace.isSuccess &&
+    (workspace.data != null &&
       (!workspace.data.configured || workspace.data.workspace.status !== 'active'));
   const accessDenied = status === 401 || status === 403;
   const available = Boolean(
-    !workspace.isError &&
+    !unavailable &&
+      !accessDenied &&
       workspace.data?.configured &&
       workspace.data.workspace.status === 'active',
   );
   const mayRoute =
-    enabled &&
     ownsChannel &&
     available &&
     workspace.data?.workspace.canManageBot === true &&
@@ -161,7 +162,7 @@ export default function WorkspaceChannel({
     ({ pageParam }: { pageParam?: string }) =>
       dataService.getAgentChannelWorkspaceRoutes(agentId, channel.channelId, pageParam),
     {
-      enabled: enabled && ownsChannel && available,
+      enabled: ownsChannel && available,
       retry: false,
       getNextPageParam: (page) => page.next,
     },
@@ -182,6 +183,8 @@ export default function WorkspaceChannel({
     () => dataService.getAgentChannelWorkspaceTarget(agentId, channel.channelId, targetId),
     { enabled: editing && mayRoute && validTarget && settledInput, retry: false },
   );
+  const found = failedRead(target) ? undefined : target.data;
+  const reload = useReload(target);
   const mutation = useMutation({
     mutationKey: [
       MutationKeys.agentChannelWorkspaceRoutes,
@@ -194,29 +197,29 @@ export default function WorkspaceChannel({
         throw new Error('Connection unavailable');
       if (action.kind === 'delete')
         return dataService.deleteAgentChannel(agentId, channel.channelId);
-      if (!enabled) throw new Error('Connection unavailable');
-      if (action.kind === 'disable')
+      if (action.kind === 'disable') {
+        await verify();
         return dataService.disableAgentChannel(agentId, channel.channelId);
+      }
       if (action.kind === 'remove')
         return dataService.removeAgentChannelWorkspaceRoute(agentId, channel.channelId, {
           externalChannelId: action.target.externalChannelId,
           expectedRevision: action.target.revision,
         });
+      if (!mayRoute || !validTarget || !settledInput || !found) throw new Error('Route changed');
+      const next = await reload();
       if (
-        !mayRoute ||
-        !validTarget ||
-        !settledInput ||
-        !target.isSuccess ||
-        target.isFetching ||
-        (target.data.occupied &&
-          !target.data.assignedToThisChannel &&
-          (!target.data.canReplace || action.replacementRevision !== target.data.revision))
+        !mounted.current ||
+        next.revision !== found.revision ||
+        (next.occupied &&
+          !next.assignedToThisChannel &&
+          (!next.canReplace || action.replacementRevision !== next.revision))
       )
         throw new Error('Route changed');
       return dataService.setAgentChannelWorkspaceRoute(agentId, channel.channelId, {
         channelRevision: channel.revision,
         externalChannelId: targetId,
-        expectedRevision: target.data.revision,
+        expectedRevision: found.revision,
       });
     },
     onError: (error) =>
@@ -256,30 +259,26 @@ export default function WorkspaceChannel({
       ]);
     },
   });
-  const busy = !enabled || mutation.isLoading || channel.status === 'deleting';
+  const busy = mutation.isLoading || channel.status === 'deleting';
   const deleteDisabled = mutation.isLoading || channel.status === 'deleting' || !ownsChannel;
-  const entries = routes.data?.pages.flatMap((page) => page.routes) ?? [];
+  const listed = failedRead(routes) ? undefined : routes.data;
+  const entries = listed?.pages.flatMap((page) => page.routes) ?? [];
   const reactivating = channel.status === 'disabled' && entries.length > 0;
-  const replacesOther = settledInput && target.data?.occupied && !target.data.assignedToThisChannel;
-  const blocked = replacesOther && target.data?.canReplace !== true;
+  const replacesOther = settledInput && found?.occupied && !found.assignedToThisChannel;
+  const blocked = replacesOther && found?.canReplace !== true;
   const replaceAssignmentLabel = specific
     ? 'com_ui_channels_workspace_replace_channel_assignment'
     : 'com_ui_channels_workspace_replace_assignment';
   const alreadyAssigned =
-    settledInput &&
-    target.isSuccess &&
-    !target.isFetching &&
-    target.data.assignedToThisChannel &&
-    channel.status === 'active';
+    settledInput && found?.assignedToThisChannel && channel.status === 'active';
   const assignmentDisabled =
     busy ||
     !mayRoute ||
     !validTarget ||
     !settledInput ||
-    !target.isSuccess ||
-    target.isFetching ||
+    !found ||
     Boolean(blocked) ||
-    Boolean(replacesOther && !target.data?.revision);
+    Boolean(replacesOther && !found?.revision);
   let confirmationQuestion: TranslationKeys = 'com_ui_channels_workspace_delete_title';
   let confirmationTitle: TranslationKeys = 'com_ui_channels_workspace_delete_connection';
   let confirmationHelp: TranslationKeys = 'com_ui_channels_workspace_delete_confirm';
@@ -301,7 +300,7 @@ export default function WorkspaceChannel({
       {/* The padding keeps a focus ring inside the area that scrolls. */}
       <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1 text-sm">
         {workspace.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
-        {workspace.isError && !unavailable && !accessDenied && (
+        {failedRead(workspace) && !unavailable && !accessDenied && (
           <ErrorCard
             message={localize('com_ui_channels_workspace_load_error')}
             action={{ label: localize('com_ui_retry'), onClick: () => void workspace.refetch() }}
@@ -336,7 +335,8 @@ export default function WorkspaceChannel({
               </h4>
             )}
             {routes.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
-            {routes.isError && (
+            {/* A later page that failed keeps the earlier ones and still offers Retry. */}
+            {(failedRead(routes) || (routes.isError && routes.hasNextPage)) && (
               <ErrorCard
                 message={localize('com_ui_channels_workspace_route_error')}
                 action={{ label: localize('com_ui_retry'), onClick: () => void routes.refetch() }}
@@ -388,7 +388,7 @@ export default function WorkspaceChannel({
                     variant={reactivating ? 'outline' : 'ghost'}
                     size={reactivating ? undefined : 'compact'}
                     className={reactivating ? 'self-start' : 'self-end'}
-                    disabled={busy || !routes.isSuccess}
+                    disabled={busy || !listed}
                     ref={addRef}
                     onClick={() => {
                       mutation.reset();
@@ -472,7 +472,7 @@ export default function WorkspaceChannel({
             {validTarget && target.isLoading && (
               <p role="status">{localize('com_ui_channels_loading')}</p>
             )}
-            {settledInput && target.isError && (
+            {settledInput && failedRead(target) && (
               <ErrorCard
                 message={localize('com_ui_channels_workspace_route_error')}
                 action={{ label: localize('com_ui_retry'), onClick: () => void target.refetch() }}
@@ -483,9 +483,9 @@ export default function WorkspaceChannel({
             )}
             {replacesOther && !blocked && (
               <Alert variant="warning">
-                {target.data?.assignedAgentName
+                {found?.assignedAgentName
                   ? localize('com_ui_channels_workspace_occupied_named', {
-                      0: target.data.assignedAgentName,
+                      0: found.assignedAgentName,
                     })
                   : localize('com_ui_channels_workspace_occupied')}
               </Alert>
@@ -515,9 +515,9 @@ export default function WorkspaceChannel({
                 disabled={assignmentDisabled}
                 aria-busy={mutation.isLoading}
                 onClick={(event) => {
-                  if (replacesOther && target.data?.revision) {
+                  if (replacesOther && found?.revision) {
                     actionRef.current = event.currentTarget;
-                    setConfirm({ kind: 'assign', replacementRevision: target.data.revision });
+                    setConfirm({ kind: 'assign', replacementRevision: found.revision });
                   } else mutation.mutate({ kind: 'assign' });
                 }}
               >
@@ -576,9 +576,9 @@ export default function WorkspaceChannel({
         >
           <AlertDialogHeader>
             <AlertDialogTitle className="[overflow-wrap:anywhere]">
-              {confirm?.kind === 'assign' && target.data?.assignedAgentName
+              {confirm?.kind === 'assign' && found?.assignedAgentName
                 ? localize('com_ui_channels_workspace_replace_named', {
-                    0: target.data.assignedAgentName,
+                    0: found.assignedAgentName,
                   })
                 : localize(confirmationQuestion)}
             </AlertDialogTitle>
@@ -593,7 +593,7 @@ export default function WorkspaceChannel({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {confirm?.kind === 'assign' && target.data?.revision !== confirm.replacementRevision && (
+          {confirm?.kind === 'assign' && found?.revision !== confirm.replacementRevision && (
             <Alert variant="warning">
               {localize('com_ui_channels_workspace_replacement_changed')}
             </Alert>
@@ -611,7 +611,7 @@ export default function WorkspaceChannel({
                 !confirm ||
                 (confirm.kind === 'delete' ? deleteDisabled : busy) ||
                 (confirm.kind === 'assign' &&
-                  (assignmentDisabled || target.data?.revision !== confirm.replacementRevision))
+                  (assignmentDisabled || found?.revision !== confirm.replacementRevision))
               }
               aria-busy={mutation.isLoading}
               onClick={() => {

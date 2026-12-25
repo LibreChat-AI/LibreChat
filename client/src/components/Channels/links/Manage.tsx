@@ -27,6 +27,7 @@ import {
   useProviderLinks,
 } from './queries';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import { failedRead } from '~/utils/reload';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
@@ -110,17 +111,26 @@ export default function Manage({
   // links already revoked, so the bulk action waits until it is read again.
   const counts = useLinksSummary(principalKey);
   const stale = locked || counts.isError;
-  const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
+  const listed = failedRead(links) ? undefined : links.data;
+  const items = useMemo(() => listed?.pages.flatMap((page) => page.items) ?? [], [listed]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
   const signIn = useBackgroundSignInQuery(open);
   const consequence = signIn.data?.connected
     ? localize('com_ui_channel_links_background_sign_in')
     : undefined;
+  /* A next page fetched during a reread would cancel it and append to stale rows, so it waits,
+   * and asks for nothing when the reread fails. Read during render, so React Query re-renders
+   * for it and the click sees a reread that is running. */
+  const { isFetching } = links;
   const more = () =>
-    void links
-      .fetchNextPage()
-      .then((result) => setNextError(result.isError ? result.errorUpdateCount : null));
+    void Promise.resolve(isFetching && links.refetch({ cancelRefetch: false })).then(
+      async (reread) => {
+        if (reread && reread.isError) return;
+        const next = await links.fetchNextPage();
+        setNextError(next.isError ? next.errorUpdateCount : null);
+      },
+    );
   const title = localize(
     slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
   );
@@ -279,7 +289,7 @@ export default function Manage({
                 setConfirm(null);
                 setFilter(event.target.value);
               }}
-              resultCount={links.isLoading || links.isError ? undefined : visible.length}
+              resultCount={listed ? visible.length : undefined}
               hasMoreResults={links.hasNextPage === true}
             />
           )}
@@ -307,7 +317,7 @@ export default function Manage({
               action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
             />
           )}
-          {links.isSuccess && items.length === 0 && (
+          {listed && items.length === 0 && (
             <EmptyState
               icon={Link2}
               title={localize(slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty')}
@@ -371,8 +381,7 @@ export default function Manage({
             <Button
               variant="outline"
               className="self-center"
-              // A next page fetched during a reread would cancel it and append to stale rows.
-              disabled={links.isFetching || busy}
+              disabled={links.isFetchingNextPage || busy}
               onClick={more}
             >
               {localize('com_ui_load_more')}
@@ -428,7 +437,7 @@ export default function Manage({
           ) : (
             !query &&
             !confirm &&
-            links.isSuccess &&
+            listed &&
             items.length > 0 &&
             summary.activeCount > 0 &&
             (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (

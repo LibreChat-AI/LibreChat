@@ -233,7 +233,7 @@ it('fences rotation and keeps credentials out of mutation and query records', as
   ).not.toContain('fixture-password');
 });
 it.each(['unchanged', 'rotated', 'removed'] as const)(
-  'blocks edits across an inventory failure and a %s application',
+  'keeps the draft through an inventory failure, then settles on a %s application',
   async (change) => {
     const client = await page();
     await rotate();
@@ -241,7 +241,7 @@ it.each(['unchanged', 'rotated', 'removed'] as const)(
     jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
     await client.invalidateQueries();
     expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
-    expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveValue('draft-value');
     jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
       applications:
         change === 'removed'
@@ -510,12 +510,40 @@ it('rechecks the selected server after a failed refresh before allowing disconne
     name: 'com_ui_discord_disconnect_title',
   });
   const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect_server' });
-  await waitFor(() => expect(action).toBeDisabled());
+  /* The dialog keeps what it showed, and the server refuses a revision that has moved. */
+  await within(confirm).findByRole('button', { name: 'com_ui_retry' });
+  expect(action).toBeEnabled();
   lookup.mockResolvedValueOnce({ guilds: [{ ...guild, revision: 'r2', state: 'disconnected' }] });
   await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_retry' }));
   expect(await within(confirm).findByText('com_ui_discord_review_current')).toBeVisible();
   expect(action).toBeDisabled();
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
+});
+
+it('offers no disconnect once a reload says access to the servers is gone', async () => {
+  const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({
+    guilds: [
+      {
+        installationId: 'inst',
+        applicationId: '123',
+        guildId: '456',
+        name: 'Engineering',
+        revision: 'r1',
+        state: 'active',
+      },
+    ],
+  });
+  const client = await page();
+  await openApp();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
+  );
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' });
+  const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect_server' });
+  expect(action).toBeEnabled();
+  lookup.mockRejectedValueOnce(refused(403));
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordGuilds] });
+  await waitFor(() => expect(action).toBeDisabled());
 });
 
 const refused = (status: number) =>

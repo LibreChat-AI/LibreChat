@@ -19,10 +19,12 @@ export default function Refresh({ spinning }: { spinning: boolean }) {
  *  least `HOLD`, and a click while busy sends nothing. `failed` is the query's error, kept
  *  through a refetch (a query with no data drops its error when it starts one), so a notice
  *  stays put until the new answer arrives. `scope` names what the query asks about: a fetch for
- *  another scope starts clean instead of inheriting the last one's error. */
+ *  another scope starts clean instead of inheriting the last one's error. A `quiet` button is busy
+ *  only for its own request, so a background reload of the query leaves it as it is. */
 export function useRefresh(
   query: { isError: boolean; isFetching: boolean; refetch: () => unknown },
   scope?: string,
+  { quiet = false }: { quiet?: boolean } = {},
 ) {
   const settled = useRef({ scope, error: query.isError });
   if (settled.current.scope !== scope) settled.current = { scope, error: false };
@@ -31,15 +33,17 @@ export function useRefresh(
   const [held, setHeld] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(timer.current), []);
-  const busy = held || query.isFetching;
+  const [asked, setAsked] = useState(false);
+  const busy = held || (quiet ? asked : query.isFetching);
   const run = () => {
-    if (timer.current != null || query.isFetching) return;
+    if (timer.current != null || (!quiet && query.isFetching)) return;
     setHeld(true);
+    setAsked(true);
     timer.current = setTimeout(() => {
       timer.current = undefined;
       setHeld(false);
     }, HOLD);
-    void query.refetch();
+    void Promise.resolve(query.refetch()).finally(() => setAsked(false));
   };
   return { busy, failed, run };
 }
