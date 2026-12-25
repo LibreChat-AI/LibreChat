@@ -3081,16 +3081,63 @@ describe('AuthContextProvider: unified session clearing and account switch handl
       error: new Error('Request failed with status code 500'),
     });
     try {
+      mockRefreshMutate.mockClear();
       rerender(tree());
 
       expect(capturedAuthContext?.isAuthenticated).toBe(false);
       expect(capturedAuthContext?.user).toBeUndefined();
       expect(capturedAuthContext?.token).toBeUndefined();
+      expect(mockRefreshMutate).not.toHaveBeenCalled();
       expect(mockNavigate).toHaveBeenCalledWith(expect.stringContaining('/login'), {
         replace: true,
       });
     } finally {
       mockUseGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
     }
+  });
+
+  it('preserves another account storage across both mutation and AuthContext callbacks when departing tab logs out', () => {
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+          })
+        }
+      >
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={authConfig}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('alice-token', {
+        id: 'alice-id',
+        role: 'USER',
+      } as TUser);
+    });
+
+    // Tab 2 signs in as Bob and writes Bob's draft and model.
+    localStorage.setItem('librechat-storage-owner', 'bob-id');
+    localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}new`, JSON.stringify('bob draft'));
+    localStorage.setItem(LocalStorageKeys.LAST_MODEL, JSON.stringify({ openAI: 'gpt-bob' }));
+
+    // Simulate useLogoutUserMutation clearing identity with retainOwner before AuthContext callback runs.
+    act(() => {
+      request.clearAuthSessionIdentity({ retainOwner: true });
+      mockCapturedLogoutOptions.onSuccess({ message: 'ok' });
+    });
+
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBe(
+      JSON.stringify('bob draft'),
+    );
+    expect(localStorage.getItem(LocalStorageKeys.LAST_MODEL)).toBe(
+      JSON.stringify({ openAI: 'gpt-bob' }),
+    );
   });
 });

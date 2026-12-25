@@ -103,6 +103,8 @@ type AuthRecoveryState = {
   refreshAbort?: AbortController;
   /** Active account identity for this tab, compared on refresh to detect account switches. */
   sessionIdentity?: AuthSessionIdentity | null;
+  /** Last known user id in this tab, kept across teardown so departing writes/logouts respect storage ownership. */
+  lastKnownUserId?: string | null;
 };
 
 type RefreshFailureClassification = 'unavailable' | 'denied';
@@ -355,6 +357,7 @@ const setAuthSessionIdentity = (user?: AuthSessionUser | null, token?: string): 
   }
   const state = getAuthRecoveryState();
   state.sessionIdentity = identity;
+  state.lastKnownUserId = identity.userId;
   state.lastRedirectStartedAt = 0;
 };
 
@@ -369,11 +372,23 @@ const getAuthSessionIdentity = (): { userId: string; tenantId: string | null } |
   return { userId: identity.userId, tenantId: identity.tenantId };
 };
 
-const clearAuthSessionIdentity = (): void => {
+const getAuthStorageOwnerUserId = (): string | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const state = getAuthRecoveryState();
+  return state.sessionIdentity?.userId ?? state.lastKnownUserId ?? null;
+};
+
+const clearAuthSessionIdentity = (options?: { retainOwner?: boolean }): void => {
   if (typeof window === 'undefined') {
     return;
   }
-  getAuthRecoveryState().sessionIdentity = null;
+  const state = getAuthRecoveryState();
+  state.sessionIdentity = null;
+  if (options?.retainOwner !== true) {
+    state.lastKnownUserId = null;
+  }
 };
 
 const isSessionIdentityMismatch = (
@@ -977,6 +992,7 @@ export default {
   getAuthGeneration,
   advanceAuthGeneration,
   getAuthSessionIdentity,
+  getAuthStorageOwnerUserId,
   setAuthSessionIdentity,
   clearAuthSessionIdentity,
   rejectIfSessionIdentityMismatch,

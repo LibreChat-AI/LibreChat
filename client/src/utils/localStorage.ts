@@ -1,12 +1,17 @@
-import { LocalStorageKeys, isRetiredEndpoint, request } from 'librechat-data-provider';
+import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import {
+  STORAGE_OWNER_KEY,
+  canWriteAccountStorage,
+  isLocalStorageOwnedByAnotherUser,
+} from './storageOwner';
 import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
 import { VIEWED_BRANCHES_PREFIX } from './branch';
 
+export { canWriteAccountStorage, isLocalStorageOwnedByAnotherUser };
+
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
-/** The account whose choices and last conversation this browser's storage holds. */
-const STORAGE_OWNER_KEY = 'librechat-storage-owner';
 /** Choices that outlive a sign-out for the same account but do not pass to another one. */
 const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,
@@ -132,32 +137,6 @@ export function claimLocalStorage(userId?: string | null): boolean {
     /** Blocked or full storage must not stop a sign-in. */
     return false;
   }
-}
-
-/** Returns whether shared browser storage is already claimed by a different account. */
-export function isLocalStorageOwnedByAnotherUser(userId?: string | null): boolean {
-  if (!userId) {
-    return false;
-  }
-  try {
-    const owner = localStorage.getItem(STORAGE_OWNER_KEY);
-    return owner != null && owner !== userId;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Returns whether this tab is allowed to write account-scoped browser storage.
- * Once another account claims shared storage in another tab, this tab stops writing drafts
- * and last-conversation settings so departing edits cannot overwrite the active account.
- */
-export function canWriteAccountStorage(): boolean {
-  const tabUserId = request.getAuthSessionIdentity?.()?.userId;
-  if (!tabUserId) {
-    return true;
-  }
-  return !isLocalStorageOwnedByAnotherUser(tabUserId);
 }
 
 export function clearAllConversationStorage() {

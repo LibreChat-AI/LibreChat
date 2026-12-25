@@ -50,7 +50,8 @@ export function useClearSessionState() {
 
   return useCallback(
     (options?: ClearSessionOptions) => {
-      const currentTabUserId = request.getAuthSessionIdentity?.()?.userId;
+      const currentTabUserId =
+        request.getAuthStorageOwnerUserId?.() ?? request.getAuthSessionIdentity?.()?.userId;
       const preserveStorage =
         options?.preserveStorage ?? isLocalStorageOwnedByAnotherUser(currentTabUserId);
       const preserveAccountSettings = options?.preserveAccountSettings === true;
@@ -58,7 +59,7 @@ export function useClearSessionState() {
       const keepQueriesEnabled = options?.keepQueriesEnabled === true;
 
       request.advanceAuthGeneration();
-      request.clearAuthSessionIdentity();
+      request.clearAuthSessionIdentity({ retainOwner: true });
       setTokenHeader(undefined);
       setQueriesEnabled(keepQueriesEnabled);
       resetDefaultPreset();

@@ -584,6 +584,7 @@ const AuthContextProvider = ({
         setUnavailable(true);
         setIsAuthReady(true);
       } else {
+        signInRequiredRef.current = true;
         clearAuthenticationForRedirect({
           keepQueriesEnabled: authConfig?.optional === true,
           preserveAccountSettings: true,

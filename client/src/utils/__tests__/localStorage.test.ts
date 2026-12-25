@@ -1,3 +1,4 @@
+import { createStore } from 'jotai';
 import { LocalStorageKeys, request } from 'librechat-data-provider';
 import {
   claimLocalStorage,
@@ -7,9 +8,11 @@ import {
   isLocalStorageOwnedByAnotherUser,
 } from '../localStorage';
 import { getDraft, getFilesDraft, setDraft, setFilesDraft } from '../drafts';
+import { mcpPinnedAtom, mcpValuesAtomFamily } from '~/store/mcp';
 import { PRODUCT_SESSION_END_EVENT } from '../productSession';
 import { updateLastSelectedModel } from '../endpoints';
 import { storeEndpointSettings } from '../convos';
+import { setFileSearchChoice } from '../choices';
 
 describe('clearAllConversationStorage', () => {
   beforeEach(() => {
@@ -139,16 +142,33 @@ describe('cross-account storage write guard', () => {
     expect(isLocalStorageOwnedByAnotherUser('alice-id')).toBe(true);
     expect(canWriteAccountStorage()).toBe(false);
 
-    // Departing Alice tab attempts to autosave text, files, and model settings.
+    // Departing Alice tab attempts to autosave text, files, model, MCP, and file-search settings.
+    const jotaiStore = createStore();
+    localStorage.setItem(`${LocalStorageKeys.LAST_MCP_}new`, JSON.stringify(['bob-mcp']));
+    localStorage.setItem(LocalStorageKeys.PIN_MCP_, JSON.stringify(true));
+
     setDraft({ id: 'new', value: 'alice late draft' });
     setFilesDraft('new', { fileIds: ['alice-file'], pendingPastes: {} });
     updateLastSelectedModel({ endpoint: 'openAI', model: 'gpt-alice' });
     storeEndpointSettings({ endpoint: 'openAI', model: 'gpt-alice' } as never);
+    setFileSearchChoice('new', true);
+    jotaiStore.set(mcpValuesAtomFamily('new'), ['alice-mcp']);
+    jotaiStore.set(mcpPinnedAtom, false);
+
+    // Guard continues to hold during teardown after clearAuthSessionIdentity({ retainOwner: true }).
+    request.clearAuthSessionIdentity({ retainOwner: true });
+    expect(canWriteAccountStorage()).toBe(false);
+    setDraft({ id: 'new', value: 'alice teardown draft' });
 
     expect(getDraft('new')).toBe('bob draft');
     expect(getFilesDraft('new').fileIds).toEqual(['bob-file']);
     expect(JSON.parse(localStorage.getItem(LocalStorageKeys.LAST_MODEL) ?? '{}')).toEqual({
       openAI: 'gpt-bob',
     });
+    expect(JSON.parse(localStorage.getItem(`${LocalStorageKeys.LAST_MCP_}new`) ?? '[]')).toEqual([
+      'bob-mcp',
+    ]);
+    expect(JSON.parse(localStorage.getItem(LocalStorageKeys.PIN_MCP_) ?? 'false')).toBe(true);
+    expect(localStorage.getItem('file-search-choice:new')).toBeNull();
   });
 });
