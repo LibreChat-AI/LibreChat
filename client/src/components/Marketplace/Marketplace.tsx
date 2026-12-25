@@ -258,7 +258,7 @@ export default function Marketplace() {
           }}
           label={localize('com_marketplace_search')}
           instructions={localize('com_marketplace_search_instructions')}
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 md:min-w-56"
         />
       </WorkspaceSearch>
       <WorkspaceActions>

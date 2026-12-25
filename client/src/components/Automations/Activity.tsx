@@ -432,7 +432,6 @@ function ActivityRuns() {
           : { isRowHeader: true, width: 42 },
         cell: ({ row }) => {
           const item = row.original;
-          const ts = startOf(item);
           return (
             <div
               data-testid="event-activity-entry"
@@ -455,7 +454,7 @@ function ActivityRuns() {
                 <span dir="auto" className="text-text-primary truncate text-sm font-medium">
                   {item.name}
                 </span>
-                <Line item={item} time={ts?.relative} phone={mobile} />
+                <Line item={item} phone={mobile} />
                 {/* Longer than any result, so beside one it would take the width of every name. */}
                 {mobile && reviews(item) && openChat(item)}
               </div>
@@ -474,9 +473,15 @@ function ActivityRuns() {
           if (!mobile) {
             return chip;
           }
+          const ts = startOf(row.original);
           return (
             <div className="flex flex-col items-start py-1">
               {chip}
+              {ts != null && (
+                <time dateTime={ts.iso} className="text-text-secondary mt-1 text-xs tabular-nums">
+                  {ts.relative}
+                </time>
+              )}
               {!reviews(row.original) && openChat(row.original)}
             </div>
           );
@@ -587,7 +592,7 @@ function ActivityRuns() {
             config={{
               search: { enableSearch: false },
               selection: { enableRowSelection: false, showCheckboxes: false },
-              virtualization: { rowHeight: 56, measureRows: mobile },
+              virtualization: { rowHeight: mobile ? 80 : 56, measureRows: mobile },
             }}
           />
           {hasNextPage && !loading && (
