@@ -405,7 +405,7 @@ describe('useChatOptions', () => {
     const subItems = find(result.current.items, 'Change project').subItems ?? [];
 
     expect(labels(subItems)).toEqual(
-      expect.arrayContaining(['Alpha', 'Could not load projects', 'Retry']),
+      expect.arrayContaining(['Alpha', "Couldn't load your projects.", 'Retry']),
     );
     expect(labels(subItems)).not.toContain('Load more');
     expect(find(subItems, 'Retry').hideOnClick).toBe(false);
@@ -587,7 +587,7 @@ describe('useChatOptions', () => {
     mockState.projects = undefined;
     mockState.projectsError = true;
     rerender();
-    expect(rows()[0]).toMatchObject({ label: 'Could not load projects', disabled: true });
+    expect(rows()[0]).toMatchObject({ label: "Couldn't load your projects.", disabled: true });
   });
 
   it('pins an unpinned chat', () => {

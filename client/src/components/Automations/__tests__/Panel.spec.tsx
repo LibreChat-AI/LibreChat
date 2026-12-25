@@ -83,7 +83,6 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_empty_title: 'No automations yet',
       com_ui_automations_empty_schedule_events: `Run an agent on a schedule, or on an event from ${values?.[0] ?? ''}.`,
       com_ui_automations_source_webhook: 'a webhook',
-      com_ui_automations_error: 'This could not be loaded.',
       com_ui_automations_load_error: "Couldn't load your automations.",
       com_ui_automations_none_match: 'No automation matches these filters.',
       com_ui_automations_result_failed: 'Failed',

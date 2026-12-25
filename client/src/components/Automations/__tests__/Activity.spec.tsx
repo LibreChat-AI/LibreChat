@@ -56,7 +56,6 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_activity_empty_description:
         'Runs from your schedules and event triggers will appear here.',
       com_ui_automations_activity_none_match: 'No activity matches these filters.',
-      com_ui_automations_error: 'This could not be loaded.',
       com_ui_automations_activity_error: "Couldn't load your automation runs.",
       com_ui_events_activity_more: 'Show older',
       com_ui_events_activity_run_success: 'Ran',
