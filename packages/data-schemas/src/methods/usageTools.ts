@@ -14,9 +14,9 @@ export type ToolReport = Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
   limit: number;
 };
 
-const sums = Object.fromEntries(
-  ['uses', ...toolCauses].map((field) => [field, { $sum: '$' + field }]),
-);
+const counts = ['uses', ...toolCauses];
+const sums = Object.fromEntries(counts.map((field) => [field, { $sum: '$' + field }]));
+const shown = Object.fromEntries(['users', ...counts].map((field) => [field, 1]));
 
 /** The tools with calls in the period, those that most often gave no result first. */
 export async function rankTools(
@@ -35,11 +35,14 @@ export async function rankTools(
       },
       { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },
       { $group: { _id: '$_id.name', users: { $sum: 1 }, ...sums } },
-      { $set: { missed: { $add: ['$failed', '$timeout', '$empty', '$unstarted'] } } },
+      { $addFields: { missed: { $add: ['$failed', '$timeout', '$empty', '$unstarted'] } } },
       {
-        $set: {
+        $addFields: {
           few: { $lt: ['$uses', FEW] },
-          share: { $divide: ['$missed', { $max: ['$uses', '$missed', 1] }] },
+          // A background call that ended in this period may have been counted in the one before.
+          share: {
+            $cond: [{ $gt: ['$uses', '$missed'] }, { $divide: ['$missed', '$uses'] }, 1],
+          },
         },
       },
       {
@@ -50,8 +53,7 @@ export async function rankTools(
       },
       { $skip: (page - 1) * limit },
       { $limit: limit + 1 },
-      { $set: { name: '$_id' } },
-      { $unset: ['_id', 'missed', 'few', 'share'] },
+      { $project: { _id: 0, name: '$_id', ...shown } },
     ],
     { allowDiskUse: true },
   );
