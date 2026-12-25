@@ -2080,6 +2080,33 @@ describe('session identity checks on refresh and tab-scoped redirect tracking', 
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it('navigates to /c/new instead of reloading account-scoped non-chat routes such as /search', async () => {
+    setTokenHeader('alice-expired-token');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id' });
+    const { reload, replace } = setSwitchLocation({
+      href: 'http://localhost/search?q=alice-query',
+      pathname: '/search',
+      search: '?q=alice-query',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'bob-token',
+          user: { _id: 'bob-id' },
+        });
+      }
+      return create401Error(config);
+    });
+
+    await expect(axios.get('/api/search?q=alice-query')).rejects.toBeDefined();
+
+    expect(getCallsForUrl('/api/search?q=alice-query')).toHaveLength(1);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it('does not send a proactive axios request when refresh returns another account', async () => {
     const nearExpiry = createJwtWithClaims({
       id: 'alice-id',

@@ -376,14 +376,18 @@ const AuthContextProvider = ({
    * server is demanding they complete. Land on the state a replaced document would have left, and
    * leave the setup token alone, since the in-memory mirror is then its only copy.
    */
-  const clearAuthenticationForRedirect = useCallback(() => {
-    endSession();
-    // A bearer left by another provider can trigger a refresh after this tab signs out.
-    setTokenHeader(undefined);
-    setUser(undefined);
-    setToken(undefined);
-    setIsAuthenticated(false);
-  }, [setUser, endSession]);
+  const clearAuthenticationForRedirect = useCallback(
+    (options?: ClearSessionOptions) => {
+      setUserContext.cancel();
+      endSession({ preserveAccountSettings: true, ...options });
+      // A bearer left by another provider can trigger a refresh after this tab signs out.
+      setTokenHeader(undefined);
+      setUser(undefined);
+      setToken(undefined);
+      setIsAuthenticated(false);
+    },
+    [setUser, setUserContext, endSession],
+  );
 
   /** Ends the session in the browser and opens login without waiting for the session service.
    * The refresh cookie can still be valid, so the browser stays signed out until the logout
@@ -442,7 +446,10 @@ const AuthContextProvider = ({
         logoutRetriedRef.current = true;
         retryPendingLogout();
       }
-      endSession({ keepQueriesEnabled: authConfig?.optional === true });
+      endSession({
+        keepQueriesEnabled: authConfig?.optional === true,
+        preserveAccountSettings: true,
+      });
       setIsAuthReady(true);
       if (isRequiredTwoFactorSetupRoute()) {
         return;
@@ -577,7 +584,7 @@ const AuthContextProvider = ({
         setUnavailable(true);
         setIsAuthReady(true);
       } else {
-        endSession({
+        clearAuthenticationForRedirect({
           keepQueriesEnabled: authConfig?.optional === true,
           preserveAccountSettings: true,
         });

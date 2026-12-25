@@ -8,6 +8,7 @@ import {
   setTTSCacheOwner,
   clearComposerDraftStorage,
   clearRetainedFileDeletions,
+  isLocalStorageOwnedByAnotherUser,
 } from '~/utils';
 import {
   endPullRequestSession,
@@ -49,7 +50,9 @@ export function useClearSessionState() {
 
   return useCallback(
     (options?: ClearSessionOptions) => {
-      const preserveStorage = options?.preserveStorage === true;
+      const currentTabUserId = request.getAuthSessionIdentity?.()?.userId;
+      const preserveStorage =
+        options?.preserveStorage ?? isLocalStorageOwnedByAnotherUser(currentTabUserId);
       const preserveAccountSettings = options?.preserveAccountSettings === true;
       const nextUserId = options?.nextUserId;
       const keepQueriesEnabled = options?.keepQueriesEnabled === true;

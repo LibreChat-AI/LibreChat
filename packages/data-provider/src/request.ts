@@ -389,13 +389,16 @@ const isSessionIdentityMismatch = (
   return current.hasTenant && incoming.hasTenant && incoming.tenantId !== current.tenantId;
 };
 
+const PUBLIC_OR_AUTH_RELOAD_PATH =
+  /^\/(?:share|login|register|oauth|verify|forgot-password|reset-password)(?:\/|$)/i;
+
 const reloadForAccountSwitch = (): void => {
   const stripped = stripBasePath(window.location.pathname);
-  if (/^\/c(?:\/|$)/.test(stripped)) {
-    window.location.replace(`${endpoints.apiBaseUrl()}/c/new`);
+  if (PUBLIC_OR_AUTH_RELOAD_PATH.test(stripped)) {
+    window.location.reload();
     return;
   }
-  window.location.reload();
+  window.location.replace(`${endpoints.apiBaseUrl()}/c/new`);
 };
 
 /**

@@ -3044,4 +3044,53 @@ describe('AuthContextProvider: unified session clearing and account switch handl
       request.clearAuthSessionIdentity();
     }
   });
+
+  it('resets React auth state when userQuery fails so redirecting to /login does not bounce back', () => {
+    const mockUseGetUserQuery = jest.requireMock('~/data-provider').useGetUserQuery as jest.Mock;
+    mockUseGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const tree = () => (
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={authConfig}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(tree());
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('alice-token', {
+        id: 'alice-id',
+        role: 'USER',
+      } as TUser);
+    });
+    expect(capturedAuthContext?.isAuthenticated).toBe(true);
+    expect(capturedAuthContext?.user?.id).toBe('alice-id');
+
+    mockUseGetUserQuery.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('Request failed with status code 500'),
+    });
+    try {
+      rerender(tree());
+
+      expect(capturedAuthContext?.isAuthenticated).toBe(false);
+      expect(capturedAuthContext?.user).toBeUndefined();
+      expect(capturedAuthContext?.token).toBeUndefined();
+      expect(mockNavigate).toHaveBeenCalledWith(expect.stringContaining('/login'), {
+        replace: true,
+      });
+    } finally {
+      mockUseGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
+    }
+  });
 });
