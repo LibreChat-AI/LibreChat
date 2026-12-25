@@ -29,13 +29,13 @@ import {
   useGetStartupConfig,
   usePullRequestConnectionQuery,
 } from '~/data-provider';
-import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
-import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
-import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import {
   useDiscordApplications,
   useDiscordServerless,
 } from '~/components/Channels/discord/queries';
+import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
+import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
+import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';

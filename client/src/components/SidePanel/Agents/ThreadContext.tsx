@@ -1,6 +1,6 @@
-import { useId } from 'react';
-import { MessageSquare, User, Users } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 import { ChoiceCards, Label } from '@librechat/client';
+import { MessageSquare, User, Users } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   dataService,
@@ -90,22 +90,43 @@ export function ThreadContextSetting({
   const queryClient = useQueryClient();
   const notify = useNotify();
   const { agentId, channelId, threadContext = 'everyone' } = channel;
+  const [choice, setChoice] = useState<ChannelThreadContext>();
+  /** The last choice made while a save is on its way; unset when none is. */
+  const latest = useRef<ChannelThreadContext>();
   const save = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId, channelId, 'thread'],
     mutationFn: (next: ChannelThreadContext) =>
       dataService.setAgentChannelThreadContext(agentId, channelId, next),
-    onSuccess: () => {
-      notify.success('com_ui_channels_thread_context_saved');
+    onSuccess: (_, sent) => {
+      if (latest.current === sent) notify.success('com_ui_channels_thread_context_saved');
       return queryClient.invalidateQueries([QueryKeys.agentChannels, userId, tenantId, agentId]);
     },
-    onError: (error) => notify.error(channelErrorLabel(error)),
+    onError: (error, sent) => {
+      if (latest.current === sent) notify.error(channelErrorLabel(error));
+    },
+    /* One request at a time, so they cannot land out of order: the last choice wins. */
+    onSettled: (_, __, sent) => {
+      if (latest.current && latest.current !== sent) {
+        save.mutate(latest.current);
+        return;
+      }
+      latest.current = undefined;
+      setChoice(undefined);
+    },
   });
+  const value = choice ?? threadContext;
   return (
     <div className="space-y-2">
       {/* Not disabled while saving: that would drop the arrow keys' focus on every step. */}
       <ThreadContextField
-        value={(save.isLoading && save.variables) || threadContext}
-        onChange={(next) => !save.isLoading && next !== threadContext && save.mutate(next)}
+        value={value}
+        onChange={(next) => {
+          if (next === value) return;
+          const saving = latest.current !== undefined;
+          latest.current = next;
+          setChoice(next);
+          if (!saving) save.mutate(next);
+        }}
         disabled={disabled}
       />
     </div>

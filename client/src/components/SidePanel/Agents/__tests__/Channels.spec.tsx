@@ -310,6 +310,44 @@ test('shows everyone for an existing connection and saves a change at once', asy
     'own',
   );
 });
+test('sends a thread setting chosen during a save after it, and keeps the last one', async () => {
+  const user = userEvent.setup();
+  const active = { ...pending, status: 'active' as const };
+  jest
+    .mocked(dataService.listAgentChannels)
+    .mockResolvedValueOnce([active])
+    .mockResolvedValue([{ ...active, threadContext: 'off' }]);
+  let finish = () => {};
+  jest
+    .mocked(dataService.setAgentChannelThreadContext)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...active, threadContext: 'own' });
+        }),
+    )
+    .mockResolvedValue({ ...active, threadContext: 'off' });
+  renderChannels();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_manage' }));
+  await user.click(await screen.findByRole('radio', threadChoice('own')));
+  await user.click(screen.getByRole('radio', threadChoice('off')));
+  expect(screen.getByRole('radio', threadChoice('off'))).toBeChecked();
+  act(() => finish());
+  await waitFor(() =>
+    expect(dataService.setAgentChannelThreadContext).toHaveBeenLastCalledWith(
+      'agent-1',
+      'channel-1',
+      'off',
+    ),
+  );
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      toast('success', 'com_ui_channels_thread_context_saved'),
+    ),
+  );
+  expect(screen.getByRole('radio', threadChoice('off'))).toBeChecked();
+});
+
 test.each(['per_user', 'shared'] as const)(
   'Continue creates %s then activation keeps credentials write-only',
   async (mode) => {

@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
+import { Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Button } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { channelErrorLabel } from '~/utils/channelErrors';
-import { useLocalize } from '~/hooks';
 import { Body, Footer } from '../Frame';
+import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
 import Routes from './Routes';

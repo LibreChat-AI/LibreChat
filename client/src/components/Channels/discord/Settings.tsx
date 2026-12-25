@@ -50,8 +50,8 @@ import Hint from '../links/Hint';
 import Connect from './Connect';
 import Reveal from './Reveal';
 import Empty from '../Empty';
-import Mark from '../Mark';
 import { cn } from '~/utils';
+import Mark from '../Mark';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 

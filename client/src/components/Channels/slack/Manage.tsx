@@ -19,11 +19,11 @@ import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
 import AddButton from '../AddButton';
 import Workspace from './Workspace';
-import Mark from '../Mark';
 import Loading from '../Loading';
-import { Body } from '../Frame';
 import Hint from '../links/Hint';
+import { Body } from '../Frame';
 import Empty from '../Empty';
+import Mark from '../Mark';
 import App from './App';
 import Add from './Add';
 
