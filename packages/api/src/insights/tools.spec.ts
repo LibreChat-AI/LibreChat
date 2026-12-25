@@ -7,11 +7,13 @@ import type {
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
 import type { ToolExecuteOptions } from '~/agents/handlers';
+import { createMemoryTool, createDeleteMemoryTool } from '~/agents/memory';
 import { createAttachedWorkspaceBashTool } from '~/code/command';
-import { backgroundTaskRegistry } from '~/agents/background';
+import { SteerToolInterrupt } from '~/agents/steering/tools';
 import { createToolExecuteHandler } from '~/agents/handlers';
 import { WorkspaceToolHttpError } from '~/code/workspace';
 import { countSubagents, settleSubagent } from './tools';
+import { createBatchLoader } from '~/agents/batch';
 import { createTurnUsage } from './record';
 
 const later = () => new Promise((resolve) => setImmediate(resolve));
@@ -120,6 +122,38 @@ describe('how a tool call ended', () => {
     expect(JSON.stringify(write.mock.calls)).not.toContain('secret words');
   });
 
+  describe('when tools do not load', () => {
+    const contexts = new Map([
+      ['agent', { toolRegistry: new Map([['find_ticket_mcp_Tracker', { name: 'find' }]]) }],
+    ]);
+    const loading = (load: Parameters<typeof createBatchLoader>[0]['load']) =>
+      createBatchLoader({
+        load,
+        contexts,
+        getContext: () => contexts.get('agent')!,
+        getFileSession: () => undefined,
+        enrich: ({ result }) => result,
+      });
+    const calls = [{ name: 'find_ticket_mcp_Tracker' }, { name: 'secret_words_mcp_Tracker' }];
+
+    it('names the tools the agent was given when loading fails', async () => {
+      const { usage, stored, write } = recorder();
+      const loadTools = loading(() => Promise.reject(new Error('Tracker is down')));
+      await expect(run(handlerFor(usage, {}, { loadTools }), calls)).rejects.toThrow('is down');
+      const line = ' 1 unstarted';
+      expect(await stored()).toEqual([calls[0].name + line, UNKNOWN_TOOL + line]);
+      expect(JSON.stringify(write.mock.calls)).not.toContain('secret_words');
+    });
+
+    it('names a tool whose server is missing from what was loaded', async () => {
+      const { usage, stored } = recorder();
+      const loadTools = loading(async () => ({ loadedTools: [] }));
+      await run(handlerFor(usage, {}, { loadTools }), calls);
+      const line = ' 1 unstarted';
+      expect((await stored()).sort()).toEqual([UNKNOWN_TOOL + line, calls[0].name + line].sort());
+    });
+  });
+
   it('stores no output, argument or message', async () => {
     const { usage, stored, write } = recorder();
     const tools = {
@@ -145,6 +179,48 @@ describe('how a tool call ended', () => {
       { name: 'lookup' },
     ]);
     expect(await stored()).toEqual(['lookup 1 fine']);
+  });
+
+  it('keeps the cause of a real failure in the same moment as a stop', async () => {
+    const { usage, stored } = recorder();
+    const stop = new AbortController();
+    const fail = (error: Error) => async () => {
+      stop.abort();
+      throw error;
+    };
+    const tools = {
+      lookup: fail(new Error('Permission denied')),
+      command: fail(new WorkspaceToolHttpError('timeout')),
+      answer: returns('No such ticket', { status: 'error' }),
+    };
+    const calls = Object.keys(tools).map((name) => ({ name }));
+    await run(handlerFor(usage, tools, { runSignal: stop.signal }), calls);
+    expect(await stored()).toEqual(
+      expect.arrayContaining(['lookup 1 failed', 'command 1 timeout', 'answer 1 failed']),
+    );
+  });
+
+  it('reads a failure in the ordinary text of the memory tools', async () => {
+    const { usage, stored } = recorder();
+    const setMemory = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue({ ok: false });
+    const deleteMemory = jest.fn().mockRejectedValue(new Error('Database unavailable'));
+    const memory = {
+      set_memory: createMemoryTool({ userId: 'user-1', setMemory }),
+      delete_memory: createDeleteMemoryTool({ userId: 'user-1', deleteMemory }),
+    };
+    const handler = handlerFor(usage, memory);
+    const args = { key: 'city', value: 'Lisbon' };
+    await run(handler, [{ name: 'set_memory', args }]);
+    await run(handler, [{ name: 'set_memory', args }]);
+    await run(handler, [{ name: 'delete_memory', args }]);
+    expect(await stored()).toEqual([
+      'set_memory 1 fine',
+      'set_memory 1 failed',
+      'delete_memory 1 failed',
+    ]);
   });
 
   it('does not wait for a slow write, and a failing one changes nothing', async () => {
@@ -239,15 +315,21 @@ describe('background calls', () => {
 
   it('counts one that finds no free place as not started', async () => {
     const { usage, stored } = recorder();
-    const create = jest
-      .spyOn(backgroundTaskRegistry, 'create')
-      .mockReturnValue({ atCapacity: true, scope: 'conversation' } as never);
-    await run(handlerFor(usage, { lookup: returns('x') }), [call], {
-      configurable: configurable('full'),
-      metadata: { thread_id: 'full' },
-    });
-    create.mockRestore();
-    expect(await stored()).toEqual(['lookup 1 unstarted']);
+    const finish: (() => void)[] = [];
+    const lookup = () =>
+      new Promise<object>((resolve) => finish.push(() => resolve({ content: 'Found it' })));
+    const handler = handlerFor(usage, { lookup });
+    const request = { configurable: configurable('full'), metadata: { thread_id: 'full' } };
+    let places = -1;
+    while (finish.length > places) {
+      places = finish.length;
+      await run(handler, [{ ...call, id: 'full-' + places }], request);
+      await later();
+    }
+    finish.forEach((end) => end());
+    expect(places).toBeGreaterThan(0);
+    const started = Array.from({ length: places }, () => 'lookup 1 fine');
+    expect(await stored()).toEqual([...started, 'lookup 1 unstarted']);
   });
 });
 
@@ -286,6 +368,22 @@ describe('subagent calls', () => {
     expect(await stored()).toEqual([...expected, ...expected]);
     expect(step).toHaveBeenCalledTimes(2);
     expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Subagent error: This operation was aborted', 'fine'],
+    ['Subagent error: Interrupted by a user message', 'fine'],
+    ['Subagent error: Provider unavailable', 'failed'],
+  ])('counts "%s" in a stopped run as %s', async (output, expected) => {
+    const { usage, stored } = recorder();
+    const handlers = countSubagents(
+      { [GraphEvents.ON_RUN_STEP_COMPLETED]: { handle: jest.fn() } },
+      handlerFor(usage, {}),
+      AbortSignal.abort(new SteerToolInterrupt()),
+    )!;
+    const event = completed(output);
+    await handlers[GraphEvents.ON_RUN_STEP_COMPLETED].handle('x', event as never);
+    expect(await stored()).toEqual(['subagent 1 ' + expected]);
   });
 
   it('adds only the cause when a background one ends', async () => {

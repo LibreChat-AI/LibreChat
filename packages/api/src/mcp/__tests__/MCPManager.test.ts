@@ -1312,8 +1312,8 @@ describe('MCPManager', () => {
         enabled: true,
         user: mockUser,
         secret: 'test',
-        write: async ({ itemId, failed }) => {
-          if (failed) failures.push(itemId);
+        write: async (...uses) => {
+          for (const { itemId, failed } of uses) if (failed) failures.push(itemId);
         },
       });
       const stop = new AbortController();

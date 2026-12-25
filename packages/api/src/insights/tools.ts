@@ -3,14 +3,18 @@ import {
   Tools,
   Constants,
   UNKNOWN_TOOL,
+  isMemoryTool,
   isFailedToolOutput,
   parseCommandOutput,
+  isMemoryFailureOutput,
 } from 'librechat-data-provider';
 import type { ToolCallRequest, ToolExecuteResult, EventHandler } from '@librechat/agents';
 import type { ToolCause } from 'librechat-data-provider';
 import type { TurnUsage } from './record';
+import { isInterruptedToolResult } from '~/agents/steering/tools';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
 import { workspaceCause } from '~/code/workspace';
+import { isAbortError } from '~/utils/errors';
 
 const TIMED_OUT =
   /\btimed out\b|\b(?:due to|request) timeout\b|\btimeout of \d+ ?ms exceeded\b|\b(?:ETIMEDOUT|ECONNABORTED)\b/i;
@@ -74,6 +78,9 @@ function successCause(
   command: boolean,
 ): ToolCause | undefined {
   if (command) return typeof content === 'string' ? commandCause(content) : undefined;
+  if (isMemoryTool(name) && typeof content === 'string' && isMemoryFailureOutput(name, content)) {
+    return 'failed';
+  }
   // A search that found nothing may still describe itself in an artifact.
   const nothing = typeof content === 'string' && NOTHING_FOUND[name]?.test(content.slice(0, HEAD));
   return nothing || (artifact == null && isEmpty(content)) ? 'empty' : undefined;
@@ -86,6 +93,8 @@ interface Call {
   started: boolean;
   command: boolean;
   refused: boolean;
+  stopped: boolean;
+  reported: boolean;
 }
 
 export type CallUsage = NonNullable<ReturnType<typeof createCallUsage>>;
@@ -109,6 +118,8 @@ export function createCallUsage(
       started: false,
       command: false,
       refused: false,
+      stopped: false,
+      reported: false,
     });
   }
   const mark = (id: string, facts: Partial<Call>): void => {
@@ -119,10 +130,19 @@ export function createCallUsage(
   function cause(call: Call, result: CausedResult): ToolCause | undefined {
     if (call.refused) return 'unstarted';
     if (result.status !== 'error') return successCause(call.name, result, call.command);
-    if (signal?.aborted === true) return abortCause(signal);
+    // A real failure in the same moment as a stop keeps its cause.
+    const stopped = call.stopped || !call.started || isInterruptedToolResult(result);
+    if (signal?.aborted === true && stopped) return abortCause(signal);
     if (!call.started) return 'unstarted';
     return failureCause(result);
   }
+
+  const report = (result: CausedResult & { toolCallId: string }): void => {
+    const call = calls.get(result.toolCallId);
+    if (!call || call.reported || call.name === Constants.CHECK_BACKGROUND_TASK) return;
+    call.reported = true;
+    usage.tool(call.known ? call.name : UNKNOWN_TOOL, cause(call, result));
+  };
 
   return {
     /** The tools that exist. The model made up any other name, so that name is not stored. */
@@ -135,12 +155,16 @@ export function createCallUsage(
     command: (id: string): void => mark(id, { command: true }),
     /** Refused with an ordinary answer, for example when no background slot is free. */
     refuse: (id: string): void => mark(id, { refused: true }),
+    /** Ended by the stop of its run. */
+    stop: (id: string): void => mark(id, { stopped: true }),
     /** A replay of a background call that runs already. */
     skip: (id: string): void => void calls.delete(id),
-    report(result: CausedResult & { toolCallId: string }): void {
-      const call = calls.get(result.toolCallId);
-      if (!call || call.name === Constants.CHECK_BACKGROUND_TASK) return;
-      usage.tool(call.known ? call.name : UNKNOWN_TOOL, cause(call, result));
+    report,
+    /** The batch broke, for example while its tools were loaded. A call that runs still reports. */
+    drop(): void {
+      for (const [toolCallId, { started }] of calls) {
+        if (!started) report({ toolCallId, status: 'error', content: '' });
+      }
     },
     /** A background call was counted when it was sent. Its end adds only a cause. */
     settle(
@@ -178,6 +202,15 @@ export function bindToolUsage(handler: EventHandler, usage: TurnUsage | undefine
 const NOT_STARTED =
   /^(?:Error: (?:Unknown subagent type|Maximum subagent nesting)|Subagent error: (?:Workspace unavailable|Agent not found|Model or provider unavailable|Required tool|Subagent configuration changed|A requested subagent argument|The requested "[^"]*" is |Unable to initialize))/;
 
+/** Whether a subagent's error only says that its run was stopped. */
+function isStopped(output: string, { aborted, reason }: AbortSignal): boolean {
+  if (!aborted) return false;
+  return (
+    isAbortError({ message: output }) ||
+    (reason instanceof Error && reason.message !== '' && output.includes(reason.message))
+  );
+}
+
 function subagentCause(output: string): ToolCause | undefined {
   if (output.startsWith('{"status":"rejected"') || NOT_STARTED.test(output)) return 'unstarted';
   if (output.startsWith('Subagent error:') || isFailedToolOutput(output)) return textCause(output);
@@ -212,8 +245,10 @@ export function countSubagents(
     const output = String(answer ?? '');
     // A declined call was never made.
     if (output.startsWith('Blocked: ')) return;
-    const cause = subagentCause(output);
-    usage.tool(name, cause && signal?.aborted ? abortCause(signal) : cause);
+    usage.tool(
+      name,
+      signal && isStopped(output, signal) ? abortCause(signal) : subagentCause(output),
+    );
   };
   const counted = { ...handlers };
   const completed = handlers[GraphEvents.ON_RUN_STEP_COMPLETED];
@@ -247,7 +282,10 @@ export function settleSubagent(
   const at = new Date();
   const end = (cause?: ToolCause) => usage.settle(Constants.SUBAGENT, cause, at);
   void execution.then(
-    ({ content }) => end(subagentCause(content)),
+    ({ content }) => {
+      const cause = subagentCause(content);
+      end(cause && signal.aborted ? abortCause(signal) : cause);
+    },
     (error) => {
       if (signal.aborted) return end(abortCause(signal));
       end(started() ? (subagentCause(String(error?.message)) ?? 'failed') : 'unstarted');

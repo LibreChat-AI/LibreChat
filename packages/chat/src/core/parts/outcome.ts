@@ -3,8 +3,10 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  isMemoryTool,
   A2A_STEP_TOOL,
   parseCommandOutput,
+  isMemoryFailureOutput,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
@@ -23,7 +25,6 @@ import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
 import { isUnreported, readA2AStep } from './steps';
-import { isMemoryFailureOutput } from './memory';
 import { isError } from './output';
 
 /**
@@ -166,17 +167,16 @@ export function getToolMeta(
     );
     /** `MemoryCall` also fails on a memory-error ARTIFACT, which arrives as an
      *  attachment beside output that can read as a success. */
-    const failedOutput =
-      name === 'set_memory' || name === 'delete_memory'
-        ? isMemoryFailureOutput(name, tc.output ?? '') ||
-          (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
-        : hasFailedOutput(tc.output) ||
-          (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
-          /** `BashCall` fails an attached-workspace command that reports a
-           *  non-zero exit; only the server marker says the trailer is real. */
-          (name === Tools.bash_tool &&
-            toolCall.executor === 'attached_workspace' &&
-            parseCommandOutput(tc.output ?? '')?.failed === true);
+    const failedOutput = isMemoryTool(name)
+      ? isMemoryFailureOutput(name, tc.output ?? '') ||
+        (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
+      : hasFailedOutput(tc.output) ||
+        (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
+        /** `BashCall` fails an attached-workspace command that reports a
+         *  non-zero exit; only the server marker says the trailer is real. */
+        (name === Tools.bash_tool &&
+          toolCall.executor === 'attached_workspace' &&
+          parseCommandOutput(tc.output ?? '')?.failed === true);
     /** A backgrounded bash/code task reports its verdict through a
      *  `background_task_status` attachment, not its output: the dispatch step
      *  keeps a benign handle and usually closes as `completed`. The child card

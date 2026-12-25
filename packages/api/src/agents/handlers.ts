@@ -151,6 +151,15 @@ import {
   markAutomaticWriteApplied,
 } from '~/skills/learning';
 import {
+  createCodeApiRateLimitBudget,
+  isAbortError,
+  isOwnedAbortError,
+  logAxiosError,
+  truncateMiddle,
+  runOutsideTracing,
+  getSafeErrorMetadata,
+} from '~/utils';
+import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
   finishToolApprovalDispatch,
@@ -161,14 +170,6 @@ import {
   BACKGROUND_TASK_SHUTDOWN_MESSAGE,
   BACKGROUND_TOOL_PRODUCER_HEARTBEAT_MS,
 } from './backgroundCompletion';
-import {
-  createCodeApiRateLimitBudget,
-  isAbortError,
-  logAxiosError,
-  truncateMiddle,
-  runOutsideTracing,
-  getSafeErrorMetadata,
-} from '~/utils';
 import {
   isAttachedWorkspaceBashTool,
   resolveAttachedWorkspaceQueueWaitMs,
@@ -6273,6 +6274,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               return;
             }
             const toolNames = [...new Set(allowedToolCalls.map((tc) => tc.name))];
+            calls?.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
             const runFileSharingActive = runFiles?.isActive() === true;
             if (runFileSharingActive) {
@@ -7980,6 +7982,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return { toolCallId: tc.id, status: 'success', content, toolAdditions };
                     } catch {
                       /** It only rejects when the run was stopped while the user was asked. */
+                      calls?.stop(tc.id);
                       return runSignal?.reason instanceof SteerToolInterrupt
                         ? interruptedToolResult(tc.id)
                         : errorResult(tc, 'The sign-in was stopped.');
@@ -8098,6 +8101,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         { signal: runSignal },
                       );
                     } catch (toolError) {
+                      if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
                       if (toolError instanceof ContentFilterError) {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                           name: toolError.name,
@@ -8517,6 +8521,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       }),
                     };
                   } catch (toolError) {
+                    if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
                     if (toolError instanceof ContentFilterError) {
                       logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                         name: toolError.name,
@@ -8617,6 +8622,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             resolve(results);
           } catch (error) {
             logger.error('[ON_TOOL_EXECUTE] Fatal error:', error);
+            calls?.drop();
             reject(error as Error);
           }
         });
