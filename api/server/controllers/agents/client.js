@@ -4372,6 +4372,7 @@ class AgentClient extends BaseClient {
             contextMeta: this.contextMeta,
             onContext: () => void this.publishRunContextMeta({ live: true }),
           }),
+          productTrackingRequest: this.options.req,
           grantExecution: runGrant,
           recordGrantDenial: createScheduledMCPPolicyRecorder(
             scheduleExecution(getMCPRequestContext(this.options.req)),
@@ -5143,6 +5144,7 @@ class AgentClient extends BaseClient {
         ...createA2ARunOptions(this.options, {
           onContext: () => void this.publishRunContextMeta({ live: true }),
         }),
+        productTrackingRequest: this.options.req,
         sdkResumeState: { content: seedContent, steps: runSteps },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(

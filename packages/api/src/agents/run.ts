@@ -93,6 +93,7 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
+import type { ProductTrackingRequest } from './product';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
@@ -244,6 +245,7 @@ import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { observeProductRun, observeProductRunSetup } from './product';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -3748,7 +3750,8 @@ function registerPluginHooks(
   return registry;
 }
 
-export async function createRun({
+async function buildRun({
+  productTrackingRequest,
   agentUsage,
   runId,
   signal,
@@ -3822,6 +3825,7 @@ export async function createRun({
 }: {
   agents: RunAgent[];
   signal: AbortSignal;
+  productTrackingRequest?: ProductTrackingRequest;
   runId?: string;
   /** Conversation-stable identity, used by the e2e run hook to tell a resumed
    *  run apart from a fresh attempt (a resume carries no messages). */
@@ -4034,6 +4038,19 @@ export async function createRun({
   const stableContext = isStableContextEnabled(appConfig);
   let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
+  const observeRun = (run: Run<IState>) =>
+    observeProductRun(
+      run,
+      productTrackingRequest,
+      {
+        runId: resolvedRunId,
+        conversationId: conversationId ?? requestBody?.conversationId,
+        agentId: agents[0]?.id,
+        model: agents[0]?.model_parameters?.model ?? agents[0]?.model ?? undefined,
+        provider: agents[0]?.provider,
+      },
+      signal,
+    );
   const registration = resolveSdkAgentBinding(
     agents,
     appConfig?.endpoints?.agents,
@@ -4139,7 +4156,7 @@ export async function createRun({
               hooks?.hasHookFor('StopFinalize', resolvedRunId),
           )
         : undefined;
-    return createA2ARun({
+    const a2aRun = await createA2ARun({
       checkpointer,
       /** A question is lost without a durable place to wait, so it is refused there. */
       canAsk: mayAsk && checkpointer != null,
@@ -4175,6 +4192,7 @@ export async function createRun({
         }),
       },
     });
+    return observeRun(a2aRun);
   }
   const runFilesActive =
     toolProtection == null &&
@@ -5527,5 +5545,20 @@ export async function createRun({
     modelCallbacks,
     conversationId: conversationId ?? requestBody?.conversationId ?? undefined,
   });
-  return run;
+  return observeRun(run);
+}
+
+/** Each caller starts setup once; a failure is terminal for that generation. */
+export async function createRun(params: Parameters<typeof buildRun>[0]): Promise<Run<IState>> {
+  const runId = params.runId ?? randomUUID();
+  const context = {
+    runId,
+    conversationId: params.conversationId ?? params.requestBody?.conversationId,
+    agentId: params.agents[0]?.id,
+    model: params.agents[0]?.model_parameters?.model ?? params.agents[0]?.model ?? undefined,
+    provider: params.agents[0]?.provider,
+  };
+  return observeProductRunSetup(params.productTrackingRequest, context, params.signal, () =>
+    buildRun({ ...params, runId }),
+  );
 }
