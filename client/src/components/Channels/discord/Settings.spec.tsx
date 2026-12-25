@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { announceInstall } from './settled';
 import Settings from './Settings';
 
 jest.mock('librechat-data-provider', () => {
@@ -24,6 +25,12 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const failureToast = (message: string) => expect.objectContaining({ message, status: 'error' });
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: {} }) }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'manager', tenantId: 'tenant' } }),
@@ -81,6 +88,7 @@ const rotate = async () => {
   );
 };
 beforeEach(() => {
+  mockToast.mockClear();
   copiedTexts.length = 0;
   mockDiscordEnabled = true;
   jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
@@ -245,8 +253,12 @@ it.each(['unchanged', 'rotated', 'removed'] as const)(
     if (change === 'unchanged') {
       expect(await screen.findByLabelText('com_ui_discord_bot_token')).toHaveValue('draft-value');
     } else {
-      expect(await screen.findByText('com_ui_discord_review_current')).toBeVisible();
-      expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_review_current')),
+      );
+      await waitFor(() =>
+        expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument(),
+      );
     }
     expect(dataService.configureDiscordApplication).not.toHaveBeenCalled();
   },
@@ -298,7 +310,10 @@ it('refreshes a stale configuration and requires an explicit retry at the new re
     await rotate();
     await user.type(screen.getByLabelText('com_ui_discord_bot_token'), token);
     await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
-    if (token === 'first') await screen.findByText('com_ui_discord_review_current');
+    if (token === 'first')
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_review_current')),
+      );
   }
   await waitFor(() =>
     expect(save).toHaveBeenLastCalledWith(
@@ -317,9 +332,11 @@ it('keeps the form with Code Grant guidance instead of treating a setup failure 
   await rotate();
   await user.type(screen.getByLabelText('com_ui_discord_bot_token'), 'token');
   await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
-  expect(await screen.findByText('com_ui_discord_code_grant_required')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_code_grant_required')),
+  );
   expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveValue('token');
-  expect(screen.queryByText('com_ui_discord_review_current')).not.toBeInTheDocument();
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_review_current'));
 });
 
 it('refreshes the application revision before retrying registration', async () => {
@@ -353,9 +370,11 @@ it('refreshes the application revision before retrying registration', async () =
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
   );
-  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_register_error')),
+  );
   await user.click(await screen.findByRole('button', { name: 'com_ui_discord_restore_commands' }));
-  expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current');
+  await waitFor(() => expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current'));
 });
 
 it('displays and copies the OAuth redirect URL with setup instructions before installation', async () => {
@@ -631,6 +650,41 @@ it("names a bot's missing step on its dot and connects servers from its view", a
   await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('gone'));
 });
 
+it('closes the connect dialog with a toast once the Discord tab it opened has answered', async () => {
+  const { BroadcastChannel } = jest.requireActual('node:worker_threads');
+  Object.assign(window, { BroadcastChannel });
+  jest.mocked(dataService.connectDiscordGuild).mockResolvedValue({
+    url: 'https://discord.com/oauth2/authorize?client_id=123',
+    flowId: 'flow',
+    expiresInSeconds: 60,
+  });
+  await page();
+  await openApp();
+  const connect = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+    const link = await screen.findByRole('link', { name: 'com_ui_discord_open_in_discord' });
+    link.addEventListener('click', (event) => event.preventDefault());
+    await userEvent.click(link);
+  };
+  const gone = () =>
+    waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'com_ui_discord_connect_server' })).toBeNull(),
+    );
+
+  await connect();
+  announceInstall({ applicationId: '123', failure: 'com_ui_discord_install_incomplete' });
+  await gone();
+  expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_install_incomplete'));
+
+  await connect();
+  announceInstall({ applicationId: '123' });
+  await gone();
+  expect(mockToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'com_ui_discord_server_connected', status: 'success' }),
+  );
+  Reflect.deleteProperty(window, 'BroadcastChannel');
+});
+
 it('removes an app from its own view only after its confirmation', async () => {
   jest.mocked(dataService.removeDiscordApplication).mockResolvedValue({ applicationId: '123' });
   await page();
@@ -653,7 +707,7 @@ it('removes an app from its own view only after its confirmation', async () => {
   expect(screen.queryByText('com_ui_discord_review_current')).toBeNull();
 });
 
-it('disconnects a server only after its confirmation, without carrying a failure to the next', async () => {
+it('disconnects a server only after its confirmation and says when it failed', async () => {
   const guild = {
     installationId: 'inst',
     applicationId: '123',
@@ -676,15 +730,11 @@ it('disconnects a server only after its confirmation, without carrying a failure
     name: 'com_ui_discord_disconnect_named Engineering',
   });
   await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_confirm' }));
-  expect(await within(engineering).findByText('com_ui_discord_disconnect_error')).toBeVisible();
-  await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_cancel' }));
-  await userEvent.click(
-    await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Design' }),
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_disconnect_error')),
   );
-  const design = await screen.findByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Design',
-  });
-  expect(within(design).queryByText('com_ui_discord_disconnect_error')).toBeNull();
+  // The confirmation stays with its button ready for another try.
+  expect(within(engineering).getByRole('button', { name: 'com_ui_confirm' })).toBeEnabled();
 });
 
 it.each([

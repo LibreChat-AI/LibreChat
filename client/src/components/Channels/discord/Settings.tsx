@@ -1,6 +1,6 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
-import { MessageSquare } from 'lucide-react';
+import { MessageSquare, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -10,7 +10,6 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
-  EmptyState,
   Alert,
   Button,
   InfoHoverCard,
@@ -36,11 +35,14 @@ import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
 import Application from './Application';
+import useNotify from '../useNotify';
+import AddButton from '../AddButton';
 import Commands from './Commands';
 import Loading from '../Loading';
 import Hint from '../links/Hint';
 import Connect from './Connect';
 import Reveal from './Reveal';
+import Empty from '../Empty';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
@@ -171,6 +173,7 @@ function Management({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
+  const notify = useNotify();
   const [phase, setPhase] = useState<'closed' | 'open' | 'closing'>('closed');
   const manage = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -180,7 +183,6 @@ function Management({
   const formId = useId();
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
-  const [conflict, setConflict] = useState(false);
   const [ready, setReady] = useState(false);
   const [managing, setManaging] = useState<Opened<string> | null>(null);
   const [form, setForm] = useState<Opened<DiscordApplicationSummary | 'new'> | null>(null);
@@ -201,6 +203,8 @@ function Management({
     setRemoving(shut);
     setDeleting(shut);
   }, []);
+  /** Something changed under the manager, so what they asked for was not done. */
+  const changed = useCallback(() => notify.error('com_ui_discord_review_current'), [notify]);
   const applications = useMemo(
     () => query.data?.pages.flatMap((page) => page.applications) ?? [],
     [query.data],
@@ -220,9 +224,9 @@ function Management({
   const staleApp = managing?.open === true && query.isSuccess && !managed;
   useEffect(() => {
     if (!staleForm && !staleApp) return;
-    setConflict(true);
+    changed();
     home();
-  }, [staleForm, staleApp, home]);
+  }, [staleForm, staleApp, home, changed]);
   const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
@@ -264,14 +268,18 @@ function Management({
     mutationFn: (guild: DiscordGuildSummary) =>
       dataService.disconnectDiscordGuild(guild.installationId, guild.revision),
     onError: async (error) => {
-      if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
-      setConflict(true);
+      if (!axios.isAxiosError(error) || error.response?.status !== 409) {
+        notify.error('com_ui_discord_disconnect_error');
+        return;
+      }
+      changed();
       await refresh();
       home();
     },
     onSuccess: async () => {
       await refresh();
       setRemoving(shut);
+      notify.success('com_ui_discord_server_removed');
     },
   });
   const removal = useMutation({
@@ -279,14 +287,18 @@ function Management({
     mutationFn: (app: DiscordApplicationSummary) =>
       dataService.removeDiscordApplication(app.applicationId, app.revision),
     onError: async (error) => {
-      if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
-      setConflict(true);
+      if (!axios.isAxiosError(error) || error.response?.status !== 409) {
+        notify.error('com_ui_discord_remove_error');
+        return;
+      }
+      changed();
       await refresh();
       home();
     },
     onSuccess: async () => {
       // Back to the list first, so the app leaving it is not read as a conflict.
       home();
+      notify.success('com_ui_discord_removed');
       await Promise.all([
         refresh(),
         client.invalidateQueries([QueryKeys.discordAgentBindings, principal]),
@@ -305,7 +317,6 @@ function Management({
       setForm(null);
       setRemoving(null);
       setDeleting(null);
-      setConflict(false);
       disconnect.reset();
       removal.reset();
     }
@@ -454,7 +465,7 @@ function Management({
               setForm(shut);
             }}
             onConflict={async () => {
-              setConflict(true);
+              changed();
               await refresh();
               home();
             }}
@@ -501,11 +512,8 @@ function Management({
               {localize('com_ui_discord_disconnect_explain')}
             </p>
             {guildError(4)}
-            {!valid && guilds.isSuccess && !disconnect.isLoading && (
+            {removing.open && !valid && guilds.isSuccess && !disconnect.isLoading && (
               <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
-            )}
-            {disconnect.isError && (
-              <Alert variant="error">{localize('com_ui_discord_disconnect_error')}</Alert>
             )}
           </div>
           {/* Cancel leads and the solid red Confirm ends the row, as in the owner's drawing. */}
@@ -557,9 +565,6 @@ function Management({
             <p id={deletionId} className="text-text-secondary text-sm text-pretty">
               {localize('com_ui_discord_remove_explain')}
             </p>
-            {removal.isError && (
-              <Alert variant="error">{localize('com_ui_discord_remove_error')}</Alert>
-            )}
           </div>
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <Button
@@ -726,44 +731,65 @@ function Management({
   else if (phase !== 'closed' && query.isSuccess) {
     const known = new Set(applications.map((app) => app.applicationId));
     const orphans = servers.filter((guild) => !known.has(guild.applicationId));
+    const Add = empty ? Button : AddButton;
+    const add = enabled && (
+      <Add
+        id="discord-add-app"
+        type="button"
+        disabled={registering}
+        onClick={() => setForm({ value: 'new', open: true })}
+      >
+        <Plus className="size-4" aria-hidden="true" />
+        {localize('com_ui_discord_add_app')}
+      </Add>
+    );
     content = (
       <div className="flex flex-col gap-6">
-        {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
         {empty && (
-          <EmptyState
+          <Empty
             icon={MessageSquare}
             title={localize('com_ui_discord_empty')}
-            description={enabled ? localize('com_ui_discord_step_app_help') : undefined}
+            description={localize(
+              enabled ? 'com_ui_discord_step_app_help' : 'com_ui_discord_app_paused',
+            )}
+            action={add}
           />
         )}
-        {applications.length > 0 && (
-          <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">
-            {applications.map((app) => {
-              const name = app.name || app.applicationId;
-              const [label, tone] = status(app);
-              return (
-                <li aria-label={name} key={app.applicationId} className="flex items-center gap-3">
-                  <Icon name={name} src={appImage(app)} status={{ tone, label }} />
-                  <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
-                    {name}
-                  </p>
-                  <Button
-                    id={'discord-manage-' + app.applicationId}
-                    className="shrink-0"
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-label={localize('com_ui_discord_manage_named', { 0: name })}
-                    onClick={() => setManaging({ value: app.applicationId, open: true })}
-                  >
-                    {localize('com_ui_manage')}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
+        {/* The list, and under it the add button where the rows keep theirs. */}
+        {!empty && (
+          <div className="flex flex-col gap-1">
+            <ul
+              aria-label={localize('com_ui_discord_applications')}
+              className="flex flex-col gap-4"
+            >
+              {applications.map((app) => {
+                const name = app.name || app.applicationId;
+                const [label, tone] = status(app);
+                return (
+                  <li aria-label={name} key={app.applicationId} className="flex items-center gap-3">
+                    <Icon name={name} src={appImage(app)} status={{ tone, label }} />
+                    <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
+                      {name}
+                    </p>
+                    <Button
+                      id={'discord-manage-' + app.applicationId}
+                      className="shrink-0"
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={localize('com_ui_discord_manage_named', { 0: name })}
+                      onClick={() => setManaging({ value: app.applicationId, open: true })}
+                    >
+                      {localize('com_ui_manage')}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+            {hint === 'dialog' && connected && <Hint provider="discord" />}
+            {add}
+          </div>
         )}
-        {hint === 'dialog' && connected && <Hint provider="discord" />}
         {guildError(6)}
         {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
@@ -774,7 +800,7 @@ function Management({
             <ul className="flex flex-col gap-3">{serverList(orphans)}</ul>
           </section>
         )}
-        {guilds.isLoading && <Loading />}
+        {guilds.isLoading && !empty && <Loading />}
         {(query.hasNextPage || guilds.hasNextPage) && (
           <Button
             type="button"
@@ -788,19 +814,6 @@ function Management({
           >
             {localize('com_ui_load_more')}
           </Button>
-        )}
-        {enabled && (
-          <OGDialogFooter className="items-center">
-            <Button
-              id="discord-add-app"
-              type="button"
-              variant={empty ? 'default' : 'outline'}
-              disabled={registering}
-              onClick={() => setForm({ value: 'new', open: true })}
-            >
-              {localize('com_ui_discord_add_app')}
-            </Button>
-          </OGDialogFooter>
         )}
       </div>
     );

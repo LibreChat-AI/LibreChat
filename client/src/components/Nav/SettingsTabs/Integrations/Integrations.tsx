@@ -241,9 +241,11 @@ export default function Integrations() {
   }
   const slackFirst = slack.data?.pages[0];
   const workspaces = slack.data?.pages.flatMap((page) => page.workspaces) ?? [];
-  /** A failed read stays listed: the Slack row shows the error and its own Retry. */
+  /** A failed read stays listed: the Slack row shows the error and its own Retry. It stays while
+   *  the list is read again too, or opening its dialog would take both away. */
+  const failedSlack = slack.isError || (slackFirst == null && slack.errorUpdatedAt > 0);
   const showSlack =
-    user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0);
+    user != null && (failedSlack || slackFirst?.configured === true || workspaces.length > 0);
   const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
   const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
   if (showSlack && !links.isInitialLoading && !hasSlackLinks) {

@@ -25,6 +25,7 @@ import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelStatus, { statusDot, needsAttention } from './ChannelStatus';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
+import WorkspaceChannel, { WorkspaceName } from './WorkspaceChannel';
 import { useOpenEventConnections } from '~/components/Events/state';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
@@ -32,7 +33,6 @@ import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { ChannelHeaderIcon } from './ChannelDetails';
 import Loading from '~/components/Channels/Loading';
-import WorkspaceChannel from './WorkspaceChannel';
 import ChannelsDialog from './ChannelsDialog';
 import { ErrorCard } from '~/components/ui';
 import ChannelUsage from './ChannelUsage';
@@ -293,7 +293,8 @@ function Channel({
   const copy = confirmCopy[confirmAction ?? 'disable'];
   return (
     <>
-      <div className="min-h-0 space-y-4 overflow-y-auto">
+      {/* The padding keeps a card's focus ring inside the area that scrolls. */}
+      <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1">
         {mutation.isError && (
           <Alert variant="error">{localize(channelErrorLabel(mutation.error))}</Alert>
         )}
@@ -405,7 +406,7 @@ function Channel({
                     channel={channel}
                     userId={userId}
                     tenantId={tenantId}
-                    disabled={busy}
+                    disabled={mutation.isLoading}
                   />
                 )}
                 <div className="empty:hidden">
@@ -836,10 +837,11 @@ function OwnedChannels({
                     ? localize('com_ui_discord_channels')
                     : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
-                {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (
-                  <p id={`${id}-mode`} className="text-text-secondary text-sm">
-                    {localize('com_ui_channel_link_mode')}
-                  </p>
+                {dialog !== 'add' && selected?.workspaceId && (
+                  <WorkspaceName
+                    principalKey={JSON.stringify([tenantId ?? '_', userId])}
+                    workspaceId={selected.workspaceId}
+                  />
                 )}
               </div>
             </div>
@@ -860,96 +862,103 @@ function OwnedChannels({
                 />
               )}
               {dialog === 'add' && (
-                <div className="space-y-4 overflow-y-auto">
-                  {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
-                  {workspaces.isError && (
-                    <ErrorCard
-                      message={localize('com_ui_channels_workspace_load_error')}
-                      action={{
-                        label: localize('com_ui_retry'),
-                        onClick: () => void workspaces.refetch(),
-                      }}
-                    />
-                  )}
-                  {workspaces.isSuccess && useWorkspace && (
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-1.5">
-                        <Label htmlFor={`${id}-bot`} className="w-auto">
-                          {localize('com_ui_channels_slack_bot')}
-                        </Label>
-                        <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
-                      </div>
-                      {availableWorkspaces.length === 0 ? (
-                        <Alert variant="info">
-                          {localize('com_ui_channels_workspace_connect_first')}{' '}
-                          <Button type="button" variant="alert-action" onClick={openSettings}>
-                            {localize('com_ui_channels_open_slack_settings')}
-                          </Button>
-                        </Alert>
-                      ) : (
-                        <ControlCombobox
-                          selectId={`${id}-bot`}
-                          selectedValue={workspaceId}
-                          displayValue={selectedWorkspace ? botName(selectedWorkspace) : undefined}
-                          selectPlaceholder={localize('com_ui_channels_slack_bot_choose')}
-                          searchPlaceholder={localize('com_ui_channels_slack_bot_search')}
-                          ariaLabel={localize('com_ui_channels_slack_bot')}
-                          setValue={setWorkspaceId}
-                          items={availableWorkspaces.map((workspace) => ({
-                            value: workspace.workspaceId,
-                            label: `${botName(workspace)} · ${workspace.teamName} (${workspace.appId})`,
-                          }))}
-                          renderOption={(item) => {
-                            const workspace = availableWorkspaces.find(
-                              (entry) => entry.workspaceId === item.value,
-                            );
-                            if (!workspace) return item.label;
-                            return (
-                              <span className="flex min-w-0 flex-col">
-                                <span className="truncate">{botName(workspace)}</span>
-                                <span className="text-text-secondary truncate text-xs">
-                                  {workspace.teamName} · {workspace.appId}
+                <>
+                  <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1">
+                    {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
+                    {workspaces.isError && (
+                      <ErrorCard
+                        message={localize('com_ui_channels_workspace_load_error')}
+                        action={{
+                          label: localize('com_ui_retry'),
+                          onClick: () => void workspaces.refetch(),
+                        }}
+                      />
+                    )}
+                    {workspaces.isSuccess && useWorkspace && (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-1.5">
+                          <Label htmlFor={`${id}-bot`} className="w-auto">
+                            {localize('com_ui_channels_slack_bot')}
+                          </Label>
+                          <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
+                        </div>
+                        {availableWorkspaces.length === 0 ? (
+                          <Alert variant="info">
+                            {localize('com_ui_channels_workspace_connect_first')}{' '}
+                            <Button type="button" variant="alert-action" onClick={openSettings}>
+                              {localize('com_ui_channels_open_slack_settings')}
+                            </Button>
+                          </Alert>
+                        ) : (
+                          <ControlCombobox
+                            selectId={`${id}-bot`}
+                            selectedValue={workspaceId}
+                            displayValue={
+                              selectedWorkspace ? botName(selectedWorkspace) : undefined
+                            }
+                            selectPlaceholder={localize('com_ui_channels_slack_bot_choose')}
+                            searchPlaceholder={localize('com_ui_channels_slack_bot_search')}
+                            ariaLabel={localize('com_ui_channels_slack_bot')}
+                            setValue={setWorkspaceId}
+                            items={availableWorkspaces.map((workspace) => ({
+                              value: workspace.workspaceId,
+                              label: `${botName(workspace)} · ${workspace.teamName} (${workspace.appId})`,
+                            }))}
+                            renderOption={(item) => {
+                              const workspace = availableWorkspaces.find(
+                                (entry) => entry.workspaceId === item.value,
+                              );
+                              if (!workspace) return item.label;
+                              return (
+                                <span className="flex min-w-0 flex-col">
+                                  <span className="truncate">{botName(workspace)}</span>
+                                  <span className="text-text-secondary truncate text-xs">
+                                    {workspace.teamName} · {workspace.appId}
+                                  </span>
                                 </span>
-                              </span>
-                            );
-                          }}
-                          variant="field"
-                          isCollapsed={false}
-                          showCarat
-                          disabled={
-                            create.isLoading ||
-                            (workspaces.isFetching && !workspaces.isFetchingNextPage)
+                              );
+                            }}
+                            variant="field"
+                            isCollapsed={false}
+                            showCarat
+                            disabled={
+                              create.isLoading ||
+                              (workspaces.isFetching && !workspaces.isFetchingNextPage)
+                            }
+                            onOpenChange={setBotPickerOpen}
+                            optionHeight={52}
+                            popoverMaxHeight={300}
+                            portalElement={contentElement}
+                          />
+                        )}
+                      </div>
+                    )}
+                    {workspaces.isSuccess && !useWorkspace && (
+                      <div className="space-y-2">
+                        <Label id={`${id}-mode`}>{localize('com_ui_channel_link_mode')}</Label>
+                        <ChoiceCards
+                          options={modeOptions(localize)}
+                          value={credentialMode}
+                          onChange={(value) =>
+                            setCredentialMode(value as AgentChannel['credentialMode'])
                           }
-                          onOpenChange={setBotPickerOpen}
-                          optionHeight={52}
-                          popoverMaxHeight={300}
-                          portalElement={contentElement}
+                          disabled={create.isLoading}
+                          aria-labelledby={`${id}-mode`}
                         />
-                      )}
-                    </div>
-                  )}
-                  {workspaces.isSuccess && !useWorkspace && (
-                    <ChoiceCards
-                      options={modeOptions(localize)}
-                      value={credentialMode}
-                      onChange={(value) =>
-                        setCredentialMode(value as AgentChannel['credentialMode'])
-                      }
-                      disabled={create.isLoading}
-                      aria-labelledby={`${id}-mode`}
-                    />
-                  )}
-                  {workspaces.isSuccess && (
-                    <ThreadContextField
-                      value={threadContext}
-                      onChange={setThreadContext}
-                      disabled={create.isLoading}
-                    />
-                  )}
-                  {create.isError && (
-                    <Alert variant="error">{localize(channelErrorLabel(create.error))}</Alert>
-                  )}
-                  <div className="flex justify-end gap-2">
+                      </div>
+                    )}
+                    {workspaces.isSuccess && (
+                      <ThreadContextField
+                        value={threadContext}
+                        onChange={setThreadContext}
+                        disabled={create.isLoading}
+                      />
+                    )}
+                    {create.isError && (
+                      <Alert variant="error">{localize(channelErrorLabel(create.error))}</Alert>
+                    )}
+                  </div>
+                  <OGDialogFooter>
                     <Button
                       type="button"
                       variant="outline"
@@ -973,8 +982,8 @@ function OwnedChannels({
                     >
                       {localize('com_ui_continue')}
                     </Button>
-                  </div>
-                </div>
+                  </OGDialogFooter>
+                </>
               )}
               {selected &&
                 selected.createdBy === userId &&

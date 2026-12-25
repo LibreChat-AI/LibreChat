@@ -19,6 +19,12 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const failureToast = (message: string) => expect.objectContaining({ message, status: 'error' });
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string>) =>
     values ? `${key}:${Object.values(values).join('/')}` : key,
@@ -48,6 +54,7 @@ function renderBinding(openSettings = jest.fn()) {
 }
 
 beforeEach(() => {
+  mockToast.mockClear();
   jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({ guilds: [guild] });
   jest.spyOn(dataService, 'getDiscordAgentBindings').mockResolvedValue({ bindings: [] });
   jest.spyOn(dataService, 'getDiscordBinding').mockResolvedValue({
@@ -246,7 +253,9 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
     },
   });
   await user.click(action);
-  expect(await screen.findByText('com_ui_discord_changed')).toBeVisible();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_changed')),
+  );
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
 
   expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
@@ -270,6 +279,8 @@ it('says why a write was refused instead of reporting a change', async () => {
   });
   jest.spyOn(dataService, 'assignDiscordBinding').mockRejectedValueOnce(refused);
   await user.click(action);
-  expect(await screen.findByText('com_ui_discord_share_required')).toBeVisible();
-  expect(screen.queryByText('com_ui_discord_changed')).toBeNull();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_share_required')),
+  );
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_changed'));
 });

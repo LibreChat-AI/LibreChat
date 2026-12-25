@@ -1,12 +1,13 @@
 import { useId, useRef, useState } from 'react';
+import { Chip, InfoHoverCard, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Chip, Alert, InfoHoverCard, labelVariants } from '@librechat/client';
 import { dataService, MutationKeys, PrincipalType, QueryKeys } from 'librechat-data-provider';
 import type { SlackWorkspace, SlackBotManager } from 'librechat-data-provider';
 import PeoplePickerSearchItem from '~/components/Sharing/PeoplePicker/PeoplePickerSearchItem';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Loading from '../Loading';
 
 /** Initials for a person token, the way the people picker labels someone without a photo. */
@@ -37,6 +38,7 @@ export default function Access({
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
+  const notify = useNotify();
   const inputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState('');
   const key = [QueryKeys.slackWorkspaces, principalKey, 'managers', workspace.workspaceId];
@@ -62,11 +64,15 @@ export default function Access({
     },
     onSuccess: (result, managers) => {
       client.setQueryData(key, { ...current.data, revision: result.revision, managers });
+      notify.success('com_ui_slack_bot_managers_saved');
       /* Access shares the workspace's revision, so Disconnect must read it again. */
       return client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]);
     },
     /* A conflict means someone else changed the list: read it again before the next change. */
-    onError: () => void current.refetch(),
+    onError: () => {
+      notify.error('com_ui_slack_bot_managers_error');
+      void current.refetch();
+    },
   });
   const managers = current.data?.managers ?? [];
   const full = current.data ? managers.length >= current.data.maxManagers : true;
@@ -150,9 +156,6 @@ export default function Access({
           message={localize('com_ui_slack_bot_managers_search_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void search.refetch() }}
         />
-      )}
-      {save.isError && !search.isError && !current.isError && (
-        <Alert variant="error">{localize('com_ui_slack_bot_managers_error')}</Alert>
       )}
     </section>
   );

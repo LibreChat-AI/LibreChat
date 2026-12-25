@@ -3,7 +3,6 @@ import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
   Spinner,
   AlertDialog,
@@ -17,6 +16,7 @@ import {
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Routes from './Routes';
 import Status from './Status';
 import Access from './Access';
@@ -45,6 +45,7 @@ export default function Workspace({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
+  const notify = useNotify();
   /** The workspace as it was when Disconnect or Remove opened, so its revision fences the call. */
   const [confirm, setConfirm] = useState<SlackWorkspace | null>(null);
   const actionRef = useRef<HTMLButtonElement | null>(null);
@@ -55,13 +56,19 @@ export default function Workspace({
       target.status === 'disconnected'
         ? dataService.removeSlackWorkspace(target.workspaceId, target.revision)
         : dataService.disconnectSlackWorkspace(target.workspaceId, target.revision),
-    onSuccess: () => {
+    onSuccess: (_, target) => {
       setConfirm(null);
+      notify.success(
+        target.status === 'disconnected'
+          ? 'com_ui_slack_workspace_removed'
+          : 'com_ui_slack_workspace_disconnected',
+      );
       onRetired();
     },
     /* A refused revision closes the confirmation; reopening it confirms the workspace as it is. */
     onError: (error) => {
       if (isAxiosError(error) && error.response?.status === 409) setConfirm(null);
+      notify.error(channelErrorLabel(error, 'com_ui_slack_workspaces_error'));
     },
     /* The list is read again; reopening the confirmation then carries the current revision. */
     onSettled: () =>
@@ -85,18 +92,15 @@ export default function Workspace({
       {canManage && configured && !disconnected && (
         <Access workspace={workspace} principalKey={principalKey} disabled={busy} />
       )}
-      {retire.isError && confirm === null && (
-        <Alert variant="error">
-          {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
-        </Alert>
-      )}
       {canManage && (
         <div className="flex flex-wrap items-center justify-end gap-2">
           {configured && (
             <Button
               type="button"
               variant="ghost"
-              className="me-auto"
+              size="compact"
+              /* The quiet ghost of the add buttons, its padding outside so the label lines up. */
+              className="-ms-2.5 me-auto"
               disabled={busy || retire.isLoading}
               onClick={onEditApp}
             >
@@ -168,11 +172,6 @@ export default function Workspace({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {retire.isError && (
-            <Alert variant="error">
-              {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
-            </Alert>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel asChild className="mt-0">
               <Button type="button" variant="outline" disabled={retire.isLoading}>

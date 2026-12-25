@@ -1,8 +1,8 @@
 import { useId, useState } from 'react';
 import { Hash, Lock, MessageSquare, Plus, User } from 'lucide-react';
+import { Dropdown, Skeleton, labelVariants } from '@librechat/client';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Alert, Button, Dropdown, Skeleton, labelVariants } from '@librechat/client';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   SlackWorkspace,
   SlackChannelOption,
@@ -12,7 +12,10 @@ import type {
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { useSlackRoutes } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
+import AddButton from '../AddButton';
 import { cn } from '~/utils';
 
 /** No agent: removes a route, or leaves the new row's agent unchosen. Never a channel ID. */
@@ -48,21 +51,12 @@ export default function Routes({
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
+  const notify = useNotify();
   const { workspaceId } = workspace;
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<SlackChannelOption | null>(null);
   const [query, setQuery] = useState('');
-  const key = [QueryKeys.slackWorkspaceRoutes, principalKey, workspaceId];
-  const routes = useInfiniteQuery(
-    key,
-    ({ pageParam }: { pageParam?: string }) =>
-      dataService.getSlackWorkspaceRoutes(workspaceId, pageParam),
-    {
-      getNextPageParam: (page) => page.next,
-      retry: false,
-      refetchOnWindowFocus: false,
-    },
-  );
+  const routes = useSlackRoutes(principalKey, workspaceId);
   const channels = useQuery(
     [QueryKeys.slackWorkspaceChannels, principalKey, workspaceId, query],
     () => dataService.getSlackWorkspaceChannels(workspaceId, query || undefined),
@@ -83,10 +77,12 @@ export default function Routes({
       setAdding(false);
       setPicked(null);
       setQuery('');
+      notify.success('com_ui_slack_route_saved');
     },
+    onError: (error) => notify.error(channelErrorLabel(error, 'com_ui_slack_route_error')),
     onSettled: () =>
       Promise.all([
-        client.invalidateQueries(key),
+        client.invalidateQueries([QueryKeys.slackWorkspaceRoutes, principalKey, workspaceId]),
         client.invalidateQueries([QueryKeys.slackWorkspaceChannels, principalKey, workspaceId]),
         /* An agent's own channel settings list the same routes. */
         client.invalidateQueries([QueryKeys.agentChannelWorkspaceRoutes]),
@@ -153,12 +149,12 @@ export default function Routes({
         <ul aria-label={localize('com_ui_slack_routing')} className="flex flex-col gap-2">
           <li className="flex items-center gap-3">
             <ChannelIcon />
-            <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
+            <span className="text-text-primary line-clamp-2 min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
               {localize('com_ui_slack_dms_mentions')}
             </span>
             <Dropdown
               variant="field"
-              className="w-44 shrink-0"
+              className="w-36 shrink-0 sm:w-44"
               triggerClassName="w-full"
               value={fallback?.channelId ?? NONE}
               options={options(fallback, true)}
@@ -172,12 +168,12 @@ export default function Routes({
           {routed.map((row) => (
             <li key={row.externalChannelId} className="flex items-center gap-3">
               <ChannelIcon route={{ ...row, dm: isDM(row.externalChannelId) }} />
-              <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
+              <span className="text-text-primary line-clamp-2 min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
                 {label(row)}
               </span>
               <Dropdown
                 variant="field"
-                className="w-44 shrink-0"
+                className="w-36 shrink-0 sm:w-44"
                 triggerClassName="w-full"
                 value={row.channelId}
                 options={options(row, true)}
@@ -236,7 +232,7 @@ export default function Routes({
               </div>
               <Dropdown
                 variant="field"
-                className="w-44 shrink-0"
+                className="w-36 shrink-0 sm:w-44"
                 triggerClassName="w-full"
                 value=""
                 options={options(undefined, false)}
@@ -267,22 +263,14 @@ export default function Routes({
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_channels_truncated')}</p>
       )}
       {adding && channels.isError && (
-        <Alert variant="error">
-          {localize(channelErrorLabel(channels.error, 'com_ui_slack_route_error'))}
-        </Alert>
+        <ErrorCard
+          message={localize(channelErrorLabel(channels.error, 'com_ui_slack_route_error'))}
+          action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
+        />
       )}
-      {change.isError && (
-        <Alert variant="error">
-          {localize(channelErrorLabel(change.error, 'com_ui_slack_route_error'))}
-        </Alert>
-      )}
-      {routes.data && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="compact"
-          className="self-start"
-          disabled={busy || (!adding && agents.size === 0)}
+      {routes.data && (adding || agents.size > 0) && (
+        <AddButton
+          disabled={busy}
           onClick={() => {
             change.reset();
             setPicked(null);
@@ -292,10 +280,7 @@ export default function Routes({
         >
           {!adding && <Plus className="size-4" aria-hidden="true" />}
           {localize(adding ? 'com_ui_cancel' : 'com_ui_slack_add_channel')}
-        </Button>
-      )}
-      {routes.data && agents.size === 0 && (
-        <p className="text-text-secondary text-xs">{localize('com_ui_slack_no_agents')}</p>
+        </AddButton>
       )}
     </section>
   );

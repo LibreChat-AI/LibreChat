@@ -4,7 +4,6 @@ import { ExternalLink, Plus } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys, apiBaseUrl } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
   OGDialog,
   OGDialogClose,
@@ -15,8 +14,16 @@ import type { DiscordGuildSummary } from 'librechat-data-provider';
 import { rememberInstall, installDestination, discordAuthorizeURL } from '~/utils/redirect';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { onInstallOutcome } from './settled';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Loading from '../Loading';
+
+/** The server's ask to sign in again before it starts an installation. */
+function reauthentication(error: unknown): { lifetimeMs: number } | undefined {
+  const failure = axios.isAxiosError(error) ? error.response?.data?.error : undefined;
+  return failure?.code === 'reauthenticate' ? failure : undefined;
+}
 
 /** "Connect a server" on a bot, or Reconnect on a server that was disconnected. It opens the
  *  bot's Discord authorization link in a dialog on top of the one it sits in. */
@@ -33,10 +40,10 @@ export default function Connect({
   onRefresh: () => void;
 }) {
   const localize = useLocalize();
+  const notify = useNotify();
   const { user } = useAuthContext();
   const { data: config } = useGetStartupConfig();
   const [open, setOpen] = useState(false);
-  const [storageFailed, setStorageFailed] = useState(false);
   /** Set once the link opens in Discord, where the authorization still needs this flow. */
   const handedOff = useRef(false);
   /** Bumped on every open and close, so a request answering after its dialog closed is cancelled. */
@@ -64,6 +71,13 @@ export default function Connect({
       flow.current = flowId;
       return { url: target, flowId };
     },
+    onMutate: () => ({ started: session.current }),
+    onError: (error, _, context) => {
+      /* A dialog the person closed has nothing left to report; a sign-in request stays in it. */
+      if (context?.started !== session.current || reauthentication(error)) return;
+      close();
+      notify.error('com_ui_discord_install_error');
+    },
   });
   const { reset, mutate } = connect;
   useEffect(
@@ -79,6 +93,21 @@ export default function Connect({
     window.addEventListener('focus', onRefresh);
     return () => window.removeEventListener('focus', onRefresh);
   }, [open, onRefresh]);
+  useEffect(() => {
+    if (!open) return;
+    return onInstallOutcome((outcome) => {
+      /* Only the tab that opened Discord reports it, so one result makes one toast. */
+      if (!handedOff.current || outcome.applicationId !== applicationId) return;
+      handedOff.current = false;
+      flow.current = null;
+      session.current++;
+      setOpen(false);
+      reset();
+      onRefresh();
+      if (outcome.failure) notify.error(outcome.failure);
+      else notify.success('com_ui_discord_server_connected');
+    });
+  }, [open, applicationId, reset, onRefresh, notify]);
   const body = (
     <>
       {!guild && <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />}
@@ -99,48 +128,37 @@ export default function Connect({
       </Button>
     );
   }
-  const reauthentication = axios.isAxiosError(connect.error) && connect.error.response?.data?.error;
-  const reauthenticate = reauthentication?.code === 'reauthenticate';
+  const reauthenticate = reauthentication(connect.error);
   const signIn = () => {
     const destination = installDestination('?' + new URLSearchParams(input));
     if (
       user &&
       destination &&
-      rememberInstall(destination.path, user, Date.now() + reauthentication.lifetimeMs)
+      reauthenticate &&
+      rememberInstall(destination.path, user, Date.now() + reauthenticate.lifetimeMs)
     ) {
       window.location.assign((config?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
     } else {
-      setStorageFailed(true);
+      notify.error('com_ui_discord_install_error');
     }
   };
-  let failure: string | null = null;
-  if (connect.isError || storageFailed) {
-    failure = localize(
-      reauthenticate && !storageFailed
-        ? 'com_ui_discord_install_reauth'
-        : 'com_ui_discord_install_error',
-    );
+  function change(next: boolean) {
+    const flowId = connect.data?.flowId;
+    if (!next && flowId && !handedOff.current)
+      void dataService.cancelDiscordConnect(flowId).catch(() => {});
+    handedOff.current = false;
+    flow.current = null;
+    session.current++;
+    setOpen(next);
+    reset();
+    if (next) mutate();
+    else onRefresh();
   }
-  let retry: 'com_auth_session_check_sign_in_again' | 'com_ui_retry' | null = null;
-  if (reauthenticate && !storageFailed) retry = 'com_auth_session_check_sign_in_again';
-  else if (connect.isError) retry = 'com_ui_retry';
+  function close() {
+    change(false);
+  }
   return (
-    <OGDialog
-      open={open}
-      onOpenChange={(next) => {
-        const flowId = connect.data?.flowId;
-        if (!next && flowId && !handedOff.current)
-          void dataService.cancelDiscordConnect(flowId).catch(() => {});
-        handedOff.current = false;
-        flow.current = null;
-        session.current++;
-        setOpen(next);
-        setStorageFailed(false);
-        reset();
-        if (next) mutate();
-        else onRefresh();
-      }}
-    >
+    <OGDialog open={open} onOpenChange={change}>
       <OGDialogTrigger asChild>
         <Button type="button" size={size} variant={variant} className="shrink-0" aria-label={name}>
           {body}
@@ -155,7 +173,11 @@ export default function Connect({
         main={
           <div className="flex flex-col gap-2">
             {connect.isLoading && <Loading label="com_ui_discord_opening" />}
-            {failure && <Alert variant="error">{failure}</Alert>}
+            {reauthenticate && (
+              <p role="status" className="text-text-secondary text-sm">
+                {localize('com_ui_discord_install_reauth')}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <OGDialogClose asChild>
                 <Button type="button" variant="outline">
@@ -181,13 +203,9 @@ export default function Connect({
                   </a>
                 </Button>
               )}
-              {retry && (
-                <Button
-                  type="button"
-                  variant="submit"
-                  onClick={reauthenticate && !storageFailed ? signIn : () => mutate()}
-                >
-                  {localize(retry)}
+              {reauthenticate && (
+                <Button type="button" variant="submit" onClick={signIn}>
+                  {localize('com_auth_session_check_sign_in_again')}
                 </Button>
               )}
             </div>

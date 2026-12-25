@@ -219,6 +219,10 @@ test('deleting a connection lives inside its manage dialog behind a confirmation
   );
   await waitFor(() => expect(screen.queryAllByRole('listitem')).toHaveLength(0));
 });
+const threadGroup = { name: 'com_ui_channels_thread_context' };
+const threadChoice = (choice: 'off' | 'own' | 'everyone') => ({
+  name: `com_ui_channels_thread_context_${choice}`,
+});
 test('the add step is a clean choice: cards, one way out, no intro text and no corner close', async () => {
   const user = userEvent.setup();
   renderChannels();
@@ -228,10 +232,10 @@ test('the add step is a clean choice: cards, one way out, no intro text and no c
   expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: 'com_ui_cancel' })).toBeInTheDocument();
   expect(screen.queryByText('com_ui_channels_manual_help')).not.toBeInTheDocument();
-  expect(
-    within(dialog).getByRole('radiogroup', { name: 'com_ui_channel_link_mode' }),
-  ).toBeVisible();
-  expect(within(dialog).getAllByRole('radio')).toHaveLength(2);
+  const mode = within(dialog).getByRole('radiogroup', { name: 'com_ui_channel_link_mode' });
+  expect(within(mode).getAllByRole('radio')).toHaveLength(2);
+  const thread = within(dialog).getByRole('radiogroup', threadGroup);
+  expect(within(thread).getAllByRole('radio')).toHaveLength(3);
 });
 test('Add opens without creating; Escape returns focus and resets mode', async () => {
   const user = userEvent.setup();
@@ -247,16 +251,14 @@ test('Add opens without creating; Escape returns focus and resets mode', async (
   await openAdd(user);
   expect(screen.getByRole('radio', { name: 'com_ui_channel_link_per_user' })).toBeChecked();
 });
-const threadField = { name: /^com_ui_channels_thread_context / };
 test('starts with everyone and keeps a chosen thread setting when the mode changes', async () => {
   const user = userEvent.setup();
   renderChannels();
   await openAdd(user);
-  const field = screen.getByRole('combobox', threadField);
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  expect(field).toHaveAccessibleDescription('com_ui_channels_thread_context_everyone_help');
-  await user.click(field);
-  await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_off' }));
+  const everyone = screen.getByRole('radio', threadChoice('everyone'));
+  expect(everyone).toBeChecked();
+  expect(everyone).toHaveAccessibleDescription('com_ui_channels_thread_context_everyone_help');
+  await user.click(screen.getByRole('radio', threadChoice('off')));
   await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
   await waitFor(() =>
@@ -276,18 +278,14 @@ test('shows everyone for an existing connection and saves a change at once', asy
     .mockResolvedValue({ ...active, threadContext: 'own' });
   renderChannels();
   await user.click(await screen.findByRole('button', { name: 'com_ui_channels_manage' }));
-  const field = await screen.findByRole('combobox', threadField);
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  const choose = async () => {
-    await waitFor(() => expect(field).toBeEnabled());
-    await user.click(field);
-    await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_own' }));
-  };
-  await choose();
+  const everyone = await screen.findByRole('radio', threadChoice('everyone'));
+  const own = screen.getByRole('radio', threadChoice('own'));
+  expect(everyone).toBeChecked();
+  await user.click(own);
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private-error');
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
-  await choose();
-  await waitFor(() => expect(field).toHaveTextContent('com_ui_channels_thread_context_own'));
+  expect(everyone).toBeChecked();
+  await user.click(own);
+  await waitFor(() => expect(own).toBeChecked());
   expect(dataService.setAgentChannelThreadContext).toHaveBeenLastCalledWith(
     'agent-1',
     'channel-1',
@@ -1323,7 +1321,6 @@ describe('organization workspace connections', () => {
     expect(
       screen.getByRole('link', { name: 'com_ui_channels_workspace_open_bot' }),
     ).toHaveAttribute('href', 'https://slack.com/app_redirect?app=A123&team=T123');
-    expect(screen.getAllByText('com_ui_channels_workspace_not_assigned').length).toBeGreaterThan(0);
     expect(screen.queryByText('com_ui_channels_pending')).not.toBeInTheDocument();
     await waitFor(() => expect(activate).toBeEnabled());
     expect(screen.queryByText('com_ui_channels_workspace_routes')).not.toBeInTheDocument();
@@ -1711,10 +1708,6 @@ describe('organization workspace connections', () => {
       await openConnection(user, 'disabled');
       const dialog = screen.getByRole('dialog');
       await within(dialog).findByText('com_ui_channels_workspace_unavailable');
-      expect(within(dialog).getByText('com_ui_channels_slack_connection')).toBeInTheDocument();
-      expect(
-        within(dialog).getByText('com_ui_channels_workspace_unavailable_status'),
-      ).toBeInTheDocument();
       expect(dialog).toHaveFocus();
       expect(within(dialog).queryByRole('tooltip')).not.toBeInTheDocument();
       expect(

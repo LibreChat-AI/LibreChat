@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronLeft, Plus } from 'lucide-react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
@@ -17,9 +17,11 @@ import type { RefObject } from 'react';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
+import AddButton from '../AddButton';
 import Workspace from './Workspace';
 import Loading from '../Loading';
 import Hint from '../links/Hint';
+import Empty from '../Empty';
 import App from './App';
 import Add from './Add';
 
@@ -75,6 +77,8 @@ export default function Manage({
   principalKey,
   showLink,
   busy,
+  connections,
+  titleRef,
   onInstall,
 }: {
   open: boolean;
@@ -85,11 +89,19 @@ export default function Manage({
   showLink: boolean;
   /** A Slack connection is in progress; actions that start another wait. */
   busy: boolean;
+  /** Counts finished connections; each one returns the dialog to its first page. */
+  connections: number;
+  /** The dialog's title, where focus goes when the control that had it has gone. */
+  titleRef: RefObject<HTMLHeadingElement>;
   onInstall: (workspaceId?: string, appId?: string) => void;
 }) {
   const localize = useLocalize();
   const [view, setView] = useState<View>({ kind: 'list' });
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [seen, setSeen] = useState(connections);
+  if (connections !== seen) {
+    setSeen(connections);
+    setView({ kind: 'list' });
+  }
   const status = useSlackWorkspaces(principalKey, open);
   /* A view's write keeps it open until it lands, so its outcome is never unmounted unseen. */
   const saving =
@@ -103,7 +115,10 @@ export default function Manage({
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const linkable = first != null && connected(workspaces, first.configured);
   const addable = first?.canManage === true && first.configured;
-  const empty = addable && workspaces.length === 0 && !status.hasNextPage;
+  const empty = first != null && workspaces.length === 0 && !status.hasNextPage;
+  let emptyHint: 'com_ui_slack_empty_hint' | 'com_ui_slack_workspaces_admin' | undefined;
+  if (first?.canManage === false) emptyHint = 'com_ui_slack_workspaces_admin';
+  else if (addable) emptyHint = 'com_ui_slack_empty_hint';
   const current =
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
@@ -124,7 +139,10 @@ export default function Manage({
   if (view.kind === 'app') title = localize('com_ui_slack_edit_app');
   else if (current) title = current.teamName;
   else if (view.kind === 'add') title = localize('com_ui_slack_add_workspace');
-  const back = view.kind !== 'list';
+  /* A workspace that is gone shows the list, which is the first page whatever opened it. */
+  const listed = view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current);
+  const back = !listed;
+  const add = () => go({ kind: 'add' });
 
   return (
     <OGDialog
@@ -143,6 +161,7 @@ export default function Manage({
               type="button"
               variant="ghost"
               size="icon-sm"
+              className="-ms-2"
               aria-label={localize('com_ui_back')}
               disabled={locked}
               onClick={() => go(previous(view))}
@@ -150,7 +169,7 @@ export default function Manage({
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
-          <Mark />
+          {!back && <Mark />}
           <OGDialogTitle
             ref={titleRef}
             tabIndex={-1}
@@ -160,7 +179,7 @@ export default function Manage({
           </OGDialogTitle>
         </OGDialogHeader>
         {/* A stable gutter: a growing view (an opened manifest) never shifts the content sideways. */}
-        <div className="max-h-[70dvh] scrollbar-gutter-stable overflow-y-auto">
+        <div className="-mx-2.5 max-h-[70dvh] scrollbar-gutter-stable overflow-y-auto px-2.5">
           {view.kind === 'workspace' && current && first && (
             <Workspace
               workspace={current}
@@ -184,7 +203,7 @@ export default function Manage({
           {discovering && !isError && <Loading />}
           {discovering && isError && (
             <ErrorCard
-              message={localize('com_ui_slack_workspaces_error')}
+              message={localize('com_ui_slack_workspaces_load_error')}
               action={{
                 label: localize('com_ui_retry'),
                 onClick: () => void fetchNextPage({ cancelRefetch: false }),
@@ -207,22 +226,35 @@ export default function Manage({
               onEditApp={(appId) => go({ kind: 'app', appId })}
             />
           )}
-          {(view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current)) && (
+          {listed && (
             <div className="flex flex-col gap-3">
               {status.isLoading && <Loading />}
               {status.isError && (
                 <ErrorCard
-                  message={localize('com_ui_slack_workspaces_error')}
+                  message={localize('com_ui_slack_workspaces_load_error')}
                   action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
                 />
               )}
-              {first && (
+              {first && empty && (
+                <Empty
+                  icon={SlackIcon}
+                  title={localize('com_ui_slack_empty')}
+                  description={emptyHint && localize(emptyHint)}
+                  action={
+                    addable && (
+                      <Button type="button" disabled={locked} onClick={add}>
+                        <Plus className="size-4" aria-hidden="true" />
+                        {localize('com_ui_slack_add_workspace')}
+                      </Button>
+                    )
+                  }
+                />
+              )}
+              {first && !empty && (
                 <section className="flex flex-col gap-1">
-                  {!empty && (
-                    <h3 className={labelVariants({ variant: 'section' })}>
-                      {localize('com_ui_slack_workspaces_list')}
-                    </h3>
-                  )}
+                  <h3 className={labelVariants({ variant: 'section' })}>
+                    {localize('com_ui_slack_workspaces_list')}
+                  </h3>
                   <ul
                     aria-label={localize('com_ui_slack_workspaces_list')}
                     className="flex flex-col empty:hidden"
@@ -287,17 +319,10 @@ export default function Manage({
                   />
                   {showLink && linkable && <Hint provider="slack" />}
                   {addable && (
-                    <Button
-                      type="button"
-                      variant={empty ? 'default' : 'ghost'}
-                      size={empty ? 'default' : 'compact'}
-                      className={empty ? 'self-center' : 'self-start'}
-                      disabled={locked}
-                      onClick={() => go({ kind: 'add' })}
-                    >
+                    <AddButton disabled={locked} onClick={add}>
                       <Plus className="size-4" aria-hidden="true" />
                       {localize('com_ui_slack_add_workspace')}
-                    </Button>
+                    </AddButton>
                   )}
                   {!first.canManage && (
                     <p className="text-text-secondary text-xs">

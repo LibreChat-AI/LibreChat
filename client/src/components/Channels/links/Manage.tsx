@@ -3,7 +3,6 @@ import { Search, Link2 } from 'lucide-react';
 import { useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
   FilterInput,
   EmptyState,
@@ -31,6 +30,7 @@ import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Loading from '../Loading';
 import Row from './Row';
 
@@ -76,6 +76,7 @@ export default function Manage({
   triggerRef,
 }: ManageProps) {
   const localize = useLocalize();
+  const notify = useNotify();
   const id = useId();
   const { provider } = summary;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -188,7 +189,6 @@ export default function Manage({
     bulkDone.current = false;
   }, [bulk]);
 
-  const error = revoke.error ?? revokeAll.error;
   const dismiss = () => {
     closing.current = false;
     setConfirm(null);
@@ -202,7 +202,7 @@ export default function Manage({
   const close = (next: boolean) => {
     if (next) return onOpenChange(true);
     // A request in flight keeps the dialog: resetting it here would re-enable stale controls.
-    // The close waits for the request instead, and a failure keeps the dialog to say why.
+    // The close waits for the request instead, and a failure keeps the dialog for another try.
     if (busy) {
       closing.current = true;
       return;
@@ -343,10 +343,12 @@ export default function Manage({
                       onSuccess: () => {
                         setConfirm(null);
                         setAfter(link.linkId);
+                        notify.success('com_ui_channel_links_disconnected');
                         settle(true);
                       },
-                      onError: () => {
+                      onError: (error) => {
                         setConfirm(null);
+                        notify.error(failureLabel(error));
                         settle(false);
                       },
                     })
@@ -378,7 +380,6 @@ export default function Manage({
           )}
           {children}
         </div>
-        {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
         <OGDialogFooter className="items-center pt-2 empty:hidden">
           {bulk ? (
             <div
@@ -410,9 +411,13 @@ export default function Manage({
                   revokeAll.mutate(summary.activeCount, {
                     onSuccess: () => {
                       bulkDone.current = true;
+                      notify.success('com_ui_channel_links_disconnected_all');
                       settle(true);
                     },
-                    onError: () => settle(false),
+                    onError: (error) => {
+                      notify.error(failureLabel(error));
+                      settle(false);
+                    },
                     onSettled: () => setBulk(false),
                   })
                 }

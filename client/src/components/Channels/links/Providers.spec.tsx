@@ -18,6 +18,15 @@ import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import { useLinksSummary } from './queries';
 import Providers from './Providers';
 
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+
+const failureToast = (message: string) =>
+  expect.objectContaining({ message: expect.stringContaining(message), status: 'error' });
+
 jest.mock('~/data-provider/BackgroundSignIn', () => ({
   useBackgroundSignInQuery: jest.fn(() => ({ data: undefined })),
 }));
@@ -145,6 +154,7 @@ async function openDiscord(user: ReturnType<typeof userEvent.setup>) {
 }
 
 beforeEach(() => {
+  mockToast.mockClear();
   serve();
   api.getChannelLinksSummary.mockResolvedValue({ providers: [discord, slack] });
   api.getChannelProviderLinks.mockResolvedValue(
@@ -447,7 +457,7 @@ describe('manage dialog', () => {
     const pageReads = api.getChannelProviderLinks.mock.calls.length;
     const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(screen.getByRole('button', { name: 'Unlink' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(message);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(failureToast(message)));
     const ask = within(dialog).getByRole('button', { name: /^Unlink #chan-d1/ });
     await waitFor(() => expect(ask).toHaveFocus());
     if (rereads) {
@@ -491,11 +501,10 @@ describe('manage dialog', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Unlink' }));
     await waitFor(() => expect(api.getChannelProviderLinks).toHaveBeenCalledTimes(2));
-    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
     for (const button of actions) expect(button).toBeDisabled();
     release();
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      'The link or channel changed',
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(failureToast('The link or channel changed')),
     );
     const ask = within(dialog).getByRole('button', { name: /^Unlink #chan-d1/ });
     await waitFor(() => expect(ask).toBeEnabled());
@@ -523,7 +532,7 @@ describe('manage dialog', () => {
     expect(dialog).toBeInTheDocument();
     finish();
     expect(await within(dialog).findByRole('button', { name: 'Close' })).toBeEnabled();
-    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith(failureToast('The link or channel changed'));
   });
 
   test('Escape pressed once the row reads Revoked closes when the summary reread lands', async () => {
@@ -661,8 +670,8 @@ describe('manage dialog', () => {
     );
     const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      'The link or channel changed',
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(failureToast('The link or channel changed')),
     );
     await waitFor(() =>
       expect(api.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads),

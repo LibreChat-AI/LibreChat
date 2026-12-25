@@ -5,7 +5,6 @@ import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Alert,
   Input,
   Label,
   Button,
@@ -25,6 +24,8 @@ import { ManifestView } from '~/components/SidePanel/Agents/ChannelSetup';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
+import { IdError, validId } from './ids';
+import useNotify from '../useNotify';
 import Loading from '../Loading';
 
 /** The edits, with the app revision they started from so a concurrent change is refused. */
@@ -126,8 +127,11 @@ export default function App({
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
+  const notify = useNotify();
   const { user } = useAuthContext();
   const [form, setForm] = useState<Secrets | null>(null);
+  /** Set by a Save that had a malformed client ID. */
+  const [checked, setChecked] = useState(false);
   /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
   const submission = useRef<ConfigureSlackApp | null>(null);
   /** The app as it was when Remove app opened, so its revision fences the call. */
@@ -158,10 +162,14 @@ export default function App({
         submission.current = null;
       }
     },
-    onSuccess: () => setForm(null),
+    onSuccess: () => {
+      setForm(null);
+      notify.success('com_ui_slack_apps_saved');
+    },
     /* A refused save drops the edits, so the form reloads the app as it now stands. */
     onError: (error) => {
       if (isAxiosError(error) && error.response?.status === 409) setForm(null);
+      notify.error(channelErrorLabel(error, 'com_ui_slack_apps_error'));
     },
     /* Workspaces carry the app's name, which the agent builder shows too. */
     onSettled: () =>
@@ -178,6 +186,7 @@ export default function App({
       dataService.removeSlackApp(target.appId, target.revision),
     onSuccess: async () => {
       setConfirm(null);
+      notify.success('com_ui_slack_apps_removed');
       /* Removing an app also removes its disconnected workspaces, which the agent builder lists. */
       await Promise.all([
         client.invalidateQueries([QueryKeys.slackApps, principalKey]),
@@ -186,10 +195,10 @@ export default function App({
       ]);
       onRemoved();
     },
-    /* A refused removal closes the confirmation; the error shows in the view, and reopening
-       confirms the app as it is now. */
+    /* A refused removal closes the confirmation; reopening it confirms the app as it is now. */
     onError: (error) => {
       if (isAxiosError(error) && error.response?.status === 409) setConfirm(null);
+      notify.error(channelErrorLabel(error, 'com_ui_slack_apps_remove_error'));
       return client.invalidateQueries([QueryKeys.slackApps, principalKey]);
     },
   });
@@ -212,6 +221,7 @@ export default function App({
   };
   /** A new client ID belongs to another OAuth client, so its secret cannot be kept. */
   const needsSecret = values.clientId !== app.clientId && !values.clientSecret;
+  const wrong = checked && !validId('clientId', values.clientId);
   const dirty =
     form != null &&
     (values.name.trim() !== (app.name ?? '') ||
@@ -250,6 +260,11 @@ export default function App({
         onSubmit={(event) => {
           event.preventDefault();
           if (!dirty || needsSecret || disabled) return;
+          if (!validId('clientId', values.clientId)) {
+            setChecked(true);
+            document.getElementById(`${id}-clientId`)?.focus();
+            return;
+          }
           submission.current = {
             appId: app.appId,
             clientId: values.clientId,
@@ -264,11 +279,6 @@ export default function App({
         <h3 className={labelVariants({ variant: 'section' })}>
           {localize('com_ui_slack_apps_credentials')}
         </h3>
-        {save.isSuccess && (
-          <Alert variant="success" role="status">
-            {localize('com_ui_slack_apps_saved')}
-          </Alert>
-        )}
         <NameField
           id={`${id}-name`}
           value={values.name}
@@ -287,7 +297,10 @@ export default function App({
             value={values.clientId}
             disabled={disabled}
             onChange={(event) => setForm({ ...values, clientId: event.target.value.trim() })}
+            aria-invalid={wrong || undefined}
+            aria-describedby={wrong ? `${id}-clientId-error` : undefined}
           />
+          {wrong && <IdError id={`${id}-clientId-error`} field="clientId" />}
         </div>
         {(
           [
@@ -317,16 +330,6 @@ export default function App({
         <p id={`${id}-keep`} className="text-text-secondary text-xs">
           {localize('com_ui_slack_apps_secret_keep')}
         </p>
-        {save.isError && (
-          <Alert variant="error">
-            {localize(channelErrorLabel(save.error, 'com_ui_slack_apps_error'))}
-          </Alert>
-        )}
-        {remove.isError && confirm === null && (
-          <Alert variant="error">
-            {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
-          </Alert>
-        )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button asChild variant="inline-link" className="w-fit">
             <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">
@@ -385,11 +388,6 @@ export default function App({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {remove.isError && (
-            <Alert variant="error">
-              {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
-            </Alert>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel asChild className="mt-0">
               <Button type="button" variant="outline" disabled={remove.isLoading}>

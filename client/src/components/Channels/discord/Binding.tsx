@@ -1,13 +1,23 @@
 import { useId, useRef, useState } from 'react';
 import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { EmptyState, Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  EmptyState,
+  Alert,
+  Button,
+  ControlCombobox,
+  InfoHoverCard,
+  Input,
+  Label,
+  OGDialogFooter,
+} from '@librechat/client';
 import type { DiscordBindingChange } from 'librechat-data-provider';
 import { failureCode, failureMessage } from './failure';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import Refresh, { useRefresh } from './Refresh';
+import useNotify from '../useNotify';
 import Reveal from './Reveal';
 
 export default function Binding({
@@ -25,6 +35,7 @@ export default function Binding({
   const id = useId();
   const actionRef = useRef<HTMLButtonElement>(null);
   const client = useQueryClient();
+  const notify = useNotify();
   const [choice, select] = useState('');
   const [input, setInput] = useState('');
   const [confirm, setConfirm] = useState<string>();
@@ -100,6 +111,15 @@ export default function Binding({
             expectedRevision: change.expectedRevision,
           })
         : dataService.assignDiscordBinding(agentId, change),
+    onSuccess: (_, { remove }) =>
+      notify.success(remove ? 'com_ui_discord_unassigned' : 'com_ui_discord_assigned'),
+    onError: (error) =>
+      notify.error(
+        // On a channel, a refused read means the bot cannot see it.
+        failureCode(error) === 'provider_refused'
+          ? 'com_ui_discord_access_needed'
+          : failureMessage(failureCode(error), 'com_ui_discord_changed'),
+      ),
     onSettled: async () => {
       setConfirm(undefined);
       await Promise.all([
@@ -159,8 +179,9 @@ export default function Binding({
   const retryBindings = useRefresh(existing);
   const retryGuilds = useRefresh(guilds);
   const retryStatus = useRefresh(status, stable);
-  return (
-    <section className="flex flex-col gap-3 overflow-y-auto">
+  const actionable = active.length > 0 || !!selected;
+  const body = (
+    <section className="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto p-1">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
@@ -287,9 +308,12 @@ export default function Binding({
               {localize('com_ui_load_more')}
             </Button>
           )}
-          <Label variant="field" htmlFor={id + '-channel'}>
-            {localize('com_ui_discord_channel_link')}
-          </Label>
+          <div className="flex items-center gap-1.5">
+            <Label variant="field" htmlFor={id + '-channel'} className="w-auto">
+              {localize('com_ui_discord_channel_link')}
+            </Label>
+            <InfoHoverCard text={localize('com_ui_discord_copy_channel')} />
+          </div>
           <Input
             id={id + '-channel'}
             aria-describedby={id + (input && !channel ? '-status' : '-help')}
@@ -303,7 +327,7 @@ export default function Binding({
               write.reset();
             }}
           />
-          <p id={id + '-help'} className="text-text-secondary text-sm">
+          <p id={id + '-help'} className="sr-only">
             {localize('com_ui_discord_copy_channel')}
           </p>
           <Reveal open={retryStatus.failed && channel === stable} gap={3}>
@@ -326,45 +350,44 @@ export default function Binding({
       <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>
         {message}
       </p>
-      {write.isError && (
-        <Alert variant="error">
-          {localize(
-            // On a channel, a refused read means the bot cannot see it.
-            failureCode(write.error) === 'provider_refused'
-              ? 'com_ui_discord_access_needed'
-              : failureMessage(failureCode(write.error), 'com_ui_discord_changed'),
-          )}
-        </Alert>
-      )}
       {confirm && channel && (
         <p role="status">
           {localize('com_ui_discord_confirm_assignment', { 0: selected?.name ?? '', 1: channel })}
         </p>
       )}
-      {confirm && (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={write.isLoading}
-          onClick={() => {
-            setConfirm(undefined);
-            actionRef.current?.focus();
-          }}
-        >
-          {localize('com_ui_cancel')}
-        </Button>
-      )}
-      {(active.length > 0 || selected) && (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
-          ref={actionRef}
-          onClick={commit}
-        >
-          {actionText}
-        </Button>
-      )}
     </section>
+  );
+  return (
+    <>
+      {body}
+      {(confirm || actionable) && (
+        <OGDialogFooter>
+          {confirm && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={write.isLoading}
+              onClick={() => {
+                setConfirm(undefined);
+                actionRef.current?.focus();
+              }}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
+          )}
+          {actionable && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
+              ref={actionRef}
+              onClick={commit}
+            >
+              {actionText}
+            </Button>
+          )}
+        </OGDialogFooter>
+      )}
+    </>
   );
 }
