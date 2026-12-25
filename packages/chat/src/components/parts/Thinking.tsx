@@ -394,13 +394,13 @@ const Thinking: React.ElementType = memo(({ children }: { children: React.ReactN
         role="group"
         aria-label={label}
         aria-hidden={!isExpanded || undefined}
-        className="part-expand"
+        className="part-expand pb-8"
         data-expanded={isExpanded ? 'true' : 'false'}
       >
-        {/** Trailing gap lives inside the animated grid track (padding), not as
-         *   an expand-only margin on the grid container, so it grows with the
-         *   height instead of snapping in and jumping the content below. */}
-        <div className="overflow-hidden pb-8" ref={expandRef}>
+        {/** The trailing gap is the panel's own padding, there open or shut. On the
+         *   clipped element it would be a height the row cannot shrink below, and
+         *   closing would stop short of the end of its curve. */}
+        <div className="overflow-hidden" ref={expandRef}>
           <div className="relative">
             <ThinkingContent>{children}</ThinkingContent>
             <FloatingThinkingBar

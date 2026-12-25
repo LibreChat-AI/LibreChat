@@ -252,19 +252,18 @@
 }
 
 /**
- * Disclosure grid shared by message part rows. The row track snaps immediately
- * while opacity eases in on the compositor, avoiding multi-frame layout reflow
- * across sibling messages. Keeping a 0.01ms `grid-template-rows` transition
- * (including under `prefers-reduced-motion`) ensures `transitionend` still
- * fires so collapsed bodies unmount cleanly.
+ * Disclosure grid shared by message part rows. It moves with the time and curve
+ * of `EXPAND_TRANSITION` in `@librechat/chat`, so every panel of a message opens
+ * alike. Reduced motion shortens the transition to 0.01ms rather than dropping
+ * it: a closed panel waits on `transitionend` before its body unmounts.
  */
 .part-fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.01ms linear,
-    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-fold[data-open='true'] {
@@ -433,18 +432,16 @@ html.high-contrast ::highlight(lc-quoted-passage) {
 }
 
 /**
- * Disclosure body that opens and closes on grid rows. `data-expanded="true"`
- * opens it. `grid-template-rows` completes in 0.01ms to avoid per-frame layout
- * reflow while still emitting `transitionend` so collapsed bodies unmount,
- * while `opacity` eases on the compositor (0.01ms under reduced motion).
+ * Disclosure body that opens and closes on grid rows, with the motion of
+ * `.part-fold` above. `data-expanded="true"` opens it.
  */
 .part-expand {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.01ms linear,
-    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-expand[data-expanded='true'] {
