@@ -8,4 +8,4 @@ export * from './directory';
 export { connectA2AAgent } from './card';
 export { createA2AFileHost } from './files';
 export type { A2AFileHost, A2AFileHostDeps } from './files';
-export type { A2ATurn } from './model';
+export type { A2APausedTask, A2ATurn } from './model';

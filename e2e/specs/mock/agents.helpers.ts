@@ -168,7 +168,7 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
 
   await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  await expect(form.getByText('Model parameters', { exact: true })).toBeVisible();
 
   /** One selector lists each provider with its models, the one the chat header uses. */
   await form.locator('#provider').click();
@@ -218,7 +218,7 @@ export async function selectAgent(page: Page, name: string): Promise<void> {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }
 
 /** Extracts the active conversation id from a `/c/<id>` page URL, or `null` on `/c/new`. */

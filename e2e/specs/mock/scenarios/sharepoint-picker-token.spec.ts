@@ -167,7 +167,7 @@ test('closing the SharePoint picker puts focus back where it was opened from @sc
     const form = await openAgentBuilder(page);
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name }).click();
-    const add = form.getByRole('button', { name: 'Upload File Context' });
+    const add = form.getByRole('button', { name: 'Upload file context' });
     await add.click();
     await page.getByRole('menuitem', { name: 'From SharePoint' }).click();
     await expect(dialog).toBeVisible();

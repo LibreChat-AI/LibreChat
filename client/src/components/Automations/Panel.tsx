@@ -211,7 +211,9 @@ function AvailableAutomations({
     setPendingTarget(null);
   }, [workspace, pendingTarget, setPendingTarget]);
 
-  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name || agentId, [agents]);
+  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? '', [agents]);
+  const describe = (item: AutomationItem) =>
+    [item.when, nameOf(item.agentId)].filter(Boolean).join(' · ');
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
   const items = useMemo<AutomationItem[]>(() => {
@@ -484,7 +486,7 @@ function AvailableAutomations({
                   key={`${item.kind}:${item.id}`}
                   icon={tileIcon(item)}
                   title={item.name}
-                  description={`${item.when} · ${nameOf(item.agentId)}`}
+                  description={describe(item)}
                   badge={renderTileBadge(item, localize)}
                   actionsGutter="pe-20"
                   actions={
@@ -530,7 +532,7 @@ function AvailableAutomations({
                 key={`${item.kind}:${item.id}`}
                 icon={tileIcon(item)}
                 title={item.name}
-                description={`${item.when} · ${nameOf(item.agentId)}`}
+                description={describe(item)}
                 badge={renderTileBadge(item, localize)}
                 onClick={() => handleOpenItem(item)}
               />
@@ -853,7 +855,9 @@ function AvailableAutomations({
         {agentFilter != null && agentFilter !== '' && (
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-text-secondary truncate text-xs">
-              {localize('com_ui_automations_filtered_agent', { 0: nameOf(agentFilter) })}
+              {localize('com_ui_automations_filtered_agent', {
+                0: nameOf(agentFilter) || localize('com_ui_agent'),
+              })}
             </span>
             <Button
               type="button"

@@ -19,7 +19,7 @@ const MANUAL_SKILL_ASSERTION_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const MANUAL_SKILL_ASSERTION_FINAL_TEXT = 'E2E manual skill assertion passed';
 const SKILL_TOOL_INVOCATION_MARKER = 'E2E_INVOKE_SKILL:';
 const SKILL_TOOL_ASSERTION_FINAL_TEXT = 'E2E skill tool assertion passed';
-const SKILL_PICKER_PLACEHOLDER = 'Select a Skill by name';
+const SKILL_PICKER_PLACEHOLDER = 'Select a skill by name';
 const NO_SKILLS_FOUND_TEXT = 'No skills found';
 const INLINE_SKILL_DESCRIPTION =
   'Use this inline skill to verify Agent Builder skill selection and persistence.';
@@ -342,7 +342,7 @@ test.describe('Agent Builder skills', () => {
       await expect(form.getByText(DEPLOYMENT_SKILL_NAME, { exact: true })).toBeVisible();
       await expect(form.getByText(inlineSkillName, { exact: true })).toBeVisible();
 
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
       const pickerSearch = await openSkillPicker(page);
       await expectSkillInPicker(page, pickerSearch, DEPLOYMENT_SKILL_NAME);
       await expectSkillInPicker(page, pickerSearch, inlineSkillName);
@@ -477,7 +477,7 @@ test.describe('Agent Builder skills', () => {
       await selectAgent(page, form, agentName);
       await expect(form.getByText(DEPLOYMENT_SKILL_NAME, { exact: true })).toBeHidden();
       await expect(form.getByText(inlineSkillName, { exact: true })).toBeHidden();
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       const disabledPickerSearch = await openSkillPicker(page);
       await expectSkillAbsentFromPicker(page, disabledPickerSearch, DEPLOYMENT_SKILL_NAME);
@@ -575,7 +575,7 @@ test.describe('Agent Builder skills', () => {
       await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
 
       futureSkill = await createInlineSkill(page, token, futureSkillName);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
       const useAllPickerSearch = await openSkillPicker(page);
       await expectSkillInPicker(page, useAllPickerSearch, futureSkillName);
       await closeSkillPicker(page, useAllPickerSearch);
@@ -628,7 +628,7 @@ test.describe('Agent Builder skills', () => {
       );
       await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
 
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
       const disabledPickerSearch = await openSkillPicker(page);
       await expectSkillAbsentFromPicker(page, disabledPickerSearch, futureSkillName);
       await closeSkillPicker(page, disabledPickerSearch);
@@ -683,7 +683,7 @@ test.describe('Agent Builder skills', () => {
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
       const skillsDialog = await openSkillsDialog(page, form);
-      await skillsDialog.getByRole('button', { name: 'Create Skill', exact: true }).click();
+      await skillsDialog.getByRole('button', { name: 'Create skill', exact: true }).click();
 
       const createSkillDialog = page.getByRole('dialog', { name: 'Create skill' });
       await expect(createSkillDialog).toBeVisible();

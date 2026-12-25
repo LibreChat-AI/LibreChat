@@ -13,7 +13,7 @@ async function openEditPreset(page: Page, title: string) {
   await item.hover();
   const row = item.locator('..');
   await row.getByRole('button', { name: 'Edit' }).click();
-  const editor = page.getByRole('dialog', { name: new RegExp(`Edit Preset.*${title}`) });
+  const editor = page.getByRole('dialog', { name: new RegExp(`Edit preset.*${title}`) });
   await expect(editor).toBeVisible();
   return editor;
 }
@@ -42,11 +42,11 @@ test.describe('Edit Preset clears emptied fields', () => {
       await page.getByTestId('presets-button').first().click();
       const presets = page.getByRole('dialog', { name: 'Presets' });
       await expect(presets).toBeVisible();
-      await presets.getByRole('button', { name: 'Save As Preset' }).click();
+      await presets.getByRole('button', { name: 'Save as preset' }).click();
 
-      const saveDialog = page.getByRole('dialog', { name: 'Save As Preset' });
+      const saveDialog = page.getByRole('dialog', { name: 'Save as preset' });
       await expect(saveDialog).toBeVisible();
-      await saveDialog.getByRole('textbox', { name: 'Preset Name' }).fill(title);
+      await saveDialog.getByRole('textbox', { name: 'Preset name' }).fill(title);
       const createRes = page.waitForResponse(
         (res) => res.url().endsWith('/api/presets') && res.request().method() === 'POST',
       );

@@ -479,7 +479,7 @@ test.describe('pending form and confirmation button geometry', () => {
     const revokeTrigger = settings.locator('button[aria-labelledby="revoke-info-label"]');
     await revokeTrigger.scrollIntoViewIfNeeded();
     await revokeTrigger.click();
-    const revokeDialog = page.getByRole('dialog', { name: 'Revoke Keys' });
+    const revokeDialog = page.getByRole('dialog', { name: 'Revoke keys' });
     await assertStablePendingConfirmation({
       page,
       dialog: revokeDialog,

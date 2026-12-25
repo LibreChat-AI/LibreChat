@@ -2,7 +2,7 @@ import { devices, expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from '../agents.helpers';
 
-const TOOL_LIBRARY = 'Tool Library';
+const TOOL_LIBRARY = 'Tool library';
 /** The dialog's own open animation moves it by a fraction of a pixel per frame,
  *  so geometry is only meaningful once two consecutive reads agree. */
 const STABLE_EPSILON = 0.5;

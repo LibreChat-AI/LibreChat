@@ -73,6 +73,9 @@ export const describeCadence = (
   }
   const { frequency, hour, minute, daysOfWeek } = cadence;
   if (frequency === 'hourly') {
+    if (minute === 0) {
+      return localize('com_ui_schedule_runs_hourly_start');
+    }
     return localize('com_ui_schedule_runs_hourly', {
       minute: String(minute).padStart(2, '0'),
     });

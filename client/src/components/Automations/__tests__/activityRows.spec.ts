@@ -215,6 +215,18 @@ describe('an event run that went without its tools', () => {
     });
   });
 
+  it('leaves out an agent it cannot name instead of showing its id', () => {
+    const [run] = buildActivityRows({
+      scheduleRuns: [scheduleRuns[0]],
+      schedulesById,
+      eventEntries: [],
+      nameOf: () => undefined,
+      localize,
+    });
+    expect(run.detail).toBe('com_ui_automations_trigger_schedule');
+    expect(rowFor({ status: 'success' }).detail).not.toContain(eventEntries[0].agentId);
+  });
+
   it('keeps the result of a run that failed, and no code it has no words for', () => {
     const row = rowFor({ status: 'error', withheld: 'something_new' });
     expect(row.statusLabel).toBe('com_ui_automations_result_failed');

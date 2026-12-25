@@ -64,7 +64,7 @@ async function addMCPServerTools(page: Page, form: Locator) {
   await expect(form.getByText('Tools', { exact: true })).toBeVisible();
   await form.getByRole('button', { name: 'Add tools' }).click();
 
-  const dialog = page.getByRole('dialog', { name: 'Tool Library' });
+  const dialog = page.getByRole('dialog', { name: 'Tool library' });
   await expect(dialog).toBeVisible();
 
   await dialog.getByRole('textbox', { name: 'Search tools…' }).fill(MCP_SERVER_NAME);
@@ -106,7 +106,7 @@ test.describe('agent builder MCP tools', () => {
     });
     const form = await openAgentBuilder(page, { navigate: false });
     await form.getByRole('button', { name: 'Add tools' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Tool Library' });
+    const dialog = page.getByRole('dialog', { name: 'Tool library' });
     await dialog.getByRole('textbox', { name: 'Search tools…' }).fill(MCP_SERVER_NAME);
     const serverCard = dialog.getByRole('button', { name: new RegExp(MCP_SERVER_TITLE) }).first();
     await expect(serverCard).toBeVisible();
@@ -195,7 +195,7 @@ test.describe('agent builder MCP tools', () => {
       ).toHaveValue(INSTRUCTIONS);
       await expectSelectedMCPServerTools(reopenedForm);
 
-      await reopenedForm.getByRole('button', { name: 'Select Agent' }).click();
+      await reopenedForm.getByRole('button', { name: 'Select agent' }).click();
 
       const response = await sendMessageAndWaitForCompletion(page, `hello from ${agentName}`);
       expect(response.ok()).toBeTruthy();

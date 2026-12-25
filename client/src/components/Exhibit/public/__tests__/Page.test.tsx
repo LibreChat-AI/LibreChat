@@ -132,7 +132,7 @@ it('offers to try again when the server failed', async () => {
   open.mockRejectedValueOnce(failure(500));
   visit();
   expect(
-    await screen.findByRole('heading', { name: 'The artifact could not be loaded.' }),
+    await screen.findByRole('heading', { name: 'The artifact could not be loaded' }),
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByTestId('frame')).toBeInTheDocument());

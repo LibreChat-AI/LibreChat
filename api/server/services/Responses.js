@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createInteractiveResponsesHost,
+  cancelPausedA2ATasks,
   createKeyAuthority,
   createPrivateTextCipher,
   createAgentTriggerProducerBinding,
@@ -68,6 +69,7 @@ const dependencies = {
   getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
+  cancelPausedA2A: cancelPausedA2ATasks,
 };
 const host = createInteractiveResponsesHost({
   ...dependencies,

@@ -6,6 +6,7 @@ import { captureRunToolApprovalBindings, describeRememberedToolApprovals } from 
 import { captureCodeExecutionApprovalBinding } from '../execution';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { collectAllowAlwaysAliases } from './allow';
+import { getA2APausedTasks } from '../a2a/run';
 import { buildPendingAction } from './policy';
 
 export interface CaptureRunPendingActionInput {
@@ -13,11 +14,11 @@ export interface CaptureRunPendingActionInput {
   payload: Agents.HumanInterruptPayload;
   agents: Parameters<typeof captureCodeExecutionApprovalBinding>[0];
   /** Complete initialized graph, including lazy/executing child participants. */
-  resumeAgentIds: readonly string[];
+  resumeAgentIds?: readonly string[];
   aliases: readonly MCPToolAlias[];
   context: Omit<
     PendingActionContext,
-    'codeExecutionBinding' | 'toolApprovalAliases' | 'resumeAgentIds'
+    'codeExecutionBinding' | 'toolApprovalAliases' | 'resumeAgentIds' | 'a2aPausedTasks'
   >;
 }
 
@@ -30,13 +31,16 @@ export function captureRunPendingAction({
   aliases,
   context,
 }: CaptureRunPendingActionInput): Agents.PendingAction {
-  const participants = [...new Set(resumeAgentIds)].sort();
-  if (
-    participants.length === 0 ||
-    participants.length > MAX_SUBAGENT_GRAPH_NODES ||
-    participants.some((id) => typeof id !== 'string' || !id)
-  )
-    throw new Error('Agent resume participants are unavailable');
+  let participants: string[] | undefined;
+  if (resumeAgentIds !== undefined) {
+    participants = [...new Set(resumeAgentIds)].sort();
+    if (
+      participants.length === 0 ||
+      participants.length > MAX_SUBAGENT_GRAPH_NODES ||
+      participants.some((id) => typeof id !== 'string' || !id)
+    )
+      throw new Error('Agent resume participants are unavailable');
+  }
   const codeExecutionBinding =
     payload.type === 'tool_approval' &&
     payload.action_requests.some(
@@ -50,12 +54,13 @@ export function captureRunPendingAction({
     describeRememberedToolApprovals(payload, toolApprovalBindings, run),
     {
       ...context,
-      resumeAgentIds: participants,
+      ...(participants != null ? { resumeAgentIds: participants } : {}),
       codeExecutionBinding,
       toolApprovalAliases: collectAllowAlwaysAliases(
         payload.type === 'tool_approval' ? payload : undefined,
         aliases,
       ),
+      a2aPausedTasks: getA2APausedTasks(run),
     },
   );
   action.toolApprovalBindings = toolApprovalBindings;

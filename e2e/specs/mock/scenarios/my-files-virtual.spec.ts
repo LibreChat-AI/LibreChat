@@ -275,7 +275,7 @@ test('filters and sorts files without scrolling the surrounding dialog @scenario
     files[FILE_COUNT - 1].filename,
   );
   await search.fill('missing-name');
-  await expect(table).toContainText('No results.');
+  await expect(table).toContainText('No results');
   await search.clear();
   const desktop = await dialog.boundingBox();
   expect(desktop!.width).toBeCloseTo(1024, 0);
@@ -468,7 +468,7 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   expect((await dialog.locator('#my-files-trash-list').boundingBox())!.y).toBeCloseTo(filesTop, 0);
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
   await page.getByRole('menuitem', { name: 'Restore' }).click();
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await expect(dialog.getByText('Trash is empty')).toBeVisible();
   await dialog.getByRole('radio', { name: 'Files', exact: true }).click();
   await move();
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
@@ -516,7 +516,7 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await expect(page.getByRole('menuitem', { name: 'Delete permanently' })).toBeFocused();
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
   await purge.getByRole('button', { name: 'Delete permanently' }).click();
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await expect(dialog.getByText('Trash is empty')).toBeVisible();
 });
 
 test('an open Trash view drops a file when its restore deadline passes @scenario:my-files-trash-expiry', async ({
@@ -549,7 +549,7 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
   });
   await expect(restore).toBeVisible();
   await page.clock.fastForward(timeout);
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await expect(dialog.getByText('Trash is empty')).toBeVisible();
   await expect(restore).toHaveCount(0);
 });
 
@@ -704,7 +704,7 @@ test('switches Files and Trash via animated Radio and supports shift-range, keyb
   await page.keyboard.press('ArrowRight');
   await expect(trashRadio).toBeFocused();
   await expect(trashRadio).toHaveAttribute('aria-checked', 'true');
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await expect(dialog.getByText('Trash is empty')).toBeVisible();
   await page.keyboard.press('ArrowLeft');
   await expect(filesRadio).toBeFocused();
   await expect(filesRadio).toHaveAttribute('aria-checked', 'true');

@@ -10,7 +10,7 @@ describe('focus after Settings closes', () => {
     ['Escape', () => userEvent.keyboard('{Escape}')],
     [
       'the close button',
-      () => userEvent.click(screen.getByRole('button', { name: 'Close Settings' })),
+      () => userEvent.click(screen.getByRole('button', { name: 'Close settings' })),
     ],
   ])('returns to the account button with %s', async (_way, close) => {
     render(
@@ -19,7 +19,7 @@ describe('focus after Settings closes', () => {
         <Settings />
       </>,
     );
-    const account = screen.getByRole('button', { name: 'Account Settings' });
+    const account = screen.getByRole('button', { name: 'Account settings' });
     await userEvent.click(account);
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Settings' }));
     await screen.findByRole('dialog', { name: 'Settings' }, { timeout: 15000 });

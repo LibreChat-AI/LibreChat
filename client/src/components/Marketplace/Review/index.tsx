@@ -181,7 +181,7 @@ export default function Review() {
   if (!isLoading && config?.marketplaceModerator !== true) {
     return <Navigate to={MARKETPLACE_PATH} replace />;
   }
-  const title = localize('com_marketplace_moderation');
+  const title = localize('com_marketplace_review');
   return (
     <WorkspaceShell section="marketplace" title={title}>
       <Back

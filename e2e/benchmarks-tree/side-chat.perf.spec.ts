@@ -306,7 +306,7 @@ test('what a conversation open beside the chat costs the chat on screen', async 
   await openChatHistory(page);
   const row = conversationRow(page, besideUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await measure('opening the panel', async () => {
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();

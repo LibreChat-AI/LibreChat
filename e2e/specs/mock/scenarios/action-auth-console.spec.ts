@@ -30,7 +30,7 @@ async function openAction(page: Page, name: string) {
   await page.getByRole('option', { name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await library.getByRole('button', { name: 'Create new…' }).click();
   await page.getByRole('menuitem', { name: 'Actions' }).click();
   const action = page.getByRole('dialog', { name: 'New action' });
@@ -64,7 +64,7 @@ test.describe('action auth console', () => {
 
       await action.getByRole('button', { name: /^None/ }).click();
       const dialog = page.getByRole('dialog', { name: 'Authentication' });
-      await dialog.getByRole('radio', { name: 'API Key' }).click();
+      await dialog.getByRole('radio', { name: 'API key' }).click();
       await dialog.locator('#auth-api-key').fill(API_KEY);
       await dialog.getByRole('button', { name: 'Done' }).click();
       await expect(dialog).toBeHidden();

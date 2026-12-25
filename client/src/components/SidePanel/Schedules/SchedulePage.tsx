@@ -174,7 +174,7 @@ function ScheduleEditor({
       <Back
         parent={localize('com_ui_automations')}
         backLabel={localize('com_ui_schedule_back')}
-        name={base?.name || name || localize('com_ui_schedule_new')}
+        name={base?.name || name || localize('com_ui_automations_new')}
         unsaved={pending && !readOnly}
         description={localize('com_ui_schedule_leave_desc')}
         onLeave={onLeave}

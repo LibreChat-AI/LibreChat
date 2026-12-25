@@ -59,7 +59,7 @@ test.describe('MCP OAuth stream resume', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       await sendMessageAndWaitForCompletion(page, replyPrompt(`oauth-resume-${Date.now()}`));
       const persistedConversationId = new URL(page.url()).pathname.split('/').pop();

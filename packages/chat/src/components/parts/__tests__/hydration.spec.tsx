@@ -198,7 +198,7 @@ describe('previewed tool-call parts', () => {
 
     fireEvent.click(screen.getByText('toggle'));
     const alert = await screen.findByRole('alert', undefined, { timeout: 5_000 });
-    expect(alert).toHaveTextContent("Couldn't load the full tool call.");
+    expect(alert).toHaveTextContent("Couldn't load the full tool call");
     expect(screen.getByTestId('output')).toHaveTextContent('…');
 
     fireEvent.click(screen.getByText('Retry'));
@@ -316,7 +316,7 @@ describe('task-authorized tool preview loading', () => {
 
   it('keeps a view-only nested preview from requesting private child messages', async () => {
     renderPart(previewPart(), { sole: true, contentQuery: null });
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the full tool call.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the full tool call");
     expect(screen.queryByText('Retry')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(getToolCallPart).not.toHaveBeenCalled();
@@ -365,7 +365,7 @@ describe('a previewed tool call under a host that cannot load stored calls', () 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByText('toggle'));
-    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the full tool call.");
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the full tool call");
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
     expect(screen.getByTestId('output')).toHaveTextContent('…');
     expect(getToolCallPart).not.toHaveBeenCalled();

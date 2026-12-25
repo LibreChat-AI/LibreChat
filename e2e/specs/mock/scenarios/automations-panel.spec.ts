@@ -129,7 +129,7 @@ test.describe('automations side panel and workspace list', () => {
     await expect(subRow).toHaveCount(0);
 
     await filter.fill('no-such-automation-xyz');
-    await expect(panel.getByText('No automation matches these filters.')).toBeVisible();
+    await expect(panel.getByText('No automation matches these filters')).toBeVisible();
     await filter.clear();
     await expect(scheduleRow).toBeVisible();
     await expect(subRow).toBeVisible();

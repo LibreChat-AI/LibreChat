@@ -146,7 +146,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     const recovery = first.dialog.getByRole('button', { name: 'Open Discord settings' });
     await recovery.focus();
     await page.keyboard.press('Enter');
-    const settings = page.getByRole('dialog', { name: /Settings/ });
+    const settings = page.getByRole('dialog', { name: /Settings/i });
     await expect(
       settings.getByRole('button', { name: 'Manage Discord applications' }),
     ).toBeVisible();

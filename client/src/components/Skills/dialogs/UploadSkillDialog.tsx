@@ -204,7 +204,9 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
               ) : (
                 <Upload className="text-text-secondary size-8" aria-hidden="true" />
               )}
-              {localize('com_ui_skill_upload_drag')}
+              <span className="pointer-coarse:hidden">{localize('com_ui_skill_upload_drag')}</span>
+              {/* A finger has nothing to drag. */}
+              <span className="pointer-fine:hidden">{localize('com_ui_import_choose')}</span>
             </button>
 
             {failure != null && failure.files.length > 0 && (

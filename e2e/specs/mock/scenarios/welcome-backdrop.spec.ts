@@ -97,8 +97,8 @@ test.describe('welcome backdrop', () => {
     expect(await settledCount(page)).toBe(1);
 
     /** A temporary chat retitles the welcome screen, which animates the new title. */
-    await page.getByRole('button', { name: 'Temporary Chat' }).first().click();
-    await expect(page.locator('main .split-parent')).toContainText('Temporary Chat');
+    await page.getByRole('button', { name: 'Temporary chat' }).first().click();
+    await expect(page.locator('main .split-parent')).toContainText('Temporary chat');
     await page.waitForTimeout(2500);
     expect(await settledCount(page)).toBe(1);
   });

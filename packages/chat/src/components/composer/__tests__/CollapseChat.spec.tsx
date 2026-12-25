@@ -22,11 +22,11 @@ describe('CollapseChat', () => {
       <CollapseChat isScrollable isCollapsed={false} setIsCollapsed={setIsCollapsed} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse Chat' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse chat' }));
     const toggle = setIsCollapsed.mock.calls[0][0] as (prev: boolean) => boolean;
     expect(toggle(false)).toBe(true);
 
     rerender(<CollapseChat isScrollable isCollapsed setIsCollapsed={setIsCollapsed} />);
-    expect(screen.getByRole('button', { name: 'Expand Chat' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand chat' })).toBeInTheDocument();
   });
 });

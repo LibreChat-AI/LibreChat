@@ -47,7 +47,7 @@ test('an earlier conversation opens beside the one on screen and takes a turn th
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
 
   /** The earlier conversation is beside the current one, which has not moved. */
@@ -79,7 +79,7 @@ test('an earlier conversation opens beside the one on screen and takes a turn th
   /** The chat on screen cannot be opened beside itself. */
   const currentRow = conversationRow(page, currentUrl);
   await currentRow.hover();
-  await currentRow.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await currentRow.getByRole('button', { name: 'Conversation menu options' }).click();
   await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Open beside chat' })).toHaveCount(0);
 });
@@ -98,7 +98,7 @@ test('a turn in a side chat shows its message once while the reply streams @scen
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });
@@ -155,7 +155,7 @@ test('a reply read in a side chat is acknowledged @scenario:side-chat-reply-is-m
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });
@@ -185,7 +185,7 @@ test('a reply in a side chat is read out when it ends @scenario:side-chat-reply-
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });
@@ -250,7 +250,7 @@ test.describe('on a small screen', () => {
 
     await openChatHistory(page);
     const row = conversationRow(page, earlierUrl);
-    await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+    await row.getByRole('button', { name: 'Conversation menu options' }).click();
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
 
     /** There is no room beside the chat here: the conversation opens as a sheet over it. */
@@ -281,14 +281,14 @@ test('a saved conversation beside a temporary chat keeps its turns @scenario:sid
   /** The chat on screen is a new one the reader has made temporary. */
   await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
-  const temporary = page.getByRole('button', { name: 'Temporary Chat' });
+  const temporary = page.getByRole('button', { name: 'Temporary chat' });
   await temporary.click();
   await expect(temporary).toHaveAttribute('aria-pressed', 'true');
 
   await openChatHistory(page);
   const row = conversationRow(page, savedUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(saved), { timeout: 30_000 });

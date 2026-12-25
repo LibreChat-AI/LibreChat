@@ -9,7 +9,7 @@ import type { Page } from '@playwright/test';
  */
 
 const INCOGNITO = 'svg.lucide-hat-glasses';
-const TOGGLE = 'button[aria-label="Temporary Chat"]';
+const TOGGLE = 'button[aria-label="Temporary chat"]';
 
 test.describe('temporary chat mark', () => {
   test('turning temporary chat on marks it with the incognito icon @scenario:temporary-chat-marked-with-incognito-icon', async ({
@@ -28,7 +28,7 @@ test.describe('temporary chat mark', () => {
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 
     /** The welcome screen takes over the explanation, under the same mark. */
-    await expect(page.getByText('Temporary Chat', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Temporary chat', { exact: true }).first()).toBeVisible();
     await expect(page.locator(INCOGNITO)).toHaveCount(2);
     expect(await strokeOnly(page)).toBe(true);
 

@@ -61,7 +61,7 @@ test.describe('Claude Haiku model parameters', () => {
     await expect(reasoning.getByRole('switch', { name: /^Thinking/ }).first()).toBeVisible();
     await expect(reasoning.getByText('Effort', { exact: true }).first()).toBeVisible();
 
-    await expect(page.getByText('Thinking Budget')).toHaveCount(0);
+    await expect(page.getByText('Thinking budget')).toHaveCount(0);
     await expect(page.getByText('Temperature', { exact: true })).toHaveCount(0);
     await expect(page.getByText('Top P', { exact: true })).toHaveCount(0);
     await expect(page.getByText('Top K', { exact: true })).toHaveCount(0);
@@ -74,7 +74,7 @@ test.describe('Claude Haiku model parameters', () => {
 
     const reasoning = page.getByRole('region', { name: 'Reasoning' });
     await expect(reasoning.getByRole('switch', { name: /^Thinking/ }).first()).toBeVisible();
-    await expect(reasoning.getByText('Thinking Budget')).toBeVisible();
+    await expect(reasoning.getByText('Thinking budget')).toBeVisible();
     await expect(page.getByText('Temperature', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Top P', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Top K', { exact: true }).first()).toBeVisible();

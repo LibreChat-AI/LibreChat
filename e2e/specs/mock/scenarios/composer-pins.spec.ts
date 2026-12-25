@@ -187,7 +187,7 @@ test.describe('composer pins', () => {
       await withDefaultPinnedTools(page, undefined);
       await openMockChat(page);
 
-      const chip = toolChip(page, 'File Search');
+      const chip = toolChip(page, 'File search');
       await expect(chip).toHaveCount(0);
 
       const messageInput = page.getByRole('textbox', { name: 'Message input' });
@@ -198,21 +198,21 @@ test.describe('composer pins', () => {
       await expect(paletteSearch(page)).toBeFocused();
       await settleCatalog(page);
       await expect(paletteSearch(page)).toBeFocused();
-      await page.keyboard.type('File Search');
+      await page.keyboard.type('File search');
       await expect(
-        palette(page).getByRole('button', { name: 'File Search', exact: true }),
+        palette(page).getByRole('button', { name: 'File search', exact: true }),
       ).toBeVisible();
       await settleRows(page);
 
       /* The row's own actions follow the search field in the tab order, the pin first. */
-      const pin = palette(page).getByRole('button', { name: 'Pin File Search', exact: true });
+      const pin = palette(page).getByRole('button', { name: 'Pin File search', exact: true });
       await page.keyboard.press('Tab');
       await expect(pin).toBeFocused();
       await expect(pin).toHaveAttribute('aria-pressed', 'false');
       await page.keyboard.press('Space');
       await expect(pin).toHaveAttribute('aria-pressed', 'true');
       await expect(chip).toBeVisible();
-      await expect(chip.getByRole('button', { name: 'File Search', exact: true })).toHaveAttribute(
+      await expect(chip.getByRole('button', { name: 'File search', exact: true })).toHaveAttribute(
         'aria-pressed',
         'false',
       );

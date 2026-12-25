@@ -688,6 +688,8 @@ export namespace Agents {
      * eligibility against them before remembering a tool.
      */
     toolApprovalAliases?: Array<{ name: string; aliasName: string }>;
+    /** Server-only remote A2A tasks waiting for an answer, canceled on stop or expiry. */
+    a2aPausedTasks?: Array<{ runtimeId: string; taskId: string }>;
   }
 
   export interface CodeExecutionApprovalTargetBinding {

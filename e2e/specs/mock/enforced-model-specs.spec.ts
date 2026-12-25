@@ -26,7 +26,7 @@ type AgentStartResponse = {
 
 async function createProject(page: Page, name: string): Promise<string> {
   await page.goto('/projects', { timeout: 10000 });
-  await page.getByRole('button', { name: 'New Project' }).first().click();
+  await page.getByRole('button', { name: 'New project' }).first().click();
 
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);

@@ -36,11 +36,11 @@ test('Hydrogen chat offers Extra High thinking and retains it after reload @scen
   await selectModelSpec(page, 'Hydrogen Fixture');
   await openPanel(page, 'parameters', 'Parameters');
   const reasoning = page.getByRole('region', { name: 'Reasoning' });
-  const slider = reasoning.getByRole('slider', { name: 'Thinking Level' });
+  const slider = reasoning.getByRole('slider', { name: 'Thinking level' });
   await slider.focus();
   await slider.press('End');
-  await expect(reasoning.getByRole('textbox', { name: 'Thinking Level' })).toHaveValue(
-    'Extra High',
+  await expect(reasoning.getByRole('textbox', { name: 'Thinking level' })).toHaveValue(
+    'Extra high',
   );
   await closeMobileDrawer(page);
   await expectHydrogenConfig(page, 'XHIGH');

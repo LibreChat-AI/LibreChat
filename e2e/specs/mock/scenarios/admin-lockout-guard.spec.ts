@@ -33,7 +33,7 @@ async function answerSaves(page: Page, feature: string, status = 200): Promise<S
 
 async function openMarketplaceSettings(page: Page): Promise<Locator> {
   await page.goto('/agents/all', { timeout: 15000 });
-  await page.getByRole('button', { name: 'Admin Settings' }).click();
+  await page.getByRole('button', { name: 'Admin settings' }).click();
   const dialog = page.getByRole('dialog', { name: 'Admin Settings - Marketplace' });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   return dialog;
@@ -42,7 +42,7 @@ async function openMarketplaceSettings(page: Page): Promise<Locator> {
 async function openPromptsSettings(page: Page): Promise<Locator> {
   await page.goto('/c/new', { timeout: 15000 });
   await openPanel(page, 'prompts', 'Prompts');
-  await page.getByRole('button', { name: 'Admin Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Admin settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Admin Settings - Prompts' });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   return dialog;
@@ -63,7 +63,7 @@ function lockoutConfirmation(page: Page, feature: string) {
   return {
     dialog,
     input: dialog.getByLabel('Type ADMIN to confirm'),
-    confirm: dialog.getByRole('button', { name: 'Turn Off for Admins' }),
+    confirm: dialog.getByRole('button', { name: 'Turn off for admins' }),
     cancel: dialog.getByRole('button', { name: 'Cancel' }),
   };
 }

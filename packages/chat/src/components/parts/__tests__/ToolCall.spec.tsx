@@ -225,7 +225,7 @@ describe('ToolCall', () => {
   it('uses a friendly label for the set_memory tool', () => {
     renderWithRecoil(<ToolCall {...mockProps} name="set_memory" />);
 
-    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran Save Memory');
+    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran Save memory');
     expect(screen.queryByText(/set_memory/)).not.toBeInTheDocument();
   });
 

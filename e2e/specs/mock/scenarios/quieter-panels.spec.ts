@@ -152,7 +152,7 @@ test.describe('quieter management panels', () => {
       await expectScheduleHeldBack();
 
       await filter.fill('no matching schedule');
-      await expect(panel.getByText('No automation matches these filters.')).toBeVisible();
+      await expect(panel.getByText('No automation matches these filters')).toBeVisible();
       await expectScheduleHeldBack();
       await filter.clear();
       await expect(panel.getByTestId('automation-row')).toHaveCount(count);
@@ -270,7 +270,7 @@ test.describe('quieter management panels', () => {
       failRequests = true;
       await page.reload();
       await openPanel(page, 'automations', 'Automations');
-      await expect(panel.getByText('This could not be loaded.')).toBeVisible({ timeout: 20_000 });
+      await expect(panel.getByText('This could not be loaded')).toBeVisible({ timeout: 20_000 });
       await expect(rows).toHaveCount(0);
       await expect(newAutomation(page)).toBeVisible();
       failRequests = false;
@@ -439,8 +439,8 @@ test.describe('quieter management panels', () => {
     try {
       await page.goto('/c/new');
       await openPanel(page, 'bookmarks', 'Bookmarks');
-      const edit = page.getByRole('button', { name: 'Edit Bookmark', exact: true });
-      const remove = page.getByRole('button', { name: 'Delete Bookmark', exact: true });
+      const edit = page.getByRole('button', { name: 'Edit bookmark', exact: true });
+      const remove = page.getByRole('button', { name: 'Delete bookmark', exact: true });
       await expect(page.getByText(bookmark.tag, { exact: true })).toBeVisible();
 
       await edit.focus();

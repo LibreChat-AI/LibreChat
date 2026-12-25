@@ -71,13 +71,13 @@ async function readTitleStream(page: Page, conversationId: string, authorization
 
 async function openConversationMenu(conversation: Locator) {
   await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
 }
 
 async function renameConversation(page: Page, conversation: Locator, title: string) {
   await openConversationMenu(conversation);
   await page.getByRole('menuitem', { name: 'Rename' }).click();
-  const titleInput = conversation.getByRole('textbox', { name: 'New Conversation Title' });
+  const titleInput = conversation.getByRole('textbox', { name: 'New conversation title' });
   await expect(titleInput).toBeVisible();
   await titleInput.fill(title);
   await conversation.getByRole('button', { name: 'Save' }).click();
@@ -173,10 +173,10 @@ test.describe('conversation management', () => {
       await expect(row.getByRole('link', { name: /, Generating\.\.\.$/ })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();
-      await expect(row.getByRole('button', { name: 'Conversation Menu Options' })).toBeFocused();
+      await expect(row.getByRole('button', { name: 'Conversation menu options' })).toBeFocused();
       await row.click({ button: 'right' });
       await page.getByRole('menuitem', { name: 'Rename' }).click();
-      const titleInput = row.getByRole('textbox', { name: 'New Conversation Title' });
+      const titleInput = row.getByRole('textbox', { name: 'New conversation title' });
       await titleInput.fill(renamedTitle);
       const [renamed] = await Promise.all([
         page.waitForResponse(
@@ -319,7 +319,7 @@ test.describe('conversation management', () => {
       await expect(page.getByRole('menuitem', { name: 'Archive', exact: true })).toBeEnabled();
       await expect(row.getByRole('link', { name: /, Generating\.\.\.$/ })).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(row.getByRole('button', { name: 'Conversation Menu Options' })).toBeFocused();
+      await expect(row.getByRole('button', { name: 'Conversation menu options' })).toBeFocused();
     });
   }
 
@@ -346,7 +346,7 @@ test.describe('conversation management', () => {
     await expect(row.getByRole('link', { name: /, Generating\.\.\.$/ })).toBeVisible();
     await row.click({ button: 'right' });
     await expect(page.getByRole('menu')).toBeVisible();
-    const trigger = row.getByRole('button', { name: 'Conversation Menu Options' });
+    const trigger = row.getByRole('button', { name: 'Conversation menu options' });
     const originalTrigger = await trigger.elementHandle();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
@@ -396,7 +396,7 @@ test.describe('conversation management', () => {
           await expect.poll(async () => !!(await titleRequest())).toBe(true);
         await row.click({ button: 'right' });
         await page.getByRole('menuitem', { name: 'Rename' }).click();
-        await row.getByRole('textbox', { name: 'New Conversation Title' }).fill(renamedTitle);
+        await row.getByRole('textbox', { name: 'New conversation title' }).fill(renamedTitle);
         const [renameResponse] = await Promise.all([
           page.waitForResponse(
             (response) =>
