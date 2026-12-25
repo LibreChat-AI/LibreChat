@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 } from 'uuid';
 import { ArrowUpRight, Clock, OctagonPause, X, Zap } from 'lucide-react';
 import {
-  DIALOG_FRAME_CLASSES,
   cn,
   Alert,
   Button,
@@ -1724,10 +1723,8 @@ export default function SubagentThreadPanel({
       role={isMobile ? 'dialog' : 'region'}
       aria-modal={isMobile || undefined}
       aria-label={localize('com_ui_subagent_thread_panel')}
-      className={cn(
-        'text-text-primary relative flex h-full w-full flex-col overflow-hidden',
-        isMobile ? DIALOG_FRAME_CLASSES : 'bg-surface-primary-alt',
-      )}
+      data-chat-sheet={isMobile ? '' : undefined}
+      className="bg-surface-primary-alt text-text-primary relative flex h-full w-full flex-col overflow-hidden"
     >
       {/* The main chat header's own shape: a 3.25rem bar that floats over the
           thread and fades into it, so the conversation scrolls under it and
