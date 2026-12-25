@@ -5164,6 +5164,9 @@ export const interfaceSchema = z
           fixedDispatch: z.boolean().optional(),
           admissionConcurrency: z.number().int().min(1).max(100).optional(),
           fireConcurrency: z.number().int().min(1).optional(),
+          /** Minutes a due schedule may wait for a free place before it is given up as missed,
+           *  the whole deployment's. Default 60. */
+          startWithinMinutes: z.number().int().min(5).max(1440).optional(),
           mcpConsent: z
             .object({
               enabled: z.boolean().optional(),

@@ -85,7 +85,16 @@ function isClientRequestConflict(error: unknown): boolean {
 export interface ClaimDueScheduleParams {
   instanceId: string;
   leaseMs: number;
+  /** Only this owner's. */
+  user?: string | Types.ObjectId;
+  /** Only occurrences due at or after this. */
+  notBefore?: Date;
+  /** Only occurrences due before this. */
+  before?: Date;
 }
+
+/** A due occurrence nobody holds: whose it is, and since when it waits. */
+export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
 
 export interface RecordRunOutcomeParams {
   scheduleId: string;
@@ -234,6 +243,8 @@ export type ScheduleMethods = {
   getSchedulesByUser: (userId: string | Types.ObjectId) => Promise<ISchedule[]>;
   countSchedulesByUser: (userId: string | Types.ObjectId) => Promise<number>;
   claimDueSchedule: (params: ClaimDueScheduleParams) => Promise<ISchedule | null>;
+  /** The occurrences `claimDueSchedule` could claim from `notBefore` on, longest waiting first. */
+  getDueSchedules: (notBefore: Date, limit: number) => Promise<DueSchedule[]>;
   acquireManualRunLease: (
     id: string,
     userId: string | Types.ObjectId,
@@ -264,6 +275,11 @@ export type ScheduleMethods = {
   ) => Promise<boolean>;
   markCapacityFull: (at: Date, ids?: string[]) => Promise<void>;
   recordPendingMissed: (id: string) => Promise<void>;
+  /** Puts on record the occurrences that fell due while an earlier one waited for a place. */
+  recordPassedOver: (
+    schedule: Pick<ISchedule, 'id' | 'user' | 'tenantId' | 'configRevision'>,
+    occurrences: readonly Date[],
+  ) => Promise<void>;
   getSchedulesWithPendingMissed: (limit: number) => Promise<string[]>;
   disableSchedule: (
     id: string,
@@ -305,7 +321,12 @@ export type ScheduleMethods = {
     conversationId: string,
   ) => Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null>;
   reserveStartedRun: (data: Partial<IScheduleRun>) => Promise<TriggerRunReservation>;
-  getCapacityOccupancy: () => Promise<{ takenSlots: number[]; unslotted: number }>;
+  /** The places taken, and the owner of each run that is going. */
+  getCapacityOccupancy: () => Promise<{
+    takenSlots: number[];
+    unslotted: number;
+    owners: string[];
+  }>;
   requestRunAbort: (
     scheduleId: string,
     scheduledFor: Date,
@@ -1597,6 +1618,29 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return Schedule().countDocuments({ user: userId, deleting: { $ne: true } });
   }
 
+  const claimable = (
+    now: Date,
+    { notBefore, before }: Pick<ClaimDueScheduleParams, 'notBefore' | 'before'>,
+  ) => ({
+    enabled: true,
+    deleting: { $ne: true },
+    nextRunAt: { $lte: now, ...(notBefore && { $gte: notBefore }), ...(before && { $lt: before }) },
+    $or: [
+      { leaseUntil: { $exists: false } },
+      { leaseUntil: null },
+      { leaseUntil: { $lt: new Date(now.getTime() - LEASE_SKEW_MARGIN_MS) } },
+    ],
+  });
+
+  async function getDueSchedules(notBefore: Date, limit: number): Promise<DueSchedule[]> {
+    return Schedule()
+      .find(claimable(new Date(), { notBefore }))
+      .sort({ nextRunAt: 1 })
+      .select('-_id user nextRunAt')
+      .limit(limit)
+      .lean<DueSchedule[]>();
+  }
+
   /**
    * Atomically claims one due schedule by taking a lease. The per-document CAS
    * is the sole multi-instance dispatch arbiter: exactly one caller wins each
@@ -1615,19 +1659,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function claimDueSchedule(params: ClaimDueScheduleParams): Promise<ISchedule | null> {
     const claimToken = randomUUID();
     const now = new Date();
-    const takeoverCutoff = new Date(now.getTime() - LEASE_SKEW_MARGIN_MS);
     return Schedule()
       .findOneAndUpdate(
-        {
-          enabled: true,
-          deleting: { $ne: true },
-          nextRunAt: { $lte: now },
-          $or: [
-            { leaseUntil: { $exists: false } },
-            { leaseUntil: null },
-            { leaseUntil: { $lt: takeoverCutoff } },
-          ],
-        },
+        { ...claimable(now, params), ...(params.user != null && { user: params.user }) },
         {
           $set: {
             leaseUntil: new Date(now.getTime() + params.leaseMs),
@@ -1906,6 +1940,37 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     }
   }
 
+  /**
+   * Written settled, and past the schedule's card and streaks: the occurrence that waited is
+   * the one whose result those show, and it ends after these fell due.
+   */
+  async function recordPassedOver(
+    { id, user, tenantId, configRevision }: Parameters<ScheduleMethods['recordPassedOver']>[0],
+    occurrences: readonly Date[],
+  ): Promise<void> {
+    for (const scheduledFor of occurrences) {
+      await insertScheduleRun({
+        scheduleId: id,
+        scheduledFor,
+        user,
+        tenantId,
+        status: 'skipped_overlap',
+        error: 'previous_waiting',
+        firedAt: scheduledFor,
+        settledAt: new Date(),
+        bookkept: true,
+        ...(configRevision != null && { configRevision }),
+      });
+    }
+    if ((await Schedule().exists({ id, deleting: { $ne: true } })) == null) {
+      await ScheduleRun().deleteMany({
+        scheduleId: id,
+        scheduledFor: { $in: [...occurrences] },
+        status: 'skipped_overlap',
+      });
+    }
+  }
+
   async function getSchedulesWithPendingMissed(limit: number): Promise<string[]> {
     const rows = await Schedule()
       .find({ 'pendingMissed.scheduledFor': { $exists: true }, deleting: { $ne: true } })
@@ -2076,11 +2141,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    *  the bound stays conservative during rollout rather than transiently overshooting).
    *  Admission-only rows never dispatched and are excluded even if settlement crashed. A row
    *  with a `kind` is an event subscription's run, which takes no schedule place. */
-  async function getCapacityOccupancy(): Promise<{ takenSlots: number[]; unslotted: number }> {
+  async function getCapacityOccupancy(): ReturnType<ScheduleMethods['getCapacityOccupancy']> {
     const rows = await ScheduleRun()
       .find({ status: 'started', admissionOnly: { $ne: true }, kind: null })
-      .select('capacitySlot')
-      .lean<Array<{ capacitySlot?: number }>>();
+      .select('capacitySlot user')
+      .lean<Array<Pick<IScheduleRun, 'capacitySlot' | 'user'>>>();
     const takenSlots: number[] = [];
     let unslotted = 0;
     for (const row of rows) {
@@ -2090,7 +2155,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         unslotted += 1;
       }
     }
-    return { takenSlots, unslotted };
+    return { takenSlots, unslotted, owners: rows.map((row) => String(row.user)) };
   }
 
   /**
@@ -3289,6 +3354,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     getScheduleById,
     getSchedulesByUser,
     countSchedulesByUser,
+    getDueSchedules,
     claimDueSchedule,
     acquireManualRunLease,
     acquireResumeLease,
@@ -3299,6 +3365,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     advanceSchedule,
     markCapacityFull,
     recordPendingMissed,
+    recordPassedOver,
     getSchedulesWithPendingMissed,
     disableSchedule,
     insertScheduleRun,
