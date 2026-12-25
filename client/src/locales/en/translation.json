@@ -2371,6 +2371,7 @@
   "com_ui_command_exit_code": "exit code {{0}}",
   "com_ui_command_finished": "Ran command",
   "com_ui_command": "Command",
+  "com_ui_command_out_of_memory": "out of memory",
   "com_ui_command_terminated": "terminated by {{0}}",
   "com_ui_command_timed_out": "timed out",
   "com_ui_command_timeout_note": "Time limit reached. Output may be incomplete.",

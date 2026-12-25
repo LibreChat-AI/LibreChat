@@ -68,9 +68,22 @@ export function hasToolCallPreview(toolCall: ToolCallPreviewMarkers | null | und
 }
 
 /**
+ * The endings the attached-workspace `bash_tool` writes about a command, for `matchAll`. Groups, in
+ * order: exit code, signal, memory kill, timeout, truncated output. The memory peak and the run
+ * time are present only when the worker measured them.
+ */
+export const COMMAND_RESULT_MARKER: RegExp =
+  /\[(?:exit code: (-?\d+)|terminated by ([\w+-]+)|(killed: out of memory)(?:, peak memory about [^\]\n]+)?|(timed out)(?: after [^\]\n]+)?|(output truncated))\]/g;
+
+/**
  * The exit-status trailer the attached-workspace `bash_tool` appends to its output
  * (`formatCommandResult` in `packages/api/src/code/command.ts`), anchored to the end. Shared so
  * the card that reads the verdict and the server that bounds previews agree on its extent.
+ * Group 1 holds the endings, without the guidance that may follow them.
  */
-export const COMMAND_RESULT_TRAILER: RegExp =
-  /\n((?:\[(?:exit code: -?\d+|terminated by [\w+-]+|timed out|output truncated)\])+)((?:\nCommand reached timeoutMs: [^\n]*)?(?:\n\[directory hint: [^\n]*\])?)$/;
+export const COMMAND_RESULT_TRAILER: RegExp = new RegExp(
+  `\\n((?:${COMMAND_RESULT_MARKER.source})+)` +
+    '(?:\\nThe machine ran out of memory [^\\n]*)?' +
+    '(?:\\nCommand reached timeoutMs: [^\\n]*)?' +
+    '(?:\\n\\[directory hint: [^\\n]*\\])?$',
+);

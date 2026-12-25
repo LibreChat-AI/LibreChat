@@ -79,6 +79,9 @@ export default function BashCall({
     if (result?.timedOut === true) {
       return localize('com_ui_command_timed_out');
     }
+    if (result?.outOfMemory === true) {
+      return localize('com_ui_command_out_of_memory');
+    }
     if (result?.signal != null) {
       return localize('com_ui_command_terminated', { 0: result.signal });
     }
