@@ -48,6 +48,7 @@
     "backend": "cross-env NODE_ENV=production node api/server/index.js",
     "discord:worker": "cross-env NODE_ENV=production node api/server/discord-worker.js",
     "agent-host": "cross-env NODE_ENV=production node api/server/agent-host.js",
+    "agent-host:rights": "node config/agent-host-rights.js",
     "backend:inspect": "cross-env NODE_ENV=production node --inspect --expose-gc api/server/index.js",
     "backend:dev": "cross-env NODE_ENV=development npx nodemon api/server/index.js",
     "redis:single": "bash scripts/redis-mode.sh single",

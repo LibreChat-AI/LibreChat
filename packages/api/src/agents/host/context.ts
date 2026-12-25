@@ -119,12 +119,20 @@ export interface RunGrant {
   settings: Map<string, string>;
 }
 
+/** Has the web process count what the run's user did wrong. */
+export type RunViolationReport = (violation: {
+  type: string;
+  details: Record<string, unknown>;
+  score: number | string;
+}) => Promise<{ details: Record<string, unknown>; signedOut: boolean }>;
+
 interface RunContext {
   ticket: string;
   turn?: TurnGeneration;
   /** The project whose files the run uses. The web process checks it before it relies on it. */
   project?: string;
   secrets?: RunSecrets;
+  report?: RunViolationReport;
   grant?: RunGrant;
 }
 
@@ -140,6 +148,11 @@ export function getRunSecrets(): RunSecrets | undefined {
   return runs.getStore()?.secrets;
 }
 
+/** Undefined where this process counts violations itself. */
+export function getRunViolationReport(): RunViolationReport | undefined {
+  return runs.getStore()?.report;
+}
+
 /** Undefined for a run that was not handed over. */
 export function getRunGrant(): RunGrant | undefined {
   return runs.getStore()?.grant;
@@ -149,7 +162,7 @@ export function getRunGrant(): RunGrant | undefined {
 export function withRunTicket<T>(
   ticket: string,
   work: () => T,
-  lent: Pick<RunContext, 'secrets' | 'grant'> = {},
+  lent: Pick<RunContext, 'secrets' | 'report' | 'grant'> = {},
 ): T {
   return runs.run({ ticket, ...lent }, work);
 }

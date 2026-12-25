@@ -4,8 +4,8 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { RunSecrets, RunViolationReport } from './context';
 import type { TurnDependencies } from './turn';
-import type { RunSecrets } from './context';
 import { openRunGrant, parseRunHandover, restoreRunRequest } from './handover';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { tenantContextMiddleware } from '~/middleware/tenant';
@@ -63,6 +63,8 @@ export interface RunIntakeDependencies {
   turns: TurnDependencies;
   /** What a run asks the web process to open or sign. Unset: before the settings were read. */
   secrets?: () => RunSecrets | undefined;
+  /** Where violations are counted. Unset: before the settings were read. */
+  report?: () => RunViolationReport | undefined;
 }
 
 /**
@@ -74,6 +76,7 @@ export function createRunIntake({
   findUser,
   admitWorker,
   turns,
+  report,
   secrets,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
   const refuse = (res: Response, status: number, code: string): void => {
@@ -94,7 +97,11 @@ export function createRunIntake({
     const request = req as RunHandoverRequest;
     const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
-    const lent = { grant: openRunGrant(handover.grant), secrets: secrets?.() };
+    const lent = {
+      grant: openRunGrant(handover.grant),
+      secrets: secrets?.(),
+      report: report?.(),
+    };
     try {
       if (worker) {
         return await withRunTicket(ticket, () => admitWorker(req, res, next, worker), lent);

@@ -43,9 +43,8 @@ const readHostSettings = (appConfig) =>
 
 /** Hands runs to the configured process from now on. */
 const configureRunHost = (appConfig) => {
-  const host = readHostSettings(appConfig)?.host;
-  ingress.configure(host);
-  if (host) void buildRunHostStorage(db, appConfig);
+  ingress.configure(readHostSettings(appConfig)?.host);
+  void buildRunHostStorage(db, appConfig);
 };
 
 module.exports = {

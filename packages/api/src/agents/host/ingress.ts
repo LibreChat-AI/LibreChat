@@ -14,6 +14,7 @@ import { digestToken, mintRunTicket } from './ticket';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readTurnGeneration } from './generation';
 import { createTicketLedger } from './ledger';
+import { getBanIp } from '~/middleware/ban';
 import { sendRun } from './client';
 import { isTurn } from './turn';
 
@@ -139,12 +140,14 @@ export function createRunIngress({
     }
     const event = turn ? await readEventRow?.(request) : undefined;
     const { balance, ...grant } = await granted;
+    const ip = getBanIp(request);
     const claims = {
       requestId,
       runId: requestId,
       userId,
       ...(tenantId ? { tenantId } : {}),
       ...(authStrategy ? { authStrategy } : {}),
+      ...(ip ? { ip } : {}),
       ...(signIn ? { signIn } : {}),
       ...(turn ? { turn } : {}),
       ...(event ? { event } : {}),

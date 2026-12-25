@@ -65,8 +65,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   artifactreports: READ,
   auditlogs: ['find', 'insert', 'listIndexes'],
 
-  /* TODO: read only. The names of long action domains are kept here, beside the bans. */
-  logs: APPEND,
+  /* Bans. */
+  logs: READ,
 
   /* Looked at as the process starts. */
   playgroundStaging: READ,

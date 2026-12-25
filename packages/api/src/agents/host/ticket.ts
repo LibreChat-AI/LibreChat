@@ -56,6 +56,8 @@ export interface RunTicketClaims {
   authStrategy?: string;
   /** Absent where the run has no tokens to ask for. A person's is sealed in the ticket. */
   signIn?: RunSignIn;
+  /** The address they called from, for a ban. Absent for a run nobody at an address asked for. */
+  ip?: string;
   /** A chat turn, answered as soon as it has begun, so the answer names what it began. */
   turn?: true;
   /** A queued response, stored as `runId`. */
@@ -114,6 +116,7 @@ const claimsSchema = z.object({
       z.object({ kind: z.literal('channels') }),
     ])
     .optional(),
+  ip: z.string().min(1).optional(),
   turn: z.literal(true).optional(),
   queued: z.literal(true).optional(),
   event: z

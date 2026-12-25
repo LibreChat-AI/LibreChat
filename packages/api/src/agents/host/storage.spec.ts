@@ -3,15 +3,16 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { awaitRunStorage, buildRunHostStorage } from './storage';
 import * as shutdown from '~/app/shutdown';
 
+const host = { url: 'http://localhost:3081', webUrl: 'http://localhost:3080', tokenFile: 'token' };
 const config = {
-  endpoints: { agents: { checkpointer: { ttl: 60, checkpointCollectionName: 'saved' } } },
+  endpoints: { agents: { host, checkpointer: { ttl: 60, checkpointCollectionName: 'saved' } } },
 } as AppConfig;
 const checkpoints = {
   ttl: 60,
   checkpointCollectionName: 'saved',
   checkpointWritesCollectionName: 'agent_checkpoint_writes',
 };
-const inMemory = { endpoints: { agents: { checkpointer: { type: 'memory' } } } } as AppConfig;
+const inMemory = { endpoints: { agents: { host, checkpointer: { type: 'memory' } } } } as AppConfig;
 
 afterEach(() => jest.restoreAllMocks());
 
@@ -21,6 +22,13 @@ describe('buildRunHostStorage', () => {
     await buildRunHostStorage({ buildRunStorage }, config);
     await buildRunHostStorage({ buildRunStorage }, inMemory);
     expect(buildRunStorage.mock.calls).toEqual([[checkpoints], [undefined]]);
+  });
+
+  it('builds nothing where one process does everything', async () => {
+    const buildRunStorage = jest.fn(async () => undefined);
+    await buildRunHostStorage({ buildRunStorage }, { endpoints: { agents: {} } } as AppConfig);
+    await buildRunHostStorage({ buildRunStorage });
+    expect(buildRunStorage).not.toHaveBeenCalled();
   });
 
   it('does not end the web process when it fails', async () => {

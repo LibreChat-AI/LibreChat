@@ -192,6 +192,8 @@ export interface Setup {
   root?: string;
   /** With `host`: the connections to that process can be cut (`link.mts`). */
   linked?: boolean;
+  /** The second violation of a person bans them. */
+  banned?: boolean;
   /** Messages a person may send in a minute. */
   messages?: number;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
@@ -222,6 +224,8 @@ export class Server {
   mongo = '';
   /** The database as the process that executes runs may use it. */
   private limited = '';
+  /** Where in the log the last `startHost` begins. */
+  private restarted = 0;
   /** Runs one pass of the schedule engine. */
   tick = '';
   /** The environment the server was started with, and the configuration it read. */
@@ -334,6 +338,7 @@ export class Server {
         OPENAI_MODERATION_API_KEY: 'golden-provider-key',
         OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
       }),
+      ...(this.setup.banned && { BAN_VIOLATIONS: 'true', BAN_INTERVAL: '2' }),
       ...(this.setup.messages && {
         LIMIT_MESSAGE_USER: 'true',
         MESSAGE_USER_MAX: String(this.setup.messages),
@@ -364,6 +369,7 @@ export class Server {
 
   /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
   async startHost(): Promise<void> {
+    this.restarted = fs.statSync(this.log).size;
     if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
@@ -457,6 +463,15 @@ export class Server {
   private printed(text: string, address: string): boolean {
     const lines = fs.readFileSync(this.log, 'utf8').split('\n');
     return lines.some((line) => line.includes(text) && line.includes(address));
+  }
+
+  /** Waits until `text` is printed after the last `startHost`. */
+  async said(text: string): Promise<void> {
+    const deadline = Date.now() + STARTUP_MS;
+    while (!fs.readFileSync(this.log).subarray(this.restarted).includes(text)) {
+      if (Date.now() > deadline) throw new Error(`Never said "${text}":\n${this.tail()}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   tail(lines = 60): string {

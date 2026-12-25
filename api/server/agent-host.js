@@ -32,6 +32,7 @@ const {
   awaitRunStorage,
   createRunSecrets,
   createRunQueueClient,
+  createRunViolationReport,
   createRunSignInClient,
   handleUncaughtErrors,
   waitForKeyvRedisClient,
@@ -102,6 +103,7 @@ const mount = (app, appConfig) => {
     findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
     turns: { signIn: runSignIn.client },
     secrets: () => ask && createRunSecrets(ask),
+    report: () => ask && createRunViolationReport(ask),
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);

@@ -452,6 +452,7 @@ const startServer = async () => {
         }),
       },
       charges: require('./services/Agents/secrets'),
+      violations: require('./services/Agents/secrets'),
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));

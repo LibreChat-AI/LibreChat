@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
 import jwt from 'jsonwebtoken';
+import { MongoClient, ObjectId } from 'mongodb';
 import { ask, received, Remote, ROUTES } from './remote.mts';
 import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
@@ -203,4 +204,39 @@ test('the web process takes the answer of an event run, and looks up an item, fo
     status: 200,
     body: { ok: false, reason: 'not_accessible' },
   });
+});
+
+test('its database login reads users without their secrets, and not where they are kept', async () => {
+  const client = await MongoClient.connect(String(harness.server.hostEnv.MONGO_URI));
+  try {
+    const db = client.db();
+    await assert.rejects(db.collection('users').findOne(), { code: 13 });
+    const _id = ObjectId.createFromHexString(harness.owner.id);
+    const user = await db.collection('run_users').findOne({ _id });
+    assert.ok(user?.email);
+    for (const secret of ['password', 'refreshToken', 'totpSecret']) assert.ok(!(secret in user));
+    await assert.rejects(
+      db.collection('run_users').updateOne({ _id }, { $set: { role: 'ADMIN' } }),
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test('it takes no run until the indexes of runs are there', async () => {
+  const client = await MongoClient.connect(harness.server.mongo);
+  try {
+    const locks = client.db().collection('resourcelocks');
+    await harness.server.killHost();
+    await locks.dropIndex('expiresAt_1');
+    const started = harness.server.startHost();
+    await harness.server.said('has yet to build ResourceLock {"expiresAt":1}');
+    assert.equal((await fetch(`${harness.server.host}/readyz`)).status, 503);
+    const agent = await new Case(harness).agent('main');
+    assert.equal((await remote.post(ROUTES[0], ask(ROUTES[0], agent, 'Hi'))).status, 503);
+    await locks.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await started;
+  } finally {
+    await client.close();
+  }
 });

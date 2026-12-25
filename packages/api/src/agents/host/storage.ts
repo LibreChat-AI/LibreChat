@@ -13,13 +13,15 @@ function checkpointsOf(config?: AppConfig) {
 }
 
 /**
- * The web process's part: builds what runs need in the database, which the process that executes
- * them may not do. Nothing waits for it here; that process is not ready before they are there.
+ * The web process's part where another process executes runs: builds what they need in the
+ * database, which that process may not do. Nothing waits for it here; that process is not ready
+ * before it is there.
  */
 export async function buildRunHostStorage(
   { buildRunStorage }: Pick<RunStorageMethods, 'buildRunStorage'>,
   config?: AppConfig,
 ): Promise<void> {
+  if (!config?.endpoints?.agents?.host) return;
   try {
     await buildRunStorage(checkpointsOf(config));
   } catch (error) {

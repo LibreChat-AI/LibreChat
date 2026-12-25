@@ -145,7 +145,7 @@ export interface AgentInstallDeps {
   findToken: (query: { userId: string; type: string; identifier: string }) => Promise<unknown>;
   deleteActions: (query: { agentId: string }) => Promise<unknown>;
   /** Encodes an action domain the way agent tool names and action references carry it. */
-  domainParser: (domain: string, inverse?: boolean) => Promise<string | undefined>;
+  domainParser: (domain: string) => Promise<string | undefined>;
   listingMCP: Pick<ListingMCP, 'serverFor' | 'needsAuth'>;
   findMCPServerByServerName: (
     serverName: string,
@@ -515,7 +515,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     action: AgentActionPayload,
   ): Promise<{ encoded: string; tools: string[] }> {
     const parsed = validateAndParseOpenAPISpec(action.raw_spec);
-    const encoded = await deps.domainParser(action.domain, true);
+    const encoded = await deps.domainParser(action.domain);
     if (!parsed.status || !parsed.spec || !encoded) {
       throw Object.assign(new Error('action spec unavailable'), {
         code: ListingErrorCodes.INVALID,

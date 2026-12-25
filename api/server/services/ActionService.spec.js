@@ -45,19 +45,9 @@ jest.mock('~/config', () => ({
 const { getActions } = require('~/models');
 const { createActionTool, domainParser, legacyDomainEncode } = require('./ActionService');
 
-let mockDomainCache = {};
-jest.mock('~/cache/getLogStores', () => {
-  return jest.fn().mockImplementation(() => ({
-    get: async (key) => mockDomainCache[key] ?? null,
-    set: async (key, value) => {
-      mockDomainCache[key] = value;
-      return true;
-    },
-  }));
-});
+jest.mock('~/cache/getLogStores', () => jest.fn(() => ({})));
 
 beforeEach(() => {
-  mockDomainCache = {};
   getActions.mockReset();
   mockEmitChunk.mockReset();
   mockFindToken.mockReset();
@@ -73,8 +63,7 @@ const domainSepRegex = new RegExp(SEP, 'g');
 describe('domainParser', () => {
   describe('nullish input', () => {
     it.each([null, undefined, ''])('returns undefined for %j', async (input) => {
-      expect(await domainParser(input, true)).toBeUndefined();
-      expect(await domainParser(input, false)).toBeUndefined();
+      expect(await domainParser(input)).toBeUndefined();
     });
   });
 
@@ -84,117 +73,88 @@ describe('domainParser', () => {
       ['swapi.tech', `swapi${SEP}tech`],
       ['a.b', `a${SEP}b`],
     ])('replaces dots in %s → %s', async (domain, expected) => {
-      expect(await domainParser(domain, true)).toBe(expected);
+      expect(await domainParser(domain)).toBe(expected);
     });
 
     it('handles domain exactly at threshold length', async () => {
       const domain = 'a'.repeat(MAX - 4) + '.com';
       expect(domain).toHaveLength(MAX);
-      const result = await domainParser(domain, true);
+      const result = await domainParser(domain);
       expect(result).toBe(domain.replace(/\./g, SEP));
     });
   });
 
   describe('base64-path encoding (hostname > threshold)', () => {
     it('produces a key of exactly ENCODED_DOMAIN_LENGTH chars', async () => {
-      const result = await domainParser('api.example.com', true);
+      const result = await domainParser('api.example.com');
       expect(result).toHaveLength(MAX);
     });
 
     it('encodes hostname, not full URL', async () => {
       const hostname = 'api.example.com';
       const expectedKey = Buffer.from(hostname).toString('base64').substring(0, MAX);
-      expect(await domainParser(hostname, true)).toBe(expectedKey);
+      expect(await domainParser(hostname)).toBe(expectedKey);
     });
+  });
 
-    it('populates decode cache for round-trip', async () => {
-      const hostname = 'longdomainname.com';
-      const key = await domainParser(hostname, true);
-
-      expect(mockDomainCache[key]).toBe(Buffer.from(hostname).toString('base64'));
-      expect(await domainParser(key, false)).toBe(hostname);
+  describe('already encoded names', () => {
+    it('stay as they are', async () => {
+      const key = await domainParser('api.example.com');
+      expect(await domainParser(key)).toBe(key);
     });
   });
 
   describe('protocol stripping', () => {
     it('https:// URL and bare hostname produce identical encoding', async () => {
-      const encoded = await domainParser('https://swapi.tech', true);
-      expect(encoded).toBe(await domainParser('swapi.tech', true));
+      const encoded = await domainParser('https://swapi.tech');
+      expect(encoded).toBe(await domainParser('swapi.tech'));
       expect(encoded).toBe(`swapi${SEP}tech`);
     });
 
     it('http:// URL and bare hostname produce identical encoding', async () => {
-      const encoded = await domainParser('http://api.example.com', true);
-      expect(encoded).toBe(await domainParser('api.example.com', true));
+      const encoded = await domainParser('http://api.example.com');
+      expect(encoded).toBe(await domainParser('api.example.com'));
     });
 
     it('different https:// domains produce unique keys', async () => {
       const keys = await Promise.all([
-        domainParser('https://api.example.com', true),
-        domainParser('https://api.weather.com', true),
-        domainParser('https://data.github.com', true),
+        domainParser('https://api.example.com'),
+        domainParser('https://api.weather.com'),
+        domainParser('https://data.github.com'),
       ]);
       const unique = new Set(keys);
       expect(unique.size).toBe(keys.length);
     });
 
     it('long hostname after stripping still uses base64 path', async () => {
-      const result = await domainParser('https://api.example.com', true);
+      const result = await domainParser('https://api.example.com');
       expect(result).toHaveLength(MAX);
       expect(result).not.toContain(SEP);
     });
 
     it('short hostname after stripping uses dot-replacement path', async () => {
-      const result = await domainParser('https://a.b.c', true);
+      const result = await domainParser('https://a.b.c');
       expect(result).toBe(`a${SEP}b${SEP}c`);
     });
 
     it('strips path and query from full URL before encoding', async () => {
-      const result = await domainParser('https://api.example.com/v1/endpoint?foo=bar', true);
-      expect(result).toBe(await domainParser('api.example.com', true));
+      const result = await domainParser('https://api.example.com/v1/endpoint?foo=bar');
+      expect(result).toBe(await domainParser('api.example.com'));
     });
   });
 
   describe('unicode domains', () => {
     it('encodes unicode hostname via base64 path', async () => {
       const domain = 'täst.example.com';
-      const result = await domainParser(domain, true);
+      const result = await domainParser(domain);
       expect(result).toHaveLength(MAX);
       expect(result).toBe(Buffer.from(domain).toString('base64').substring(0, MAX));
-    });
-
-    it('round-trips unicode hostname through encode then decode', async () => {
-      const domain = 'täst.example.com';
-      const key = await domainParser(domain, true);
-      expect(await domainParser(key, false)).toBe(domain);
     });
 
     it('strips protocol before encoding unicode hostname', async () => {
       const withProto = 'https://täst.example.com';
       const bare = 'täst.example.com';
-      expect(await domainParser(withProto, true)).toBe(await domainParser(bare, true));
-    });
-  });
-
-  describe('decode path', () => {
-    it('short-path encoded domain decodes via separator replacement', async () => {
-      expect(await domainParser(`examp${SEP}com`, false)).toBe('examp.com');
-    });
-
-    it('base64-path encoded domain decodes via cache lookup', async () => {
-      const hostname = 'api.example.com';
-      const key = await domainParser(hostname, true);
-      expect(await domainParser(key, false)).toBe(hostname);
-    });
-
-    it('returns input unchanged for unknown non-separator strings', async () => {
-      expect(await domainParser('not_base64_encoded', false)).toBe('not_base64_encoded');
-    });
-
-    it('returns a string without throwing for corrupt cache entries', async () => {
-      mockDomainCache['corrupt_key'] = '!!!';
-      const result = await domainParser('corrupt_key', false);
-      expect(typeof result).toBe('string');
+      expect(await domainParser(withProto)).toBe(await domainParser(bare));
     });
   });
 });
@@ -237,7 +197,7 @@ describe('legacyDomainEncode', () => {
 
   it('produces same result as new domainParser for short bare hostnames', async () => {
     const domain = 'swapi.tech';
-    expect(legacyDomainEncode(domain)).toBe(await domainParser(domain, true));
+    expect(legacyDomainEncode(domain)).toBe(await domainParser(domain));
   });
 });
 
@@ -782,7 +742,7 @@ describe('backward-compatible tool name matching', () => {
   describe('definition-phase matching', () => {
     it('new encoding matches agent tools stored with new encoding', async () => {
       const metadataDomain = 'https://swapi.tech';
-      const encoded = await domainParser(metadataDomain, true);
+      const encoded = await domainParser(metadataDomain);
       const normalized = normalizeToolName(encoded);
 
       const storedTool = buildToolName('getPeople', encoded);
@@ -804,7 +764,7 @@ describe('backward-compatible tool name matching', () => {
 
     it('new definition matches old stored tools via legacy fallback', async () => {
       const metadataDomain = 'https://swapi.tech';
-      const newDomain = await domainParser(metadataDomain, true);
+      const newDomain = await domainParser(metadataDomain);
       const legacyDomain = legacyDomainEncode(metadataDomain);
       const newNorm = normalizeToolName(newDomain);
       const legacyNorm = normalizeToolName(legacyDomain);
@@ -820,7 +780,7 @@ describe('backward-compatible tool name matching', () => {
 
     it('pre-normalized Set eliminates per-tool normalization', async () => {
       const metadataDomain = 'https://api.example.com';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const legacyDomain = legacyDomainEncode(metadataDomain);
       const normalizedDomain = normalizeToolName(domain);
       const legacyNormalized = normalizeToolName(legacyDomain);
@@ -841,7 +801,7 @@ describe('backward-compatible tool name matching', () => {
   describe('execution-phase tool lookup', () => {
     it('model-called tool name resolves via normalizedToDomain map (new encoding)', async () => {
       const metadataDomain = 'https://api.example.com';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const normalized = normalizeToolName(domain);
 
       const normalizedToDomain = new Map();
@@ -865,7 +825,7 @@ describe('backward-compatible tool name matching', () => {
 
     it('model-called tool name resolves via legacy entry in normalizedToDomain map', async () => {
       const metadataDomain = 'https://api.example.com';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const legacyDomain = legacyDomainEncode(metadataDomain);
       const legacyNorm = normalizeToolName(legacyDomain);
 
@@ -888,7 +848,7 @@ describe('backward-compatible tool name matching', () => {
 
     it('legacy guard skips duplicate map entry for short bare hostnames', async () => {
       const domain = 'swapi.tech';
-      const newEncoding = await domainParser(domain, true);
+      const newEncoding = await domainParser(domain);
       const legacyEncoding = legacyDomainEncode(domain);
 
       expect(newEncoding).toBe(legacyEncoding);
@@ -905,7 +865,7 @@ describe('backward-compatible tool name matching', () => {
   describe('save-route cleanup', () => {
     it('tool filter removes tools matching new encoding', async () => {
       const metadataDomain = 'https://swapi.tech';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const legacyDomain = legacyDomainEncode(metadataDomain);
 
       const tools = [
@@ -920,7 +880,7 @@ describe('backward-compatible tool name matching', () => {
 
     it('tool filter removes tools matching legacy encoding', async () => {
       const metadataDomain = 'https://swapi.tech';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const legacyDomain = legacyDomainEncode(metadataDomain);
 
       const tools = [
@@ -937,7 +897,7 @@ describe('backward-compatible tool name matching', () => {
   describe('delete-route domain extraction', () => {
     it('domain extracted from actions array is usable as-is for tool filtering', async () => {
       const metadataDomain = 'https://api.example.com';
-      const domain = await domainParser(metadataDomain, true);
+      const domain = await domainParser(metadataDomain);
       const actionId = 'abc123';
       const actionEntry = `${domain}${DELIM}${actionId}`;
 
@@ -953,8 +913,8 @@ describe('backward-compatible tool name matching', () => {
 
   describe('multi-action agents (collision scenario)', () => {
     it('two https:// actions now produce distinct tool names', async () => {
-      const domain1 = await domainParser('https://api.weather.com', true);
-      const domain2 = await domainParser('https://api.spacex.com', true);
+      const domain1 = await domainParser('https://api.weather.com');
+      const domain2 = await domainParser('https://api.spacex.com');
 
       const tool1 = buildToolName('getData', domain1);
       const tool2 = buildToolName('getData', domain2);

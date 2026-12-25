@@ -1,6 +1,7 @@
 const {
   isEnabled,
   getViolationUser,
+  reportRunViolation,
   appendViolationLog,
   incrementViolationCount,
 } = require('@librechat/api');
@@ -20,6 +21,10 @@ const banViolation = require('./banViolation');
 const logViolation = async (req, res, type, errorMessage, score = 1) => {
   const userId = getViolationUser(req);
   if (!userId) {
+    return;
+  }
+  /* A run in a process of its own has the web process count it, and ban the user. */
+  if (await reportRunViolation(res, type, errorMessage, score)) {
     return;
   }
   const logs = getLogStores(ViolationTypes.GENERAL);

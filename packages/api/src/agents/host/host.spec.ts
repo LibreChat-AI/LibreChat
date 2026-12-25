@@ -531,6 +531,7 @@ describe('a run on a host', () => {
         runId: 'request-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
+        ip: '127.0.0.1',
         ticketId: expect.any(String),
         balance,
         issuedAt: expect.any(Number),
