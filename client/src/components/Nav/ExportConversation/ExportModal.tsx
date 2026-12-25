@@ -107,8 +107,11 @@ export default function ExportModal({
                   value={type}
                   onChange={handleTypeChange}
                   options={TYPE_OPTIONS}
+                  variant="field"
                   sizeClasses="z-50"
-                  className="z-50"
+                  className="z-50 w-full"
+                  triggerClassName="w-full"
+                  sameWidth
                   portal={false}
                 />
               </div>

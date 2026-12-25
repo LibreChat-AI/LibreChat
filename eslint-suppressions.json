@@ -247,7 +247,7 @@
       "count": 1
     },
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 3
     },
     "shadcn/no-restyle": {
       "count": 9
@@ -266,11 +266,6 @@
   "client/src/components/Nav/SettingsTabs/Account/DeleteAccount.tsx": {
     "shadcn/no-restyle": {
       "count": 11
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/Account/TwoFactorAuthentication.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/Nav/SettingsTabs/Account/TwoFactorPhases/DisablePhase.tsx": {
