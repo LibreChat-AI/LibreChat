@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { useDialogHost, usePopoverZIndex } from './OriginalDialog';
@@ -90,6 +90,44 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   );
 };
 
+/** A dialog's content scrolls or clips, which would cut a menu portaled into it to the dialog's box.
+ *  Shown in the browser's top layer, the menu stays in the dialog for focus and screen readers and
+ *  has the whole window for room. Without the Popover API it stays within the box. */
+const useTopLayer = (menu: Ariakit.MenuStore | undefined, host: HTMLElement | null) => {
+  const wrapper = Ariakit.useStoreState(menu, 'popoverElement');
+  const mounted = Ariakit.useStoreState(menu, 'mounted');
+  useLayoutEffect(() => {
+    const dialog = host?.parentElement;
+    if (!dialog || !mounted || !wrapper?.isConnected || typeof wrapper.showPopover !== 'function') {
+      return;
+    }
+    const raise = () => {
+      wrapper.setAttribute('popover', 'manual');
+      wrapper.showPopover();
+    };
+    /* A row can open a dialog over this one and keep the menu open. Nothing outside the top
+     * layer paints above it, so the menu comes down while focus is in that other dialog. */
+    const follow = (event: FocusEvent) => {
+      const inside = event.target instanceof Node && dialog.contains(event.target);
+      if (inside === wrapper.hasAttribute('popover')) {
+        return;
+      }
+      if (inside) {
+        raise();
+      } else {
+        wrapper.removeAttribute('popover');
+      }
+      menu?.render();
+    };
+    raise();
+    document.addEventListener('focusin', follow);
+    return () => {
+      document.removeEventListener('focusin', follow);
+      wrapper.removeAttribute('popover');
+    };
+  }, [host, menu, mounted, wrapper]);
+};
+
 const hasSubmenu = (item: t.MenuItemProps): boolean =>
   (item.subItems?.length ?? 0) > 0 || (item.groupItems?.some(hasSubmenu) ?? false);
 
@@ -132,6 +170,9 @@ const Menu: React.FC<MenuProps> = ({
   const target =
     dialogHost != null && !dialogHost.parentElement?.contains(inherited) ? dialogHost : inherited;
   const inline = !(portal ?? modal ?? false);
+  /** A caller that names its own portal element has placed the menu itself. */
+  const raised = dialogHost != null && !inline && props.portalElement == null;
+  useTopLayer(menu, raised ? dialogHost : null);
   const hostsSubmenus = inline && items.some(hasSubmenu);
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
    *  everywhere else, and the dialog stays open for the next one. */
@@ -244,6 +285,8 @@ const Menu: React.FC<MenuProps> = ({
       modal={dialogHost == null ? modal : false}
       gutter={gutter}
       portal={portal ?? modal}
+      fixed={raised}
+      wrapperProps={raised ? { className: 'popover-raised' } : undefined}
       sameWidth={sameWidth}
       finalFocus={finalFocus}
       unmountOnHide={unmountOnHide}
