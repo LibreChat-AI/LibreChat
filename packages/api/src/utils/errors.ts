@@ -1,3 +1,4 @@
+import { shortenErrorText } from '@librechat/data-schemas';
 import { getOutboundTimeout } from './timeouts';
 
 export interface SafeErrorMetadata {
@@ -70,7 +71,8 @@ function redactUrl(match: string, scheme?: string): string {
 }
 
 function redactSecrets(value: string): string {
-  return value
+  /** Shortened before it is cut, so the short form is the same at any length. */
+  return shortenErrorText(value)
     .slice(0, MAX_SAFE_ERROR_TEXT)
     .replace(/\b(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}):\/\/\S+|:\/\/\S+/gi, redactUrl)
     .replace(/\b(bearer|basic)\s+\S+/gi, '$1 [redacted]')

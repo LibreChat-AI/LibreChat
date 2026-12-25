@@ -177,6 +177,28 @@ describe('Meilisearch Mongoose plugin', () => {
     }
   });
 
+  test('hydrated message search shows a stored request error in its short form', async () => {
+    const Message = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
+    const messageId = new mongoose.Types.ObjectId().toString();
+    const text = 'Headers.append: "made-up-value" is an invalid header value.';
+    await Message.collection.insertOne({
+      messageId,
+      conversationId: new mongoose.Types.ObjectId().toString(),
+      user: 'search-owner',
+      text,
+      error: true,
+      isCreatedByUser: false,
+    });
+    mockSearch.mockResolvedValueOnce({ hits: [{ messageId, text }] });
+
+    const result = await Message.meiliSearch('header', { filter: 'user = "search-owner"' }, true);
+
+    expect(result.hits[0]).toMatchObject({
+      messageId,
+      text: 'Headers.append: "[REDACTED]" is an invalid header value.',
+    });
+  });
+
   test('hydrated message search excludes encrypted originals and all schema-hidden fields', async () => {
     const Message = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
     const messageId = new mongoose.Types.ObjectId().toString();

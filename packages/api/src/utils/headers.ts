@@ -1,7 +1,7 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
-import { resolveHeaders, processAgentPlaceholders } from './env';
+import { resolveHeaders, processAgentPlaceholders, toHeaderText } from './env';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
   '{{LIBRECHAT_USER_TENANTID}}',
@@ -150,9 +150,11 @@ function resolveTenantPlaceholders(
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [
       name,
-      TENANT_ID_HEADER_PLACEHOLDERS.reduce(
-        (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
-        value,
+      toHeaderText(
+        TENANT_ID_HEADER_PLACEHOLDERS.reduce(
+          (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
+          value,
+        ),
       ),
     ]),
   );
@@ -209,7 +211,7 @@ export function setLiteralHeader(
   name: string,
   value: string,
 ): void {
-  headers[name] = value;
+  headers[name] = toHeaderText(value);
   const names = new Set(literalHeaderNames.get(headers));
   names.add(name);
   literalHeaderNames.set(headers, names);
@@ -318,10 +320,11 @@ export function resolveConfigHeaders({
       const resolved = resolveTenantPlaceholders(headers, tenantId);
       const managed = googleManagedHeaders.get(headers);
       for (const [name, value] of Object.entries(headers)) {
-        resolved[name] =
+        resolved[name] = toHeaderText(
           (managed?.has(name.toLowerCase()) ?? name.toLowerCase() === 'authorization')
             ? value
-            : processAgentPlaceholders(resolved[name], agent ?? {});
+            : processAgentPlaceholders(resolved[name], agent ?? {}),
+        );
       }
       customHeadersContainer.customHeaders = resolved;
       resolvedHeaderMaps.add(customHeadersContainer.customHeaders);

@@ -8,6 +8,7 @@ import {
   resolveHeaders,
   processMCPEnv,
   encodeHeaderValue,
+  toSendableAddress,
 } from './env';
 import { getUserApiKeyVariable } from '~/mcp/registry/binding';
 import { applyRequestHeaders } from '~/mcp/utils';
@@ -2996,5 +2997,51 @@ describe('resolveHeaders agent placeholders', () => {
     });
 
     expect(result['X-Agent-Name']).toBe('{{LIBRECHAT_AGENT_NAME}}');
+  });
+});
+
+describe('values sent in a request', () => {
+  /** Builds the header the way a run does, then hands it to the platform that sends it. */
+  const sent = (template: string, input: Partial<Parameters<typeof resolveHeaders>[0]> = {}) =>
+    new Headers(resolveHeaders({ ...input, headers: { 'X-Value': template } })).get('x-value');
+
+  it.each([
+    [
+      'a name with a line break',
+      '{{LIBRECHAT_USER_NAME}}',
+      { user: createTestUser({ name: 'First\nLast' }) },
+      'FirstLast',
+    ],
+    [
+      'an id with control characters',
+      'id {{LIBRECHAT_BODY_CONVERSATIONID}}',
+      { body: { conversationId: 'c\r\n\u0000 1' } },
+      'id c 1',
+    ],
+    [
+      'an id outside Latin-1',
+      '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
+      { body: { parentMessageId: 'id-\u65e5' } },
+      `b64:${Buffer.from('id-\u65e5').toString('base64')}`,
+    ],
+    [
+      'an accented name, kept as before',
+      '{{LIBRECHAT_USER_NAME}}',
+      { user: createTestUser({ name: 'Jos\u00e9' }) },
+      'Jos\u00e9',
+    ],
+    ['a configured value with a line break', 'made-up-\r\nvalue', {}, 'made-up-value'],
+  ])('can send %s', (_label, template, input, expected) => {
+    expect(sent(template, input)).toBe(expected);
+  });
+
+  it.each([
+    ['http://user@host:1/v1?a=b', 'http://redacted@host:1'],
+    ['https://user@host/v1', 'https://redacted@host'],
+    ['http://user@host:port', 'redacted'],
+    ['https://host/run/@scope/model', 'https://host/run/@scope/model'],
+    ['https://host/v1', 'https://host/v1'],
+  ])('passes on the address %s as %s', (address, expected) => {
+    expect(toSendableAddress(address)).toBe(expected);
   });
 });

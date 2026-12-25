@@ -45,6 +45,7 @@ jest.mock('@librechat/data-schemas', () => ({
   captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
   redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
+  shortenErrorText: jest.requireActual('@librechat/data-schemas').shortenErrorText,
   tenantStorage: {
     run: (...args) => mockTenantStorageRun(...args),
   },

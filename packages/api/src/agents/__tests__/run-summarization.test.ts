@@ -2,6 +2,7 @@ import path from 'path';
 import { z } from 'zod';
 import { tmpdir } from 'os';
 import http2 from 'node:http2';
+import { OpenAI } from 'openai';
 import { JWT } from 'google-auth-library';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
@@ -28,7 +29,6 @@ import type {
 import type { AppConfig, ConfigOverrideLayer, IUser } from '@librechat/data-schemas';
 import type { SummarizationConfig, TEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
-import type { OpenAI } from 'openai';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { OpenAIConfiguration, AzureOptions } from '~/types';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
@@ -41,6 +41,7 @@ import { createSecretRebindingGuard } from '~/app/rebinding';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createEnvReferencePolicy } from '~/app/allowlist';
 import { mergeOverrideLayers } from '~/app/overrides';
+import { bootstrapCredentials } from '~/credentials';
 
 // Mock winston logger — `format` must be callable so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -822,6 +823,27 @@ describe('summarizationEnabled resolution', () => {
 // Suite 4: summarizationConfig field passthrough
 // ---------------------------------------------------------------------------
 describe('summarizationConfig field passthrough', () => {
+  it('sends settings written with a line break without it', async () => {
+    const agents = await callAndCapture({
+      summarizationConfig: {
+        enabled: true,
+        provider: 'anthropic',
+        model: 'claude-3-haiku',
+        parameters: {
+          apiKey: 'made-up-\nvalue',
+          clientOptions: { defaultHeaders: { 'X-Value': 'made-up-\r\nvalue' } },
+          configuration: { organization: 'made-up-\norg', project: 'made-up-\nproject' },
+        } as unknown as SummarizationConfig['parameters'],
+      },
+    });
+    const config = agents[0].summarizationConfig as Record<string, unknown>;
+    expect(config.parameters).toMatchObject({
+      apiKey: 'made-up-value',
+      clientOptions: { defaultHeaders: { 'X-Value': 'made-up-value' } },
+      configuration: { organization: 'made-up-org', project: 'made-up-project' },
+    });
+  });
+
   it("sends the summary endpoint's own tool name limit when it differs", async () => {
     const agents = await callAndCapture({
       summarizationConfig: { enabled: true, provider: 'anthropic', model: 'claude-3-haiku' },
@@ -4110,6 +4132,82 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         summarization: { ...summarization, parameters: { apiKey: 'own-key' } },
       };
       expect(await send(base, [profile, own])).toEqual([[MOVED, 'Bearer own-key']]);
+    });
+  });
+
+  describe('after a start with a line break in the organization and project variables', () => {
+    let directory: string;
+    beforeEach(() => {
+      directory = mkdtempSync(path.join(tmpdir(), 'librechat-start-'));
+    });
+    afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+    /** What the server does with its variables before it makes a client. */
+    const start = (env: Record<string, string> = {}): Record<string, string> => {
+      jest.replaceProperty(process, 'env', {
+        LIBRECHAT_TEMP_CREDENTIALS_PATH: path.join(directory, '.env.temp'),
+        OPENAI_ORG_ID: 'made-up-\norg',
+        OPENAI_PROJECT_ID: 'made-up-\nproject',
+        ...env,
+      });
+      bootstrapCredentials();
+      return { ...process.env } as Record<string, string>;
+    };
+
+    /** A client built straight from the endpoint's configuration, and its one request. */
+    const sendFrom = async (
+      options: Parameters<typeof getOpenAIConfig>[1],
+      endpoint: string,
+    ): Promise<Headers> => {
+      let headers = new Headers();
+      const { configOptions } = getOpenAIConfig('made-up-value', options, endpoint);
+      const client = new OpenAI({
+        apiKey: 'made-up-value',
+        ...configOptions,
+        fetch: async (_url, init) => {
+          headers = new Headers(init?.headers as HeadersInit);
+          return Response.json(reply);
+        },
+      });
+      await client.chat.completions.create({ model: 'm', messages: [] });
+      return headers;
+    };
+
+    const ways: Array<[string, () => Promise<Headers | undefined>]> = [
+      [
+        'an empty OPENAI_ORGANIZATION',
+        () => {
+          start({ OPENAI_ORGANIZATION: '' });
+          return sendFrom({ reverseProxyUrl: `${GATEWAY}/v1` }, 'openAI');
+        },
+      ],
+      [
+        'an endpoint with Anthropic parameters',
+        () => {
+          start();
+          const customParams = { defaultParamsEndpoint: 'anthropic' };
+          return sendFrom({ reverseProxyUrl: `${GATEWAY}/v1`, customParams }, 'Gateway');
+        },
+      ],
+      [
+        'a built-in summary',
+        async () => {
+          const { requests } = await summarize({
+            ...none,
+            env: start(),
+            agent: onGateway('anthropic', 'anthropic'),
+            summarization: { provider: 'openAI', parameters: { streaming: false } },
+          });
+          return requests[0]?.headers;
+        },
+      ],
+    ];
+
+    it.each(ways)('sends both cleaned with %s', async (_label, send) => {
+      const headers = await send();
+
+      expect(headers?.get('openai-organization')).toBe('made-up-org');
+      expect(headers?.get('openai-project')).toBe('made-up-project');
     });
   });
 

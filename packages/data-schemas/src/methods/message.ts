@@ -58,6 +58,7 @@ import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
+import { shortenStoredErrors } from '~/utils/requestErrors';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -4721,7 +4722,7 @@ export function createMessageMethods(
       for (const message of selectedByMessageId.values()) {
         messages.push(message);
       }
-      return messages.map((row) => {
+      const view = messages.map((row) => {
         const message = pruneProjectedThreadViewMessage(row);
         const source = sourcesByMessageId.get(message.messageId);
         if (source == null) return message;
@@ -4743,6 +4744,9 @@ export function createMessageMethods(
         delete projected.subagentTranscriptProjectionTruncated;
         return { ...projected, subagentTranscript: source.subagentTranscript };
       });
+      /** An aggregation runs no query hooks. */
+      shortenStoredErrors(view);
+      return view;
     } catch (err) {
       logger.error('Error getting bounded subagent thread messages:', err);
       throw err;
@@ -5612,6 +5616,8 @@ export function createMessageMethods(
         for await (const row of rows) {
           if (witness) observe(row, witness);
           if (history) redactCheckpoint(row as IMessage);
+          /** A cursor runs no query hooks. */
+          shortenStoredErrors(row);
           const size = mongoose.mongo.BSON.calculateObjectSize(row);
           if (messages.length >= limit || (messages.length > 0 && bytes + size > maxBytes)) {
             more = true;

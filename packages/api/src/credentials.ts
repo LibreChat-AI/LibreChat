@@ -6,6 +6,7 @@ import {
   publishWindowsPrivateFile,
   readWindowsPrivateFile,
 } from './utils/windowsPrivate';
+import { cleanClientVariables } from './utils/sendable';
 
 export const credentialNames = [
   'CREDS_KEY',
@@ -372,6 +373,7 @@ function adoptCredentialFile(
 }
 
 export function bootstrapCredentials(): CredentialRuntimeState {
+  cleanClientVariables();
   const existingState = getRuntimeState();
   if (existingState) {
     return existingState;
