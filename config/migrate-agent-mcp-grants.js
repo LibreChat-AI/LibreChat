@@ -3,6 +3,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { migrateAgentMCPGrants, formatAgentMCPGrantReport } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 
 const getNumber = (flag) => {
   const arg = process.argv.find((value) => value.startsWith(`${flag}=`));
@@ -25,5 +26,6 @@ const getNumber = (flag) => {
     process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
+    await exitWhenFlushed();
   }
 })();

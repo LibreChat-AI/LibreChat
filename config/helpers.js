@@ -116,6 +116,20 @@ const silentExit = (code = 0) => {
   process.exit(code);
 };
 
+/**
+ * Ends a finished script with `process.exitCode`, even while something it loaded (such as the
+ * app's Redis clients) keeps the process alive. Waits for stdout and stderr first, because
+ * `process.exit` drops output that a pipe has not taken yet.
+ */
+const exitWhenFlushed = async () => {
+  await Promise.all(
+    [process.stdout, process.stderr].map(
+      (stream) => new Promise((resolve) => stream.write('', resolve)),
+    ),
+  );
+  process.exit();
+};
+
 // Set the console colours
 coloredConsole.orange = (/** @type {string} */ msg) => console.log('\x1b[33m%s\x1b[0m', msg);
 coloredConsole.green = (/** @type {string} */ msg) => console.log('\x1b[32m%s\x1b[0m', msg);
@@ -132,6 +146,7 @@ module.exports = {
   askSilentQuestion,
   askMultiLineQuestion,
   silentExit,
+  exitWhenFlushed,
   isDockerRunning,
   deleteNodeModules,
   coloredConsole,
