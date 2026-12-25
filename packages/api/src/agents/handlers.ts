@@ -190,6 +190,7 @@ import {
 } from '~/skills/codeEnv';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
+import { getProductToolIdentity, getProductBuiltinToolIdentity } from '~/tracking/tools';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
@@ -207,11 +208,11 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
-import { observeToolExecution } from '~/telemetry/tools';
 import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { checkBackgroundTask } from './backgroundWait';
+import { createProductToolObserver } from './product';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
 import { getShutdownSignal } from '~/app/shutdown';
@@ -6421,6 +6422,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             }
             if (mergedConfigurable != null) mergedConfigurable.executionContext = executionContext;
             const telemetryReq = mergedConfigurable?.req as ServerRequest | undefined;
+            const observeToolExecution = createProductToolObserver(telemetryReq, (name) =>
+              getProductToolIdentity(toolMap.get(name)),
+            );
+            const observeBuiltinToolExecution = createProductToolObserver(
+              telemetryReq,
+              getProductBuiltinToolIdentity,
+            );
             const telemetryAncestry =
               executionContext?.ancestry[executionContext.ancestry.length - 1];
             const telemetryConversationId = metadata?.thread_id ?? mergedConfigurable?.thread_id;
@@ -7618,7 +7626,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   }
                   /** A `wait_s` hold is admitted only once it ends, so a steer can
                    *  interrupt it; an aborted wait claims nothing. */
-                  const check = await observeToolExecution(
+                  const check = await observeBuiltinToolExecution(
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
                       checkBackgroundTask({
@@ -8006,7 +8014,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     let handlerResult: ToolExecuteResult;
                     try {
-                      handlerResult = await observeToolExecution(
+                      handlerResult = await observeBuiltinToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         async () => {
                           if (tc.name === Constants.SKILL_TOOL) {
@@ -8331,6 +8339,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           toolMap: eligiblePtcToolMap,
                           toolCallId: tc.id,
                           telemetry: toolTelemetryIdentity(tc, 'programmatic'),
+                          observe: createProductToolObserver(ptcReq, (name) =>
+                            getProductToolIdentity(eligiblePtcToolMap.get(name)),
+                          ),
                           signal: runSignal,
                           runId: (metadata as Record<string, unknown>)?.run_id as
                             | string
