@@ -56,6 +56,7 @@ import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Leave from '~/components/Workspace/Page/Leave';
 import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
+import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
 import EventAccess from './EventAccess';
@@ -716,6 +717,8 @@ function EventPanelBody({
 
               <EventAccess f={f} readOnly={readOnly} />
 
+              {current.madeBy === 'agent' && <EventFollowed subscription={current} />}
+
               <EventRecentRuns subscription={current} headingId={runsHeadingId} />
             </>
           )}
@@ -792,6 +795,7 @@ function EventPanelBody({
             id={current.id}
             name={headerTitle}
             agentId={current.agentId}
+            followed={current.madeBy === 'agent'}
             triggerRef={deleteButtonRef}
             onOpenChange={setDeleting}
             onDeleted={() => onDeleted(current.id)}

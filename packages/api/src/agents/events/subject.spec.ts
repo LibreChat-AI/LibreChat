@@ -3552,6 +3552,22 @@ describe("a subscription's runs on record", () => {
     expect(await refusal(inputFor(delivery(subscription.id)))).toBe('capped');
   });
 
+  it("holds only what an agent set up to the operator's present limit for that", async () => {
+    getAppConfig.mockImplementation(async (options) =>
+      options?.baseOnly
+        ? ({ endpoints: { agents: { subscribe: { maxPerHour: 1 } } } } as unknown as AppConfig)
+        : unused(),
+    );
+    const cap = { perHour: 50 };
+    const wanted = { ...draft, connection: connectionId, cap };
+    const made = await subscriptions.create(OWNER, { ...wanted, madeBy: 'agent' });
+    await started(made);
+    expect(await refusal(inputFor(delivery(made.id)))).toBe('capped');
+    const own = await subscriptions.create(OWNER, wanted);
+    await started(own);
+    expect(await refusal(inputFor(delivery(own.id)))).toBe('placed');
+  });
+
   it('debits a delivery once across concurrent admission and replay', async () => {
     bounds({ perHour: 2 });
     const subscription = await made();

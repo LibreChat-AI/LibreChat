@@ -25,6 +25,7 @@ const {
   createAgentBuilderToolResolver,
   createArtifactToolResolver,
   createScheduleToolResolver,
+  createSubscribeToolResolver,
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
@@ -132,6 +133,12 @@ const resolveScheduleTool = createScheduleToolResolver({
   getRoleByName,
   checkCapability,
   getDeps: () => require('~/server/services/Schedules/write').scheduleTools,
+});
+
+const resolveSubscribeTool = createSubscribeToolResolver({
+  getRoleByName,
+  checkCapability,
+  getDeps: () => require('~/server/services/Events/subscribe'),
 });
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
@@ -381,6 +388,7 @@ const loadTools = async ({
     const markerTool =
       resolveAgentBuilderTool({ tool, req, agentId: agent?.id, toolRegistry }) ??
       resolveScheduleTool({ tool, req, agent, toolRegistry }) ??
+      resolveSubscribeTool({ tool, req, agent, toolRegistry }) ??
       resolveArtifactTool({
         tool,
         req,

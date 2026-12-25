@@ -2,11 +2,11 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Inbound, Lifecycle, Provider, Rejected, Verdict, Verified } from '../provider';
 import type { Limits, Occurrence, Outcome } from '../occurrence';
 import type { GitHubSettings } from './settings';
+import { gitHubItemLabel, pullRequestLabel } from './watch';
 import { entries, read as readEvent } from './catalog';
 import { gitHubKey, resolveGitHub } from './settings';
 import { CONNECTION_ID, openGitHub } from './source';
 import { isId, parseItemKey } from '../item';
-import { pullRequestLabel } from './watch';
 import { gitHubCallback } from './setup';
 
 /** `sha256=` and the 64 hex digits of an HMAC-SHA256, which is all GitHub sends there. */
@@ -173,6 +173,25 @@ export const github: GitHub = {
   name: 'github',
   title: 'GitHub',
   entries,
+  follows: {
+    named: 'its page URL, or owner/name#number',
+    kinds: {
+      pr: {
+        name: 'pull request',
+        events: {
+          'github.pull_request_review.submitted': 'a review',
+          'github.pull_request_review_comment.created': 'a comment on its code',
+          'github.issue_comment.created': 'a comment in its conversation',
+          'github.check_suite.completed': 'its checks finished',
+          'github.pull_request.closed': 'merged or closed',
+        },
+      },
+      issue: {
+        name: 'issue',
+        events: { 'github.issues.commented': 'a comment', 'github.issues.reopened': 'reopened' },
+      },
+    },
+  },
   /** A check suite reports on a commit, whoever pushed it. */
   actorless: ['github.check_suite.completed'],
   /** A repository by GitHub's numeric id, which survives a rename; its name is the label. */
@@ -198,6 +217,7 @@ export const github: GitHub = {
   lifecycle,
   callback: gitHubCallback,
   reference: (input, settings) => pullRequestLabel(input, settings?.host),
+  followable: (input, settings) => gitHubItemLabel(input, settings?.host),
   settings: resolveGitHub,
   key: gitHubKey,
   open: openGitHub,

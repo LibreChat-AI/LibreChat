@@ -38,6 +38,7 @@ import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
 import { subscriptionTitle } from './items';
+import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
 import EventAccess from './EventAccess';
@@ -544,6 +545,8 @@ function EventPageBody({
 
                     <EventAccess f={f} readOnly={readOnly} />
 
+                    {current.madeBy === 'agent' && <EventFollowed subscription={current} />}
+
                     <EventRecentRuns subscription={current} headingId={runsHeadingId} />
                   </div>
                 </Section>
@@ -573,6 +576,7 @@ function EventPageBody({
             id={current.id}
             name={title}
             agentId={current.agentId}
+            followed={current.madeBy === 'agent'}
             triggerRef={deleteButtonRef}
             onOpenChange={setDeleting}
             onDeleted={onLeave}

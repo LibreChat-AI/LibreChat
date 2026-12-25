@@ -44,11 +44,12 @@ export interface GroupedAutomations {
   events: AutomationItem[];
 }
 
-/** Derived title for an event subscription from its event types. */
+/** Derived title for an event subscription: what it is for, or its event types. */
 export function subscriptionTitle(
-  subscription: Pick<Subscription, 'events'>,
+  subscription: Pick<Subscription, 'events' | 'madeBy'>,
   localize: LocalizeFunction,
 ): string {
+  if (subscription.madeBy === 'agent') return localize('com_ui_events_followed_title');
   return subscription.events
     .map((type) =>
       type in eventLabels ? localize(eventLabels[type as keyof typeof eventLabels]) : type,

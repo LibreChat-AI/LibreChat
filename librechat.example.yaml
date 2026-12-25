@@ -1436,7 +1436,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Limits for agents that create schedules from a chat ("schedule" capability,
   #   # which also needs `interface.schedules`). An agent's own limits can only be stricter, and
@@ -1451,6 +1451,18 @@ endpoints:
   #     # Let runs started by a schedule or an event create and cancel schedules too. Creating
   #     # also needs `create_schedule` in `toolApproval.allow`. Default: false.
   #     unattended: false
+  #   # (optional) Limits for agents that have a chat follow pull requests and issues
+  #   # ("subscribe" capability, which also needs `events` below and `interface.agentEvents`).
+  #   # An agent's own limits can only be stricter. A person can follow only what their own GitHub
+  #   # account sees, so people must be able to connect one: set `integrations.github` or
+  #   # `pullRequests.oauth` for the same host.
+  #   # Subscribing asks the person first, as creating a schedule does: name `subscribe` in
+  #   # `toolApproval.allow` or `toolApproval.deny` to change that.
+  #   subscribe:
+  #     maxPerChat: 5   # Items a chat may follow (default and most: events.watch.maxPerConversation)
+  #     maxDays: 14     # Days it follows one (default and most: events.watch.ttlDays)
+  #     maxPerHour: 20  # Runs an hour (default: events.runs.perHour, most: events.runs.maxPerHour)
+  #     unattended: false # Let runs started by a schedule or an event subscribe too
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
   #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than
@@ -1673,10 +1685,13 @@ endpoints:
   #     # Conditions a subscription may set on the events it acts on.
   #     # conditions:
   #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)
-  #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
+  #     # How a conversation may follow a pull request or an issue.
   #     # watch:
-  #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)
+  #     #   maxPerConversation: 5 # items one conversation may follow at once (1 to 50)
   #     #   ttlDays: 14           # days a watch lasts before it ends on its own (1 to 90)
+  #     #   # Before each turn about an item followed with the `subscribe` tool, GitHub is asked
+  #     #   # whether the person may still see it. How many seconds a yes is reused (0 to 3600).
+  #     #   accessTtlSeconds: 60
   #     # Gathers events about one pull request into a single turn. The window opens with the
   #     # first event and is not extended; a turn answers at most eight events. Set a window only
   #     # once every replica runs a version that knows it.

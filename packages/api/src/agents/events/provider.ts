@@ -194,15 +194,44 @@ export interface Followed {
   url?: string;
 }
 
+/** An item as the holder of a token sees it at the provider. */
+export interface Seen {
+  /** What kind of item it is, as its stored key names it, such as `pr` or `issue`. */
+  kind: string;
+  /** The item the one way it is shown and matched, as the provider spells it now. */
+  reference: string;
+}
+
+/** What of a provider a conversation can follow, in words a model reads. */
+export interface Follows {
+  /** How an item is named to `followable`. */
+  named: string;
+  /** Each kind of item as `Seen` names it, with the events about one and what each reports. */
+  kinds: Readonly<
+    Record<string, { name: string; events: Readonly<Partial<Record<AgentEventType, string>>> }>
+  >;
+}
+
+/** An item to look at: named as `reference` reads one, or by its stored key. */
+export type Sought = { reference: string } | { item: string };
+
 /** Following a provider's items from a conversation. */
 export interface Watching {
   /**
    * Finds what `reference` names through one install, where `reference` is what the
    * provider's own `reference` read. `missing` unless that install would receive the item's
    * events (being able to read it is not enough), which includes it not existing. Throws a
-   * `ProviderError` when the provider cannot be asked.
+   * `ProviderError` when the provider cannot be asked. `kind` is what `see` said the item is;
+   * without one it is taken to be a pull request.
    */
-  find(installation: string, reference: string): Promise<Reply<Followed>>;
+  find(installation: string, reference: string, kind?: string): Promise<Reply<Followed>>;
+  /**
+   * The item as the account whose `token` this is sees it. `missing` or `forbidden` when that
+   * account may not read it, and `credential` when the provider no longer takes the token.
+   * Throws a `ProviderError` when the provider cannot be asked. Absent where the provider
+   * cannot be asked as a person.
+   */
+  see?(token: string, target: Sought): Promise<Reply<Seen>>;
 }
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
@@ -591,6 +620,8 @@ export interface Provider<S = unknown> {
   addressed?: boolean;
   /** The provider's events an agent can be subscribed to, by stored id. */
   entries: Readonly<Partial<Record<AgentEventType, Entry>>>;
+  /** What a conversation can follow of it with the `subscribe` tool; absent, nothing. */
+  follows?: Follows;
   /** Its events that report on no one's action, so no actor rule applies to them. */
   actorless?: readonly AgentEventType[];
   /**
@@ -665,6 +696,11 @@ export interface Provider<S = unknown> {
    * not configured. Absent when nothing of the provider's is followed.
    */
   reference?(input: string, settings: S | null): string | null;
+  /**
+   * As `reference`, for every kind of item the `subscribe` tool can follow, which may be more
+   * than `watch` takes: for GitHub, issues as well. Absent when the tool follows none.
+   */
+  followable?(input: string, settings: S | null): string | null;
   /**
    * Its block of the events config resolved against the environment: `null` when the block is
    * absent or a reference in it does not resolve. Holds credentials; never logged or returned.

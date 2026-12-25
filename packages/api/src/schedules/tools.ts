@@ -1,9 +1,6 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
-import { tool } from '@librechat/agents/langchain/tools';
 import {
-  Permissions,
   localInstant,
   simplifyCron,
   cadenceToCron,
@@ -12,30 +9,27 @@ import {
   ONCE_MAX_DAYS,
   CANCEL_SCHEDULE,
   PermissionTypes,
-  AgentCapabilities,
   createSchedulePayloadSchema,
 } from 'librechat-data-provider';
-import type { ScheduleMethods, AppConfig, ISchedule } from '@librechat/data-schemas';
-import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import type { Agent, TScheduleCadence } from 'librechat-data-provider';
-import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { ScheduleMethods, ISchedule } from '@librechat/data-schemas';
+import type { TScheduleCadence } from 'librechat-data-provider';
+import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
 import type { AutomationLimits } from '~/agents/automations/settings';
-import type { CheckAccessParams } from '~/middleware/access';
-import type { RunRequest } from '~/agents/authority/pause';
 import type { ScheduleDeleteResult } from './types';
 import type { ScheduleWriter } from './write';
 import type { ServerRequest } from '~/types';
+import {
+  createAutomationTools,
+  defineTool,
+  refuse,
+  READ,
+  WRITE,
+} from '~/agents/automations/toolkit';
 import { onceAt, isValidTimezone, isValidCronExpression, cadenceIntervalMinutes } from './cadence';
 import { resolveScheduleToolLimits } from '~/agents/automations/settings';
-import { SCHEDULE_TOOL_DESCRIPTIONS, isScheduleTool } from './names';
-import { checkAccessWithRequestCache } from '~/middleware/access';
-import { scheduleApproval } from '~/agents/automations/approval';
-import { startedUnasked } from '~/agents/authority/pause';
-import { readRuntime } from '~/exhibit/tools/register';
+import { SCHEDULE_FAMILY } from '~/agents/automations/approval';
 import { readScheduleId } from '~/agents/chat/origin';
 import { hasOtherReaders } from '~/agents/chat/state';
-import { getSafeErrorMetadata } from '~/utils/errors';
-import { toToolParameters } from '~/tools/schema';
 import { scheduleWriteBlock } from './readiness';
 
 const MINUTE_MS = 60_000;
@@ -64,14 +58,6 @@ const createSchema = z
 const listSchema = z.object({}).strict();
 const cancelSchema = z.object({ id: z.string() }).strict();
 
-/** Why a tool did not do what it was asked, as a code and a sentence for the person. */
-interface Refused {
-  error: { code: string; message: string };
-}
-const refuse = (code: string, message: string): Refused => ({ error: { code, message } });
-
-type Reply = Refused | Record<string, unknown>;
-
 export interface ScheduleToolDeps {
   writer: Pick<ScheduleWriter, 'create'>;
   methods: Pick<
@@ -83,18 +69,7 @@ export interface ScheduleToolDeps {
   clientUrl?: string;
 }
 
-interface ScheduleToolRun {
-  req: ServerRequest;
-  userId: string;
-  agentId: string;
-  limits: AutomationLimits;
-  /** Recognises a call that a resumed run executes again. */
-  key?: string;
-  conversationId?: string;
-  signal?: AbortSignal;
-  /** Why this run may create none, when it may not. */
-  noCreate?: Refused['error'];
-}
+type ScheduleToolRun = ToolRun<AutomationLimits>;
 
 const zoneOf = ({ body }: ServerRequest): string => {
   const timezone = body?.timezone;
@@ -334,236 +309,43 @@ async function cancel(
   };
 }
 
-interface ScheduleToolSpec {
-  definition: LCTool;
-  permissions: Permissions[];
-  create: (deps: ScheduleToolDeps, runOf: RunOf) => StructuredToolInterface;
-}
-type RunOf = (runtime: unknown, input: unknown) => ScheduleToolRun;
-
-/** Keeps the schema, the arguments of `run` and the definition the model sees in step. */
-function define<S extends z.ZodObject>(spec: {
-  name: string;
-  schema: S;
-  permissions: Permissions[];
-  run: (deps: ScheduleToolDeps, run: ScheduleToolRun, args: z.output<S>) => Promise<Reply>;
-}): ScheduleToolSpec {
-  const { name, schema, permissions, run } = spec;
-  const description = SCHEDULE_TOOL_DESCRIPTIONS[name];
-  return {
-    permissions,
-    definition: {
-      name,
-      description,
-      parameters: toToolParameters(schema) as LCTool['parameters'],
-      /** A call from code would pass by the question the person is asked. */
-      allowed_callers: ['direct'],
-    },
-    create: (deps, runOf) =>
-      tool(
-        async (input: z.output<S>, runtime) => {
-          try {
-            return JSON.stringify(await run(deps, runOf(runtime, input), input));
-          } catch (error) {
-            logger.error(`[schedules] ${name} failed`, getSafeErrorMetadata(error));
-            return JSON.stringify(refuse('unavailable', 'Something went wrong. Try again later.'));
-          }
-        },
-        { name, description, schema },
-      ),
-  };
-}
-
-const WRITE = [Permissions.USE, Permissions.CREATE];
-const SPECS: ReadonlyMap<string, ScheduleToolSpec> = new Map(
-  [
-    define({
+const tools: AutomationTools<ScheduleToolDeps> = createAutomationTools<
+  ScheduleToolDeps,
+  AutomationLimits
+>({
+  family: SCHEDULE_FAMILY,
+  permissionType: PermissionTypes.SCHEDULES,
+  list: LIST_SCHEDULES,
+  tools: [
+    defineTool(SCHEDULE_FAMILY, {
       name: CREATE_SCHEDULE,
       schema: createSchema,
       permissions: WRITE,
       run: create,
     }),
-    define({
+    defineTool(SCHEDULE_FAMILY, {
       name: LIST_SCHEDULES,
       schema: listSchema,
-      permissions: [Permissions.USE],
+      permissions: READ,
       run: list,
     }),
-    define({
+    defineTool(SCHEDULE_FAMILY, {
       name: CANCEL_SCHEDULE,
       schema: cancelSchema,
       permissions: WRITE,
       run: cancel,
     }),
-  ].map((spec) => [spec.definition.name, spec]),
-);
-
-const agentsConfig = (config: AppConfig | undefined) => config?.endpoints?.agents;
-
-/** Why a run may create no schedule, or undefined where only a missing card can stop it. */
-function findObstacle(
-  config: AppConfig | undefined,
-  req: RunRequest | undefined,
-): Refused['error'] | undefined {
-  const agents = agentsConfig(config);
-  const approval = scheduleApproval(agents?.toolApproval);
-  if (startedUnasked(req) && (agents?.schedule?.unattended !== true || approval !== 'allow')) {
-    return refuse('unattended_run', 'A scheduled or event-started run may create no schedules.')
-      .error;
-  }
-  return approval === 'blocked'
-    ? refuse(
-        'approval_off',
-        'Creating a schedule needs approval, and approvals are turned off on this server.',
-      ).error
-    : undefined;
-}
-
-type RoleAccess = Pick<CheckAccessParams, 'getRoleByName'> & {
-  req?: object;
-  user?: CheckAccessParams['user'] | null;
-};
-
-/** A check that fails to run offers nothing. */
-async function isAllowed(access: RoleAccess, permissions: Permissions[]): Promise<boolean> {
-  const { req, user, getRoleByName } = access;
-  if (!user) return false;
-  try {
-    const permissionType = PermissionTypes.SCHEDULES;
-    return await checkAccessWithRequestCache({
-      req,
-      user,
-      permissionType,
-      permissions,
-      getRoleByName,
-    });
-  } catch (error) {
-    logger.error('[schedules] Role permission check failed', getSafeErrorMetadata(error));
-    return false;
-  }
-}
-
-/** Whether this request's run may be offered a tool, apart from the person's role. */
-function mayOffer(
-  name: string,
-  config: AppConfig | undefined,
-  req: RunRequest | undefined,
-): boolean {
-  if (name === CREATE_SCHEDULE) return findObstacle(config, req) == null;
-  return (
-    name !== CANCEL_SCHEDULE ||
-    !startedUnasked(req) ||
-    agentsConfig(config)?.schedule?.unattended === true
-  );
-}
-
-/**
- * Expands the marker into the tools this run may use. A name that is already taken stays with
- * its owner; `toolNames` lists what was added, so that options set on the marker apply to
- * these tools and to no other of the same name.
- */
-export async function registerScheduleTools({
-  toolRegistry,
-  toolDefinitions = [],
-  config,
-  req,
-  ...access
-}: Omit<RoleAccess, 'req'> & {
-  req?: RunRequest;
-  config?: AppConfig;
-  toolRegistry?: LCToolRegistry;
-  toolDefinitions?: LCTool[];
-}): Promise<{ toolDefinitions: LCTool[]; toolNames: string[] }> {
-  const taken = new Set(toolDefinitions.map(({ name }) => name));
-  const added: LCTool[] = [];
-  for (const [name, { definition, permissions }] of SPECS) {
-    if (taken.has(name) || toolRegistry?.has(name) === true) continue;
-    if (!mayOffer(name, config, req)) continue;
-    /** One after another: the first read of a role may create it, and a second would collide. */
-    if (!(await isAllowed({ ...access, req }, permissions))) continue;
-    toolRegistry?.set(name, definition);
-    added.push(definition);
-  }
-  return {
-    toolDefinitions: [...toolDefinitions, ...added],
-    toolNames: added.map(({ name }) => name),
-  };
-}
-
-export interface ScheduleToolLoaderDeps {
-  /** Called when a tool is about to run, so that a chat without one loads no schedule service. */
-  getDeps: () => ScheduleToolDeps;
-  getRoleByName: CheckAccessParams['getRoleByName'];
-  /** Whether a capability is in the request's enabled agent capabilities. */
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
-}
-
-/** One tool that a run is about to load. */
-export interface ScheduleToolRequest {
-  tool: string;
-  req?: ServerRequest;
-  /** The executing agent. */
-  agent?: Pick<Partial<Agent>, 'id' | 'tool_options'> | null;
-  toolRegistry?: LCToolRegistry;
-}
-
-export type ScheduleToolFactory = () => Promise<StructuredToolInterface | null>;
-
-/**
- * The tool loader's dispatch for schedule tools. It answers null for a name whose definition in
- * the run's registry is not ours. Everything that decided about offering the tool is checked
- * again when it is about to run, because settings and roles can change during a run.
- */
-export function createScheduleToolResolver({
-  getRoleByName,
-  checkCapability,
-  getDeps,
-}: ScheduleToolLoaderDeps): (params: ScheduleToolRequest) => ScheduleToolFactory | null {
-  return ({ tool: name, req, agent, toolRegistry }) => {
-    const spec = SPECS.get(name);
-    if (!spec || !isScheduleTool(toolRegistry?.get(name))) return null;
-    return async () => {
-      const { user, config } = req ?? {};
-      const agentId = agent?.id;
-      if (!req || !user?.id || !agentId || !mayOffer(name, config, req)) return null;
-      const [isEnabled, isPermitted, canWrite] = await Promise.all([
-        checkCapability(req, AgentCapabilities.schedule),
-        /** Without the request, so that no earlier answer is reused. */
-        isAllowed({ user, getRoleByName }, spec.permissions),
-        name === LIST_SCHEDULES ? isAllowed({ req, user, getRoleByName }, WRITE) : true,
-      ]);
-      if (!isEnabled || !isPermitted) return null;
-      const userId = user.id;
-      const limits = resolveScheduleToolLimits(
-        agentsConfig(config)?.schedule,
-        agent.tool_options?.[AgentCapabilities.schedule]?.limits,
-      );
-      const noCreate = isScheduleTool(toolRegistry?.get(CREATE_SCHEDULE))
-        ? undefined
-        : explain(config, req, canWrite);
-      return spec.create(getDeps(), (runtime, input) => {
-        const { key, origin, signal } = readRuntime(runtime, { userId, agentId, name, input });
-        const { conversationId } = origin;
-        return { req, userId, agentId, limits, key, conversationId, signal, noCreate };
-      });
-    };
-  };
-}
-
-/** Why `create_schedule` is not among this run's tools. */
-function explain(
-  config: AppConfig | undefined,
-  req: ServerRequest,
-  canWrite: boolean,
-): Refused['error'] {
-  if (!canWrite) {
-    return refuse('not_permitted', "The person's role may not create schedules.").error;
-  }
-  return (
-    findObstacle(config, req) ??
-    refuse(
-      'nobody_to_ask',
+  ],
+  limits: (config, agent) => resolveScheduleToolLimits(config?.endpoints?.agents?.schedule, agent),
+  words: {
+    unattended: 'A scheduled or event-started run may create no schedules.',
+    blocked: 'Creating a schedule needs approval, and approvals are turned off on this server.',
+    role: "The person's role may not create schedules.",
+    nobody:
       'Creating a schedule asks the person first, which this kind of chat cannot do. They can create it in Automations, or an administrator can allow it.',
-    ).error
-  );
-}
+  },
+});
+
+export const registerScheduleTools: AutomationTools<ScheduleToolDeps>['register'] = tools.register;
+export const createScheduleToolResolver: AutomationTools<ScheduleToolDeps>['createResolver'] =
+  tools.createResolver;

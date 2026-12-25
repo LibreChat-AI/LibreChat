@@ -12,6 +12,7 @@
  *   GET  /api/v3/user/installations                            the installs a user can reach
  *   GET  /api/v3/user/memberships/orgs/:org                     the user’s organization role
  *   GET  /api/v3/repos/:owner/:name                            a repository the install reads
+ *   GET  /api/v3/repos/:owner/:name/issues/:n                  what the signed-in user sees; 404 is hidden
  *   GET  /api/v3/repos/:owner/:name/installation               the install that holds it, or 404
  *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
  *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
@@ -48,6 +49,8 @@ const OUTSIDE = { id: 700200, name: 'example-org/public-docs' };
 const WRITERS = new Set(['example-author', 'example-reviewer', 'example-maintainer']);
 /** The authorization code the fake redeems; any other is refused the way GitHub refuses one. */
 const CODE = 'e2e-events-code';
+/** What it redeems the code for: the token of a person who connected their account. */
+const USER_TOKEN = 'ghu_e2eEventsUser';
 const API = '/api/v3';
 /** The comments posted back, oldest first, for a scenario to read through `/__comments`. */
 const comments = [];
@@ -124,7 +127,7 @@ function installationRoute(method, rest) {
   return null;
 }
 
-function repositoryRoute(host, rest) {
+function repositoryRoute(host, rest, token) {
   if (rest === '/installation') {
     return [
       200,
@@ -143,6 +146,19 @@ function repositoryRoute(host, rest) {
         permissions: { admin: false, push: true, pull: true },
       },
     ];
+  }
+  const item = /^\/issues\/(\d+)$/.exec(rest);
+  if (item != null) {
+    // GitHub answers for a pull request here too. The account may not see number 404.
+    return token !== USER_TOKEN || item[1] === '404'
+      ? [404, { message: 'Not Found' }]
+      : [
+          200,
+          {
+            number: Number(item[1]),
+            html_url: `https://${host}/${REPOSITORY.name}/pull/${item[1]}`,
+          },
+        ];
   }
   const who = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
   if (who == null) {
@@ -196,7 +212,7 @@ function appRoute({ host, method, url, form, json, raw, token }) {
   }
   if (path === '/login/oauth/access_token' && method === 'POST') {
     return form?.get('code') === CODE
-      ? [200, { access_token: 'ghu_e2eEventsUser', token_type: 'bearer', scope: '' }]
+      ? [200, { access_token: USER_TOKEN, token_type: 'bearer', scope: '' }]
       : [200, { error: 'bad_verification_code' }];
   }
   if (!path.startsWith(API)) {
@@ -233,7 +249,7 @@ function appRoute({ host, method, url, form, json, raw, token }) {
   }
   const repo = `/repos/${REPOSITORY.name}`;
   if (rest.startsWith(repo) && method === 'GET') {
-    return repositoryRoute(host, rest.slice(repo.length));
+    return repositoryRoute(host, rest.slice(repo.length), token);
   }
   if (rest === `/repos/${OUTSIDE.name}` && method === 'GET') {
     const page = `https://${host}/${OUTSIDE.name}`;

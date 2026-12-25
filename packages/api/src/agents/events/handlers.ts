@@ -41,6 +41,7 @@ import type {
   AgentTriggerDeliveryMethods,
   EventLogEntry,
   Subscriptions,
+  Watches,
   Connections,
   TriggerRuns,
   EventLogs,
@@ -59,17 +60,15 @@ import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { canOpenProject, canUseProjects } from '~/projects/access';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { DEFAULT_MAX_PER_USER, RUN_DEFAULTS } from './settings';
 import { RunGrantError } from '~/agents/authority/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { manualEnvelope } from './manual';
-import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
 import { preview } from './preview';
 
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
-
-const DEFAULT_MAX_PER_USER = 50;
 
 /**
  * What an owner's request about a subscription can fail with. `agent_unavailable`: the agent
@@ -122,6 +121,8 @@ const statuses: Record<SubscriptionCode, number> = {
 
 export interface SubscriptionHandlersDeps {
   subscriptions: Pick<Subscriptions, 'createWithSlot' | 'get' | 'list' | 'update' | 'remove'>;
+  /** Ends what the `subscribe` tool follows under a subscription that is removed. */
+  watches?: Pick<Watches, 'end'>;
   /** The caller's tenant's connections; neither reads another tenant's. */
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
@@ -878,6 +879,17 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const current = await mine(req);
       if (!current || !(await deps.subscriptions.remove(current.id, req.user.id)))
         throw new Refusal('subscription_not_found');
+      // Routing stopped with the subscription, so a failure here only leaves names to clear.
+      if (current.madeBy === 'agent') {
+        await deps.watches
+          ?.end(current.id, req.user.id)
+          .catch((error: unknown) =>
+            logger.warn(
+              '[events] watches of a removed subscription were kept',
+              getSafeErrorMetadata(error),
+            ),
+          );
+      }
       // What its events did goes with it; a failure here leaves entries for the TTL to remove.
       await deps.log
         ?.forget?.(current.id, req.user.id)

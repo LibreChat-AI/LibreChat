@@ -186,6 +186,7 @@ import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { readUpstreamSource } from '~/auth/openid/upstream';
+import { registerSubscribeTools } from './events/subscribe';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
@@ -1072,6 +1073,8 @@ export interface InitializeAgentParams {
     artifactToolsEnabled?: boolean;
     /** The agent carries the `schedule` marker and the loader allowed it. */
     scheduleToolsEnabled?: boolean;
+    /** The same for the `subscribe` marker, which also needs events to be on. */
+    subscribeToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
     /** MCP servers the load went without because the user has to sign in. */
     mcpSignIns?: MCPSignIn[];
@@ -2558,6 +2561,7 @@ export async function initializeAgent(
     agentBuilderEnabled,
     artifactToolsEnabled,
     scheduleToolsEnabled,
+    subscribeToolsEnabled,
     mcpToolAliases,
     mcpSignIns: loadedSignIns,
     actionsEnabled,
@@ -2804,10 +2808,23 @@ export async function initializeAgent(
     recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
   }
 
-  /** Deferred unless the agent says otherwise: most turns schedule nothing. */
+  /** Deferred unless the agent says otherwise: most turns make no automation. */
   let deferralOptions = agent.tool_options;
-  if (scheduleToolsEnabled === true && db.getRoleByName) {
-    const scheduleResult = await registerScheduleTools({
+  const automations = [
+    {
+      isEnabled: scheduleToolsEnabled,
+      capability: AgentCapabilities.schedule,
+      register: registerScheduleTools,
+    },
+    {
+      isEnabled: subscribeToolsEnabled,
+      capability: AgentCapabilities.subscribe,
+      register: registerSubscribeTools,
+    },
+  ];
+  for (const { isEnabled, capability, register } of automations) {
+    if (isEnabled !== true || !db.getRoleByName) continue;
+    const registered = await register({
       config: appConfig,
       toolRegistry,
       toolDefinitions,
@@ -2815,9 +2832,9 @@ export async function initializeAgent(
       req: params.req,
       getRoleByName: db.getRoleByName,
     });
-    toolDefinitions = scheduleResult.toolDefinitions;
-    recordCapabilityToolNames(AgentCapabilities.schedule, scheduleResult.toolNames);
-    deferralOptions = deferByDefault(deferralOptions, AgentCapabilities.schedule);
+    toolDefinitions = registered.toolDefinitions;
+    recordCapabilityToolNames(capability, registered.toolNames);
+    deferralOptions = deferByDefault(deferralOptions, capability);
   }
 
   if (skillAuthoringAvailable) {

@@ -17,6 +17,7 @@ import type {
   Subscription,
   Watch,
   WatchErrorCode,
+  WatchHold,
 } from 'librechat-data-provider';
 import type { GenericTool } from '@librechat/agents';
 import type { Response } from 'express';
@@ -28,6 +29,7 @@ import type { ContinueGenerationState } from '~/agents/triggers/bindingResolver'
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { Providers, Referred } from './providers';
 import type { WatchSettings } from './settings';
+import type { People, Unseen } from './person';
 import type { EventConfig } from './settings';
 import type { ServerRequest } from '~/types';
 import {
@@ -208,9 +210,14 @@ type ContinueResolver = NonNullable<AgentTriggerExecutionHostDeps['prepareContin
 export const CLAIM_PENDING_MS: number = 10 * 60 * 1000;
 
 export interface WatchContinueResolverDeps {
-  watches: Pick<Watches, 'get' | 'remove'>;
+  watches: Pick<Watches, 'get' | 'remove'> & Partial<Pick<Watches, 'hold'>>;
   /** The governing subscription as it stands, read again for every turn. */
   subscriptions: Pick<Subscriptions, 'get'>;
+  /**
+   * The person's own access to a followed item, asked about before each turn of a watch the
+   * `subscribe` tool made. Absent, no event of such a watch reaches its conversation.
+   */
+  people?: Pick<People, 'allowed'>;
   getMessages: (
     filter: { user: string; conversationId: string; isCreatedByUser: boolean },
     select: string,
@@ -237,6 +244,31 @@ function refused(message: string, retryable: boolean, code: string): AgentTrigge
     code,
     status: retryable ? 503 : 404,
   });
+}
+
+const HOLDS: Record<Exclude<Unseen, 'unavailable'>, WatchHold> = {
+  hidden: 'access_lost',
+  unlinked: 'account_unlinked',
+  unset: 'account_unset',
+};
+
+/**
+ * Whether the person may still see what a watch the `subscribe` tool made follows. A no is kept
+ * on the watch, which shows it as paused, and is asked about again for the next event, so a
+ * chat goes on by itself once access is back. An outage is retried, never taken for a yes.
+ */
+async function reaches(deps: WatchContinueResolverDeps, watch: Watch): Promise<boolean> {
+  if (watch.madeBy == null) return true;
+  const access = await deps.people?.allowed(watch.user, watch.item);
+  if (access?.ok === true) {
+    if (watch.held != null) await deps.watches.hold?.(watch.id, watch.user, null);
+    return true;
+  }
+  const code = access?.code ?? 'unset';
+  if (code === 'unavailable')
+    throw refused('Access is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+  if (HOLDS[code] !== watch.held) await deps.watches.hold?.(watch.id, watch.user, HOLDS[code]);
+  return false;
 }
 
 /** The watch a subscription's continuation names in its payload, or `undefined`. */
@@ -422,6 +454,8 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
         );
       }
     }
+    // The last thing before the turn is made ready: nothing of the event is in the chat yet.
+    if (!(await reaches(deps, watch))) return { status: 'settled' };
     let latest;
     try {
       [latest] = await deps.getMessages(
@@ -469,7 +503,11 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
     if (latest == null) {
       throw refused('The watching conversation has no reply to continue.', false, 'WATCH_GONE');
     }
-    return { status: 'ready', input: envelope.input, parentMessageId: latest.messageId };
+    return {
+      status: 'ready',
+      input: watch.instructions ?? envelope.input,
+      parentMessageId: latest.messageId,
+    };
   };
 }
 
@@ -546,6 +584,9 @@ export function createWatchToolHost(
   };
 }
 
+/** Watches listed at most for one trigger, the latest first. */
+const LISTED = 100;
+
 const WATCH_STATUSES: Record<WatchErrorCode, number> = {
   watch_invalid: 400,
   watch_not_found: 404,
@@ -559,7 +600,7 @@ class WatchRequestRefusal extends Error {
 }
 
 export interface WatchHandlers {
-  /** The caller's watches on the conversation named by `?conversationId=`, in their tenant. */
+  /** The caller's watches in one conversation or, with `?subscription=`, under one trigger. */
   list: (req: ServerRequest, res: Response) => Promise<void>;
   /** Ends the caller's watch named in the path. */
   remove: (req: ServerRequest, res: Response) => Promise<void>;
@@ -571,7 +612,7 @@ export interface WatchHandlers {
  * it did not exist.
  */
 export function createWatchHandlers(deps: {
-  watches: Pick<Watches, 'list' | 'get' | 'remove'>;
+  watches: Pick<Watches, 'list' | 'under' | 'get' | 'remove'>;
   /** Each listed watch's governing subscription, so a paused one is not shown as live. */
   subscriptions: Pick<Subscriptions, 'get'>;
 }): WatchHandlers {
@@ -593,17 +634,16 @@ export function createWatchHandlers(deps: {
 
   return {
     list: handler(async (req, res) => {
-      const { conversationId } = req.query as { conversationId?: unknown };
-      if (
-        typeof conversationId !== 'string' ||
-        conversationId === '' ||
-        conversationId.length > 200
-      )
+      const { conversationId, subscription } = req.query as Record<string, unknown>;
+      const named = subscription ?? conversationId;
+      if (typeof named !== 'string' || named === '' || named.length > 200)
         throw new WatchRequestRefusal('watch_invalid');
       const tenantId = req.user.tenantId ?? null;
-      const owned = (await deps.watches.list(req.user.id, conversationId)).filter(
-        (watch) => (watch.tenantId ?? null) === tenantId,
-      );
+      const found =
+        subscription == null
+          ? await deps.watches.list(req.user.id, named)
+          : await deps.watches.under(named, req.user.id, LISTED);
+      const owned = found.filter((watch) => (watch.tenantId ?? null) === tenantId);
       // One read per governing subscription, however many watches name it.
       const ids = Array.from(new Set(owned.map((watch) => watch.subscription)));
       const governing = new Map(
@@ -612,7 +652,7 @@ export function createWatchHandlers(deps: {
         ),
       );
       const watches: ListedWatch[] = owned.map((watch) => {
-        const paused = pauseOf(watch, governing.get(watch.subscription));
+        const paused = pauseOf(watch, governing.get(watch.subscription)) ?? watch.held;
         return paused == null ? watch : { ...watch, paused };
       });
       res.json({ watches });

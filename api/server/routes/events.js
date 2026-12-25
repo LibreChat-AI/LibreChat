@@ -54,6 +54,7 @@ const checkCreate = generateCheckAccess({
 // subscriptions, the connections they can pick, and the grant each subscription holds.
 const handlers = createSubscriptionHandlers({
   subscriptions: createSubscriptions(mongoose),
+  watches: createWatches(mongoose),
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
   projects: { getRoleByName, getChatProjectGrant },

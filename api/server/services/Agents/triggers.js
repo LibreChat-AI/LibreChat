@@ -75,6 +75,7 @@ const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupReso
 const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),
   subscriptions,
+  people: { allowed: (...args) => require('../Events/people').allowed(...args) },
   getMessages: methods.getMessages,
   recovery: {
     runs: createTriggerRuns(mongoose),

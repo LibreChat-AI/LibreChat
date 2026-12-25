@@ -856,6 +856,8 @@ export type TConfig = {
   fileSharing?: TAgentsEndpoint['fileSharing'];
   /** The operator's limits on schedules agents make, which the Builder shows. */
   schedule?: TAutomationLimits;
+  /** The operator's limits on what agents follow from a chat, which the Builder shows. */
+  subscribe?: TAutomationLimits;
   /** Rollout switches served to the Builder from `endpoints.agents.linkedInstructions`. */
   linkedInstructions?: {
     langfuse?: { enabled?: boolean };

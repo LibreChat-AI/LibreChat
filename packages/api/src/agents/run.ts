@@ -14,9 +14,9 @@ import {
 } from '@librechat/agents';
 import {
   hasActivePiiPatterns,
-  CREATE_SCHEDULE,
   KnownEndpoints,
   EModelEndpoint,
+  SUBSCRIBE,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -220,7 +220,7 @@ import {
 import {
   removeRunTools,
   resolveRunApproval,
-  createScheduleReview,
+  createAutomationReview,
 } from '~/agents/automations/approval';
 import {
   createRunFileTools,
@@ -267,6 +267,7 @@ import { isEnabled, isUserProvided } from '~/utils/common';
 import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
@@ -4263,7 +4264,7 @@ export async function createRun({
   }
 
   /**
-   * Builder writes and new schedules ask before each call, only in a run that holds such a tool
+   * Builder writes and new automations ask before each call, only in a run that holds such a tool
    * now and shows cards. A run under a saved grant holds none.
    */
   const runApproval = resolveRunApproval({
@@ -4274,9 +4275,10 @@ export async function createRun({
     allows: toolApprovalAllows,
   });
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
-  const scheduleReview = runApproval.asks.includes(CREATE_SCHEDULE)
-    ? createScheduleReview((id) => codeFileAgents.get(id ?? agents[0].id)?.name)
-    : undefined;
+  const automationReview = createAutomationReview(
+    runApproval.asks,
+    (id) => codeFileAgents.get(id ?? agents[0].id)?.name,
+  );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
   /** Context usage per agent, measured by the SDK before each of its model calls. */
@@ -4794,8 +4796,14 @@ export async function createRun({
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
     }
-    // Following a pull request continues this conversation, so only its own agent is offered it.
-    if (watch != null && !isSubagent && agent.id === watch.agentId) {
+    // Following a pull request continues this conversation, so only its own agent is offered it,
+    // and one that holds `subscribe` follows with that instead.
+    if (
+      watch != null &&
+      !isSubagent &&
+      agent.id === watch.agentId &&
+      !isSubscribeTool(agent.toolRegistry?.get(SUBSCRIBE))
+    ) {
       graphTools = [...(graphTools ?? []), ...watch.tools];
     }
     if (
@@ -5073,12 +5081,12 @@ export async function createRun({
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
-    sessionTools.length > 0 || scheduleReview != null
+    sessionTools.length > 0 || automationReview != null
       ? (input, signal) => {
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
-          return (found?.hook ?? scheduleReview)?.(input, signal) ?? {};
+          return (found?.hook ?? automationReview)?.(input, signal) ?? {};
         }
       : undefined,
     (input) => signInTools.covers(input),

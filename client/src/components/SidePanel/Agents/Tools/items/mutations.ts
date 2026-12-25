@@ -50,7 +50,8 @@ function builtinTogglePatch(id: string, selected: boolean): TogglePatch {
     id === 'ask_user_question' ||
     id === AgentCapabilities.agent_builder ||
     id === AgentCapabilities.artifact_tools ||
-    id === AgentCapabilities.schedule
+    id === AgentCapabilities.schedule ||
+    id === AgentCapabilities.subscribe
   ) {
     // Presented as a builtin, but it has no capability field; the toggle
     // edits agent.tools exactly like a plugin.

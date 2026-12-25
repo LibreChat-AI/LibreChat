@@ -23,6 +23,7 @@ export const toolRolePermissions: Partial<Record<string, PermissionTypes>> = {
   [AgentCapabilities.agent_builder]: PermissionTypes.AGENTS,
   [AgentCapabilities.artifact_tools]: PermissionTypes.ARTIFACTS,
   [AgentCapabilities.schedule]: PermissionTypes.SCHEDULES,
+  [AgentCapabilities.subscribe]: PermissionTypes.AGENT_EVENTS,
 };
 
 /**

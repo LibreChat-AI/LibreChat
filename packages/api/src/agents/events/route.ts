@@ -819,8 +819,13 @@ export function createRoute(deps: RouteDeps): Route {
           skip('watch');
           continue;
         }
-        watched.add(subscription.id);
         const about: About = { subscription, occurrence, watch: watch.id };
+        // An event the chat did not ask for is left to the subscription's own route.
+        if (watch.events != null && !watch.events.includes(occurrence.type)) {
+          skip('event', about);
+          continue;
+        }
+        watched.add(subscription.id);
         tasks.push(
           (async () => {
             const refused = await admits(subscription, occurrence, installation);

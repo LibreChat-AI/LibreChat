@@ -605,6 +605,7 @@ describe('watches', () => {
     conversationId = 'convo_watching',
     owner = OWNER,
     tenantId?: string,
+    events?: string[],
   ) {
     const write = () =>
       watches.add(
@@ -616,6 +617,7 @@ describe('watches', () => {
           connection: subscription.connection,
           item: ITEM,
           label: 'example-org/widgets#42',
+          ...(events != null && { madeBy: 'agent', events }),
         },
         { max: 5, ttlMs: DAY },
       );
@@ -632,6 +634,22 @@ describe('watches', () => {
       },
       ...overrides,
     });
+
+  it('brings a chat only the events it asked for, and leaves the rest to the subscription', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    await follow(subscription, 'convo_watching', OWNER, undefined, ['github.pull_request.closed']);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    expect(await routeWatching()(delivery)).toEqual({
+      enqueued: 1,
+      duplicates: 0,
+      skipped: { event: 1 },
+    });
+    expect((await queued())[0].envelope.mode).toBe('fire');
+    await follow(subscription, 'convo_watching', OWNER, undefined, [REVIEW]);
+    const again = await routeWatching()({ ...delivery, verified: { digest: 'e'.repeat(64) } });
+    expect(again).toEqual({ enqueued: 1, duplicates: 0, skipped: { watched: 1 } });
+  });
 
   it('continues the watching conversation under its subscription instead of starting one', async () => {
     const connection = await bind();

@@ -60,6 +60,12 @@ describe('Automations items', () => {
     ).toBe('com_ui_events_type_github_issue_opened, com_ui_events_type_review');
   });
 
+  it('names a subscription an agent made for what chats follow under it', () => {
+    expect(subscriptionTitle({ events: ['github.issues.closed'], madeBy: 'agent' }, localize)).toBe(
+      'com_ui_events_followed_title',
+    );
+  });
+
   it('places failed schedules and suspended subscriptions into Needs attention', () => {
     const healthySchedule = scheduleItem(baseSchedule, localize, 'en', true, 0);
     const failedSchedule = scheduleItem(

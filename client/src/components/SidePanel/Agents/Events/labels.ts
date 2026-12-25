@@ -11,6 +11,7 @@ import type {
   RunGrantView,
   SubscriptionRun,
   SubscriptionRunReply,
+  WatchPause,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
@@ -78,6 +79,16 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'linear.comment.create': 'com_ui_events_type_issue_comment',
   'linear.agent_session.created': 'com_ui_events_type_session_created',
   'linear.agent_session.prompted': 'com_ui_events_type_session_prompted',
+};
+
+/** Why a followed item brings a chat nothing for now, as its owner reads it. */
+export const watchPauses: Record<WatchPause, TranslationKeys> = {
+  subscription_off: 'com_ui_events_watch_paused_off',
+  watching_off: 'com_ui_events_watch_paused_watching',
+  unbound: 'com_ui_events_watch_paused_unbound',
+  access_lost: 'com_ui_events_watch_paused_access',
+  account_unlinked: 'com_ui_events_watch_paused_unlinked',
+  account_unset: 'com_ui_events_watch_paused_unset',
 };
 
 /** Each filter dimension's field, as an owner reads it. */

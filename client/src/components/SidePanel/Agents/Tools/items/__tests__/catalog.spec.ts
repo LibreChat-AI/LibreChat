@@ -18,6 +18,7 @@ const emptyInputs: BuildCatalogInputs = {
     agentBuilder: true,
     artifacts: true,
     schedules: true,
+    events: true,
   },
 };
 
@@ -445,5 +446,20 @@ describe('the schedule card', () => {
       permissions: { ...emptyInputs.permissions, schedules },
     });
     expect(items.some(({ id }) => id === AgentCapabilities.schedule)).toBe(shown);
+  });
+});
+
+describe('the subscriptions card', () => {
+  test.each([
+    [true, true, true],
+    [false, true, false],
+    [true, false, false],
+  ])('with capability %s and permission %s it shows: %s', (capability, events, shown) => {
+    const items = buildCatalog({
+      ...emptyInputs,
+      agentsConfig: { capabilities: capability ? [AgentCapabilities.subscribe] : [] },
+      permissions: { ...emptyInputs.permissions, events },
+    });
+    expect(items.some(({ id }) => id === AgentCapabilities.subscribe)).toBe(shown);
   });
 });

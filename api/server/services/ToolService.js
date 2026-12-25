@@ -548,6 +548,7 @@ async function loadToolDefinitionsWrapper({
     agentBuilderEnabled,
     artifactToolsEnabled,
     scheduleToolsEnabled,
+    subscribeToolsEnabled,
   } = resolveMarkerTools({
     tools: agent.tools,
     config: req.config,
@@ -1219,6 +1220,7 @@ async function loadToolDefinitionsWrapper({
     agentBuilderEnabled,
     artifactToolsEnabled,
     scheduleToolsEnabled,
+    subscribeToolsEnabled,
     mcpToolAliases,
     mcpSignIns,
     actionsEnabled,

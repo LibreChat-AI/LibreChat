@@ -1,0 +1,476 @@
+import { z } from 'zod';
+import {
+  SUBSCRIBE,
+  UNSUBSCRIBE,
+  PermissionTypes,
+  FIND_SUBSCRIPTIONS,
+  refusedPlaceholders,
+  SUBSCRIPTION_SHAPES,
+  SUBSCRIBE_INSTRUCTIONS_MAX,
+} from 'librechat-data-provider';
+import type {
+  Subscriptions,
+  Connections,
+  AppConfig,
+  Watches,
+  IUser,
+} from '@librechat/data-schemas';
+import type { AgentEventProvider, Connection, Watch } from 'librechat-data-provider';
+import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
+import type { SubscribeLimits } from '~/agents/automations/settings';
+import type { Described, Providers, Referred } from './providers';
+import type { GetAppConfigOptions } from '~/app/service';
+import type { People, Person, Unseen } from './person';
+import type { Followed, Follows } from './provider';
+import type { EventSettings } from './settings';
+import type { ServerRequest } from '~/types';
+import {
+  READ,
+  WRITE,
+  refuse,
+  defineTool,
+  createAutomationTools,
+} from '~/agents/automations/toolkit';
+import { DEFAULT_MAX_PER_USER, eventSettings, followLimits } from './settings';
+import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
+import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
+import { hasOtherReaders } from '~/agents/chat/state';
+import { ProviderError } from './provider';
+import { pauseOf } from './controls';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The most connections asked about one item. The one of the item's own account is asked first. */
+const ASKED = 10;
+/**
+ * What an event is answered under when the agent left no instructions. The subscription's own,
+ * which its owner can change in Automations.
+ */
+const PROMPT =
+  'An event arrived about something this chat follows. Go on with what the person asked for here, and tell them briefly what happened. Say so if nothing is left to do.';
+
+const item = z
+  .string()
+  .max(500)
+  .describe('For GitHub: the page URL of a pull request or an issue, or owner/name#number');
+const findSchema = z.object({}).strict();
+const subscribeSchema = z
+  .object({
+    item,
+    events: z
+      .array(z.string())
+      .min(1)
+      .max(20)
+      .optional()
+      .describe('Only these event types of `find_subscriptions`. Default: all about the item'),
+    instructions: z
+      .string()
+      .max(SUBSCRIBE_INSTRUCTIONS_MAX)
+      .optional()
+      .describe('What to do when an event arrives. The event and this chat are shown with it'),
+    days: z.number().int().min(1).optional().describe('How long to follow. Default: the longest'),
+  })
+  .strict();
+const unsubscribeSchema = z.object({ item }).strict();
+
+export interface SubscribeToolDeps {
+  /** The deployment's config; events are read from the base config alone. */
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
+  env: Record<string, string | undefined>;
+  providers: Pick<Providers, 'refer' | 'list'>;
+  people: Pick<People, 'see' | 'linked'>;
+  connections: Pick<Connections, 'list'>;
+  subscriptions: Pick<Subscriptions, 'adopt' | 'get'>;
+  watches: Pick<Watches, 'add' | 'list' | 'remove'>;
+  /** Whether the person may use a connection: one not shared with them follows nothing. */
+  usable: (
+    connection: Connection,
+    user: { id: string; role?: string; tenantId?: string },
+  ) => Promise<boolean>;
+  getConvo: (userId: string, conversationId: string) => Promise<object | null>;
+  /** The address of the app, for links into Automations. */
+  clientUrl?: string;
+}
+
+type SubscribeRun = ToolRun<SubscribeLimits>;
+type SubscribeArgs = z.output<typeof subscribeSchema>;
+
+const linkTo = ({ clientUrl }: SubscribeToolDeps, query: string): string =>
+  `${(clientUrl ?? '').replace(/\/+$/, '')}/workspace/automations/activity?${query}`;
+const subscriptionLink = (deps: SubscribeToolDeps, id: string): string =>
+  linkTo(deps, `subscription=${encodeURIComponent(id)}`);
+
+function personOf({ user }: ServerRequest): Person & Pick<IUser, 'id'> {
+  if (!user?.id) throw new Error('A run without a user follows nothing');
+  const { id, role, tenantId, idOnTheSource } = user;
+  return { id, role, tenantId, idOnTheSource };
+}
+
+/** The events config as it stands, with the limits a chat follows under in this run. */
+interface Setup {
+  settings: EventSettings;
+  maxPerUser: number;
+  allowed: Required<SubscribeLimits>;
+}
+
+async function readSetup(deps: SubscribeToolDeps, { limits }: SubscribeRun): Promise<Setup | null> {
+  const config = (await deps.getAppConfig({ baseOnly: true })).endpoints?.agents?.events;
+  const settings = eventSettings(config, deps.env);
+  if (settings == null) return null;
+  return {
+    settings,
+    maxPerUser: config?.maxPerUser ?? DEFAULT_MAX_PER_USER,
+    allowed: followLimits(config, limits),
+  };
+}
+
+const OFF = refuse('events_off', 'This server takes no events at the moment.');
+const NO_CHAT = refuse('no_chat', 'This run belongs to no chat that is kept.');
+const INVALID = refuse(
+  'invalid_item',
+  '`item` must name something `find_subscriptions` lists, for GitHub a page URL or owner/name#number.',
+);
+const LIMIT = refuse(
+  'chat_limit_reached',
+  'This chat follows as many items as it may. Unsubscribe from one first.',
+);
+const UNFILLED = refuse(
+  'invalid_instructions',
+  'Write `instructions` in plain words, without {{placeholders}}. The event is shown with them.',
+);
+const NOTHING = refuse('not_following', 'This chat does not follow that item.');
+
+/** What an unconfirmed access means to a person in a chat. */
+const UNSEEN: Record<Unseen, string> = {
+  unset:
+    'This server does not let people connect their account at this service, so it cannot check what the person may see.',
+  unlinked:
+    'The person has to connect their own account first, under Settings, Integrations. Only what they may see there can be followed.',
+  hidden:
+    "The person's account cannot see this item, or there is none. Private items may need more access for their connected account.",
+  unavailable: 'The service cannot be reached at the moment. Try again later.',
+};
+
+/**
+ * Whether events can come back to this chat. A temporary chat ends, and an API request that
+ * stores nothing leaves no chat to continue.
+ */
+async function isKept(
+  deps: SubscribeToolDeps,
+  { req, userId, conversationId }: SubscribeRun,
+): Promise<boolean> {
+  const body = req.body ?? {};
+  if (!conversationId || body.isTemporary === true) return false;
+  /** An API request that asks for its chat to be stored saves it only as it ends. */
+  if ('store' in body && body.store === true) return true;
+  const chat = await deps.getConvo(userId, conversationId);
+  return chat != null && !('isTemporary' in chat && chat.isTemporary === true);
+}
+
+/** A connection of the person's tenant that receives the item's events and that they may use. */
+async function findConnection(
+  deps: SubscribeToolDeps,
+  user: Person,
+  { provider, reference, watch }: Referred,
+  kind: string,
+): Promise<{ connection: Connection; found: Followed } | 'none' | 'unavailable'> {
+  if (watch == null) return 'none';
+  const { id, role, tenantId } = user;
+  const owner = reference.split('/', 1)[0].toLowerCase();
+  const isOwn = ({ account }: Connection) => account.name.toLowerCase() === owner;
+  const active = (await deps.connections.list())
+    .filter((entry) => entry.provider === provider && entry.status === 'active')
+    .sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
+  let isDown = false;
+  let asked = 0;
+  for (const connection of active) {
+    if (asked === ASKED) break;
+    if (!(await deps.usable(connection, { id, role: role ?? undefined, tenantId }))) continue;
+    asked++;
+    try {
+      const found = await watch.find(connection.installation, reference, kind);
+      if (found.ok) return { connection, found: found.value };
+      isDown ||= found.error.code === 'limited';
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      isDown = true;
+    }
+  }
+  return isDown ? 'unavailable' : 'none';
+}
+
+/** Those of the provider's events the arguments ask for, or the types it has for this kind. */
+function readEvents(
+  { events }: SubscribeArgs,
+  known: readonly string[],
+): { types?: string[] } | Refused {
+  if (events == null) return {};
+  const unknown = events.filter((type) => !known.includes(type));
+  if (unknown.length > 0) {
+    return refuse('invalid_events', `Events about this item: ${known.join(', ')}.`);
+  }
+  return { types: [...new Set(events)] };
+}
+
+const everyEvent = ({ kinds }: Follows): string[] => [
+  ...new Set(Object.values(kinds).flatMap(({ events }) => Object.keys(events))),
+];
+
+function shown(watch: Watch): Record<string, unknown> {
+  return {
+    item: watch.label,
+    ...(watch.url != null && { url: watch.url }),
+    until: watch.expiresAt.slice(0, 10),
+    ...(watch.events != null && { events: watch.events }),
+    ...(watch.instructions != null && { instructions: watch.instructions }),
+  };
+}
+
+const sameItem = (watch: Watch, reference: string): boolean =>
+  watch.label.toLowerCase() === reference.toLowerCase();
+
+async function subscribe(
+  deps: SubscribeToolDeps,
+  run: SubscribeRun,
+  args: SubscribeArgs,
+): Promise<Reply> {
+  const { userId, agentId, conversationId, limits } = run;
+  if (!conversationId || !(await isKept(deps, run))) return NO_CHAT;
+  const setup = await readSetup(deps, run);
+  if (setup == null) return OFF;
+  const { settings, allowed } = setup;
+  const named = deps.providers.refer(args.item, settings, 'followable');
+  const service = named && describeFor(deps, settings, named.provider);
+  if (named == null || service?.follows == null) return INVALID;
+  const { follows } = service;
+
+  const instructions = args.instructions?.trim();
+  if (instructions && refusedPlaceholders(instructions, named.provider).length > 0) {
+    return UNFILLED;
+  }
+
+  const user = personOf(run.req);
+  const seen = await deps.people.see(user, named.provider, { reference: named.reference });
+  if (!seen.ok) return refuse(seen.error.code, UNSEEN[seen.error.code]);
+  const { kind, reference } = seen.value;
+  const events = readEvents(args, Object.keys(follows.kinds[kind]?.events ?? {}));
+  if ('error' in events) return events;
+
+  const held = await deps.watches.list(userId, conversationId);
+  const existing = held.find((watch) => sameItem(watch, reference));
+  if (existing != null && existing.madeBy == null) {
+    return {
+      following: shown(existing),
+      note: 'This chat follows it already, through an event trigger the person manages in Automations. Nothing was changed.',
+      link: subscriptionLink(deps, existing.subscription),
+    };
+  }
+  if (existing == null && held.length >= allowed.maxPerChat) return LIMIT;
+
+  const match = await findConnection(deps, user, { ...named, reference }, kind);
+  if (match === 'unavailable') return refuse('unavailable', UNSEEN.unavailable);
+  if (match === 'none') {
+    return refuse(
+      'not_connected',
+      `The person can see it, but no ${service.title} connection that they may use here receives its events. Whoever manages it can connect it: ${linkTo(deps, 'tab=connections')}`,
+    );
+  }
+  const { connection, found } = match;
+  const subscription = await deps.subscriptions.adopt(
+    userId,
+    {
+      agentId,
+      connection: connection.id,
+      events: everyEvent(follows),
+      target: 'new',
+      prompt: PROMPT,
+      actors: SUBSCRIPTION_SHAPES[named.provider].actors.includes('write') ? 'write' : 'any',
+      bots: false,
+      group: { by: 'item', only: true },
+      watch: true,
+      enabled: true,
+      ...(limits.maxPerHour != null && { cap: { perHour: limits.maxPerHour } }),
+    },
+    setup.maxPerUser,
+  );
+  if (subscription === 'limit') {
+    return refuse(
+      'person_limit_reached',
+      `The person has as many event triggers as they may. They can remove one: ${linkTo(deps, '')}`,
+    );
+  }
+  const link = subscriptionLink(deps, subscription.id);
+  if (!subscription.enabled || !subscription.watch) {
+    return refuse('turned_off', `Following from chats is turned off for you. To allow it: ${link}`);
+  }
+  const added = await deps.watches.add(
+    userId,
+    {
+      conversationId,
+      agentId,
+      subscription: subscription.id,
+      connection: connection.id,
+      madeBy: 'agent',
+      item: found.item,
+      label: found.label,
+      ...(found.url != null && { url: found.url }),
+      ...(instructions && { instructions }),
+      ...(events.types != null && { events: events.types }),
+    },
+    {
+      max: allowed.maxPerChat,
+      ttlMs: Math.min(args.days ?? allowed.maxDays, allowed.maxDays) * DAY_MS,
+    },
+  );
+  if (!added.ok) return LIMIT;
+  return {
+    subscribed: shown(added.value),
+    ...(!added.created && { renewed: true }),
+    in_those_turns:
+      'You can read the event and answer in this chat. You can use no tools unless the person has allowed them for this at the link. Tell them so if the task needs tools.',
+    not_delivered: 'Events by bots, and by people who may not write to the repository.',
+    link,
+  };
+}
+
+async function unsubscribe(
+  deps: SubscribeToolDeps,
+  { userId, conversationId, ...run }: SubscribeRun,
+  args: z.output<typeof unsubscribeSchema>,
+): Promise<Reply> {
+  if (!conversationId) return NO_CHAT;
+  const setup = await readSetup(deps, { userId, conversationId, ...run });
+  if (setup == null) return OFF;
+  const named = deps.providers.refer(args.item, setup.settings, 'followable');
+  if (named == null) return INVALID;
+  const held = await deps.watches.list(userId, conversationId);
+  const watch = held.find((entry) => sameItem(entry, named.reference));
+  if (watch == null || !(await deps.watches.remove(watch.id, userId))) return NOTHING;
+  return { unsubscribed: watch.label };
+}
+
+function describeFor(
+  { providers }: SubscribeToolDeps,
+  settings: EventSettings,
+  name: AgentEventProvider,
+): Described | undefined {
+  return providers.list(settings).find(({ provider }) => provider.name === name)?.provider;
+}
+
+const ACCOUNTS: Record<Awaited<ReturnType<People['linked']>>, string> = {
+  linked: 'connected',
+  unlinked: 'not connected: the person connects it under Settings, Integrations',
+  unset: 'cannot be connected on this server',
+  unavailable: 'cannot be checked at the moment',
+};
+
+async function find(deps: SubscribeToolDeps, run: SubscribeRun): Promise<Reply> {
+  const { req, userId, conversationId, noCreate } = run;
+  const setup = await readSetup(deps, run);
+  if (setup == null) return OFF;
+  const user = personOf(req);
+  const { id, role, tenantId } = user;
+  const [all, held] = await Promise.all([
+    deps.connections.list(),
+    conversationId ? deps.watches.list(userId, conversationId) : [],
+  ]);
+  const usable = await Promise.all(
+    all.map((entry) =>
+      entry.status === 'active' && entry.provider in SUBSCRIPTION_SHAPES
+        ? deps.usable(entry, { id, role: role ?? undefined, tenantId })
+        : false,
+    ),
+  );
+  const connections = all.filter((_, index) => usable[index]);
+  /** Where others read the answer, what the person has connected is their own business. */
+  const isPrivate = !hasOtherReaders(req);
+  const services = await Promise.all(
+    deps.providers.list(setup.settings).flatMap(({ provider }) => {
+      const { follows, name, title } = provider;
+      if (follows == null) return [];
+      const accounts = connections
+        .filter((entry) => entry.provider === name)
+        .map(({ account }) => account.name);
+      return [
+        (async () => ({
+          service: title,
+          item: follows.named,
+          kinds: Object.values(follows.kinds).map((kind) => ({
+            kind: kind.name,
+            events: kind.events,
+          })),
+          ...(accounts.length === 0 && {
+            not_connected: `Nothing sends events here yet. Whoever manages it can connect it: ${linkTo(deps, 'tab=connections')}`,
+          }),
+          ...(isPrivate && {
+            ...(accounts.length > 0 && { receives_from: accounts.slice(0, 20) }),
+            account_of_the_person: ACCOUNTS[await deps.people.linked(user, name)],
+          }),
+        }))(),
+      ];
+    }),
+  );
+  const governing = new Map(
+    await Promise.all(
+      [...new Set(held.map((watch) => watch.subscription))].map(
+        async (key) => [key, await deps.subscriptions.get(key, userId)] as const,
+      ),
+    ),
+  );
+  return {
+    services,
+    this_chat_follows: held.map((watch) => {
+      const paused = pauseOf(watch, governing.get(watch.subscription)) ?? watch.held;
+      return { ...shown(watch), ...(paused != null && { paused }) };
+    }),
+    limits: {
+      items_a_chat: setup.allowed.maxPerChat,
+      days: setup.allowed.maxDays,
+      runs_an_hour: setup.allowed.maxPerHour,
+    },
+    ...(noCreate && { cannot_subscribe: noCreate }),
+  };
+}
+
+const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
+  SubscribeToolDeps,
+  SubscribeLimits
+>({
+  family: SUBSCRIBE_FAMILY,
+  permissionType: PermissionTypes.AGENT_EVENTS,
+  list: FIND_SUBSCRIPTIONS,
+  tools: [
+    defineTool(SUBSCRIBE_FAMILY, {
+      name: FIND_SUBSCRIPTIONS,
+      schema: findSchema,
+      permissions: READ,
+      run: find,
+    }),
+    defineTool(SUBSCRIBE_FAMILY, {
+      name: SUBSCRIBE,
+      schema: subscribeSchema,
+      permissions: WRITE,
+      run: subscribe,
+    }),
+    /** Stopping takes no more than the button that stops it does. */
+    defineTool(SUBSCRIBE_FAMILY, {
+      name: UNSUBSCRIBE,
+      schema: unsubscribeSchema,
+      permissions: READ,
+      run: unsubscribe,
+    }),
+  ],
+  limits: (config, agent) =>
+    resolveSubscribeToolLimits(config?.endpoints?.agents?.subscribe, agent),
+  words: {
+    unattended: 'A scheduled or event-started run may subscribe to nothing.',
+    blocked: 'Subscribing needs approval, and approvals are turned off on this server.',
+    role: "The person's role may not subscribe to events.",
+    nobody:
+      'Subscribing asks the person first, which this kind of chat cannot do. They can set up an event trigger in Automations, or an administrator can allow it.',
+  },
+});
+
+export const registerSubscribeTools: AutomationTools<SubscribeToolDeps>['register'] =
+  tools.register;
+export const createSubscribeToolResolver: AutomationTools<SubscribeToolDeps>['createResolver'] =
+  tools.createResolver;

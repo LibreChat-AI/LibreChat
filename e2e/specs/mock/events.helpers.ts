@@ -92,6 +92,8 @@ export async function setRuntimeEvents(
   token: string,
   /** More of the events block, such as how long a connection share is reused. */
   extra: Json = {},
+  /** More of the agents block, such as the app people connect their own account with. */
+  agents: Json = {},
 ): Promise<void> {
   await rewriteRuntimeConfig(request, token, (base) => {
     const config = withAgentEvents(base, true);
@@ -102,6 +104,7 @@ export async function setRuntimeEvents(
         ...endpoints,
         agents: {
           ...(endpoints.agents as Json),
+          ...agents,
           events: {
             ...extra,
             enabled: true,
@@ -126,6 +129,33 @@ export async function setRuntimeEvents(
   await expect
     .poll(() => configured(request, token), { timeout: 30_000, intervals: [100, 250, 500, 1000] })
     .toBe(true);
+}
+
+/** The agents block that lets people connect their account at the fake host. */
+export const ACCOUNT_SIGN_IN: Json = {
+  pullRequests: {
+    host: GIT_HOST,
+    oauth: { clientId: '${E2E_EVENTS_CLIENT_ID}', clientSecret: '${E2E_EVENTS_CLIENT_SECRET}' },
+  },
+};
+
+/** Connects the signed-in user's account at the fake host; resolves to how to undo it. */
+export async function connectAccount(page: Page, token: string): Promise<Undo> {
+  const started = await json<{ url: string }>(
+    page.request,
+    token,
+    'GET',
+    '/api/pull-requests/oauth/connect',
+  );
+  expect(started.status, JSON.stringify(started.body)).toBe(200);
+  const state = new URL(started.body.url).searchParams.get('state') ?? '';
+  await page.goto(
+    `/api/pull-requests/oauth/callback?${new URLSearchParams({ state, code: CODE })}`,
+  );
+  await expect(page).toHaveURL(/\/oauth\/success/);
+  return async (api) => {
+    await json(api, token, 'DELETE', '/api/pull-requests/oauth');
+  };
 }
 
 /**
@@ -188,6 +218,7 @@ export interface StoredSubscription {
   revision: number;
   enabled: boolean;
   watch?: boolean;
+  madeBy?: 'agent';
   window?: { ms: number };
   when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
 }

@@ -2,7 +2,7 @@ import { AgentCapabilities, exhibitsConfigSchema } from 'librechat-data-provider
 import { MARKER_CAPABILITY_GATES, resolveMarkerTools } from './markers';
 
 describe('resolveMarkerTools', () => {
-  const { agent_builder, artifact_tools, schedule } = AgentCapabilities;
+  const { agent_builder, artifact_tools, schedule, subscribe } = AgentCapabilities;
   const tools = ['web_search', artifact_tools, 'calculator', agent_builder];
   const exhibits = exhibitsConfigSchema.parse({
     enabled: true,
@@ -25,6 +25,7 @@ describe('resolveMarkerTools', () => {
       agentBuilderEnabled: true,
       artifactToolsEnabled: true,
       scheduleToolsEnabled: false,
+      subscribeToolsEnabled: false,
     });
   });
 
@@ -40,6 +41,7 @@ describe('resolveMarkerTools', () => {
       agentBuilderEnabled: true,
       artifactToolsEnabled: false,
       scheduleToolsEnabled: false,
+      subscribeToolsEnabled: false,
     });
   });
 
@@ -61,6 +63,23 @@ describe('resolveMarkerTools', () => {
     });
   });
 
+  it.each([
+    ['are on', { enabled: true }, undefined, true],
+    ['are off', { enabled: false }, undefined, false],
+    ['are not configured', undefined, undefined, false],
+    ['have no capability', { enabled: true }, subscribe, false],
+  ])('keeps the subscribe marker when events: %s', (_case, events, off, isKept) => {
+    const result = resolve({
+      tools: [subscribe],
+      config: { endpoints: { agents: { events } } } as never,
+      checkCapability: (name: string) => name !== off,
+    });
+    expect(result).toMatchObject({
+      tools: isKept ? [subscribe] : [],
+      subscribeToolsEnabled: isKept,
+    });
+  });
+
   it('leaves an agent without markers alone', () => {
     const checkCapability = jest.fn(() => true);
     const result = resolve({ tools: ['web_search'], checkCapability });
@@ -69,11 +88,17 @@ describe('resolveMarkerTools', () => {
       agentBuilderEnabled: false,
       artifactToolsEnabled: false,
       scheduleToolsEnabled: false,
+      subscribeToolsEnabled: false,
     });
     expect(checkCapability).not.toHaveBeenCalled();
   });
 
   it('names the capability of each marker, so that a disabled one costs no role read', () => {
-    expect(MARKER_CAPABILITY_GATES).toEqual({ agent_builder, artifact_tools, schedule });
+    expect(MARKER_CAPABILITY_GATES).toEqual({
+      agent_builder,
+      artifact_tools,
+      schedule,
+      subscribe,
+    });
   });
 });

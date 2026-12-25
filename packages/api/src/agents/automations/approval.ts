@@ -1,6 +1,12 @@
-import { CREATE_SCHEDULE, SCHEDULE_AGENT_LABEL } from 'librechat-data-provider';
+import {
+  SUBSCRIBE,
+  CREATE_SCHEDULE,
+  AgentCapabilities,
+  SCHEDULE_AGENT_LABEL,
+  SUBSCRIBE_AGENT_LABEL,
+} from 'librechat-data-provider';
 import type { TAgentsEndpoint, TToolApprovalPolicy } from 'librechat-data-provider';
-import type { HookCallback } from '@librechat/agents';
+import type { HookCallback, LCTool } from '@librechat/agents';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
 import {
@@ -8,7 +14,16 @@ import {
   getAgentBuilderWriteApproval,
   resolveAgentBuilderRunApproval,
 } from '~/agents/builder';
-import { SCHEDULE_WRITE_TOOL_NAMES, isScheduleTool } from '~/schedules/names';
+import {
+  isSubscribeTool,
+  SUBSCRIBE_WRITE_TOOL_NAMES,
+  SUBSCRIBE_TOOL_DESCRIPTIONS,
+} from '~/agents/events/names';
+import {
+  isScheduleTool,
+  SCHEDULE_WRITE_TOOL_NAMES,
+  SCHEDULE_TOOL_DESCRIPTIONS,
+} from '~/schedules/names';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
 
@@ -17,7 +32,7 @@ type Roots = readonly (ToolHolder | null | undefined)[];
 interface RunApprovalInput {
   config:
     | (Pick<TAgentsEndpoint, 'builder' | 'toolApproval'> &
-        Partial<Pick<TAgentsEndpoint, 'schedule'>>)
+        Partial<Pick<TAgentsEndpoint, 'schedule' | 'subscribe'>>)
     | undefined;
   agents: Roots;
   /** Whether a person follows the run and its approval cards can pause it. */
@@ -28,71 +43,116 @@ interface RunApprovalInput {
   allows?: readonly string[];
 }
 
+/** The tools of one automation capability, as an approval and the tool loader need to know them. */
+export interface AutomationToolFamily {
+  /** Also the name of its block under `endpoints.agents`. */
+  capability: AgentCapabilities.schedule | AgentCapabilities.subscribe;
+  /** The tool that creates, which asks the person first. */
+  asks: string;
+  /** Every tool that changes something. */
+  writes: readonly string[];
+  descriptions: Readonly<Record<string, string>>;
+  /** Starts the question, before the name of the agent. */
+  label: string;
+  isOwn: (definition: Pick<LCTool, 'name' | 'description'> | undefined) => boolean;
+}
+
+export const SCHEDULE_FAMILY: AutomationToolFamily = {
+  capability: AgentCapabilities.schedule,
+  asks: CREATE_SCHEDULE,
+  writes: SCHEDULE_WRITE_TOOL_NAMES,
+  descriptions: SCHEDULE_TOOL_DESCRIPTIONS,
+  label: SCHEDULE_AGENT_LABEL,
+  isOwn: isScheduleTool,
+};
+
+export const SUBSCRIBE_FAMILY: AutomationToolFamily = {
+  capability: AgentCapabilities.subscribe,
+  asks: SUBSCRIBE,
+  writes: SUBSCRIBE_WRITE_TOOL_NAMES,
+  descriptions: SUBSCRIBE_TOOL_DESCRIPTIONS,
+  label: SUBSCRIBE_AGENT_LABEL,
+  isOwn: isSubscribeTool,
+};
+
+const FAMILIES: readonly AutomationToolFamily[] = [SCHEDULE_FAMILY, SUBSCRIBE_FAMILY];
+
 /**
- * How a run treats `create_schedule` under the operator's policy, before it is known who sees it.
- * The rule is that of the Agent Builder's write tools, except that `bypass`, which turns the
- * questions off for every other tool, leaves this one. `enabled: false` turns the approval
- * machinery itself off, and `dontAsk` denies what is not listed, so neither has a way to ask.
+ * How a run treats a tool that creates an automation under the operator's policy, before it is
+ * known who sees it. The rule is that of the Agent Builder's write tools, except that `bypass`,
+ * which turns the questions off for every other tool, leaves this one. `enabled: false` turns
+ * the approval machinery itself off, and `dontAsk` denies what is not listed, so neither has a
+ * way to ask.
  */
-export function scheduleApproval(
+export function automationApproval(
   policy: TToolApprovalPolicy | undefined,
+  name: string,
 ): ReturnType<typeof getAgentBuilderWriteApproval> {
   const asking = policy?.mode === 'bypass' ? { ...policy, mode: undefined } : policy;
-  return getAgentBuilderWriteApproval(asking, CREATE_SCHEDULE);
+  return getAgentBuilderWriteApproval(asking, name);
 }
 
 /**
- * Decides, at run start, whether the run asks before it creates a schedule. It does unless the
- * operator allows the tool, or the person chose "Always allow" for it in this chat. Where
- * nobody sees the question the run may not hold the tool at all, and `list_schedules` says why.
+ * Decides, at run start, whether the run asks before it creates an automation. It does unless
+ * the operator allows the tool, or the person chose "Always allow" for it in this chat. Where
+ * nobody sees the question the run may not hold the tool at all, and the tool that lists says
+ * why.
  */
-function resolveScheduleApproval({
-  config,
-  agents,
-  approvalCard,
-  grant = false,
-  allows = [],
-}: RunApprovalInput): AgentBuilderRunApproval {
-  if (grant && config?.schedule?.unattended !== true) {
-    return { asks: [], removed: [...SCHEDULE_WRITE_TOOL_NAMES] };
+function resolveFamilyApproval(
+  { capability, asks: name, writes, isOwn }: AutomationToolFamily,
+  { config, agents, approvalCard, grant = false, allows = [] }: RunApprovalInput,
+): AgentBuilderRunApproval {
+  if (grant && config?.[capability]?.unattended !== true) {
+    return { asks: [], removed: [...writes] };
   }
   const policy = config?.toolApproval;
-  const approval = scheduleApproval(policy);
+  const approval = automationApproval(policy, name);
   if (approval === 'allow') return { asks: [], removed: [] };
-  if (approval === 'blocked' || !approvalCard) return { asks: [], removed: [CREATE_SCHEDULE] };
-  if (allows.includes(CREATE_SCHEDULE) && isToolAllowAlwaysEligible(policy, CREATE_SCHEDULE)) {
+  if (approval === 'blocked' || !approvalCard) return { asks: [], removed: [name] };
+  if (allows.includes(name) && isToolAllowAlwaysEligible(policy, name)) {
     return { asks: [], removed: [] };
   }
-  const asks = heldTools(agents, [CREATE_SCHEDULE], isScheduleTool);
+  const asks = heldTools(agents, [name], isOwn);
   /** The policy is fixed when the run is built, so one that arrives later could not ask. */
-  return { asks, removed: asks.length > 0 ? [] : [CREATE_SCHEDULE] };
+  return { asks, removed: asks.length > 0 ? [] : [name] };
 }
 
 /** The tools that ask before each call whatever the approval mode, and those the run may not hold. */
 export function resolveRunApproval(input: RunApprovalInput): AgentBuilderRunApproval {
-  const builder = resolveAgentBuilderRunApproval(input);
-  const schedule = resolveScheduleApproval(input);
+  const decided = [
+    resolveAgentBuilderRunApproval(input),
+    ...FAMILIES.map((family) => resolveFamilyApproval(family, input)),
+  ];
   return {
-    asks: [...builder.asks, ...schedule.asks],
-    removed: [...builder.removed, ...schedule.removed],
+    asks: decided.flatMap(({ asks }) => asks),
+    removed: decided.flatMap(({ removed }) => removed),
   };
 }
 
 /**
- * Words the question for a new schedule: it names the agent that will run, which the call's
- * arguments do not. It offers no edited call, so what runs is what the person read; a changed
- * request is a new call, which asks again.
+ * Words the question for a new automation, or undefined for a run that asks about none: it names
+ * the agent that will run, which the call's arguments do not. It offers no edited call, so what
+ * runs is what the person read; a changed request is a new call, which asks again.
  */
-export function createScheduleReview(
+export function createAutomationReview(
+  asks: readonly string[],
   nameOf: (agentId: string | undefined) => string | null | undefined,
-): HookCallback<'PreToolUse'> {
+): HookCallback<'PreToolUse'> | undefined {
+  const labels = new Map(
+    FAMILIES.filter((family) => asks.includes(family.asks)).map((family) => [
+      family.asks,
+      family.label,
+    ]),
+  );
+  if (labels.size === 0) return undefined;
   return ({ toolName, executingAgentId }) => {
-    if (toolName !== CREATE_SCHEDULE) return {};
+    const label = labels.get(toolName);
+    if (label == null) return {};
     const agent = nameOf(executingAgentId) || executingAgentId;
     return {
       decision: 'ask',
       allowedDecisions: ['approve', 'reject', 'respond'],
-      ...(agent && { reason: `${SCHEDULE_AGENT_LABEL}${agent}` }),
+      ...(agent && { reason: `${label}${agent}` }),
     };
   };
 }
@@ -100,5 +160,5 @@ export function createScheduleReview(
 /** Takes the tools a run may not hold from every agent reachable from `roots`, in place. */
 export function removeRunTools(roots: Roots, names: readonly string[]): void {
   removeAgentBuilderTools(roots, names);
-  removeHeldTools(roots, names, isScheduleTool);
+  for (const { isOwn } of FAMILIES) removeHeldTools(roots, names, isOwn);
 }

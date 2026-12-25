@@ -13,14 +13,14 @@ import type { GitHubSettings } from './settings';
 import type { Occurrence } from '../occurrence';
 import type { TokenClient } from './token';
 import type { App } from './app';
-import { gitHubWatching, parsePullRequest } from './watch';
-import { itemKey, parseItemKey } from '../item';
+import { followed, gitHubSeeing, gitHubWatching, parsePullRequest } from './watch';
 import { GitHubError, createApp } from './app';
 import { createAccessCheck } from '../access';
 import { createTokenClient } from './token';
 import { ProviderError } from '../provider';
 import { gitHubTokenHooks } from './hooks';
 import { gitHubAccess } from './access';
+import { parseItemKey } from '../item';
 import { gitHubSetup } from './setup';
 import { bounded } from '../post';
 
@@ -111,10 +111,10 @@ function tokenAccess(client: TokenClient, store: TokenStore, ttlMs: number, deps
   );
 }
 
-/** Following a pull request through a token connection: its webhooks must cover the repository. */
+/** Following a pull request or an issue through a token connection: its webhooks must cover the repository. */
 function tokenWatching(client: TokenClient, store: TokenStore): Watching {
   return {
-    async find(installation, reference) {
+    async find(installation, reference, kind) {
       const ref = parsePullRequest(reference);
       const held = ref == null ? null : await store.held(installation);
       if (
@@ -127,15 +127,7 @@ function tokenWatching(client: TokenClient, store: TokenStore): Watching {
       }
       const found = await client.repository(held.token, ref.repo);
       if (!found.ok) return found;
-      const { id, name, url } = found.value;
-      return {
-        ok: true,
-        value: {
-          item: itemKey({ provider: 'github', kind: 'pr', repo: id, number: ref.number }),
-          label: `${name}#${ref.number}`,
-          ...(url != null && { url: `${url}/pull/${ref.number}` }),
-        },
-      };
+      return { ok: true, value: followed(found.value, ref.number, kind) };
     },
   };
 }
@@ -159,12 +151,12 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     });
   const tokens = deps.tokens;
   const store = tokens && { ...tokens, held: (id: string) => tokens.held(id, settings.host) };
-  const client =
-    store &&
-    createTokenClient(
-      { host: settings.host, timeoutMs: settings.timeoutMs, pages: settings.hookPages },
-      deps,
-    );
+  const person = createTokenClient(
+    { host: settings.host, timeoutMs: settings.timeoutMs, pages: settings.hookPages },
+    deps,
+  );
+  /** Token connections' own tokens are used only where they are kept. */
+  const client = store && person;
   const hooks = client && store && gitHubTokenHooks(client, store);
   const byToken = client && store && tokenAccess(client, store, settings.accessTtlMs, deps);
   const tokenWatch = client && store && tokenWatching(client, store);
@@ -196,12 +188,13 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
   const watch: Watching | undefined =
     appWatch || tokenWatch
       ? {
-          find: (installation, reference) => {
+          find: (installation, reference, kind) => {
             const found = isToken(installation) ? tokenWatch : appWatch;
             return found
-              ? found.find(installation, reference)
+              ? found.find(installation, reference, kind)
               : Promise.resolve({ ok: false, error: { code: 'missing' } });
           },
+          see: gitHubSeeing(person, settings.host),
         }
       : undefined;
 

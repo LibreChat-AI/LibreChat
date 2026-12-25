@@ -2,12 +2,15 @@ import {
   skillEditTitle,
   skillChangeTitle,
   SCHEDULE_AGENT_LABEL,
+  SUBSCRIBE_AGENT_LABEL,
   SCHEDULE_APPROVAL_REASON,
   HOOK_FAILURE_APPROVAL_REASON,
   SUBSCRIPTION_APPROVAL_REASON,
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
+import type { SubscribeRequest } from './subscribe';
 import type { ScheduleRequest } from './schedule';
+import { readSubscribeRequest } from './subscribe';
 import { readScheduleRequest } from './schedule';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
@@ -20,7 +23,7 @@ const MAX_TOOL_NAME_CHARS = 256;
 const SKILL_FILE_PREFIX = 'skills/';
 
 export interface ApprovalPreview {
-  kind: 'command' | 'create' | 'edit' | 'schedule' | 'generic';
+  kind: 'command' | 'create' | 'edit' | 'schedule' | 'subscribe' | 'generic';
   toolName: string;
   description?: string;
   target?: string;
@@ -29,7 +32,9 @@ export interface ApprovalPreview {
   skill?: string;
   /** When and where a proposed schedule runs; `target` is its name and `body` its prompt. */
   schedule?: ScheduleRequest;
-  /** The agent a proposed schedule runs. */
+  /** What a chat would follow; `target` names it and `body` is what the agent is to do. */
+  subscribe?: SubscribeRequest;
+  /** The agent a proposed schedule or subscription runs. */
   agent?: string;
   body: string;
   truncated: boolean;
@@ -264,6 +269,13 @@ export function buildApprovalPreview(
     target = schedule.name;
     rawBody = schedule.prompt;
   }
+  const subscribe = readSubscribeRequest(request.name, parsed);
+  if (subscribe != null) {
+    kind = 'subscribe';
+    target = subscribe.item;
+    rawBody = subscribe.instructions ?? '';
+  }
+  const automation = schedule ?? subscribe;
 
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
   const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
@@ -272,7 +284,7 @@ export function buildApprovalPreview(
   }
 
   /** A prompt runs later with nobody watching, so it is never cut; its length has a limit. */
-  const totalBudget = schedule != null ? MAX_PREVIEW_CHARS : Math.max(0, maxChars);
+  const totalBudget = automation != null ? MAX_PREVIEW_CHARS : Math.max(0, maxChars);
   const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
     request.name,
@@ -295,12 +307,13 @@ export function buildApprovalPreview(
       : boundApprovalLabel(target, Math.min(MAX_TARGET_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedTarget?.label.length ?? 0));
   const boundedBody =
-    schedule != null
+    automation != null
       ? { body: revealControlCharacters(rawBody), truncated: false }
       : boundPreview(rawBody, remainingBudget);
+  const label = schedule != null ? SCHEDULE_AGENT_LABEL : SUBSCRIBE_AGENT_LABEL;
   const agent =
-    schedule != null && boundedDescription?.label.startsWith(SCHEDULE_AGENT_LABEL)
-      ? boundedDescription.label.slice(SCHEDULE_AGENT_LABEL.length)
+    automation != null && boundedDescription?.label.startsWith(label)
+      ? boundedDescription.label.slice(label.length)
       : undefined;
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
@@ -312,6 +325,7 @@ export function buildApprovalPreview(
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
     ...(skill != null && { skill }),
     ...(schedule != null && { schedule }),
+    ...(subscribe != null && { subscribe }),
     ...(agent != null && { agent }),
     body: boundedBody.body,
     truncated:
@@ -328,7 +342,7 @@ export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): A
   let remainingChars = MAX_BATCH_PREVIEW_CHARS;
   return requests.map((request) => {
     const preview = buildApprovalPreview(request, Math.min(MAX_PREVIEW_CHARS, remainingChars));
-    if (preview.schedule != null) return preview;
+    if (preview.schedule != null || preview.subscribe != null) return preview;
     remainingChars = Math.max(
       0,
       remainingChars -

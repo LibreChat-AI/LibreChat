@@ -750,3 +750,89 @@ describe('claim', () => {
     ).rejects.toThrow(/label/);
   });
 });
+
+describe('watches of the subscribe tool', () => {
+  const mine = {
+    madeBy: 'agent',
+    instructions: 'Fix what the review asks for.',
+    events: ['github.pull_request_review.submitted'],
+  } as const;
+  const follow = (overrides: Partial<WatchDraft> = {}) =>
+    added({ ...mine, events: [...mine.events], ...overrides });
+  const only = async () => (await stored())[0];
+
+  it('keeps what reaches the chat, and replaces it when asked again', async () => {
+    const first = await follow();
+    expect(first).toMatchObject({ ok: true, created: true, value: mine });
+    const again = await follow({ instructions: undefined, events: undefined });
+    expect(again).toMatchObject({ ok: true, created: false, value: { madeBy: 'agent' } });
+    const row = await only();
+    expect(row.instructions).toBeUndefined();
+    expect(row.events).toBeUndefined();
+  });
+
+  it('stays the tool’s own when it is renewed any other way', async () => {
+    await follow();
+    await added({ subscription: 'sub_2' });
+    expect(await only()).toMatchObject({ ...mine, subscription: 'sub_2' });
+  });
+
+  it('takes the place of a claim under the same subscription', async () => {
+    await as(TENANT_A, () =>
+      watches.claim({ ...draft(), user: owner, tenantId: TENANT_A, origin: 'evt_1' }, DAY, NOW),
+    );
+    await follow();
+    const row = await only();
+    expect(row).toMatchObject(mine);
+    expect(row.origin).toBeUndefined();
+    expect(row.pending).toBeUndefined();
+  });
+
+  it('keeps why an event was held back until it is cleared or asked for again', async () => {
+    const result = await follow();
+    if (!result.ok) throw new Error('Not followed');
+    const { id } = result.value;
+    const held = (reason: Parameters<Watches['hold']>[2], user = owner) =>
+      as(TENANT_A, () => watches.hold(id, user, reason));
+    await held('access_lost', other);
+    expect((await only()).held).toBeUndefined();
+    await held('access_lost');
+    expect((await only()).held).toBe('access_lost');
+    await held(null);
+    expect((await only()).held).toBeUndefined();
+    await held('account_unlinked');
+    await follow();
+    expect((await only()).held).toBeUndefined();
+  });
+
+  it('ends with the subscription it runs under, in every chat', async () => {
+    await follow();
+    await follow({ conversationId: 'convo_2' });
+    await follow({ conversationId: 'convo_3', subscription: 'sub_2' });
+    await added({ conversationId: 'convo_4' });
+    await as(TENANT_A, () => watches.end('sub_1', other));
+    expect(await stored()).toHaveLength(4);
+    await as(TENANT_A, () => watches.end('sub_1', owner));
+    expect((await stored()).map((row) => row.conversationId).sort()).toEqual([
+      'convo_3',
+      'convo_4',
+    ]);
+  });
+
+  it('lists an owner’s under one subscription, in every chat, and no other', async () => {
+    await follow();
+    await follow({ conversationId: 'convo_2' });
+    await follow({ conversationId: 'convo_3', subscription: 'sub_2' });
+    await as(TENANT_A, () =>
+      watches.add(other, { ...draft({ conversationId: 'convo_4' }), madeBy: 'agent' }, bounds()),
+    );
+    const under = (limit: number, now = NOW) =>
+      as(TENANT_A, () => watches.under('sub_1', owner, limit, now));
+    expect((await under(10)).map((watch) => watch.conversationId).sort()).toEqual([
+      'convo_1',
+      'convo_2',
+    ]);
+    expect(await under(1)).toHaveLength(1);
+    expect(await under(10, new Date(+NOW + 15 * DAY))).toEqual([]);
+  });
+});

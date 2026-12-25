@@ -21,6 +21,7 @@ const systemTools = new Set<string>([
   AgentCapabilities.agent_builder,
   AgentCapabilities.artifact_tools,
   AgentCapabilities.schedule,
+  AgentCapabilities.subscribe,
 ]);
 
 export interface AgentToolAuthorization {

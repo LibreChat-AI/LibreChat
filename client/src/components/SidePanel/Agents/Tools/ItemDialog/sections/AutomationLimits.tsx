@@ -1,22 +1,47 @@
 import { useId } from 'react';
 import { Input, Label } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { SCHEDULES_PER_CHAT, automationLimitsSchema } from 'librechat-data-provider';
-import type { AgentCapabilities, TAutomationLimits } from 'librechat-data-provider';
+import {
+  AgentCapabilities,
+  SCHEDULES_PER_CHAT,
+  automationLimitsSchema,
+} from 'librechat-data-provider';
+import type { TAutomationLimits } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm } from '~/common';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
 
 type Limit = keyof TAutomationLimits;
+type Capability = AgentCapabilities.schedule | AgentCapabilities.subscribe;
 
-const LIMITS: Array<{ key: Limit; label: TranslationKeys; strictest: 'low' | 'high' }> = [
-  { key: 'maxPerChat', label: 'com_agents_automation_max_per_chat', strictest: 'low' },
-  { key: 'minIntervalMinutes', label: 'com_agents_automation_min_interval', strictest: 'high' },
-];
-/** What counts where neither the operator nor the agent sets a limit. */
-const DEFAULTS: Required<TAutomationLimits> = {
-  maxPerChat: SCHEDULES_PER_CHAT,
-  minIntervalMinutes: 1,
+interface Field {
+  key: Limit;
+  label: TranslationKeys;
+  strictest: 'low' | 'high';
+  /** What counts where neither the operator nor the agent sets it, unless the server says. */
+  fallback?: number;
+}
+
+const FIELDS: Record<Capability, Field[]> = {
+  [AgentCapabilities.schedule]: [
+    {
+      key: 'maxPerChat',
+      label: 'com_agents_automation_max_per_chat',
+      strictest: 'low',
+      fallback: SCHEDULES_PER_CHAT,
+    },
+    {
+      key: 'minIntervalMinutes',
+      label: 'com_agents_automation_min_interval',
+      strictest: 'high',
+      fallback: 1,
+    },
+  ],
+  [AgentCapabilities.subscribe]: [
+    { key: 'maxPerChat', label: 'com_agents_automation_max_followed', strictest: 'low' },
+    { key: 'maxDays', label: 'com_agents_automation_max_days', strictest: 'low' },
+    { key: 'maxPerHour', label: 'com_agents_automation_max_per_hour', strictest: 'low' },
+  ],
 };
 
 /**
@@ -24,17 +49,13 @@ const DEFAULTS: Required<TAutomationLimits> = {
  * capability's tools. An empty field leaves the limit to the operator, whose own the agent can
  * only tighten, so each field takes no looser value.
  */
-export default function AutomationLimits({
-  capability,
-}: {
-  capability: AgentCapabilities.schedule;
-}) {
+export default function AutomationLimits({ capability }: { capability: Capability }) {
   const id = useId();
   const localize = useLocalize();
   const { agentsConfig } = useGetAgentsConfig();
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const limits = useWatch({ control, name: 'tool_options' })?.[capability]?.limits;
-  const operator = agentsConfig?.[capability];
+  const operator: TAutomationLimits | undefined = agentsConfig?.[capability];
 
   const change = (key: Limit, text: string) => {
     const options = getValues('tool_options') ?? {};
@@ -52,7 +73,7 @@ export default function AutomationLimits({
 
   return (
     <div className="flex flex-col gap-4">
-      {LIMITS.map(({ key, label, strictest }) => {
+      {FIELDS[capability].map(({ key, label, strictest, fallback }) => {
         const ceiling = operator?.[key];
         const value = limits?.[key];
         const isLooser =
@@ -60,7 +81,7 @@ export default function AutomationLimits({
           ceiling != null &&
           (strictest === 'low' ? value > ceiling : value < ceiling);
         const isValid = automationLimitsSchema.safeParse({ [key]: value }).success;
-        const fallback = ceiling ?? DEFAULTS[key];
+        const effective = ceiling ?? fallback;
         const fieldId = `${id}-${key}`;
         return (
           <div key={key} className="flex flex-col gap-1.5">
@@ -73,7 +94,7 @@ export default function AutomationLimits({
               min={strictest === 'high' ? (ceiling ?? 1) : 1}
               max={strictest === 'low' ? ceiling : undefined}
               value={value ?? ''}
-              placeholder={String(fallback)}
+              placeholder={effective == null ? undefined : String(effective)}
               aria-invalid={!isValid || isLooser}
               aria-describedby={!isValid || isLooser ? `${fieldId}-message` : undefined}
               data-testid={`${capability}-${key}`}

@@ -10300,6 +10300,65 @@ describe('initializeAgent — schedule marker', () => {
   });
 });
 
+describe('initializeAgent — subscribe marker', () => {
+  async function initialize(
+    subscribeToolsEnabled: boolean,
+    options: { tool_options?: Agent['tool_options']; deferredToolsEnabled?: boolean } = {},
+  ) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    db.getRoleByName = jest
+      .fn()
+      .mockResolvedValue({ permissions: { AGENT_EVENTS: { USE: true, CREATE: true } } });
+    agent.tools = [AgentCapabilities.subscribe];
+    agent.tool_options = options.tool_options;
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      deferredToolsEnabled: options.deferredToolsEnabled ?? true,
+      subscribeToolsEnabled,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    return new Map((result.toolDefinitions ?? []).map((def) => [def.name, def]));
+  }
+  const NAMES = ['find_subscriptions', 'subscribe', 'unsubscribe'];
+
+  it('adds the tools behind the tool search, for direct calls only', async () => {
+    const tools = await initialize(true);
+    for (const name of NAMES) {
+      expect(tools.get(name)).toMatchObject({ defer_loading: true, allowed_callers: ['direct'] });
+    }
+  });
+
+  it('adds nothing when the capability is off', async () => {
+    const tools = await initialize(false);
+    expect(NAMES.some((name) => tools.has(name))).toBe(false);
+  });
+
+  it('loads them at once where the agent asks for it or nothing can be deferred', async () => {
+    const chosen = await initialize(true, {
+      tool_options: { subscribe: { defer_loading: false } },
+    });
+    expect(chosen.get('subscribe')?.defer_loading).not.toBe(true);
+    const plain = await initialize(true, { deferredToolsEnabled: false });
+    expect(plain.get('subscribe')?.defer_loading).not.toBe(true);
+  });
+});
+
 describe('initializeAgent skill authoring on temporary turns', () => {
   beforeEach(() => {
     jest.clearAllMocks();

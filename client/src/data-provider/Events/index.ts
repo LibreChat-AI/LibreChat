@@ -357,12 +357,21 @@ export function useEventGrantMutations(id: string) {
   return { confirm, revoke };
 }
 
-/** The pull requests a conversation follows. Read again on focus, since a run may add one. */
+/** The pull requests and issues a conversation follows. Read again on focus, since a run may add one. */
 export function useEventWatches(conversationId?: string, enabled = true) {
   return useQuery<ListedWatch[]>(
     [QueryKeys.agentEventWatches, conversationId],
     () => dataService.getAgentEventWatches(conversationId ?? '').then((res) => res.watches),
     { enabled: enabled && Boolean(conversationId), retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** What chats follow under one trigger, the latest first. */
+export function useFollowedItems(subscription: string) {
+  return useQuery<ListedWatch[]>(
+    [QueryKeys.agentEventWatches, 'subscription', subscription],
+    () => dataService.getAgentEventSubscriptionWatches(subscription).then((res) => res.watches),
+    { retry: false, refetchOnWindowFocus: true },
   );
 }
 
@@ -373,7 +382,11 @@ export function useStopWatch(conversationId?: string) {
     (id: string) => dataService.deleteAgentEventWatch(id),
     {
       onSettled: () => {
-        void queryClient.invalidateQueries([QueryKeys.agentEventWatches, conversationId]);
+        void queryClient.invalidateQueries(
+          conversationId == null
+            ? [QueryKeys.agentEventWatches]
+            : [QueryKeys.agentEventWatches, conversationId],
+        );
       },
     },
   );

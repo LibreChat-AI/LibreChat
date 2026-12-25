@@ -82,6 +82,8 @@ function isBuiltinSelected(
       return form.tools.includes(AgentCapabilities.artifact_tools);
     case 'schedule':
       return form.tools.includes(AgentCapabilities.schedule);
+    case 'subscribe':
+      return form.tools.includes(AgentCapabilities.subscribe);
     default:
       return false;
   }
