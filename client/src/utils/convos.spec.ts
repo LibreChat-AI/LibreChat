@@ -810,6 +810,19 @@ describe('Conversation Utilities', () => {
         expect(data!.pages[0].conversations[0].title).toBe('Updated Conversation A');
       });
 
+      /** A chat started in this tab holds blank dates until the server's record reaches it. */
+      it('keeps the cached dates when a row is written with blank ones', () => {
+        const blank = { ...convoA, createdAt: '', updatedAt: '' };
+
+        upsertConvoInAllQueries(queryClient, blank);
+        const merged = findConvoInAllQueries(queryClient, 'a');
+        expect(merged?.createdAt).toBe(convoA.createdAt);
+        expect(Date.parse(merged?.updatedAt ?? '')).not.toBeNaN();
+
+        updateConvoInAllQueries(queryClient, 'a', () => blank);
+        expect(findConvoInAllQueries(queryClient, 'a')?.createdAt).toBe(convoA.createdAt);
+      });
+
       it('upsertConvoInAllQueries moves an existing conversation to the top once', () => {
         const convoC = { conversationId: 'c', updatedAt: '2024-01-03T12:00:00Z' } as TConversation;
         queryClient.setQueryData(['allConversations'], {
