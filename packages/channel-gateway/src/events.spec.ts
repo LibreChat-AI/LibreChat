@@ -162,6 +162,14 @@ describe('Slack message normalization', () => {
       admission: { input: 'hello' },
     });
   });
+  test.each(['thread_broadcast', 'me_message'])(
+    'reads a direct message a person sent as %s',
+    (subtype) => {
+      expect(
+        normalize({ type: 'message', channel_type: 'im', text: 'hello', subtype }),
+      ).toMatchObject({ kind: 'message', admission: { input: 'hello' } });
+    },
+  );
   test.each([
     { user: undefined },
     { user: 'B1' },

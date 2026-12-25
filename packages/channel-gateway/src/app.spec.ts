@@ -220,7 +220,7 @@ describe('durable Slack ingress', () => {
     );
     if (status === 400) await expect(dispatch).rejects.toThrow();
     else await dispatch;
-    expect(log.warn.mock.calls).toEqual([
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
       [status === 400 ? 'native_stop_invalid_request' : 'native_stop_forbidden'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private');
@@ -238,7 +238,7 @@ describe('durable Slack ingress', () => {
     await expect(
       app.dispatch(envelope({ type: 'agent_session_stopped', event_ts: '1793000001.1' }), false),
     ).rejects.toThrow();
-    expect(log.warn.mock.calls).toEqual([
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
       [
         'native_stop_binding_rejected',
         { app: 'match', team: 'other', contextTeam: 'missing', authorizedTeam: 'missing' },
@@ -272,6 +272,7 @@ describe('durable Slack ingress', () => {
         'native_stop_binding_rejected',
         { app: 'match', team: 'organization', contextTeam: 'match', authorizedTeam: 'other' },
       ],
+      ['slack_event', { type: 'agent_session_stopped', app: 'A1', decision: 'failed' }],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/E0ORG|T0AWAY/);
   });
@@ -452,7 +453,9 @@ describe('durable Slack ingress', () => {
       slack.mockImplementation(async () => json({ ok: false, error: 'channel_not_found' }));
       await app.dispatch(shared('Which month was best?', [{ id: 'F1', mode: 'external' }]), false);
       expect(admissions(backend)).toHaveLength(1);
-      expect(log.warn.mock.calls).toEqual([['slack_attachment_notice_failed']]);
+      expect(log.warn.mock.calls).toEqual([
+        ['slack_private_reply_refused', { reason: 'channel_not_found' }],
+      ]);
     });
   });
 
