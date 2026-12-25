@@ -100,12 +100,23 @@ export interface ChannelAuthority {
 
 export function createChannelAuthority(deps: ChannelAuthorityDependencies): ChannelAuthority {
   const defaults = channelConfigSchema.parse({});
+  async function isTrustedLinkOrigin(actor: ChannelExternalIdentity): Promise<boolean> {
+    const channel = await deps.channels.getAgentChannelMetadata(actor.channelId);
+    return Boolean(
+      channel?.type === 'slack' &&
+        (channel.workspaceId || channel.slack?.appIdVerified === true) &&
+        (channel.tenantId || '_') === actor.tenantId &&
+        channel.slack?.teamId === actor.teamId &&
+        channel.slack?.appId === actor.appId,
+    );
+  }
   async function current(identity: ChannelExternalIdentity) {
     if (identity.provider !== undefined) return null;
     const channel = await deps.channels.getAgentChannelMetadata(identity.channelId);
     return channel &&
       channel.type === 'slack' &&
       channel.status === 'active' &&
+      (channel.workspaceId || channel.slack?.appIdVerified === true) &&
       (channel.tenantId || '_') === identity.tenantId &&
       channel.agentId === identity.agentId &&
       channel.slack?.teamId === identity.teamId &&
@@ -169,6 +180,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
     storage: deps.identityStorage,
     reply: deps.reply,
     channelIsCurrent: async (actor) => Boolean(await current(actor)),
+    isTrustedLinkOrigin,
     canUse: async (actor, userId) => {
       const channel = await current(actor);
       if (!channel || (channel.credentialMode === 'shared' && channel.createdBy !== userId))
@@ -290,6 +302,14 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       return null;
     const record = lookup.record;
     if (!record.userId || record.state !== 'active' || record.expiresAtMs <= currentTime)
+      return null;
+    if (
+      record.scope === 'workspace' &&
+      !(await isTrustedLinkOrigin({
+        ...record.identity,
+        channelId: record.originChannelId ?? record.identity.channelId,
+      }))
+    )
       return null;
     const eligible = await resolveEligibleUser(input.tenantId, record.userId);
     if (!eligible) return null;

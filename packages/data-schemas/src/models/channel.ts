@@ -31,7 +31,7 @@ export function createAgentChannelModel(
       threadContext: { type: String, enum: CHANNEL_THREAD_CONTEXTS },
       revision: { type: String, required: true },
       workspaceId: String,
-      slack: { teamId: String, appId: String, botUserId: String },
+      slack: { teamId: String, appId: String, botUserId: String, appIdVerified: Boolean },
       encryptedBotToken: { type: String, select: false },
       encryptedSigningSecret: { type: String, select: false },
       unchecked: Boolean,

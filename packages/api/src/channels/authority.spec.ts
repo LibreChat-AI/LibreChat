@@ -131,7 +131,7 @@ beforeEach(async () => {
       status: 'active',
       credentialMode: 'per_user',
       revision: 'revision-1',
-      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
+      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     });
   });
   acl = new Map(users.map((user) => [user.id, PermissionBits.VIEW]));
@@ -292,6 +292,19 @@ beforeEach(async () => {
   app.post('/service/:channelId/runs/:runId/begin', runs.begin);
   app.post('/service/:channelId/runs/:runId/artifacts/:artifactId', runs.artifact);
 });
+
+it(
+  'refuses to resolve an existing link through an unverified standalone Slack app',
+  scoped(async () => {
+    await link('U1', users[0]);
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 } },
+    );
+    await post('runs').send(event()).expect(403, { error: 'channel_link_required' });
+    expect(invoked).toHaveLength(0);
+  }),
+);
 
 it(
   'refuses a run before it is stored while its user must sign in, and admits the repeat',

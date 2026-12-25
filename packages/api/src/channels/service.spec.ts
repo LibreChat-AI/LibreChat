@@ -4,7 +4,12 @@ import request from 'supertest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { ChannelDependencies } from './service';
-import { acceptsChannelServiceToken, createChannelHandlers, publicChannel } from './service';
+import {
+  acceptsChannelServiceToken,
+  createChannelHandlers,
+  publicChannel,
+  verifySlackChannelToken,
+} from './service';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -44,7 +49,7 @@ beforeEach(async () => {
     serviceToken: () => serviceToken,
     config: async () => ({ enabled: true }),
     getAgent: async (id) => ({ id, name: 'Test Agent' }),
-    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST' }),
+    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST', appId: 'ATEST' }),
     logError: jest.fn(),
   };
   const handlers = createChannelHandlers(deps);
@@ -354,6 +359,39 @@ it.each([undefined, '', '   '])(
     );
   },
 );
+
+it('reads the app ID from Slack for the bot identified by the token', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      Response.json({ ok: true, team_id: 'TTEST', user_id: 'UTEST', bot_id: 'B1' }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true, bot: { id: 'B1', app_id: 'ATEST' } }));
+  try {
+    await expect(verifySlackChannelToken('xoxb-local-test')).resolves.toEqual({
+      teamId: 'TTEST',
+      botUserId: 'UTEST',
+      appId: 'ATEST',
+    });
+    expect(fetch).toHaveBeenLastCalledWith(
+      new URL('https://slack.com/api/bots.info?bot=B1&team_id=TTEST'),
+      expect.objectContaining({ headers: { Authorization: 'Bearer xoxb-local-test' } }),
+    );
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it('refuses to activate a channel under an app ID that is not the bot token’s app', async () => {
+  const id = await createChannel();
+  await request(app)
+    .patch(`/ui/agent-test/channels/${id}`)
+    .send({ slack: { botToken: 'xoxb-local-test', appId: 'AOTHER' } })
+    .expect(400, { error: 'invalid_slack_token' });
+  const channel = await tenantStorage.run({ tenantId }, () => db.getAgentChannel(id));
+  expect(channel).toMatchObject({ status: 'pending_install' });
+  expect(channel?.slack).toBeUndefined();
+});
 
 it('uses one policy snapshot and supplies the verified webhook credentials only to the authenticated bundle', async () => {
   const config = jest.fn(async () => ({

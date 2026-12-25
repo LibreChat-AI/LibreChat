@@ -323,7 +323,7 @@ export interface SlackAgentChannel extends AgentChannelBase {
   installationId?: never;
   /** Shared app installation; credentials remain owned by the workspace. */
   workspaceId?: string;
-  slack?: { teamId: string; appId: string; botUserId: string };
+  slack?: { teamId: string; appId: string; botUserId: string; appIdVerified?: boolean };
 }
 
 export interface DiscordDestination {

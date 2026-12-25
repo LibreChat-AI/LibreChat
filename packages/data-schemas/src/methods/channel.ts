@@ -327,6 +327,7 @@ export function createAgentChannelMethods(
           'slack.teamId': 1,
           'slack.appId': 1,
           'slack.botUserId': 1,
+          'slack.appIdVerified': 1,
         })
         .read('primary')
         .lean();
