@@ -33,6 +33,8 @@ const PANEL_CLASS = /className="popover\b[^"]*"/g;
 const PANEL_CONSTANT = /const (?:menuClasses|panelClasses|popoverClasses)\b[^;]*;/g;
 const PANEL_ROLE = /\b(?:rounded-theme-(?:menu-panel|compact-panel|popover|surface)|popover-ui)\b/;
 const DELEGATED = /className=\{[A-Za-z.]+\}/;
+/** The shared `Popover` draws nothing itself: its `PopoverContent` is the panel, scanned above. */
+const SHARED_ROOT = /^<Popover[\s>]/;
 
 function sourcesUnder(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -71,12 +73,14 @@ describe('menu, popover and picker panels', () => {
     '%s names a theme radius role on every panel that styles its own corners',
     (_name, file) => {
       const text = fs.readFileSync(file, 'utf8');
+      const shared = text.includes('<PopoverContent');
       const strays = [
         ...(text.match(PANEL_TAG) ?? []),
         ...(text.match(PANEL_CONSTANT) ?? []),
         ...(text.match(PANEL_CLASS) ?? []),
       ]
         .filter((panel) => !PANEL_ROLE.test(panel) && !DELEGATED.test(panel))
+        .filter((panel) => !(shared && SHARED_ROOT.test(panel)))
         .map((panel) => panel.slice(0, 80));
       expect(strays).toEqual([]);
     },
