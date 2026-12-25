@@ -288,6 +288,7 @@ function shown(
       status: run.status,
       firedAt: new Date(run.firedAt).toISOString(),
       ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+      ...(run.stopped && { stopped: run.stopped }),
       ...(run.withheld != null && { withheld: run.withheld }),
       ...(conversationId && { conversationId }),
       ...(run.reply != null && {
@@ -336,6 +337,7 @@ function activityOf(
       run: {
         status: run.status,
         ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+        ...(run.stopped && { stopped: run.stopped }),
         ...(run.withheld != null && { withheld: run.withheld }),
         ...(manual
           ? ownChat && receipt?.status === 'admitted' && { conversationId: receipt.conversationId }

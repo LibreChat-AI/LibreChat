@@ -10,7 +10,6 @@ import type {
 import type { LocalizeFunction } from '~/common';
 import {
   CHAT_RUNS,
-  activityRunLabels,
   eventLabels,
   outcomeLabels,
   ranWithoutTools,
@@ -18,11 +17,19 @@ import {
   runLabel,
   runReason,
   skipLabels,
+  wasSkipped,
 } from '~/components/SidePanel/Agents/Events/labels';
 import { describeLateness } from '~/components/SidePanel/Schedules/cadence';
-import { passedReason } from './results';
+import { passedReason, resultWords } from './results';
 
-export type ActivityResultFilter = 'all' | 'progress' | 'success' | 'failed' | 'skipped' | 'missed';
+export type ActivityResultFilter =
+  | 'all'
+  | 'progress'
+  | 'success'
+  | 'failed'
+  | 'stopped'
+  | 'skipped'
+  | 'missed';
 export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
 
 export type ActivityRow = {
@@ -40,7 +47,9 @@ export type ActivityRow = {
   statusLabel: string;
   tone: ActivityTone;
   bucket: Exclude<ActivityResultFilter, 'all'>;
+  /** When it started, or while it waits when it came due or arrived. */
   at: string;
+  waits?: boolean;
   conversationId?: string;
 } & Record<string, unknown>;
 
@@ -52,10 +61,17 @@ export function providerFromEventType(type: string): ConnectionProvider | undefi
   return undefined;
 }
 
-export function classifyRunStatus(status: ScheduleRunStatus): {
+export function classifyRun(run: { status: ScheduleRunStatus; reason?: string; stopped?: true }): {
   tone: ActivityTone;
   bucket: ActivityRow['bucket'];
 } {
+  const { status } = run;
+  if (run.stopped) {
+    return { tone: 'neutral', bucket: 'stopped' };
+  }
+  if (wasSkipped(run)) {
+    return { tone: 'warning', bucket: 'skipped' };
+  }
   if (status === 'success') {
     return { tone: 'success', bucket: 'success' };
   }
@@ -80,7 +96,7 @@ function classifyEvent(
   bucket: ActivityRow['bucket'];
 } {
   if (entry.run != null) {
-    const { tone, bucket } = classifyRunStatus(entry.run.status);
+    const { tone, bucket } = classifyRun(entry.run);
     return {
       statusLabel: localize(runLabel(entry.run)),
       tone: ranWithoutTools(entry.run) ? 'warning' : tone,
@@ -134,14 +150,45 @@ export function buildActivityRows({
   const gone = localize('com_ui_automations_schedule_deleted');
   const rows: ActivityRow[] = [];
 
+  /** The agent's name follows the kind, where the schedule still exists. */
+  const describe = (schedule?: TSchedule) =>
+    [
+      localize('com_ui_automations_trigger_schedule'),
+      schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+  const recorded = new Set(
+    scheduleRuns.map((run) => `${run.scheduleId}|${Date.parse(run.scheduledFor)}`),
+  );
+  for (const schedule of schedulesById.values()) {
+    const at = schedule.nextRunAt;
+    if (!schedule.waiting || at == null || recorded.has(`${schedule.id}|${Date.parse(at)}`)) {
+      continue;
+    }
+    rows.push({
+      id: `waiting:${schedule.id}`,
+      automationKey: `schedule:${schedule.id}`,
+      rawId: schedule.id,
+      kind: 'schedule',
+      name: schedule.name,
+      detail: describe(schedule),
+      statusLabel: localize(resultWords.waiting),
+      tone: 'neutral',
+      bucket: 'progress',
+      at,
+      waits: true,
+    });
+  }
+
   for (const run of scheduleRuns) {
     const at = run.firedAt ?? run.scheduledFor;
     if (!at) {
       continue;
     }
     const schedule = schedulesById.get(run.scheduleId);
-    const agent = schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined;
-    const { tone, bucket } = classifyRunStatus(run.status);
+    const { tone, bucket } = classifyRun(run);
     const why = passedReason(run);
     rows.push({
       id: `schedule:${run.id}`,
@@ -153,8 +200,8 @@ export function buildActivityRows({
         }),
       kind: 'schedule',
       name: schedule?.name ?? gone,
-      detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
-      statusLabel: localize(activityRunLabels[run.status]),
+      detail: describe(schedule),
+      statusLabel: localize(runLabel(run)),
       extraNote: why != null ? localize(why) : describeLateness(run, localize, locale),
       tone,
       bucket,
@@ -200,6 +247,7 @@ export function buildActivityRows({
       tone,
       bucket,
       at: entry.receivedAt,
+      waits: entry.run == null && entry.outcome === 'queued',
       conversationId:
         entry.run?.conversationId != null && CHAT_RUNS.has(entry.run.status)
           ? entry.run.conversationId

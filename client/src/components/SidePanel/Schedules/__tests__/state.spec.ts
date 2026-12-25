@@ -53,6 +53,14 @@ describe('scheduleRowState', () => {
     }
   });
 
+  it('names a run a person stopped without calling for attention', () => {
+    const lastRun = { status: 'interrupted', stopped: true } as TSchedule['lastRun'];
+    expect(scheduleRowState(schedule({ lastRun }), localize)).toEqual({
+      tone: 'running',
+      label: 'com_ui_automations_result_stopped',
+    });
+  });
+
   it('surfaces a run waiting on its owner as a warning', () => {
     expect(
       scheduleRowState(
@@ -106,6 +114,14 @@ describe('a schedule with no run left', () => {
     expect(scheduleRowState(schedule(finished), localize)).toEqual({
       tone: 'finished',
       label: 'com_ui_schedule_finished',
+    });
+  });
+
+  it('names a stopped last run and is still finished', () => {
+    const lastRun = { status: 'interrupted', stopped: true } as TSchedule['lastRun'];
+    expect(scheduleRowState(schedule({ ...finished, lastRun }), localize)).toEqual({
+      tone: 'finished',
+      label: 'com_ui_automations_result_stopped',
     });
   });
 

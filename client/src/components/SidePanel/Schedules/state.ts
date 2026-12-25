@@ -16,7 +16,8 @@ export type ScheduleRowTone = 'running' | 'paused' | 'finished' | 'warning' | 'e
 
 export interface ScheduleRowState {
   tone: ScheduleRowTone;
-  /** Null while the clock is in charge, which is when the next run speaks instead. */
+  /** Null while the clock is in charge, which is when the next run speaks instead. A run a
+   *  person stopped is named, and calls for nothing. */
   label: string | null;
   /** Set when the label names the result itself, so a list says it in place of "Attention". */
   result?: boolean;
@@ -59,6 +60,12 @@ export function scheduleRowState(
   }
   if (!schedule.enabled && schedule.finishedAt == null) {
     return { tone: 'paused', label: localize('com_ui_schedule_paused') };
+  }
+  if (schedule.lastRun?.stopped) {
+    return {
+      tone: schedule.finishedAt != null ? 'finished' : 'running',
+      label: localize(resultWords.stopped),
+    };
   }
   const lastRun = schedule.lastRun ? RUN_TONE[schedule.lastRun.status] : null;
   if (lastRun != null && lastRun.tone !== 'running') {
