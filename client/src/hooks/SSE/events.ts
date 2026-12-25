@@ -15,9 +15,9 @@ import type { EventHandlerParams } from '@librechat/chat/react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TResData, TFinalResData } from '~/common';
 import { markStreamStartFailedMetadata } from '~/utils';
-import { isNotFoundError } from '~/utils/errors';
 import { staleEventRuns } from '~/data-provider/Events';
 import { reopenTermsOnRefusal } from '~/utils/terms';
+import { isNotFoundError } from '~/utils/errors';
 import useLocalize from '~/hooks/useLocalize';
 
 /** The codes a send fails with when its agent is refused or no longer exists. */
