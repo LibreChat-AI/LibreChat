@@ -5995,7 +5995,6 @@
   "com_ui_automations_open_full_page": "Open in full page",
   "com_ui_automations_trigger": "Trigger",
   "com_ui_automations_delivery": "Results go to",
-  "com_ui_automations_active": "Active",
   "com_ui_automations_next_run_in": "Next run {{0}}",
   "com_ui_automations_starts_on_create": "Starts once created",
   "com_ui_automations_recent_runs": "Recent runs",

@@ -263,3 +263,31 @@ describe('a missed schedule run', () => {
     expect(filterActivityRows(rows, 'failed', 'all')).toHaveLength(0);
   });
 });
+
+describe('a run that is not over', () => {
+  it('is found under In progress, whatever its own word, and nothing else is', () => {
+    const rows = buildActivityRows({
+      scheduleRuns: [
+        { ...scheduleRuns[0], id: 'running', status: 'started' },
+        { ...scheduleRuns[0], id: 'approval', status: 'requires_action' },
+        { ...scheduleRuns[0], id: 'refused', status: 'refused' },
+        { ...scheduleRuns[0], id: 'interrupted', status: 'interrupted' },
+      ],
+      schedulesById,
+      eventEntries: [
+        { ...eventEntries[0], id: 'queued', run: undefined },
+        { ...eventEntries[0], id: 'pending', outcome: 'pending', run: undefined },
+        { ...eventEntries[0], id: 'handled', outcome: 'duplicate', run: undefined },
+      ],
+      nameOf: () => undefined,
+      localize,
+    });
+    const found = (result: Parameters<typeof filterActivityRows>[1]) =>
+      filterActivityRows(rows, result, 'all')
+        .map((row) => row.id.split(':')[1])
+        .sort();
+    expect(found('progress')).toEqual(['approval', 'pending', 'queued', 'running']);
+    expect(found('failed')).toEqual(['interrupted', 'refused']);
+    expect(found('skipped')).toEqual(['handled']);
+  });
+});

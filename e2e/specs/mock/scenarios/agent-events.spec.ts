@@ -177,8 +177,8 @@ test.describe('agent events', () => {
     await expect.poll(async () => (await grantOf(request, token, id)).state).toBe('active');
     await expect(editor.getByText('Changed: allow tools again')).toBeHidden();
 
-    /** Off, from the editor's Active switch. */
-    await editor.getByRole('switch', { name: 'Active' }).click();
+    /** Off, from the editor's Enabled switch. */
+    await editor.getByRole('switch', { name: 'Enabled' }).click();
     await expect.poll(async () => (await stored())[0]?.enabled).toBe(false);
 
     /** Expand to full-page editor and verify accessibility there too. */

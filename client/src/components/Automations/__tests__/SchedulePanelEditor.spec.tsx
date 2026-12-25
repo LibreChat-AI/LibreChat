@@ -56,7 +56,7 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_agent: 'Agent',
       com_ui_prompt: 'Prompt',
       com_ui_automations_delivery: 'Results go to',
-      com_ui_automations_active: 'Active',
+      com_ui_schedule_enabled: 'Enabled',
       com_ui_automations_recent_runs: 'Recent runs',
       com_ui_automations_view_all: 'View all',
       com_ui_automations_no_runs_yet: 'No runs yet',
@@ -317,7 +317,7 @@ describe('SchedulePanelEditor', () => {
     );
 
     // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() =>
       expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false }),
     );
@@ -350,7 +350,7 @@ describe('SchedulePanelEditor', () => {
     service.updateSchedule.mockRejectedValueOnce({ response: { status: 400 } });
     const { onBack } = renderEditor({ schedule: { ...sampleSchedule, enabled: false } });
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
 
     fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Updated briefing' } });
@@ -367,7 +367,7 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
   });
 
   it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
@@ -604,7 +604,7 @@ describe('SchedulePanelEditor', () => {
       limits: scheduleLimits,
     });
 
-    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const activeSwitch = screen.getByRole('switch', { name: 'Enabled' });
     expect(activeSwitch).toBeChecked();
     fireEvent.click(activeSwitch);
 
@@ -658,7 +658,7 @@ describe('SchedulePanelEditor', () => {
 
     await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
 
-    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const activeSwitch = screen.getByRole('switch', { name: 'Enabled' });
     const deleteButton = screen.getByRole('button', { name: 'Delete' });
     const runNowButton = screen.getByRole('button', { name: 'Run now' });
     const consentButton = screen.getByRole('button', { name: 'Tool access' });
@@ -680,7 +680,7 @@ describe('SchedulePanelEditor', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('switch', { name: 'Active' })).not.toBeDisabled();
+      expect(screen.getByRole('switch', { name: 'Enabled' })).not.toBeDisabled();
     });
     expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run now' })).not.toBeDisabled();
@@ -689,11 +689,11 @@ describe('SchedulePanelEditor', () => {
     // Symmetric race: toggling Active while editing must block Save until the toggle's revision lands
     const remountedName = screen.getByLabelText(/^Name/);
     fireEvent.change(remountedName, { target: { value: 'Third briefing' } });
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
 
     await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(2));
 
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
