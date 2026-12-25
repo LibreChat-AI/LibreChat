@@ -4277,7 +4277,8 @@ export async function createRun({
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
   const automationReview = createAutomationReview(
     runApproval.asks,
-    (id) => codeFileAgents.get(id ?? agents[0].id)?.name,
+    (id) => codeFileAgents.get(id ?? agents[0].id),
+    appConfig?.endpoints?.[EModelEndpoint.agents],
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());

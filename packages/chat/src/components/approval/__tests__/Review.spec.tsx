@@ -5,7 +5,7 @@ import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import {
-  SCHEDULE_AGENT_LABEL,
+  scheduleReason,
   SUBSCRIBE_AGENT_LABEL,
   SCHEDULE_APPROVAL_REASON,
 } from 'librechat-data-provider';
@@ -480,7 +480,7 @@ describe('PendingToolApproval', () => {
 });
 
 describe('reviewing a schedule', () => {
-  const review = async (args: Record<string, unknown>) => {
+  const review = async (args: Record<string, unknown>, days?: number) => {
     const action: Agents.PendingAction = {
       ...pendingAction,
       payload: {
@@ -489,7 +489,7 @@ describe('reviewing a schedule', () => {
           {
             name: 'create_schedule',
             tool_call_id: 'call-1',
-            description: `${SCHEDULE_AGENT_LABEL}Release helper`,
+            description: scheduleReason('Release helper', days),
             arguments: { name: 'Release check', prompt: 'Is it out?', ...args },
           },
         ],
@@ -545,6 +545,13 @@ describe('reviewing a schedule', () => {
     const terms = await review({ cron: '0 9 * * *', until: '2099-07-01T09:00' });
     expect(terms).toHaveLength(4);
     expect(terms[2]).toHaveTextContent('2099-07-01 09:00');
+  });
+
+  test('says when the server ends one that names no end itself', async () => {
+    const terms = await review({ cron: '0 9 * * *' }, 90);
+    expect(terms).toHaveLength(4);
+    expect(terms[0]).toHaveTextContent(/^Release helper$/);
+    expect(terms[2]).toHaveTextContent('com_ui_approval_schedule_days 90');
   });
 
   test('gives the shortest time between runs for any other expression', async () => {

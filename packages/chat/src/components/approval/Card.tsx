@@ -163,12 +163,17 @@ function Terms({
 function ScheduleTerms({
   schedule,
   agent,
+  days,
   localize,
 }: {
   schedule: ScheduleRequest;
+  days?: number;
   agent?: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
+  const end =
+    schedule.until?.replace('T', ' ') ??
+    (days == null ? undefined : localize('com_ui_approval_schedule_days', { count: days }));
   return (
     <Terms
       testId="approval-schedule"
@@ -176,9 +181,7 @@ function ScheduleTerms({
       localize={localize}
       rows={[
         ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
-        ...(schedule.until == null
-          ? []
-          : [['com_ui_approval_schedule_until', schedule.until.replace('T', ' ')] as const]),
+        ...(end == null ? [] : [['com_ui_approval_schedule_until', end] as const]),
         ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
       ]}
     />
@@ -358,7 +361,12 @@ export default function ApprovalCard({
         </div>
       </div>
       {preview.schedule != null && (
-        <ScheduleTerms schedule={preview.schedule} agent={preview.agent} localize={localize} />
+        <ScheduleTerms
+          schedule={preview.schedule}
+          agent={preview.agent}
+          days={preview.days}
+          localize={localize}
+        />
       )}
       {preview.subscribe != null && (
         <SubscribeTerms subscribe={preview.subscribe} agent={preview.agent} localize={localize} />

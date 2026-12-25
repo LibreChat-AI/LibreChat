@@ -16,6 +16,25 @@ export const CANCEL_SCHEDULE = 'cancel_schedule';
 /** Starts the description of a `create_schedule` approval, before the name of the agent. The
  *  agent reads it too, as the answer to a call that the person refused. */
 export const SCHEDULE_AGENT_LABEL = 'Created only with approval. Agent: ';
+const SCHEDULE_REASON = /^Created only with approval\. (?:Ends within (\d+) days?\. )?Agent: /;
+
+/** The description of a `create_schedule` approval. `days` is for a repeating schedule that names
+ *  no end where the server ends it, which its arguments do not say. */
+export function scheduleReason(agent: string, days?: number): string {
+  if (days == null) return `${SCHEDULE_AGENT_LABEL}${agent}`;
+  const end = `Ends within ${days} ${days === 1 ? 'day' : 'days'}. `;
+  return `${SCHEDULE_AGENT_LABEL.replace('Agent: ', `${end}Agent: `)}${agent}`;
+}
+
+/** Reads what `scheduleReason` wrote, or nothing for any other text. */
+export function readScheduleReason(
+  text: string | undefined,
+): { agent: string; days?: number } | undefined {
+  const match = text == null ? null : SCHEDULE_REASON.exec(text);
+  if (text == null || match == null) return undefined;
+  const agent = text.slice(match[0].length);
+  return match[1] == null ? { agent } : { agent, days: Number(match[1]) };
+}
 
 /** Cadences the dialog builds from structured pickers (hour, minute, weekday). */
 export const scheduleStructuredFrequencies = ['hourly', 'daily', 'weekdays', 'weekly'] as const;

@@ -4426,6 +4426,8 @@
   "com_ui_review_create_schedule": "Create schedule: {{0}}",
   "com_ui_approval_schedule_when": "When",
   "com_ui_approval_schedule_until": "Until",
+  "com_ui_approval_schedule_days_one": "{{count}} day after your approval at most",
+  "com_ui_approval_schedule_days_other": "{{count}} days after your approval at most",
   "com_ui_approval_schedule_where": "Where",
   "com_ui_approval_schedule_in": "Once, {{time}}, counted from your approval",
   "com_ui_approval_schedule_at": "Once, {{time}} ({{zone}})",
