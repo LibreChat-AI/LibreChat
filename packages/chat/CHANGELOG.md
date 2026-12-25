@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `buildOptimisticConversation` dates a new chat whose pane holds a blank `createdAt`. The blank one was kept, so a chat started in the open tab had no creation date until a reload.
 - `SelectionMenu` takes the place of `QuoteButton`, the button shown at selected text in messages. Beside quoting, it offers to ask about the passage in a side chat, when the host passes `onAskBeside`, and to dictate a reply, when it passes its dictation as `useDictation`. `QuoteButton` is still exported and is the same component. The label on it is now "Quote", its test id is `selection-menu`. Alt+F10 moves the keyboard focus to it, or the chord a host passes as `shortcut`.
 - The button for selected text stays when the last paragraph of a message is triple-clicked, when the selected answer finishes being written, and comes back when the selection is scrolled out of view and in again. A repeated quote, and one more than a message can hold, are explained instead of ignored.
 - Quoting a passage opens a field at the text for a reply to it. Enter or "Add to message" adds the passage and the reply to the next message, and several can be added before it is sent. A passage with a reply goes out in the text of the message, as a Markdown quote followed by the reply. A passage without one goes out in `quotes`, as before. `pendingRepliesByConvoId` holds the replies that wait for the next message, and `useComposerItems` lists them with `reply` and `edit` when its third argument says the chat can open the field.
