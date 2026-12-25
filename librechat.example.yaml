@@ -905,6 +905,14 @@ registration:
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
 #   imageGenerationMs: 300000 # each Stable Diffusion, image_gen_oai, or image_edit_oai request
 
+# Editing a selected area of an image with an agent's image tool.
+# auto (default): a mask for image_edit_oai, a marked copy of the image for gemini_image_gen.
+# marked: a marked copy for both. An OpenAI-compatible image server that rejects or ignores a mask
+#         needs this: under auto it is sent a mask, and ignoring it changes the whole image.
+# off: no area editing. A message that selects an area is refused.
+# imageEdit:
+#   area: auto
+
 # Newest violations kept per user in the general violation log.
 # violationLog:
 #   maxEntries: 100

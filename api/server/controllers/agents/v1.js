@@ -55,6 +55,7 @@ const {
   sanitizeAzureAgent,
   sanitizeAzureAgents,
   removeStagedUpload,
+  supportsImageArea,
 } = require('@librechat/api');
 const {
   Tools,
@@ -416,6 +417,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         allow_caller_instructions: agent.allow_caller_instructions,
         isPublic: agent.isPublic,
         version: agent.version,
+        imageEdit: supportsImageArea(agent.tools, req.config),
         // Safe metadata
         createdAt: agent.createdAt,
         updatedAt: agent.updatedAt,

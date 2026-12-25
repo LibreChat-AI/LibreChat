@@ -71,6 +71,8 @@ export interface AppConfig {
   /** Web search configuration */
   webSearch?: TCustomConfig['webSearch'];
   githubCompare?: TCustomConfig['githubCompare'];
+  /** How a selected image area reaches the image tool; unset means `auto` */
+  imageEdit?: TCustomConfig['imageEdit'];
   /** Outbound call budgets; unset keys fall back to the server defaults */
   timeouts?: TCustomConfig['timeouts'];
   /** Violation log retention; unset keeps the server default */

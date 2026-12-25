@@ -7,6 +7,8 @@ import {
 } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { TImageEdit } from 'librechat-data-provider';
+import type { ImageAreaConfig } from './capability';
+import { isImageAreaOff, supportsImageArea } from './capability';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** Provider limits of the source image, checked before anything decodes it. */
@@ -60,6 +62,11 @@ const IMAGE_AREA: unique symbol = Symbol('imageArea');
 
 type AreaRequest = object & { [IMAGE_AREA]?: ImageArea };
 
+type ConfiguredRequest = Request & { config?: ImageAreaConfig };
+
+/** The agent the turn runs, as the endpoint options load it. */
+type TurnAgent = Promise<{ tools?: string[] | null } | null | undefined>;
+
 export function getImageArea(req?: object | null): ImageArea | undefined {
   return (req as AreaRequest | null | undefined)?.[IMAGE_AREA];
 }
@@ -110,6 +117,31 @@ export async function checkImageArea(
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
   return { ok: true, edit };
+}
+
+/**
+ * The one decision on a turn's area, asked by admission, replay and resume; the tools act on its
+ * answer. A chosen area is applied or the request is refused, so the whole image is never edited
+ * in its place.
+ */
+export async function decideImageArea(
+  req: Request,
+  value: unknown,
+  getFiles: ImageAreaDeps['getFiles'],
+): Promise<ImageArea> {
+  const { config } = req as ConfiguredRequest;
+  /* A second model answering beside the first is not known to take an area. */
+  if (isImageAreaOff(config) || req.body?.addedConvo != null) {
+    return { ok: false, code: ImageEditErrorCode.notSupported };
+  }
+  const agent = await (req.body?.endpointOption?.agent as TurnAgent | undefined);
+  if (!agent) {
+    return { ok: false, code: ImageEditErrorCode.checkFailed };
+  }
+  if (!supportsImageArea(agent.tools, config)) {
+    return { ok: false, code: ImageEditErrorCode.notSupported };
+  }
+  return checkImageArea(value, req.user as ImageAreaOwner, getFiles);
 }
 
 /**
@@ -171,7 +203,7 @@ export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
         next();
         return;
       }
-      const area = await checkImageArea(value, user, getFiles);
+      const area = await decideImageArea(req, value, getFiles);
       if (!area.ok) {
         refuse(res, area.code);
         return;
@@ -194,6 +226,10 @@ export function rejectImageArea(req: Request, res: Response, next: NextFunction)
     next();
     return;
   }
+  if (isImageAreaOff((req as ConfiguredRequest).config)) {
+    refuse(res, ImageEditErrorCode.notSupported);
+    return;
+  }
   res.status(400).json({
     code: ImageEditErrorCode.notQueueable,
     error: 'An image area cannot be added to a running response',
@@ -201,20 +237,19 @@ export function rejectImageArea(req: Request, res: Response, next: NextFunction)
 }
 
 /**
- * Restores the area of a turn that was paused for approval, checking it again. A failed check is
- * kept, so the approved tool call is refused rather than editing the whole image.
+ * Restores the area of a turn that was paused for approval, deciding it again. A refusal is kept,
+ * so the approved tool call is refused rather than editing the whole image.
  */
 export async function restoreImageArea(
   req: Request,
   stored: unknown,
   getFiles: ImageAreaDeps['getFiles'],
 ): Promise<void> {
-  const user = req.user as ImageAreaOwner | undefined;
-  if (!user || stored == null) {
+  if (!req.user || stored == null) {
     return;
   }
   try {
-    (req as AreaRequest)[IMAGE_AREA] = await checkImageArea(stored, user, getFiles);
+    (req as AreaRequest)[IMAGE_AREA] = await decideImageArea(req, stored, getFiles);
   } catch (error) {
     logger.error('[imageArea] Failed to restore the image area', getSafeErrorMetadata(error));
     (req as AreaRequest)[IMAGE_AREA] = { ok: false, code: ImageEditErrorCode.checkFailed };

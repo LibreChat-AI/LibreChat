@@ -83,6 +83,7 @@ router.get(
     requiredPermission: PermissionBits.VIEW,
     resourceIdParam: 'id',
   }),
+  configMiddleware,
   v1.getAgent,
 );
 

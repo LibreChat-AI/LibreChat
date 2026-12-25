@@ -1,5 +1,8 @@
+const { Readable } = require('stream');
 const { GoogleGenAI } = require('@google/genai');
 const { logger } = require('@librechat/data-schemas');
+const { restoreImageArea, MAX_AREA_SOURCE_BYTES } = require('@librechat/api');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const createGeminiImageTool = require('../GeminiImageGen');
 
 jest.mock('@google/genai', () => ({ GoogleGenAI: jest.fn() }));
@@ -93,6 +96,25 @@ describe('GeminiImageGen approved error text', () => {
     expect(text).toBe(FALLBACK);
     expect(artifact).toEqual(EMPTY_ARTIFACT);
     expect(logged(SECRET)).toBe(false);
+  });
+
+  it('says so when the stored image is over the byte limit of an area edit', async () => {
+    const file = { file_id: 'big', source: 'local', type: 'image/png', width: 64, height: 64 };
+    const req = {
+      user: { id: 'user-1' },
+      config: {},
+      body: { endpointOption: { agent: Promise.resolve({ tools: ['gemini_image_gen'] }) } },
+    };
+    const shapes = [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }];
+    await restoreImageArea(req, { file_id: 'big', shapes }, async () => [file]);
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: async () => Readable.from([Buffer.alloc(MAX_AREA_SOURCE_BYTES + 1)]),
+    });
+    /* An earlier case leaves the client constructor throwing. */
+    GoogleGenAI.mockImplementation(() => ({ models: { generateContent: jest.fn() } }));
+    const tool = createTool({ req, imageFiles: [file] });
+
+    await expect(tool.func({ prompt: 'a cat', image_ids: ['big'] })).rejects.toThrow('too large');
   });
 
   it('keeps its configuration guidance without naming the service account path', async () => {

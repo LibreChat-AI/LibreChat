@@ -1191,6 +1191,8 @@ export type AgentRuntimeKind = 'a2a' | 'other';
 export type Agent = {
   _id?: string;
   id: string;
+  /** Whether the agent's image tool can edit a selected area of an image. */
+  imageEdit?: boolean;
   name: string | null;
   author?: string | null;
   /** Marketplace copies only; `disabled` is a takedown, and chat refuses the agent. */

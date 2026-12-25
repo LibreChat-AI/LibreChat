@@ -1,0 +1,210 @@
+import sharp from 'sharp';
+import { ImageEditErrorCode } from 'librechat-data-provider';
+import type { TImageEdit } from 'librechat-data-provider';
+import type { ImageAreaConfig } from './capability';
+import { imageAreaTools, resolveToolArea } from './capability';
+import { drawArea, drawMask, readAreaImage } from './render';
+import { MAX_AREA_SOURCE_BYTES, getImageArea } from './turn';
+import { ToolInputError } from '~/tools/format';
+import { attachEditSource } from './artifact';
+import { readImageStream } from './stream';
+
+/** Sent with a marked copy, after the prompt the model wrote. */
+export const MARKED_AREA_NOTE =
+  'The second image is a copy of the first one with the area to change tinted red. Change only that area of the first image, and return it without the red tint.';
+
+type AreaRequest = object & { config?: ImageAreaConfig };
+
+/** A tool call that edits the turn's source image, with the area it has to apply. */
+export interface AreaCall {
+  edit: TImageEdit;
+  mode: 'mask' | 'marked';
+  /** The requested image IDs with the source first, where providers apply a mask. */
+  ids: string[];
+}
+
+/**
+ * The area a call of `toolName` on `ids` must apply. Only a call that names the turn's source
+ * gets it, so the area never lands on another image.
+ */
+export function planAreaEdit(
+  req: AreaRequest | undefined,
+  toolName: string,
+  ids: string[] | undefined,
+): AreaCall | undefined {
+  const area = getImageArea(req);
+  if (!area || !ids?.length) {
+    return undefined;
+  }
+  if (!area.ok) {
+    throw new ToolInputError(
+      `The selected image area cannot be applied (${area.code}). Do not edit the image; tell the user.`,
+    );
+  }
+  const { file_id } = area.edit;
+  if (!ids.includes(file_id)) {
+    return undefined;
+  }
+  const mode = resolveToolArea(toolName, req?.config);
+  if (mode === 'none') {
+    throw new ToolInputError(
+      `The selected image area cannot be applied (${ImageEditErrorCode.notSupported}). Do not edit the image; tell the user.`,
+    );
+  }
+  return { edit: area.edit, mode, ids: [file_id, ...ids.filter((id) => id !== file_id)] };
+}
+
+/** Tells the model which image the user selected an area of. It never sees the area itself. */
+export function imageAreaToolContext(
+  req: AreaRequest | undefined,
+  tools: readonly string[],
+): string {
+  const area = getImageArea(req);
+  const names = area?.ok ? imageAreaTools(tools, req?.config) : [];
+  if (!area?.ok || !names.length) {
+    return '';
+  }
+  return `The user selected an area of image ${area.edit.file_id} and asks for a change there. Make it with ${names.map((name) => `\`${name}\``).join(' or ')}, listing that ID in \`image_ids\`. The selected area is applied for you: describe only the change.`;
+}
+
+export interface AreaInput {
+  buffer: Buffer;
+  type: string;
+  filename: string;
+}
+
+export interface AreaInputs {
+  /** The source, and for a marked edit its marked copy, in the order to send them. */
+  images: AreaInput[];
+  mask?: AreaInput;
+  note?: string;
+}
+
+/** A copy of the image with the selected area tinted red. */
+async function drawMarkedCopy(
+  image: Buffer,
+  shapes: TImageEdit['shapes'],
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const raw = { width, height, channels: 1 as const };
+  const alpha = await sharp(await drawArea(shapes, width, height), { raw })
+    .linear(0.5, 0)
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer();
+  const tint = await sharp({ create: { width, height, channels: 3, background: '#ff0000' } })
+    .joinChannel(alpha, { raw })
+    .raw()
+    .toBuffer();
+  return sharp(image)
+    .composite([{ input: tint, raw: { width, height, channels: 4 } }])
+    .flatten({ background: '#ffffff' })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+}
+
+/** A file whose header reads but whose pixels do not is as unsupported as any other. */
+function unreadable(): never {
+  throw new ToolInputError(
+    `The image cannot be edited by area (${ImageEditErrorCode.unsupportedImage}).`,
+  );
+}
+
+/** The upright source with what `call` needs beside it: a mask of its size, or a marked copy. */
+export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise<AreaInputs> {
+  const read = await readAreaImage(source);
+  if (!read.ok) {
+    throw new ToolInputError(`The image cannot be edited by area (${read.code}).`);
+  }
+  const { buffer, width, height, format } = read.image;
+  const { shapes } = call.edit;
+  if (call.mode === 'marked') {
+    return {
+      images: [
+        { buffer, type: `image/${format}`, filename: `image.${format}` },
+        {
+          buffer: await drawMarkedCopy(buffer, shapes, width, height).catch(unreadable),
+          type: 'image/jpeg',
+          filename: 'marked.jpg',
+        },
+      ],
+      note: MARKED_AREA_NOTE,
+    };
+  }
+  /** A mask must match its image's format, and a mask with alpha is a PNG. */
+  const png = format === 'png' ? buffer : await sharp(buffer).png().toBuffer().catch(unreadable);
+  if (png.length > MAX_AREA_SOURCE_BYTES) {
+    throw new ToolInputError('The image is too large to edit by area.');
+  }
+  return {
+    images: [{ buffer: png, type: 'image/png', filename: 'image.png' }],
+    mask: {
+      buffer: await drawMask(shapes, width, height),
+      type: 'image/png',
+      filename: 'mask.png',
+    },
+  };
+}
+
+/** A multipart request, as far as an area edit fills one. */
+interface AreaForm {
+  append(name: string, value: Buffer, options: { filename: string; contentType: string }): void;
+}
+
+/** Records on a tool's artifact what its images were edited from. */
+export type AttachArea = <T extends object>(artifact: T) => T;
+
+function attachArea({ edit }: AreaCall): AttachArea {
+  return (artifact) => attachEditSource(artifact, { file_id: edit.file_id });
+}
+
+/**
+ * Appends the source of an area edit to an image edit request, with its mask or marked copy.
+ * Returns what to add to the prompt and how to record the source on the result.
+ */
+export async function appendAreaParts(
+  form: AreaForm,
+  stream: AsyncIterable<Buffer | string>,
+  call: AreaCall,
+): Promise<{ note: string; attach: AttachArea }> {
+  const source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
+  const { images, mask, note } = await prepareAreaInputs(source, call);
+  for (const { buffer, filename, type } of images) {
+    form.append('image[]', buffer, { filename, contentType: type });
+  }
+  if (mask) {
+    form.append('mask', mask.buffer, { filename: mask.filename, contentType: mask.type });
+  }
+  return { note: note ? `\n\n${note}` : '', attach: attachArea(call) };
+}
+
+interface InlinePart {
+  inlineData: { mimeType: string; data: string };
+}
+
+/**
+ * The request parts of an area edit for a service that takes no mask: the source upright, its
+ * marked copy, then any other requested image. The source is loaded on its own, so no other
+ * image can take its place.
+ */
+export async function loadAreaParts(
+  call: AreaCall,
+  load: (ids: string[], maxBytes?: number) => Promise<InlinePart[]>,
+): Promise<{ parts: InlinePart[]; note: string; attach: AttachArea }> {
+  const [sourceId, ...otherIds] = call.ids;
+  const [stored] = await load([sourceId], MAX_AREA_SOURCE_BYTES);
+  if (!stored) {
+    throw new ToolInputError('The image of the selected area could not be read.');
+  }
+  const source = Buffer.from(stored.inlineData.data, 'base64');
+  const { images, note = '' } = await prepareAreaInputs(source, { ...call, mode: 'marked' });
+  const parts = images.map(({ buffer, type }) => ({
+    inlineData: { mimeType: type, data: buffer.toString('base64') },
+  }));
+  return {
+    parts: [...parts, ...(await load(otherIds))],
+    note: `\n\n${note}`,
+    attach: attachArea(call),
+  };
+}
