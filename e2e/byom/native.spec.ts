@@ -441,11 +441,15 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await page.keyboard.press('ArrowDown');
       const option = page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' });
       await expect(option).toBeFocused();
-      const layer = await sheet.evaluate((element) => Number(getComputedStyle(element).zIndex));
-      const menu = page.getByRole('menu').filter({ has: option });
-      expect(
-        await menu.evaluate((element) => Number(getComputedStyle(element).zIndex)),
-      ).toBeGreaterThan(layer);
+      /** The menu has to lie above the sheet, so whatever is drawn at its option belongs to it. */
+      await expect
+        .poll(() =>
+          option.evaluate((element) => {
+            const { left, top, width, height } = element.getBoundingClientRect();
+            return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+          }),
+        )
+        .toBe(true);
       await page.keyboard.press('Escape');
       await expect(sheet).toBeVisible();
       await expect(attach).toBeFocused();
