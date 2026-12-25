@@ -14,6 +14,14 @@ const DialogDepthContext = React.createContext(0);
 /** Current OGDialog nesting depth (0 when rendered outside any dialog). */
 export const useDialogDepth = (): number => React.useContext(DialogDepthContext);
 
+const DialogHostContext = React.createContext<HTMLElement | null>(null);
+
+/**
+ * The element inside the current dialog content for a portaled menu to render into, or `null`
+ * outside any dialog. On `document.body` the dialog's focus trap takes focus back from the menu.
+ */
+export const useDialogHost = (): HTMLElement | null => React.useContext(DialogHostContext);
+
 /** The stacking level of every dialog content currently mounted, and the batch it mounted in. */
 const dialogLevels = new Map<symbol, { level: number; batch: number }>();
 let mountBatch = 0;
@@ -450,7 +458,7 @@ export const DIALOG_OVERLAY_CLASSES: string = cn(
   'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
 );
 
-/** The same frame for dialogs with separate positioning or transition owners. */
+/** Centered dialog frame for dialogs with separate positioning or transition owners. Do not apply to full-bleed sheets or lightboxes. */
 export const DIALOG_FRAME_CLASSES =
   'rounded-theme-surface border-(length:--theme-dialog-stroke) border-border-light bg-surface-dialog py-6 px-theme-dialog-x shadow-lg high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none';
 
@@ -531,6 +539,7 @@ const DialogContent: React.ForwardRefExoticComponent<
     const { level, attach } = useDialogLevel(React.useContext(DialogDepthContext));
     const contentZIndex = dialogZIndex(level).content;
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
+    const [host, setHost] = React.useState<HTMLDivElement | null>(null);
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
      * goes through a hidden `Dialog.Close`, which drives Radix's own close path
@@ -560,7 +569,12 @@ const DialogContent: React.ForwardRefExoticComponent<
           )}
           {...props}
         >
-          <DialogDepthContext.Provider value={level}>{children}</DialogDepthContext.Provider>
+          {/* Absolute, so it takes no row or gap from the content's layout. First, so the spacing
+              between the children that follow is unchanged. */}
+          <div ref={setHost} className="absolute" />
+          <DialogDepthContext.Provider value={level}>
+            <DialogHostContext.Provider value={host}>{children}</DialogHostContext.Provider>
+          </DialogDepthContext.Provider>
           <DialogPrimitive.Close
             ref={escapeFallbackRef}
             className="sr-only"

@@ -218,6 +218,27 @@ export function createA2AFileHost({
   getStrategyFunctions,
   ...storage
 }: A2AFileHostDeps): A2AFileHost {
+  type SaveInput = Parameters<MCPFileTransferSaver>[0];
+  const previews = new Map<string, { input: SaveInput; count: number }>();
+  const previewKey = (sha256: unknown, filename: unknown, mimeType: unknown) =>
+    `${String(sha256 ?? '')}\0${String(filename ?? '')}\0${String(mimeType ?? '')}`;
+  /** The text that the side panel opens a page, a component or a document with. */
+  const createFile: typeof storage.createFile = async (file, ...rest) => {
+    const metadata = file.metadata as { mcpFileTransfer?: { sha256?: unknown } } | undefined;
+    const entry = previews.get(
+      previewKey(metadata?.mcpFileTransfer?.sha256, file.filename, file.type),
+    );
+    const preview = entry ? await readPreview(entry.input, req) : {};
+    return storage.createFile({ ...file, ...preview }, ...rest);
+  };
+  /** One saver per host so returned files count together against `totalSizeLimit`. */
+  const saveFile = createMCPFileTransferSaver({
+    ...storage,
+    req,
+    createFile,
+    getStrategyFunctions,
+    fileRecordExists: createRecordExists(findFileById),
+  });
   return {
     async getInputs() {
       const ids = [...new Set(getInputs().map(({ file_id }) => file_id))];
@@ -242,17 +263,16 @@ export function createA2AFileHost({
       if (!getDownloadStream) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
       return getDownloadStream(req, resolveDownloadPath(file), { signal });
     },
-    save: (input) => {
-      /** The text that the side panel opens a page, a component or a document with. */
-      const createFile: typeof storage.createFile = async (file, ...rest) =>
-        storage.createFile({ ...file, ...(await readPreview(input, req)) }, ...rest);
-      return createMCPFileTransferSaver({
-        ...storage,
-        req,
-        createFile,
-        getStrategyFunctions,
-        fileRecordExists: createRecordExists(findFileById),
-      })(input);
+    async save(input) {
+      const key = previewKey(input.sha256, input.filename, input.mimeType);
+      previews.set(key, { input, count: (previews.get(key)?.count ?? 0) + 1 });
+      try {
+        return await saveFile(input);
+      } finally {
+        const left = (previews.get(key)?.count ?? 1) - 1;
+        if (left > 0) previews.set(key, { input, count: left });
+        else previews.delete(key);
+      }
     },
   };
 }

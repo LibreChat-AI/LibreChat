@@ -53,7 +53,7 @@ async function openChannels(page: Page, kinds: Kind[]) {
     },
   });
 
-  const slack = { teamId: 'T01TEAM', appId: 'A01ACTIVE', botUserId: 'U01BOT' };
+  const slack = { teamId: 'T01TEAM', appId: 'A01ACTIVE', botUserId: 'U01BOT', appIdVerified: true };
   const make = (kind: Kind): Channel => ({
     channelId: `chan_${kind}`,
     agentId: agent.id,

@@ -9,6 +9,7 @@ import type {
   IScheduleRunDocument,
 } from '~/types/schedule';
 import type { ScheduleMethods } from './schedule';
+import { tenantStorage } from '~/config/tenantContext';
 import { createScheduleMethods } from './schedule';
 import { createTriggerRuns } from './triggerRun';
 import { createModels } from '../models';
@@ -4292,5 +4293,129 @@ describe('schedules made from one chat', () => {
     if (typeof first === 'string') throw new Error(first);
     await methods.markScheduleDeleting(first.id, user);
     expect(await create(user, 'chat-1', 1)).not.toBe('chat_limit');
+  });
+});
+
+describe('repeating schedules that end', () => {
+  const HOUR_MS = 60 * 60_000;
+  const past = new Date(Date.now() - HOUR_MS);
+  const ahead = new Date(Date.now() + HOUR_MS);
+  const insert = async (overrides: Partial<ISchedule>, unarmed = false): Promise<ISchedule> => {
+    const { nextRunAt, ...data } = scheduleData({ nextRunAt: ahead, ...overrides });
+    const row = await Schedule.create(unarmed ? data : { ...data, nextRunAt });
+    return row.toObject() as ISchedule;
+  };
+
+  it('are found once unarmed or armed past their end, and not before', async () => {
+    const ran = await insert({ endsAt: ahead }, true);
+    const armed = await insert({ endsAt: past });
+    await insert({ endsAt: ahead });
+    /** Its last run is late, and still due. */
+    const late = await insert({ endsAt: past, nextRunAt: past });
+    /** Its last run may start two minutes after the end. */
+    await insert({ endsAt: new Date(Date.now() - 60_000) });
+    const plain = await insert({}, true);
+    const ids = (rows: ISchedule[]) => rows.map(({ id }) => id).sort();
+    expect(ids(await methods.getEndedSchedules(10))).toEqual([ran.id, armed.id].sort());
+    /** The sweep that arms forgotten ones would start an ended one again. */
+    expect(ids(await methods.getUnarmedSchedules(10))).toEqual([plain.id]);
+    expect(await methods.finishSchedule(late.id)).toBe(false);
+  });
+
+  it('are finished by the outcome of their last run', async () => {
+    const schedule = await insert({ endsAt: ahead }, true);
+    const { id, user, configRevision } = schedule;
+    const run = { conversationId: 'chat-1', scheduledFor: past, configRevision };
+    await ScheduleRun.create(runData(schedule, run));
+    expect(await methods.finishSchedule(id)).toBe(false);
+    await methods.recordRunOutcome({
+      ...run,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({
+      enabled: false,
+      endsAt: ahead,
+      finishedAt: expect.any(Date),
+    });
+  });
+});
+
+describe('getScheduledChat', () => {
+  const user = new mongoose.Types.ObjectId();
+  const soon = new Date('2026-08-01T10:00:00Z');
+  const later = new Date('2026-08-02T10:00:00Z');
+  let slot = 0;
+  const plan = (targetConversationId: string, overrides: Partial<ISchedule> = {}) =>
+    Schedule.create({
+      ...scheduleData({ user, target: 'fixed', targetConversationId, nextRunAt: soon }),
+      slot: slot++,
+      ...overrides,
+    });
+
+  it('gives the next run planned for that chat alone', async () => {
+    await plan('chat-1', { nextRunAt: later });
+    await plan('chat-1');
+    await plan('chat-2', { nextRunAt: later });
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({ nextRunAt: soon });
+    expect(await methods.getScheduledChat(user, 'chat-2')).toEqual({ nextRunAt: later });
+  });
+
+  it('leaves out schedules that are off, being deleted or not the caller’s', async () => {
+    await plan('chat-1', { enabled: false });
+    await plan('chat-1', { deleting: true });
+    await plan('chat-1', { user: new mongoose.Types.ObjectId() });
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({});
+  });
+
+  it('keeps to the caller’s tenant, as the list of schedules does', async () => {
+    await tenantStorage.run({ tenantId: 'tenant-b' }, () => plan('chat-1'));
+    const read = () =>
+      Promise.all([methods.getScheduledChat(user, 'chat-1'), methods.getSchedulesByUser(user)]);
+    expect(await tenantStorage.run({ tenantId: 'tenant-a' }, read)).toEqual([{}, []]);
+    expect(await tenantStorage.run({ tenantId: 'tenant-b' }, read)).toEqual([
+      { nextRunAt: soon },
+      [expect.objectContaining({ targetConversationId: 'chat-1' })],
+    ]);
+  });
+
+  it('marks a run from its reservation to its outcome, also once nothing more is planned', async () => {
+    const once = await plan('chat-1');
+    await methods.reserveStartedRun(
+      runData(once, {
+        scheduledFor: soon,
+        conversationId: 'chat-1',
+        fixedScheduleTarget: 'chat-1',
+      }),
+    );
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({
+      nextRunAt: soon,
+      running: true,
+    });
+
+    await Schedule.updateOne({ id: once.id }, { $unset: { nextRunAt: 1 } });
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({ running: true });
+
+    await ScheduleRun.updateOne({ scheduleId: once.id }, { status: 'success' });
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({});
+  });
+
+  it('reads by the owner’s index, and no runs for a chat no schedule continues', async () => {
+    await plan('chat-2');
+    await Promise.all(
+      Array.from({ length: 5 }, () => plan('chat-3', { user: new mongoose.Types.ObjectId() })),
+    );
+    const schedules = jest.spyOn(Schedule, 'find');
+    const runs = jest.spyOn(ScheduleRun, 'exists');
+    expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({});
+    expect(runs).not.toHaveBeenCalled();
+    const read = schedules.mock.results[0].value.clone();
+    schedules.mockRestore();
+    runs.mockRestore();
+    const { queryPlanner } = await read.explain('queryPlanner');
+    const winner = JSON.stringify(queryPlanner.winningPlan);
+    expect(winner).toMatch(/"indexName":"user_1/);
+    expect(winner).not.toContain('COLLSCAN');
   });
 });

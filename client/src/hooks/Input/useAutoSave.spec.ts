@@ -35,7 +35,7 @@ jest.mock('~/utils', () => ({
 import React from 'react';
 import { render, renderHook, act } from '@testing-library/react';
 import { useRecoilValue } from 'recoil';
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, request } from 'librechat-data-provider';
 import { useChatFormContext } from '~/Providers';
 import { useGetFiles } from '~/data-provider';
 import { hasInFlightUpload } from '~/hooks/Files/useFileHandling';
@@ -1830,5 +1830,32 @@ describe('useAutoSave composer registration', () => {
     expect(owner()).toBe(true);
     unmount();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('does not flush pending typed text on unmount or pagehide after the auth generation advances', () => {
+    jest.useFakeTimers();
+    const textarea = document.createElement('textarea');
+    const textAreaRef = { current: textarea };
+    const { unmount } = renderHook(() =>
+      useAutoSave({
+        index: 0,
+        conversationId: 'convo-session-end',
+        textAreaRef,
+        files: new Map(),
+        setFiles: jest.fn(),
+      }),
+    );
+
+    (setDraft as jest.Mock).mockClear();
+    textarea.value = 'typed right before session end';
+    textarea.dispatchEvent(new Event('input'));
+
+    request.advanceAuthGeneration();
+    window.dispatchEvent(new Event('pagehide'));
+    unmount();
+    jest.runAllTimers();
+
+    expect(setDraft).not.toHaveBeenCalled();
+    jest.useRealTimers();
   });
 });

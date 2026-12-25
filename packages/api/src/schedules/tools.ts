@@ -9,10 +9,11 @@ import {
   ONCE_MAX_DAYS,
   CANCEL_SCHEDULE,
   PermissionTypes,
+  nextRunInstants,
   createSchedulePayloadSchema,
 } from 'librechat-data-provider';
 import type { ScheduleMethods, ISchedule } from '@librechat/data-schemas';
-import type { TScheduleCadence } from 'librechat-data-provider';
+import type { TCreateSchedule } from 'librechat-data-provider';
 import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
 import type { AutomationLimits } from '~/agents/automations/settings';
 import type { ScheduleDeleteResult } from './types';
@@ -27,12 +28,14 @@ import {
 } from '~/agents/automations/toolkit';
 import { onceAt, isValidTimezone, isValidCronExpression, cadenceIntervalMinutes } from './cadence';
 import { resolveScheduleToolLimits } from '~/agents/automations/settings';
+import { isChannelMessage, readScheduleId } from '~/agents/chat/origin';
 import { SCHEDULE_FAMILY } from '~/agents/automations/approval';
-import { readScheduleId } from '~/agents/chat/origin';
+import { hasChannelName } from '~/agents/responses/person';
 import { hasOtherReaders } from '~/agents/chat/state';
 import { scheduleWriteBlock } from './readiness';
 
 const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Finished ones stay in Automations for weeks; a model needs only the latest. */
 const LISTED = 25;
 const PROMPT_PREVIEW = 200;
@@ -48,6 +51,7 @@ const createSchema = z
     in_minutes: z.number().int().optional().describe('Run once, this many minutes from now'),
     at: z.string().optional().describe('Run once at this local time, YYYY-MM-DDTHH:MM'),
     cron: z.string().optional().describe('Repeat: five-field cron expression, local time'),
+    until: z.string().optional().describe('With `cron`: the last local time it may run'),
     timezone: z.string().optional().describe("IANA zone of the times. Default: the person's"),
     where: z
       .enum(['new_chat', 'this_chat'])
@@ -89,25 +93,36 @@ function readTime(text: string, timezone: string): Date | null {
 
 type CreateArgs = z.output<typeof createSchema>;
 
-/** The cadence the arguments ask for, held against the limits of the tool. */
-function readCadence(
+/** The cadence and end the arguments ask for, held against the limits of the tool. */
+function readTiming(
   args: CreateArgs,
   timezone: string,
   limits: AutomationLimits,
-): { cadence: TScheduleCadence } | Refused {
-  const { in_minutes: minutes, at, cron } = args;
+): Pick<TCreateSchedule, 'cadence' | 'endsAt'> | Refused {
+  const { in_minutes: minutes, at, cron, until } = args;
   if ([minutes, at, cron].filter((value) => value != null).length !== 1) {
     return refuse('one_time_needed', 'Give exactly one of `in_minutes`, `at` and `cron`.');
   }
+  if (until != null && cron == null) {
+    return refuse('until_without_cron', '`until` only goes with `cron`.');
+  }
+  const now = Date.now();
+  const clock = `It is now ${showTime(new Date(now), timezone)}.`;
+  const horizon = limits.maxDays == null ? undefined : new Date(now + limits.maxDays * DAY_MS);
+  const tooFar =
+    horizon &&
+    refuse(
+      'too_far_ahead',
+      `Runs may be at most ${limits.maxDays} days ahead here, so until ${showTime(horizon, timezone)}.`,
+    );
   if (cron == null) {
-    const now = Date.now();
-    const clock = `It is now ${showTime(new Date(now), timezone)}.`;
     const time =
       minutes != null ? new Date(now + minutes * MINUTE_MS) : readTime(at ?? '', timezone);
     if (time == null || Number.isNaN(time.getTime())) {
       return refuse('invalid_time', `\`at\` must be a real time like 2026-01-31T09:00. ${clock}`);
     }
     if (time.getTime() <= now) return refuse('time_passed', `That time has passed. ${clock}`);
+    if (horizon && time > horizon && tooFar) return tooFar;
     return { cadence: { frequency: 'once', at: time.toISOString() } };
   }
 
@@ -121,7 +136,17 @@ function readCadence(
       `Runs must be at least ${limits.minIntervalMinutes} minutes apart here.`,
     );
   }
-  return { cadence };
+  if (until == null) {
+    const [first] = nextRunInstants(cadence, timezone, 1);
+    if (horizon && first > horizon && tooFar) return tooFar;
+    return { cadence, endsAt: horizon?.toISOString() };
+  }
+  const end = readTime(until, timezone);
+  if (end == null || Number.isNaN(end.getTime())) {
+    return refuse('invalid_time', `\`until\` must be a real time like 2026-01-31T09:00. ${clock}`);
+  }
+  if (horizon && end > horizon && tooFar) return tooFar;
+  return { cadence, endsAt: end.toISOString() };
 }
 
 const linkTo = ({ clientUrl }: ScheduleToolDeps, id: string): string =>
@@ -150,7 +175,7 @@ function describe(
   schedule: ISchedule,
   current: string | undefined,
 ): Record<string, unknown> {
-  const { timezone, nextRunAt, lastRun } = schedule;
+  const { timezone, nextRunAt, endsAt, lastRun } = schedule;
   const once = onceAt(schedule.cadence);
   const time = (at: Date) => showTime(new Date(at), timezone);
   return {
@@ -159,6 +184,7 @@ function describe(
     state: stateOf(schedule),
     ...(once ? { runs_once_at: time(once) } : { cron: cadenceToCron(schedule.cadence) }),
     ...(!once && nextRunAt && { next_run: time(nextRunAt) }),
+    ...(endsAt && { until: time(endsAt) }),
     ...(lastRun && {
       last_run: `${lastRun.stopped ? 'stopped by a person' : lastRun.status}, ${time(lastRun.firedAt)}`,
     }),
@@ -182,11 +208,19 @@ const REFUSALS: Partial<Record<string, string>> = {
   mcp_reauth_required: 'The person has to connect a tool server of this agent again first.',
   sign_in_required: 'The person has to sign in again before schedules can run for them.',
   agent_not_accessible: 'The person has no access to this agent, so it cannot run for them.',
+  time_passed: 'No run would take place before then. Give a later time.',
   too_far_ahead: `One run can be at most ${ONCE_MAX_DAYS} days ahead.`,
   chat_limit_reached:
     'This chat has as many unfinished schedules as it may have. Cancel one first.',
   project_required: 'Schedules must go into a project here, which is chosen in Automations.',
 };
+
+const CHANNEL_CHAT = refuse(
+  'channel_chat',
+  'This chat runs in Slack or Discord, and results of scheduled runs cannot go there yet. Use new_chat, which puts them in LibreChat.',
+);
+const IN_LIBRECHAT =
+  'The results will appear in LibreChat, not in this Slack or Discord chat. Tell the person so.';
 
 async function create(
   deps: ScheduleToolDeps,
@@ -207,9 +241,16 @@ async function create(
    */
   const clientRequestId = `tool_${key ?? randomUUID()}`;
   const made = key && (await deps.methods.getScheduleByClientRequestId(userId, clientRequestId));
-  if (made && made.deleting !== true) return { created: describe(deps, made, conversationId) };
+  /** Nothing sends the answer of a scheduled run to a channel yet. */
+  const inChannel = isChannelMessage(req) || hasChannelName(req);
+  const answer = (schedule: ISchedule) => ({
+    created: describe(deps, schedule, conversationId),
+    ...(inChannel && { note: IN_LIBRECHAT }),
+  });
+  if (made && made.deleting !== true) return answer(made);
+  if (inChannel && args.where === 'this_chat') return CHANNEL_CHAT;
 
-  const timing = readCadence(args, timezone, limits);
+  const timing = readTiming(args, timezone, limits);
   if ('error' in timing) return timing;
   const payload = createSchedulePayloadSchema.safeParse({
     ...timing,
@@ -240,7 +281,7 @@ async function create(
     schedule.mcpConsentRequired === true &&
     schedule.mcpConsent == null;
   return {
-    created: describe(deps, schedule, conversationId),
+    ...answer(schedule),
     ...(needsPermission && {
       needs_permission:
         'The agent may use no tools in these runs until the person allows them. Ask them to open the link and confirm.',

@@ -1,6 +1,8 @@
 const {
   createChannelHandlers,
   verifySlackChannelToken,
+  createSlackAppCheck,
+  decryptCredential,
   createChannelRunHandlers,
   createChannelProvenance,
   createChannelExecutionAdapter,
@@ -146,6 +148,13 @@ const home = createSlackChannelHomeHandlers({
 const cleanup = createChannelCleanupRuntime({
   storage,
   channels: db,
+  checkApps: createSlackAppCheck({
+    channels: db,
+    decrypt: decryptCredential,
+    verify: verifySlackChannelToken,
+    onError: (error) =>
+      logger.warn('[Channels] Slack app check failed', getSafeErrorMetadata(error)),
+  }),
   resolvePrincipal: authority.resolvePrincipal,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
   deleteApiKey: db.deleteAgentApiKey,

@@ -51,7 +51,7 @@ test.describe('parameters page', () => {
     await page.setViewportSize({ width: 1280, height: 480 });
     await openParametersPage(page);
 
-    const save = page.getByRole('button', { name: 'Save As Preset', exact: true });
+    const save = page.getByRole('button', { name: 'Save as preset', exact: true });
     const reset = page.getByRole('button', { name: /^Reset /i });
     await expect(save).not.toBeInViewport();
 
@@ -67,10 +67,10 @@ test.describe('parameters page', () => {
     await page.setViewportSize({ width: 1280, height: 480 });
     await openParametersPage(page);
 
-    const save = page.getByRole('button', { name: 'Save As Preset', exact: true });
+    const save = page.getByRole('button', { name: 'Save as preset', exact: true });
     await expect(save).not.toBeInViewport();
 
-    await page.getByRole('textbox', { name: 'Custom Name' }).focus();
+    await page.getByRole('textbox', { name: 'Custom name' }).focus();
     for (let press = 0; press < 120; press++) {
       if (await save.evaluate((node) => node === document.activeElement)) {
         break;
@@ -122,9 +122,9 @@ test.describe('parameters page', () => {
   }) => {
     await openParametersPage(page);
 
-    const instructions = page.getByRole('textbox', { name: 'Custom Instructions' });
+    const instructions = page.getByRole('textbox', { name: 'Custom instructions' });
     await expect(instructions).toBeVisible();
-    const name = page.getByRole('textbox', { name: 'Custom Name' });
+    const name = page.getByRole('textbox', { name: 'Custom name' });
     expect(await fillOf(instructions)).toBe(await fillOf(name));
     expect(await fillOf(instructions)).not.toBe('rgba(0, 0, 0, 0)');
   });

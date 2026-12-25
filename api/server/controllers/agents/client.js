@@ -52,11 +52,8 @@ const {
   PENDING_ACTION_EXPIRED_CODE,
   getTransactionsConfig,
   resolveRecursionLimit,
-  buildPendingAction,
   toClientPendingAction,
-  captureCodeExecutionApprovalBinding,
-  captureRunToolApprovalBindings,
-  describeRememberedToolApprovals,
+  captureRunPendingAction,
   computeAgentRequestFingerprint,
   computeLegacyAgentRequestFingerprint,
   getRunDiscoveredTools,
@@ -90,7 +87,6 @@ const {
   markToolApprovalAllowAlways,
   resolveRunToolApprovalAllows,
   getRunMCPToolAliases,
-  collectAllowAlwaysAliases,
   agentRunUsesCheckpointer,
   canAgentGraphPause,
   resolveRunPause,
@@ -226,7 +222,6 @@ const {
   isInteractiveAssistantRequest,
   assertResumeRuntimeContentAllowed,
   collectReachableAgents,
-  isStatefulCodeEnvironmentToolName,
   stampMcpServerIdentities,
   attachSubagentContent,
   getDynamicToolContexts,
@@ -3764,18 +3759,12 @@ class AgentClient extends BaseClient {
             },
           )
         : interrupt.payload;
-    const codeExecutionBinding =
-      interrupt.payload?.type === 'tool_approval' &&
-      interrupt.payload.action_requests.some(
-        (action) =>
-          typeof action?.name === 'string' && isStatefulCodeEnvironmentToolName(action.name),
-      )
-        ? captureCodeExecutionApprovalBinding(reachableAgents)
-        : undefined;
-    const toolApprovalBindings = captureRunToolApprovalBindings(run, interruptPayload);
-    const pendingAction = buildPendingAction(
-      describeRememberedToolApprovals(interruptPayload, toolApprovalBindings, run),
-      {
+    const pendingAction = captureRunPendingAction({
+      run,
+      payload: interruptPayload,
+      agents: reachableAgents,
+      aliases: getRunMCPToolAliases(run),
+      context: {
         streamId,
         conversationId: this.conversationId,
         // runId mirrors the LangGraph checkpoint namespace when the SDK provides it
@@ -3804,11 +3793,8 @@ class AgentClient extends BaseClient {
         // so the server restores it and rebuilds the same graph (and the fingerprint matches).
         resumeContext,
         heldCredits: readHeldCredits(this.options),
-        codeExecutionBinding,
-        toolApprovalAliases: collectAllowAlwaysAliases(interruptPayload, getRunMCPToolAliases(run)),
       },
-    );
-    pendingAction.toolApprovalBindings = toolApprovalBindings;
+    });
 
     // Job-replacement guard: streamId == conversationId is reused per conversation, so a
     // newer request can replace this run's job. If this (older) run hits an interrupt

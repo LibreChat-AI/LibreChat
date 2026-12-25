@@ -20,6 +20,7 @@ import {
 } from '~/utils';
 import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useSetConvoContext } from '~/Providers/SetConvoContext';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 
 const conversationByIndex = atomFamily<TConversation | null, string | number>({
   key: 'conversationByIndex',
@@ -33,6 +34,9 @@ const conversationByIndex = atomFamily<TConversation | null, string | number>({
           newValue,
           oldValue,
         });
+        if (!canWriteAccountStorage()) {
+          return;
+        }
         if (newValue?.agent_id != null && !isEphemeralAgentId(newValue.agent_id)) {
           localStorage.setItem(`${LocalStorageKeys.AGENT_ID_PREFIX}${index}`, newValue.agent_id);
         }
@@ -174,25 +178,6 @@ const showPromptsPopoverFamily = atomFamily<boolean, string | number | null>({
   default: false,
 });
 
-/**
- * Text handed to a conversation's composer by a surface the user is leaving —
- * today, a subagent thread continued into a chat of its own, where the panel
- * and its composer unmount as the destination opens.
- *
- * Keyed by conversation rather than by composer index because the handoff
- * outlives the navigation that carries it: a first visit resolves its record
- * before the route moves, so the destination's composer mounts commits later.
- * `useTextarea` drains it when that conversation's composer is on screen.
- *
- * Deliberately in memory rather than in the composer draft store: nothing the
- * user has not sent should be written to storage they asked not to use, and
- * draft restoration is itself gated on the Save Drafts preference.
- */
-const pendingComposerTextByConvoId = atomFamily<string | undefined, string>({
-  key: 'pendingComposerTextByConvoId',
-  default: undefined,
-});
-
 const globalAudioURLFamily = atomFamily<string | null, string | number | null>({
   key: 'globalAudioURLByIndex',
   default: null,
@@ -246,7 +231,7 @@ function useClearConvoState() {
   const clearAllConversations = useRecoilCallback(
     ({ reset, snapshot }) =>
       async (skipFirst?: boolean) => {
-        const conversationKeys = await snapshot.getPromise(conversationKeysAtom);
+        const conversationKeys = snapshot.getLoadable(conversationKeysAtom).valueMaybe() ?? [];
 
         for (const conversationKey of conversationKeys) {
           if (skipFirst === true && conversationKey == 0) {
@@ -256,7 +241,9 @@ function useClearConvoState() {
           reset(conversationByIndex(conversationKey));
         }
 
-        reset(conversationKeysAtom);
+        if (conversationKeys.length > 0) {
+          reset(conversationKeysAtom);
+        }
       },
     [],
   );
@@ -312,6 +299,5 @@ export default {
   showPlusPopoverFamily,
   activePromptByIndex,
   showPromptsPopoverFamily,
-  pendingComposerTextByConvoId,
   updateConversationSelector,
 };

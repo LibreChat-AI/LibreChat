@@ -38,6 +38,8 @@ export interface A2AAgent {
    */
   download: (url: URL, init?: RequestInit) => Promise<Response>;
   log: A2AHost['log'];
+  /** Drops this cached agent so the next call reads the card again. */
+  invalidate?: () => void;
 }
 
 type TrustedKeys = Exclude<A2ARuntimeOptions['trustedKeys'], string | undefined>;
@@ -121,9 +123,49 @@ const withDeadline = (fetch: A2AFetch, signal: AbortSignal): A2AFetch =>
     { preconnect: () => undefined },
   );
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value != null && typeof value === 'object' && !Array.isArray(value);
+
+/** Rejects structurally malformed card JSON before field reads can throw raw errors. */
+function assertCardShape(card: unknown): asserts card is AgentCard {
+  if (!isRecord(card)) throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+  const { capabilities, supportedInterfaces, defaultInputModes, signatures } = card;
+  if (capabilities != null) {
+    if (!isRecord(capabilities)) throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+    const { extensions } = capabilities;
+    if (extensions != null && (!Array.isArray(extensions) || !extensions.every(isRecord))) {
+      throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+    }
+  }
+  if (supportedInterfaces != null) {
+    const valid =
+      Array.isArray(supportedInterfaces) &&
+      supportedInterfaces.every(
+        (entry) =>
+          isRecord(entry) &&
+          typeof entry.url === 'string' &&
+          typeof entry.protocolVersion === 'string' &&
+          typeof entry.protocolBinding === 'string' &&
+          (entry.tenant == null || typeof entry.tenant === 'string'),
+      );
+    if (!valid) throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+  }
+  if (
+    defaultInputModes != null &&
+    (!Array.isArray(defaultInputModes) ||
+      !defaultInputModes.every((mode) => typeof mode === 'string'))
+  ) {
+    throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+  }
+  if (signatures != null && (!Array.isArray(signatures) || !signatures.every(isRecord))) {
+    throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+  }
+}
+
 async function connect(
   options: A2ARuntimeOptions,
   { createFetch, log }: A2AHost,
+  invalidate: () => void,
 ): Promise<A2AAgent> {
   const { allowedAddresses, allowInsecureHttp, connectTimeoutMs, rpcTimeoutMs, maxFileBytes } =
     options;
@@ -145,12 +187,13 @@ async function connect(
     fetchImpl: withDeadline(fetchImpl, deadline),
   });
 
-  let card: AgentCard;
+  let card: unknown;
   try {
     card = await cardResolver.resolve(options.card, '');
   } catch {
     throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
   }
+  assertCardShape(card);
   if (options.trustedKeys != null) {
     try {
       /** The operator chose the address of the keys, so the exemptions hold for it. */
@@ -185,6 +228,7 @@ async function connect(
     streaming: card.capabilities?.streaming === true,
     download: (url, init) => (origins.has(url.origin) ? fetchOwn : fetchPublic)(url, init),
     log,
+    invalidate,
   };
 }
 
@@ -196,10 +240,11 @@ export function connectA2AAgent(options: A2ARuntimeOptions, host: A2AHost): Prom
   if (known && known.expiresAt > now) return known.agent;
   if (agents.size >= MAX_AGENTS) agents.clear();
 
-  const agent = connect(options, host);
-  agents.set(key, { agent, expiresAt: now + options.cardTtlMs });
-  agent.catch(() => {
+  const invalidate = () => {
     if (agents.get(key)?.agent === agent) agents.delete(key);
-  });
+  };
+  const agent = connect(options, host, invalidate);
+  agents.set(key, { agent, expiresAt: now + options.cardTtlMs });
+  agent.catch(invalidate);
   return agent;
 }

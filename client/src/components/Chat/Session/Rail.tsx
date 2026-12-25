@@ -2,14 +2,7 @@ import { useCallback, useEffect, useId, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
-import {
-  DIALOG_FRAME_CLASSES,
-  EmptyState,
-  Button,
-  IconButton,
-  TooltipAnchor,
-  useFocusTrap,
-} from '@librechat/client';
+import { EmptyState, Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
 import {
   resolveChildAgent,
   activeSubagentPanel,
@@ -31,8 +24,8 @@ import { sessionWorkspaceSlot } from './state';
 import { SESSION_RAIL_ID } from './state';
 import { useLocalize } from '~/hooks';
 import SessionRow from './Row';
-import { cn } from '~/utils';
 import Files from './Files';
+import './sheet.css';
 
 const isActive = (row: TaskRow) => row.status === 'running' || row.status === 'stopping';
 
@@ -264,10 +257,8 @@ export default function SessionRail({
       aria-modal={sheet || undefined}
       aria-labelledby={titleId}
       data-testid="session-rail"
-      className={cn(
-        'text-text-primary flex h-full shrink-0 flex-col',
-        sheet ? cn(DIALOG_FRAME_CLASSES, 'w-full') : 'bg-surface-sidebar w-full',
-      )}
+      data-session-sheet={sheet ? '' : undefined}
+      className="bg-surface-sidebar text-text-primary flex h-full w-full shrink-0 flex-col"
     >
       <div className="flex h-[3.25rem] shrink-0 items-center gap-1 ps-4 pe-2">
         <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold">
@@ -309,7 +300,10 @@ export default function SessionRail({
           <X className="size-[1.0625rem]" aria-hidden="true" />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-3">
+      <div
+        data-session-sheet-body={sheet ? '' : undefined}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-3"
+      >
         {view.incomplete && (
           <p role="status" className="text-status-warning px-2 text-sm">
             {localize('com_ui_background_tasks_incomplete')}

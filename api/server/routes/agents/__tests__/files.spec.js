@@ -103,7 +103,7 @@ describe('GET /api/agents/v1/files/:file_id/content', () => {
       imageOutput: path.join(root, 'images'),
     };
     mongoServer = await MongoMemoryServer.create();
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     db = require('~/models');
     await db.seedDefaultRoles();

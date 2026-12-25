@@ -49,6 +49,20 @@ const BINDING_ERRORS: Partial<Record<SdkAgentRuntimeError['code'], ErrorTypes>> 
   sdk_runtime_composition_unsupported: ErrorTypes.SDK_RUNTIME_COMPOSITION_UNSUPPORTED,
 };
 
+const RUNTIME_MESSAGES: Readonly<Record<string, string>> = {
+  ...MESSAGES,
+  [ErrorTypes.SDK_RUNTIME_FORBIDDEN]: 'Access to this agent runtime is not allowed.',
+  [ErrorTypes.SDK_RUNTIME_UNAVAILABLE]: 'The SDK agent runtime is unavailable for this request.',
+  [ErrorTypes.SDK_RUNTIME_INVALID]: 'This agent runtime is not configured correctly.',
+  [ErrorTypes.SDK_RUNTIME_TOOLS_UNSUPPORTED]: 'This remote agent cannot use local tools.',
+  [ErrorTypes.SDK_RUNTIME_COMPOSITION_UNSUPPORTED]:
+    'This agent runtime cannot be combined with other agents.',
+};
+
+const MESSAGE_CODES: ReadonlyMap<string, string> = new Map(
+  Object.entries(RUNTIME_MESSAGES).map(([code, message]) => [message, code]),
+);
+
 function getFailureType(error: unknown): ErrorTypes | undefined {
   if (error instanceof A2ARunError) return error.code;
   if (!(error instanceof SdkAgentRuntimeError)) return undefined;
@@ -62,4 +76,25 @@ export function getA2AFailure(...errors: unknown[]): string | undefined {
     if (type) return JSON.stringify({ type });
   }
   return undefined;
+}
+
+/** The fixed safe reason for an A2A or SDK runtime error content part, if it is one. */
+export function getA2AFailureMessage(part: unknown): string | undefined {
+  if (part == null || typeof part !== 'object') return undefined;
+  const raw: unknown = Reflect.get(part, 'error');
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return undefined;
+  try {
+    const parsed: { type?: unknown } | null = JSON.parse(raw);
+    const type = parsed?.type;
+    return typeof type === 'string' && Object.prototype.hasOwnProperty.call(RUNTIME_MESSAGES, type)
+      ? RUNTIME_MESSAGES[type]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The stable error code for a fixed A2A or SDK runtime reason string. */
+export function getA2AFailureCode(message: string): string | undefined {
+  return MESSAGE_CODES.get(message);
 }

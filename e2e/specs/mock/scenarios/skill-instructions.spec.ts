@@ -7,7 +7,7 @@ test('expanded skill instructions survive Escape and Done @scenario:expanded-ski
   const form = await openAgentBuilder(page);
   await form.getByRole('radio', { name: 'Selected', exact: true }).click();
   await form.getByRole('button', { name: /Add skill/ }).click();
-  await page.getByRole('button', { name: 'Create Skill', exact: true }).click();
+  await page.getByRole('button', { name: 'Create skill', exact: true }).click();
 
   const create = page.getByRole('dialog', { name: 'Create skill', exact: true });
   const instructions = create.getByRole('textbox', { name: 'Instructions' });

@@ -48,7 +48,7 @@ test('an update that arrives on the Code tab reaches the preview @scenario:artif
   await expect(pane.getByRole('radio', { name: 'Preview' })).toBeChecked();
   await expect(heading).toHaveText('Version two', { timeout: 30000 });
 
-  await pane.getByRole('button', { name: 'Change Version' }).click();
+  await pane.getByRole('button', { name: 'Change version' }).click();
   await page.getByRole('menuitem', { name: 'Version 1' }).click();
   await expect(heading).toHaveText('Version one', { timeout: 30000 });
 });

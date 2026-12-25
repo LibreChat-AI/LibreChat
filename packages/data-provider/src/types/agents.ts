@@ -17,6 +17,7 @@ import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
 import type { TImageEdit } from '../imageEdit';
+import type { ToolCause } from './usage';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from '../artifacts';
@@ -351,6 +352,8 @@ export namespace Agents {
     agentId?: string;
     groupId?: number;
     stepIndex?: number;
+    /** Added by the host: why the step's tool call gave no result. */
+    cause?: ToolCause;
   };
 
   /** Content part for aggregated message content */
@@ -685,6 +688,8 @@ export namespace Agents {
      * eligibility against them before remembering a tool.
      */
     toolApprovalAliases?: Array<{ name: string; aliasName: string }>;
+    /** Server-only remote A2A tasks waiting for an answer, canceled on stop or expiry. */
+    a2aPausedTasks?: Array<{ runtimeId: string; taskId: string }>;
   }
 
   export interface CodeExecutionApprovalTargetBinding {

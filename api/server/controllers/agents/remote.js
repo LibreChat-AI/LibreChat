@@ -1,5 +1,5 @@
 const { CacheKeys } = require('librechat-data-provider');
-const { createRemoteAgentPorts } = require('@librechat/api');
+const { createRemoteAgentPorts, cancelPausedA2ATasks } = require('@librechat/api');
 const {
   agentLogHandlerObj,
   createToolEndCallback,
@@ -86,4 +86,5 @@ module.exports = createRemoteAgentPorts({
   getStrategyFunctions,
   contextualizeModelUsage,
   agentLogHandler: agentLogHandlerObj,
+  cancelPausedA2A: cancelPausedA2ATasks,
 });

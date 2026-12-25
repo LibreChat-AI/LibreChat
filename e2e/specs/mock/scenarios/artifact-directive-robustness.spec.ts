@@ -73,7 +73,7 @@ test('comma-separated artifact attributes render an artifact card and open in th
 
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      panel.getByRole('button', { name: 'Download Artifact', exact: true }).click(),
+      panel.getByRole('button', { name: 'Download artifact', exact: true }).click(),
     ]);
     const downloadPath = await download.path();
     expect(downloadPath).not.toBeNull();
@@ -118,7 +118,7 @@ test('unfenced artifact content preserves blank lines, emphasis characters, head
 
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      panel.getByRole('button', { name: 'Download Artifact', exact: true }).click(),
+      panel.getByRole('button', { name: 'Download artifact', exact: true }).click(),
     ]);
     const downloadPath = await download.path();
     expect(downloadPath).not.toBeNull();

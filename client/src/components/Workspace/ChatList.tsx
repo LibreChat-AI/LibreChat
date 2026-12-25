@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { atom, useStore } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
+import { EmptyState, SectionIcons } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
@@ -14,6 +14,7 @@ import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import Convo from '~/components/Conversations/Convo';
 import { useActiveJobs } from '~/data-provider';
 import { VirtualGrid } from '~/components/ui';
+import { RowSkeletons } from './Skeletons';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -206,9 +207,10 @@ function ChatList({
        caller's retry has cleared a failure. */
     body = (
       <>
-        <div role="status" className="flex justify-center py-10">
-          <Spinner aria-label={localize('com_ui_loading')} />
-        </div>
+        <span className="sr-only" role="status">
+          {localize('com_ui_loading')}
+        </span>
+        <RowSkeletons icon={true} />
         {pageable && !isError && (
           <VirtualGrid label={localize('com_ui_chats')} hasMore={true} onLoadMore={loadMore}>
             {[]}

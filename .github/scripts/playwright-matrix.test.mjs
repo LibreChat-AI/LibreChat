@@ -689,6 +689,28 @@ test('dev pushes never cancel each other and share no group with any other event
   assert.ok(others.every(({ cancels }) => cancels === true));
 });
 
+test('a draft runs no lane and no gate until it is marked ready', () => {
+  assert.deepEqual(workflow.on.pull_request.types, [
+    'opened',
+    'synchronize',
+    'reopened',
+    'ready_for_review',
+  ]);
+  const none = Object.fromEntries(Object.keys(everyLane).map((lane) => [lane, false]));
+  const withDraft = (action, draft) => {
+    const github = pullRequest(action);
+    github.event.pull_request.draft = draft;
+    return resolve(github);
+  };
+  for (const action of ['opened', 'synchronize', 'reopened']) {
+    assert.deepEqual(withDraft(action, true).jobs, none, action);
+    assert.deepEqual(withDraft(action, false).jobs, everyLane, action);
+  }
+  const ready = withDraft('ready_for_review', false);
+  assert.deepEqual(ready.jobs, everyLane);
+  assert.deepEqual(ready.matrix, prMatrix);
+});
+
 test('pull request, nightly and manual runs resolve as they did without the push trigger', () => {
   /** Opening a pull request and pushing to it run the same lanes on the same matrix. */
   for (const action of ['opened', 'synchronize']) {

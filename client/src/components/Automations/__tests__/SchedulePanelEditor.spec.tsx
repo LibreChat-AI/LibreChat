@@ -277,6 +277,36 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
   });
 
+  it('gives a repeating schedule a last day, and refuses one with no run left', async () => {
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, ends: true },
+    });
+    renderEditor();
+    const end = await screen.findByLabelText('com_ui_schedule_ends');
+    fireEvent.change(end, { target: { value: '2020-01-01' } });
+    expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute('role', 'alert');
+    expect(end).toBeInvalid();
+    expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    fireEvent.change(end, { target: { value: '2099-07-01' } });
+    await waitFor(() => expect(end).toBeValid());
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith(
+        'sched-1',
+        expect.objectContaining({ endsAt: expect.stringMatching(/^2099-07-0[12]T/) }),
+      ),
+    );
+  });
+
+  it('offers no last day where the server would drop it', async () => {
+    renderEditor();
+    expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
+    expect(screen.queryByLabelText('com_ui_schedule_ends')).not.toBeInTheDocument();
+  });
+
   it('creates a schedule that runs once, and refuses a time that has passed', async () => {
     service.getSchedules.mockResolvedValue({
       schedules: [],

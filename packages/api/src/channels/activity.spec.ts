@@ -41,7 +41,7 @@ beforeEach(async () => {
     serviceToken: () => serviceToken,
     config: async () => config,
     getAgent: async (id) => ({ id, name: 'Test Agent' }),
-    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST' }),
+    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST', appId: 'ATEST' }),
     logError: jest.fn(),
   });
   app = express();

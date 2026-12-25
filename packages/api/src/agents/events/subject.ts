@@ -73,6 +73,7 @@ import { createRunGrantOffer } from '~/agents/authority/offer';
 import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
+import { getA2AFailureCode } from '~/agents/a2a/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
@@ -309,7 +310,7 @@ const REASONS: Readonly<Record<string, string>> = {
  */
 export function runReason(error?: string): string | undefined {
   if (!error) return undefined;
-  const fixed = REASONS[error] ?? REFUSED.exec(error)?.[1];
+  const fixed = REASONS[error] ?? getA2AFailureCode(error) ?? REFUSED.exec(error)?.[1];
   if (fixed) return fixed;
   return readScheduleMCPOutcomes(error).find((outcome) => outcome.reason)?.reason ?? 'run_failed';
 }
@@ -445,7 +446,7 @@ export function createSubscriptionHost(deps: {
    * the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
-  isOutOfBalance?: (owner: IUser) => Promise<boolean>;
+  isOutOfBalance?: (owner: IUser, agentId?: string) => Promise<boolean>;
   stops?: Pick<EventStops, 'covers' | 'cutoff'>;
   /** The claims subscriptions hold on their groups' conversations. */
   watches?: Pick<Watches, 'list' | 'remove'>;
@@ -1325,6 +1326,7 @@ export function createSubscriptionHost(deps: {
       ...(reason && { error: reason }),
       ...(run.conversationId && { conversationId: run.conversationId }),
       ...(run.clearConversationId && { clearConversationId: true }),
+      ...(run.onlyStarted && { onlyStarted: true }),
       generation,
     });
     if (ended == null) return !(await own(ref, generation));
@@ -1452,7 +1454,7 @@ export function createSubscriptionHost(deps: {
       await accountSkip(existing.revision);
       return true;
     }
-    if (!(await check(owner))) return false;
+    if (!(await check(owner, subscription.agentId))) return false;
 
     const [connection, allowed] = await Promise.all([
       deps.getConnection(subscription.connection),

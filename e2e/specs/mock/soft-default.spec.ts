@@ -55,7 +55,7 @@ async function createAgent(page: Page, name: string, description?: string): Prom
 
 async function selectAgent(page: Page, agentName: string) {
   await modelTrigger(page).click();
-  await page.getByRole('treeitem', { name: 'My Agents' }).click();
+  await page.getByRole('treeitem', { name: 'My agents' }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(modelTrigger(page)).toContainText(agentName);
 }

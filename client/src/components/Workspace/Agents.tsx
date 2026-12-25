@@ -1,7 +1,7 @@
 import { useRef, useId, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Spinner, EmptyState, FilterInput, SectionIcons } from '@librechat/client';
+import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
 import {
   QueryKeys,
   PermissionBits,
@@ -19,6 +19,7 @@ import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import { insertUserName } from '~/utils/name';
+import { TileSkeletons } from './Skeletons';
 import CreateButton from './CreateButton';
 import { TileGrid, Tile } from './Tile';
 import { cn } from '~/utils';
@@ -147,9 +148,12 @@ export default function Agents() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}>
               {agents.isLoading && !offline && (
-                <div className="flex justify-center py-10">
-                  <Spinner aria-label={localize('com_ui_loading')} />
-                </div>
+                <>
+                  <span className="sr-only" role="status">
+                    {localize('com_ui_loading')}
+                  </span>
+                  <TileSkeletons />
+                </>
               )}
               {/* Offline, React Query pauses the request instead of failing it, which would
                 otherwise leave a spinner up for as long as the connection is gone. */}

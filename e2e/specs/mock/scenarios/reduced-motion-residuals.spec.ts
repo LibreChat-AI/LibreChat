@@ -373,7 +373,7 @@ test.describe('reduced motion residuals', () => {
           status: 'active',
           credentialMode: 'per_user',
           revision: 'rev_2',
-          slack: { teamId: 'T01', appId: 'A01', botUserId: 'U01' },
+          slack: { teamId: 'T01', appId: 'A01', botUserId: 'U01', appIdVerified: true },
         },
       ];
 

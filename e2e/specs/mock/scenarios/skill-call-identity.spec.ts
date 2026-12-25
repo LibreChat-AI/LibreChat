@@ -163,7 +163,7 @@ test.describe('skill call identity', () => {
       await input.click();
       await input.fill('');
       await input.pressSequentially('$');
-      const search = page.getByPlaceholder('Select a Skill by name');
+      const search = page.getByPlaceholder('Select a skill by name');
       await expect(search).toBeVisible();
       await search.fill(name);
       await page.locator('button[id^="skill-item-"]').filter({ hasText: name }).click();

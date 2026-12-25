@@ -57,6 +57,29 @@ export function isA2AAgent(
   return getA2ABinding(agent, endpoint) != null;
 }
 
+export type BalanceAgentLookup = (query: { id: string }) => Promise<BoundAgent | null | undefined>;
+
+/**
+ * Whether the agent about to run skips balance checks: only a primary A2A agent configured on the
+ * current app config runs unbilled. When given an agent id, loads the agent at the moment of the
+ * check so an agent switched back to a local model is checked again.
+ */
+export async function isUnbilledA2AAgent(
+  target: BoundAgent | string | null | undefined,
+  appConfig: { endpoints?: { agents?: RuntimeConfig } } | undefined,
+  getAgent?: BalanceAgentLookup,
+): Promise<boolean> {
+  const endpoint = appConfig?.endpoints?.agents;
+  if (!endpoint?.sdkRuntimes) return false;
+  let agent: BoundAgent | null | undefined;
+  if (typeof target !== 'string') {
+    agent = target;
+  } else if (target && getAgent) {
+    agent = await getAgent({ id: target });
+  }
+  return isA2AAgent(agent, endpoint);
+}
+
 /** What an agent runs on, or nothing when that is a model set up here. */
 export function getRuntimeKind(
   agent: BoundAgent | null | undefined,

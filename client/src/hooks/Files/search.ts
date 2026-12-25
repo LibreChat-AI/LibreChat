@@ -9,6 +9,7 @@ import {
 import { getTimestampedValue, isTimestampExpired, setTimestamp } from '~/utils/timestamps';
 import { getNewConversationDraftRevision } from '~/utils/drafts';
 import { FILE_SEARCH_UPLOAD_PREFIX } from '~/utils/localStorage';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 
 const keyFor = (fileId: string) => `${FILE_SEARCH_UPLOAD_PREFIX}${fileId}`;
 
@@ -36,7 +37,7 @@ export function transferFileSearchPreference(
     if (enabled == null && (preference === 'true' || preference === 'false')) {
       enabled = preference === 'true';
     }
-    if (enabled != null) {
+    if (enabled != null && canWriteAccountStorage()) {
       localStorage.setItem(targetKey, JSON.stringify(enabled));
       setTimestamp(targetKey);
     }
@@ -104,13 +105,18 @@ export function beginFileSearchUpload(
       owner,
       dispose: owner.onAssignment((sourceId, targetId) => {
         transferFileSearchPreference(sourceId, targetId);
-        try {
-          localStorage.setItem(keyFor(fileId), JSON.stringify(context));
-        } catch {
-          /* Live recovery owns completion. */
+        if (canWriteAccountStorage()) {
+          try {
+            localStorage.setItem(keyFor(fileId), JSON.stringify(context));
+          } catch {
+            /* Live recovery owns completion. */
+          }
         }
       }),
     });
+  }
+  if (!canWriteAccountStorage()) {
+    return { choiceRevision, persisted: false };
   }
   try {
     localStorage.setItem(keyFor(fileId), JSON.stringify(context));
@@ -227,11 +233,13 @@ export function completeFileSearchUpload(
   cancelFileSearchUpload(fileId);
   if (!acceptFileSearchChoice(conversationId, intent.choiceRevision)) return false;
   const preferenceKey = `${LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_}${conversationId}`;
-  try {
-    localStorage.setItem(preferenceKey, 'true');
-    setTimestamp(preferenceKey);
-  } catch {
-    // Persistence is best-effort; the accepted live upload must remain usable.
+  if (canWriteAccountStorage()) {
+    try {
+      localStorage.setItem(preferenceKey, 'true');
+      setTimestamp(preferenceKey);
+    } catch {
+      // Persistence is best-effort; the accepted live upload must remain usable.
+    }
   }
   return true;
 }

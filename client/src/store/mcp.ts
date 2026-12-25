@@ -1,7 +1,7 @@
 import { atom } from 'jotai';
 import { atomFamily, atomWithStorage } from 'jotai/utils';
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
-import { createTabIsolatedStorage } from './jotai-utils';
+import { createAccountLocalStorage, createTabIsolatedStorage } from './jotai-utils';
 
 /**
  * Tab-isolated storage for MCP values — prevents cross-tab sync so that
@@ -26,9 +26,14 @@ export const mcpValuesAtomFamily = atomFamily((conversationId: string | null) =>
  * Unpinned until `interface.defaultPinnedTools` seeds it or the user pins it, like
  * the built-in tools: the pin puts the MCP Servers chip on the composer bar.
  */
-export const mcpPinnedAtom = atomWithStorage<boolean>(LocalStorageKeys.PIN_MCP_, false, undefined, {
-  getOnInit: true,
-});
+export const mcpPinnedAtom = atomWithStorage<boolean>(
+  LocalStorageKeys.PIN_MCP_,
+  false,
+  createAccountLocalStorage<boolean>(),
+  {
+    getOnInit: true,
+  },
+);
 
 /** Fixed codes, so no server or provider text reaches the user. */
 export type MCPFailure =

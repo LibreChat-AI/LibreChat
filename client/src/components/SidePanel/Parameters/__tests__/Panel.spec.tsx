@@ -81,7 +81,7 @@ describe.each([
     expect(screen.getByRole('switch', { name: 'Thinking' })).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Select Opus 5.5' }));
     expect(screen.queryByRole('switch', { name: 'Thinking' })).not.toBeInTheDocument();
-    for (const label of ['Thinking Budget', 'Temperature', 'Top P', 'Top K']) {
+    for (const label of ['Thinking budget', 'Temperature', 'Top P', 'Top K']) {
       expect(screen.queryAllByLabelText(label)).toHaveLength(0);
     }
     await waitFor(() => expect(readConversation()).toMatchObject(saved));
@@ -156,7 +156,7 @@ it('recomputes Responses routing when the conversation web-search switch changes
     },
   );
   const responses = screen.getByRole('switch', { name: 'Use Responses API' });
-  const search = screen.getByRole('switch', { name: 'Web Search' });
+  const search = screen.getByRole('switch', { name: 'Web search' });
   expect(responses).toBeChecked();
   expect(responses).toBeEnabled();
   fireEvent.click(search);
@@ -189,7 +189,7 @@ it('shows the Responses API note when web search is enabled on an OpenAI-compati
 
   expect(screen.queryByText(RESPONSES_NOTICE)).not.toBeInTheDocument();
 
-  const search = screen.getByRole('switch', { name: 'Web Search' });
+  const search = screen.getByRole('switch', { name: 'Web search' });
   fireEvent.click(search);
   expect(screen.getByText(RESPONSES_NOTICE).closest('[role="status"]')).toBeInTheDocument();
 

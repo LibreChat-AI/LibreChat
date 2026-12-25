@@ -90,7 +90,7 @@ const check: ReturnType<typeof createArtifactAccess> = (...args) =>
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   base = await AppService({ config: {} });

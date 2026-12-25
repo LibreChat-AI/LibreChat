@@ -24,7 +24,7 @@ import {
  * Two trigger points are covered end to end (real backend + DB + provisioning HTTP):
  *
  * - Immediate (legacy destination rows, Mock Provider A): choosing "Upload to Code
- *   Environment" / "Upload for File Search" provisions at upload time
+ *   Environment" / "Upload for file search" provisions at upload time
  *   (`uploadCodeEnvFile` / `uploadVectors`).
  * - Lazy (unified palette source row, Mock Provider B): a plain attachment routes to `none` and
  *   is NOT provisioned at upload; it is uploaded to the code env / embedded only
@@ -36,7 +36,7 @@ import {
  */
 
 test.describe('file provisioning — immediate (legacy destination rows)', () => {
-  test('"Upload to Code Environment" provisions the file to the code env', async ({ page }) => {
+  test('"Upload to code environment" provisions the file to the code env', async ({ page }) => {
     test.setTimeout(120000);
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -46,7 +46,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
     await enableCodeInterpreter(page);
 
     const fileName = `${uniqueName('code')}.csv`;
-    const response = await uploadViaLegacyOption(page, 'Upload to Code Environment', {
+    const response = await uploadViaLegacyOption(page, 'Upload to code environment', {
       name: fileName,
       mimeType: 'text/csv',
       content: 'x,y\n1,2\n',
@@ -61,7 +61,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
       .toContain(fileName);
   });
 
-  test('"Upload for File Search" embeds the file into the vector DB', async ({ page }) => {
+  test('"Upload for file search" embeds the file into the vector DB', async ({ page }) => {
     test.setTimeout(120000);
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -71,7 +71,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
     await enableFileSearch(page);
 
     const fileName = `${uniqueName('search')}.csv`;
-    const response = await uploadViaLegacyOption(page, 'Upload for File Search', {
+    const response = await uploadViaLegacyOption(page, 'Upload for file search', {
       name: fileName,
       mimeType: 'text/csv',
       content: 'a,b\n3,4\n',

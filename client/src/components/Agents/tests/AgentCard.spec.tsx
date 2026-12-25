@@ -15,7 +15,7 @@ jest.mock('~/hooks', () => ({
     const labels: Record<string, string> = {
       com_ui_agent: 'Agent',
       com_agents_category_general: 'General',
-      com_agents_description_empty: 'No description provided.',
+      com_agents_description_empty: 'No description provided',
       com_agents_view_details: 'View details',
       com_agents_contact: 'Contact',
       com_agents_no_contact_available: 'No contact available',
@@ -157,7 +157,7 @@ describe('AgentCard', () => {
     expect(screen.queryByText('General')).not.toBeInTheDocument();
     expect(screen.queryByText('No contact available')).not.toBeInTheDocument();
     const trigger = screen.getByRole('button', { name: 'Agent' });
-    expect(trigger).toHaveAccessibleDescription('No description provided.');
+    expect(trigger).toHaveAccessibleDescription('No description provided');
     await user.click(trigger);
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: agent.id, name: null }));
   });

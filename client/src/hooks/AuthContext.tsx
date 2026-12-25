@@ -28,8 +28,8 @@ import {
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { ClearSessionOptions } from './Auth/useClearSessionState';
 import {
-  clearTTSCache,
   isLoginRoute,
   isSafeRedirect,
   isLogoutPending,
@@ -44,29 +44,24 @@ import {
   getPostLoginRedirect,
   clearPostLoginRedirect,
   persistRedirectToSession,
-  clearComposerDraftStorage,
-  clearRetainedFileDeletions,
   openFileDeletionRetention,
   isRequiredTwoFactorSetupRoute,
+  isLocalStorageOwnedByAnotherUser,
 } from '~/utils';
 import {
   useGetRole,
   useGetUserQuery,
-  endPullRequestSession,
   useLoginUserMutation,
-  clearTitleGenerationState,
   setPullRequestSessionOwner,
   useLogoutUserMutation,
   useRefreshTokenMutation,
 } from '~/data-provider';
-import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import { resetCodeApprovalPreferenceAtom } from './Agents/codeApprovalPreference';
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
-import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
-import { mcpPinnedAtom, resetMCPStateAtom } from '~/store/mcp';
-import { draftsAtom } from '~/components/Exhibit/edit/store';
-import { bookAtom } from '~/components/Exhibit/unsent';
+import { useClearSessionState } from './Auth/useClearSessionState';
+import { dropUnsentAtom } from '~/components/Exhibit/unsent';
+import { mcpPinnedAtom } from '~/store/mcp';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
@@ -78,31 +73,8 @@ if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
 
-/** Unsaved artifact text, and marks that are not sent, are for the person who made them. */
-const dropDrafts = (): void => {
-  getDefaultStore().set(draftsAtom, {});
-  getDefaultStore().set(bookAtom, null);
-};
-
-/** Client state belonging to the session that is ending. Drafts go out with the retained
- * deletions rather than being left to the next sign-in: a social sign-in returns through the
- * silent refresh and never passes the login mutation that clears them, and the browser tab keeps
- * its identity across an in-app account switch, so the account on the way out is the only place
- * that reliably sees the transition. Both are cleared together so neither can be added to an exit
- * path the other was wired into. */
-const endSessionClientState = (): void => {
-  // Ignore late refresh results from the session that is ending.
-  request.advanceAuthGeneration();
-  getDefaultStore().set(resetChatFilterSessionAtom);
-  getDefaultStore().set(resetMCPStateAtom);
-  getDefaultStore().set(resetFacetsAtom);
-  dropDrafts();
-  clearRetainedFileDeletions();
-  clearComposerDraftStorage();
-  endPullRequestSession();
-  clearTitleGenerationState();
-  void clearTTSCache();
-};
+/** What is not saved or sent of an artifact is for the person who made it. */
+const dropDrafts = (): void => getDefaultStore().set(dropUnsentAtom);
 const retryPendingLogout = (): void => retryLogout((signal) => dataService.logout({ signal }));
 /** The share page recovers a 401 without a bearer; a pending logout must stop that refresh. */
 request.setLogoutPendingCheck(isLogoutPending);
@@ -154,6 +126,7 @@ const AuthContextProvider = ({
   const isExternalRedirectRef = useRef(false);
   const logoutRetriedRef = useRef(false);
   const prerenderRefreshDeferredRef = useRef(false);
+  const sessionActiveRef = useRef(false);
   /** Set by "Sign in again". It keeps silent refresh stopped where the logout mark cannot be
    * stored (blocked storage); a completed login clears it with the mark. */
   const signInRequiredRef = useRef(false);
@@ -178,12 +151,17 @@ const AuthContextProvider = ({
 
   const navigate = useNavigate();
   const clearConversations = store.useClearConvoState();
+  const clearSessionState = useClearSessionState();
 
   /** Ends the session in the browser; Retry belongs to the session that is ending. */
-  const endSession = useCallback(() => {
-    endSessionClientState();
-    setUnavailable(false);
-  }, []);
+  const endSession = useCallback(
+    (options?: ClearSessionOptions) => {
+      sessionActiveRef.current = false;
+      clearSessionState(options);
+      setUnavailable(false);
+    },
+    [clearSessionState],
+  );
 
   /** Called where the server has just named the account, before anything reads its choices. A token
    * update only repeats the user this tab already shows, so it never claims the storage. The
@@ -210,7 +188,16 @@ const AuthContextProvider = ({
         setTokenHeader(token);
         setIsAuthenticated(isAuthenticated);
         setIsAuthReady(true);
+        const logoutRedirect = logoutRedirectRef.current;
+        logoutRedirectRef.current = undefined;
+
+        /** Callers resolve the post-login destination, so it is consumed exactly once per sign-in. */
+        const finalRedirect =
+          logoutRedirect ?? (redirect && isSafeRedirect(redirect) ? redirect : null);
+
         if (isAuthenticated) {
+          sessionActiveRef.current = true;
+          request.setAuthSessionIdentity(user, token);
           /** Cleared in the same render that signs in: clearing it earlier lets an auth guard
            * see a ready, signed-out session and redirect to login while Retry recovers. */
           setUnavailable(false);
@@ -228,21 +215,16 @@ const AuthContextProvider = ({
            * cannot write the departing account's payload back in. This is the only place that
            * knows a new session exists to reopen it for. */
           openFileDeletionRetention();
-        } else {
+        } else if (sessionActiveRef.current) {
           /** Cleanup still queued from a failed delete belongs to the account that uploaded
            * those files, and losing the session passes through here every way it can happen: the
            * explicit logout, a silent refresh that comes back empty, and a failed user query.
            * Carrying the queue across would retry it under whoever signs in next, which the
            * ownership check rejects forever instead of cleaning anything up. */
-          endSession();
+          endSession({
+            keepQueriesEnabled: authConfig?.optional === true && finalRedirect == null,
+          });
         }
-
-        const logoutRedirect = logoutRedirectRef.current;
-        logoutRedirectRef.current = undefined;
-
-        /** Callers resolve the post-login destination, so it is consumed exactly once per sign-in. */
-        const finalRedirect =
-          logoutRedirect ?? (redirect && isSafeRedirect(redirect) ? redirect : null);
 
         if (finalRedirect == null) {
           return;
@@ -250,7 +232,7 @@ const AuthContextProvider = ({
 
         navigate(finalRedirect, { replace: true });
       }, 50),
-    [navigate, setUser, setQueriesEnabled, endSession],
+    [authConfig?.optional, navigate, setUser, setQueriesEnabled, endSession],
   );
   const setErrorAfterTimeout = useCallback(
     (error: string | number | boolean | null) => setError(error as string | undefined),
@@ -288,6 +270,7 @@ const AuthContextProvider = ({
       signInRequiredRef.current = false;
       setError(undefined);
       claimStorage(user);
+      request.setAuthSessionIdentity(user, token);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       setUserContext({ token, isAuthenticated: true, user, redirect });
@@ -357,7 +340,12 @@ const AuthContextProvider = ({
 
   const completeAuthentication = useCallback(
     (authenticatedToken: string, authenticatedUser: t.TUser) => {
-      request.advanceAuthGeneration();
+      setUserContext.cancel();
+      const nextUserId = authenticatedUser.id ?? (authenticatedUser as { _id?: string })._id;
+      clearSessionState({
+        nextUserId,
+        preserveAccountSettings: !isLocalStorageOwnedByAnotherUser(nextUserId),
+      });
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       /** The enrollment credential has done its job; do not leave it live in the tab. */
@@ -365,6 +353,8 @@ const AuthContextProvider = ({
       clearLogoutPending();
       signInRequiredRef.current = false;
       claimStorage(authenticatedUser);
+      request.setAuthSessionIdentity(authenticatedUser, authenticatedToken);
+      sessionActiveRef.current = true;
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
@@ -373,11 +363,9 @@ const AuthContextProvider = ({
       setQueriesEnabled(true);
       setUnavailable(false);
       openFileDeletionRetention();
-      setTTSCacheOwner(authenticatedUser.id);
-      setPullRequestSessionOwner(authenticatedUser.id);
       navigate(redirect, { replace: true });
     },
-    [navigate, setQueriesEnabled, setUser, claimStorage],
+    [clearSessionState, navigate, setQueriesEnabled, setUser, setUserContext, claimStorage],
   );
 
   /**
@@ -388,14 +376,18 @@ const AuthContextProvider = ({
    * server is demanding they complete. Land on the state a replaced document would have left, and
    * leave the setup token alone, since the in-memory mirror is then its only copy.
    */
-  const clearAuthenticationForRedirect = useCallback(() => {
-    endSession();
-    // A bearer left by another provider can trigger a refresh after this tab signs out.
-    setTokenHeader(undefined);
-    setUser(undefined);
-    setToken(undefined);
-    setIsAuthenticated(false);
-  }, [setUser, endSession]);
+  const clearAuthenticationForRedirect = useCallback(
+    (options?: ClearSessionOptions) => {
+      setUserContext.cancel();
+      endSession({ preserveAccountSettings: true, ...options });
+      // A bearer left by another provider can trigger a refresh after this tab signs out.
+      setTokenHeader(undefined);
+      setUser(undefined);
+      setToken(undefined);
+      setIsAuthenticated(false);
+    },
+    [setUser, setUserContext, endSession],
+  );
 
   /** Ends the session in the browser and opens login without waiting for the session service.
    * The refresh cookie can still be valid, so the browser stays signed out until the logout
@@ -454,7 +446,10 @@ const AuthContextProvider = ({
         logoutRetriedRef.current = true;
         retryPendingLogout();
       }
-      endSession();
+      endSession({
+        keepQueriesEnabled: authConfig?.optional === true,
+        preserveAccountSettings: true,
+      });
       setIsAuthReady(true);
       if (isRequiredTwoFactorSetupRoute()) {
         return;
@@ -499,7 +494,11 @@ const AuthContextProvider = ({
           return;
         }
         if (token) {
+          if (request.rejectIfSessionIdentityMismatch(data, token)) {
+            return;
+          }
           claimStorage(user);
+          request.setAuthSessionIdentity(user, token);
           const baseUrl = apiBaseUrl();
           const rawPath = window.location.pathname;
           const strippedPath =
@@ -518,7 +517,10 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSession();
+        endSession({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -551,7 +553,10 @@ const AuthContextProvider = ({
           return;
         }
         console.log('refreshToken mutation error:', error);
-        endSession();
+        endSession({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -573,12 +578,17 @@ const AuthContextProvider = ({
     }
     if (userQuery.data) {
       setUser(userQuery.data);
+      request.setAuthSessionIdentity(userQuery.data);
     } else if (userQuery.isError) {
       if (request.isAuthSessionUnavailableError(userQuery.error)) {
         setUnavailable(true);
         setIsAuthReady(true);
       } else {
-        endSession();
+        signInRequiredRef.current = true;
+        clearAuthenticationForRedirect({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         doSetError((userQuery.error as Error).message);
         setIsAuthReady(true);
         if (authConfig?.optional !== true) {
@@ -643,6 +653,24 @@ const AuthContextProvider = ({
       window.removeEventListener('authRedirectStarted', handleAuthRedirect as EventListener);
     };
   }, [clearAuthenticationForRedirect]);
+
+  useEffect(() => {
+    const handleSessionMismatch = () => {
+      isExternalRedirectRef.current = true;
+      setUserContext.cancel();
+      const currentUserId = user?.id ?? (user as { _id?: string } | undefined)?._id;
+      endSession({ preserveStorage: isLocalStorageOwnedByAnotherUser(currentUserId) });
+      setUser(undefined);
+      setToken(undefined);
+      setIsAuthenticated(false);
+    };
+
+    window.addEventListener('authSessionMismatch', handleSessionMismatch);
+
+    return () => {
+      window.removeEventListener('authSessionMismatch', handleSessionMismatch);
+    };
+  }, [endSession, setUser, setUserContext, user]);
 
   useEffect(() => {
     const handleAuthUnavailable = () => {

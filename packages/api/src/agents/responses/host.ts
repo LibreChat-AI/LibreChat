@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import {
+  logger,
   tenantStorage,
   createChatExpirationDate,
   createFallbackRetentionDate,
@@ -25,6 +26,7 @@ import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
+import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { BoundAddress } from '~/app/origin';
@@ -47,6 +49,7 @@ import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getLimitedKeyId } from '~/apiKeys/chats';
 import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
@@ -90,6 +93,8 @@ export interface BackgroundResponsesHostDependencies
     validate: ResponseDecisionDependencies['validate'];
     admitResume: NonNullable<BackgroundResponseWorkerDependencies['admitResume']>;
   };
+  /** Tells paused remote A2A agents to cancel their task when a review stops or expires. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
 }
 
 export interface BackgroundResponsesHost {
@@ -161,6 +166,27 @@ export function createBackgroundResponsesHost(
         { userId: record.userId, tenantId: responseTenantId(record.tenantId) },
         () => deps.balance.releaseDecision(record),
       ),
+    cancelPausedA2A: (tasks, record) => {
+      const cancel = deps.cancelPausedA2A;
+      if (!cancel) return;
+      const resolveConfig = async () => {
+        const user = await deps.findUser(record.userId);
+        if (user && responseTenantId(user.tenantId) === responseTenantId(record.tenantId)) {
+          return deps.getConfig(user);
+        }
+        return deps.getDeploymentConfig?.({ baseOnly: true, failClosed: true });
+      };
+      void tenantStorage
+        .run({ userId: record.userId, tenantId: responseTenantId(record.tenantId) }, resolveConfig)
+        .then(
+          (config) => cancel(tasks, config),
+          (error) =>
+            logger.debug(
+              '[Responses background] Could not load config to cancel paused remote task',
+              getSafeErrorMetadata(error),
+            ),
+        );
+    },
   });
   const refuse = createResponseRefusal({
     retire,

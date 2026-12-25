@@ -39,8 +39,8 @@ const message = (conversationId) => ({ conversationId, messageId: randomUUID(), 
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ instanceOpts: [{ args: ['--nounixsocket'] }] });
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri());
-  await mongoose.models.Message.init();
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+  await mongoose.models.Message.createIndexes();
 });
 
 afterAll(async () => {
@@ -60,7 +60,7 @@ it('fences real model and Responses writers on a fresh dispatch-disabled server'
     expect(await hold.acquire(scope, token)).toBe(true);
     // Reconnect to the same durable data. The production writers have never enabled dispatch.
     await mongoose.disconnect();
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     // An ordinary writer's claim is a primary read of the hold; failing it must fail closed.
     const claim = jest
       .spyOn(mongoose.models.Conversation.collection, 'findOne')

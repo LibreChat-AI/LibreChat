@@ -50,9 +50,12 @@ import type {
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
+import type { BalanceAgentLookup } from '../agents/a2a/context';
 import type { RunBalanceStore } from '../middleware/runBalance';
+import type { cancelPausedA2ATasks } from '../agents/a2a/run';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
+import type { A2APausedTask } from '../agents/a2a/model';
 import {
   resolveScheduleProjectId,
   DEFAULT_RUN_HISTORY_PAGE,
@@ -89,7 +92,9 @@ import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { startScheduleErasureSweep } from './erasure';
+import { isRedisOutage } from '~/stream/redisOutage';
 import { isPrivateScheduleStream } from './private';
 import { canOpenProject } from '~/projects/access';
 import { isTopologySafeToArm } from './topology';
@@ -136,8 +141,13 @@ function jobMatchesIdentity(
 export async function recordExpiredScheduleApproval(
   streamId: string,
   job: SerializableJobData,
-  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'>,
+  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'> &
+    Partial<Pick<SchedulesService, 'cancelPausedA2A'>>,
 ): Promise<void> {
+  const pausedTasks = job.a2aPausedTasks ?? job.pendingAction?.a2aPausedTasks;
+  if (pausedTasks?.length) {
+    getService().cancelPausedA2A?.(pausedTasks, job);
+  }
   if (!job.scheduleId || !job.scheduledFor) return;
   const input: RecordScheduleOutcomeInput = {
     scheduleId: job.scheduleId,
@@ -165,6 +175,7 @@ export async function recordExpiredScheduleApproval(
 export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
+    getAgent?: BalanceAgentLookup;
     getRoleByName: (
       role?: string,
     ) => Promise<{ permissions?: Record<string, Record<string, boolean | undefined>> } | null>;
@@ -215,6 +226,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
+  /** Tells paused remote A2A agents to cancel their task on schedule stop or expiry. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
    *  reconciliation's live-vs-dead delivery check. */
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
@@ -234,6 +247,10 @@ export interface SchedulesService extends ScheduleExecutionMethods {
     input: RecordScheduleOutcomeInput,
     job: SerializableJobData,
   ) => Promise<boolean>;
+  cancelPausedA2A: (
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ) => void;
   recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
   getMCPReceiptRetryPolicy: (
     input: ScheduleMCPFailureInput,
@@ -730,7 +747,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: createRunBalanceCheck(deps),
+    isOutOfBalance: createRunBalanceCheck({ ...deps, getAgent: deps.methods.getAgent }),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
@@ -841,6 +858,15 @@ export function createSchedulesService(
       // run, or a job that vanished before the transition does not.
       if (!isStopConfirmed(aborted)) {
         return false;
+      }
+      if (aborted.success || aborted.jobData?.status === 'aborted') {
+        cancelPausedA2A(
+          aborted.jobData?.a2aPausedTasks ??
+            aborted.jobData?.pendingAction?.a2aPausedTasks ??
+            job.a2aPausedTasks ??
+            job.pendingAction?.a2aPausedTasks,
+          job,
+        );
       }
       // Read again after the exact provider/pause drain; evidence may have arrived during it.
       const current = await store.getJob(conversationId);
@@ -1688,6 +1714,7 @@ export function createSchedulesService(
       checkpointNamespace,
       clearConversationId,
       error,
+      onlyStarted,
     } = input;
     if (isPrivateScheduleStream(streamId)) return recordPrivateOutcome(input, expiry);
     if (!scheduleId || !scheduledFor) {
@@ -1701,8 +1728,12 @@ export function createSchedulesService(
         boundary.flight ??= boundary.quiesce();
         await boundary.flight;
         if (mcpBoundaries.get(boundaryKey!) === boundary) mcpBoundaries.delete(boundaryKey!);
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     let terminal = status !== 'requires_action';
@@ -1764,8 +1795,12 @@ export function createSchedulesService(
             job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
           );
         }
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
 
@@ -1780,8 +1815,12 @@ export function createSchedulesService(
           mcp,
           pauseState?.mcp?.filter((item) => isScheduleMCPAuthorizationFailure(item)) ?? [],
         );
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     if (terminal || pending || mcp.length > 0) {
@@ -1807,7 +1846,14 @@ export function createSchedulesService(
       effectiveError = mcp.some((item) => item.reason)
         ? encodeReceipts(mcp)
         : 'MCP unattended authorization unavailable';
-    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+    if (
+      terminal &&
+      streamId &&
+      jobCreatedAt != null &&
+      !retiredPolicyGeneration &&
+      !expiry &&
+      !onlyStarted
+    ) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
@@ -1826,8 +1872,14 @@ export function createSchedulesService(
           jobCreatedAt,
         );
       } catch (err) {
-        logger.error('[schedules] failed to retain terminal outcome evidence:', err);
-        return false;
+        if (!isRedisOutage(err)) {
+          logger.error('[schedules] failed to retain terminal outcome evidence:', err);
+          return false;
+        }
+        logger.warn(
+          '[schedules] Redis unavailable while retaining terminal outcome evidence; settling in DB:',
+          err,
+        );
       }
     }
     if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
@@ -1875,6 +1927,7 @@ export function createSchedulesService(
           error: effectiveError,
           ...(mcp.length > 0 ? { mcp } : {}),
           ...(fixedTerminal && { fixedTerminal }),
+          ...(onlyStarted && { onlyStarted: true }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
         };
@@ -1886,7 +1939,15 @@ export function createSchedulesService(
         }
         // Ended or paused, the run has given its place back.
         engine?.wake();
-        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+        if (
+          terminal &&
+          streamId &&
+          jobCreatedAt != null &&
+          !retiredPolicyGeneration &&
+          !expiry &&
+          !onlyStarted
+        ) {
+          let redisLostAfterCommit = false;
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
             if (
@@ -1919,26 +1980,29 @@ export function createSchedulesService(
             }
           } catch (error) {
             logger.warn('[schedules] failed to release terminal outcome evidence:', error);
-            return false;
+            if (!isRedisOutage(error)) return false;
+            redisLostAfterCommit = true;
           }
 
-          // A paused occurrence can be aborted while its provider is already drained.
-          // In that case the manager's normal drain-time cleanup has already passed;
-          // reap the exact terminal job after the Mongo outcome becomes durable.
-          const store = GenerationJobManager.getJobStore();
-          const job = await store?.getJob(streamId).catch(() => null);
-          if (
-            job?.createdAt === jobCreatedAt &&
-            job.providerDrained !== false &&
-            job.terminalPersistencePending !== true &&
-            job.terminalHostActionPending !== true &&
-            job.status !== 'running' &&
-            job.status !== 'requires_action' &&
-            job.preserveForScheduleReconcile !== true
-          ) {
-            await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
-              logger.warn('[schedules] failed to clear settled generation evidence:', err);
-            });
+          if (!redisLostAfterCommit) {
+            // A paused occurrence can be aborted while its provider is already drained.
+            // In that case the manager's normal drain-time cleanup has already passed;
+            // reap the exact terminal job after the Mongo outcome becomes durable.
+            const store = GenerationJobManager.getJobStore();
+            const job = await store?.getJob(streamId).catch(() => null);
+            if (
+              job?.createdAt === jobCreatedAt &&
+              job.providerDrained !== false &&
+              job.terminalPersistencePending !== true &&
+              job.terminalHostActionPending !== true &&
+              job.status !== 'running' &&
+              job.status !== 'requires_action' &&
+              job.preserveForScheduleReconcile !== true
+            ) {
+              await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
+                logger.warn('[schedules] failed to clear settled generation evidence:', err);
+              });
+            }
           }
         }
         if (terminal && receipt) pendingBearerFailures.delete(receipt);
@@ -2402,6 +2466,15 @@ export function createSchedulesService(
             awaitProviderDrain: true,
           });
           if (!isStopConfirmed(result) || result.persistenceFailed) return false;
+          if (result.success || result.jobData?.status === 'aborted') {
+            cancelPausedA2A(
+              result.jobData?.a2aPausedTasks ??
+                result.jobData?.pendingAction?.a2aPausedTasks ??
+                job.a2aPausedTasks ??
+                job.pendingAction?.a2aPausedTasks,
+              job,
+            );
+          }
           job = await getFixedDrainJob(ref, methods, store);
           if (job?.createdAt !== createdAt || job.providerExecutionId !== providerExecutionId)
             return false;
@@ -2882,11 +2955,31 @@ export function createSchedulesService(
     await methods.restoreUserSchedulesFromDeletion(userId, token);
   }
 
+  function cancelPausedA2A(
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ): void {
+    if (!tasks?.length || !deps.cancelPausedA2A) return;
+    const cancel = deps.cancelPausedA2A;
+    const options: GetAppConfigOptions = { baseOnly: true, failClosed: true };
+    void tenantStorage
+      .run({ userId: job.userId, tenantId: job.tenantId }, () => deps.getAppConfig(options))
+      .then(
+        (appConfig) => cancel(tasks, appConfig),
+        (error) =>
+          logger.debug(
+            '[schedules] Could not load config to cancel paused remote task',
+            getSafeErrorMetadata(error),
+          ),
+      );
+  }
+
   return {
     getLimits,
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    cancelPausedA2A,
     recordFixedApprovalExpiry: (input, job) =>
       tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
         recordScheduleOutcome(input, job),

@@ -59,6 +59,19 @@ export const replyDraftsByConvoId: Family<ReadonlyMap<string, string>> = atomFam
   (_conversationId: string) => atom<ReadonlyMap<string, string>>(new Map()),
 );
 
+/**
+ * Unsent text handed off to a conversation's composer when leaving another surface
+ * (such as continuing a side chat or branching a failed turn without files).
+ * `useTextarea` drains it once when that conversation's composer mounts.
+ *
+ * Deliberately kept in memory rather than in the composer draft store so nothing
+ * unsent is written to browser storage when Save Drafts is off.
+ */
+export const pendingComposerTextByConvoId: Family<
+  string | undefined,
+  PrimitiveAtom<string | undefined>
+> = atomFamily((_conversationId: string) => atom<string | undefined>(undefined));
+
 /** Release every staged reasoning selection except the `keep` keys. A selection
  * survives navigation by design, so members of conversations no longer on
  * screen still hold one; clearing only the mounted panes would carry them
@@ -76,10 +89,10 @@ export const clearPendingReasoningOverrides = (
   }
 };
 
-/** Release every staged quote and manual skill pick except under the `keep`
- * keys. Like a reasoning selection, they survive navigation, so conversations
- * no longer on screen still hold some; clearing only the mounted panes would
- * carry them across a sign-out. */
+/** Release every staged quote, manual skill pick, reply draft, and composer text
+ * handoff except under the `keep` keys. Like a reasoning selection, they survive
+ * navigation, so conversations no longer on screen still hold some; clearing only
+ * the mounted panes would carry them across a sign-out. */
 export const clearPendingComposerContext = (
   jotaiStore: ReturnType<typeof createStore>,
   keep: ReadonlySet<string> = new Set(),
@@ -103,6 +116,12 @@ export const clearPendingComposerContext = (
     if (!keep.has(key)) {
       jotaiStore.set(replyDraftsByConvoId(key), new Map());
       replyDraftsByConvoId.remove(key);
+    }
+  }
+  for (const key of Array.from(pendingComposerTextByConvoId.getParams())) {
+    if (!keep.has(key)) {
+      jotaiStore.set(pendingComposerTextByConvoId(key), undefined);
+      pendingComposerTextByConvoId.remove(key);
     }
   }
 };

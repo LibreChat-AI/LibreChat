@@ -5,9 +5,11 @@ import type { TEndpoint, TSideCallModelParameters } from 'librechat-data-provide
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { ClientOptions } from '@librechat/agents';
 import type { EndpointDbMethods, OpenAIConfiguration } from '~/types';
+import type { EndpointLayer } from '~/endpoints/config/parameters';
 import type { ActivityLabelLLM } from './runtime';
 import type { TurnSource } from '~/agents/scope';
 import { getSideCallParameters, keepSideCallOptions } from '~/agents/sideCall';
+import { pickModelParameters } from '~/endpoints/config/parameters';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
@@ -249,15 +251,37 @@ function getEndpointLayers(
 }
 
 /**
- * The `titleModelParameters` that belong to the `titleModel` a label falls back to: from the layer
- * that names the model or a higher one, never from a lower layer written for another model.
+ * The model settings of a label: its own, then `activityModelParameters` unless the label names
+ * its own model or endpoint, then `titleModelParameters` when it runs on `titleModel`. Each is
+ * checked against the model and endpoint the label runs on after the same fallbacks.
  */
-function pickTitleModelParameters(
-  layers: Array<Partial<ActivityEndpoint> | undefined>,
+function pickLabelParameters(
+  layers: EndpointLayer[],
+  kind: 'activity' | 'activityPhase' | 'reasoningLabel',
 ): TSideCallModelParameters | undefined {
-  const modelIndex = layers.findIndex((layer) => layer?.titleModel != null);
-  return layers.slice(0, modelIndex + 1).find((layer) => layer?.titleModelParameters != null)
-    ?.titleModelParameters;
+  const isSet = (field: keyof TEndpoint) => layers.some((layer) => layer?.[field] != null);
+  const ownModel = isSet(`${kind}Model`);
+  const ownEndpoint = isSet(`${kind}Endpoint`);
+  const titleModel = layers.find((layer) => layer?.titleModel != null)?.titleModel;
+  const choice: Array<keyof TEndpoint> = [ownEndpoint ? `${kind}Endpoint` : 'activityEndpoint'];
+  let usesTitleModel = false;
+  if (ownModel) {
+    choice.push(`${kind}Model`);
+  } else if (isSet('activityModel')) {
+    choice.push('activityModel');
+  } else if (titleModel != null && titleModel !== Constants.CURRENT_MODEL) {
+    usesTitleModel = true;
+    choice.push('titleModel');
+  }
+
+  let parameters = pickModelParameters(layers, `${kind}ModelParameters`, choice);
+  if (!ownModel && !ownEndpoint) {
+    parameters ??= pickModelParameters(layers, 'activityModelParameters', choice);
+  }
+  if (usesTitleModel) {
+    parameters ??= pickModelParameters(layers, 'titleModelParameters', choice);
+  }
+  return parameters;
 }
 
 export function resolveActivityConfig(
@@ -268,10 +292,11 @@ export function resolveActivityConfig(
 ): ResolvedActivityConfig {
   const pick = <K extends keyof ActivityEndpoint>(key: K): ActivityEndpoint[K] | undefined =>
     pickEndpointField(appConfig, endpoint, customEndpointConfig, key, publicEndpoint);
+  const layers = getEndpointLayers(appConfig, endpoint, customEndpointConfig, publicEndpoint);
   return {
     enabled: pick('activityLabel') === true,
     model: pick('activityModel'),
-    modelParameters: pick('activityModelParameters'),
+    modelParameters: pickLabelParameters(layers, 'activity'),
     endpoint: pick('activityEndpoint'),
     prompt: pick('activityPrompt'),
     maxPerRun: pick('activityMaxPerRun'),
@@ -288,13 +313,11 @@ export function resolveActivityPhaseConfig(
 ): ResolvedActivityPhaseConfig {
   const pick = <K extends keyof ActivityEndpoint>(key: K): ActivityEndpoint[K] | undefined =>
     pickEndpointField(appConfig, endpoint, customEndpointConfig, key, publicEndpoint);
-  const ownsModel = pick('activityPhaseModel') != null || pick('activityPhaseEndpoint') != null;
+  const layers = getEndpointLayers(appConfig, endpoint, customEndpointConfig, publicEndpoint);
   return {
     enabled: pick('activityPhaseLabel') === true,
     model: pick('activityPhaseModel') ?? pick('activityModel'),
-    modelParameters:
-      pick('activityPhaseModelParameters') ??
-      (ownsModel ? undefined : pick('activityModelParameters')),
+    modelParameters: pickLabelParameters(layers, 'activityPhase'),
     endpoint: pick('activityPhaseEndpoint') ?? pick('activityEndpoint'),
     prompt: pick('activityPhasePrompt'),
     maxPerRun: pick('activityPhaseMaxPerRun'),
@@ -310,13 +333,11 @@ export function resolveReasoningLabelConfig(
 ): ResolvedReasoningLabelConfig {
   const pick = <K extends keyof ActivityEndpoint>(key: K): ActivityEndpoint[K] | undefined =>
     pickEndpointField(appConfig, endpoint, customEndpointConfig, key, publicEndpoint);
-  const ownsModel = pick('reasoningLabelModel') != null || pick('reasoningLabelEndpoint') != null;
+  const layers = getEndpointLayers(appConfig, endpoint, customEndpointConfig, publicEndpoint);
   return {
     enabled: pick('reasoningLabel') === true,
     model: pick('reasoningLabelModel') ?? pick('activityModel'),
-    modelParameters:
-      pick('reasoningLabelModelParameters') ??
-      (ownsModel ? undefined : pick('activityModelParameters')),
+    modelParameters: pickLabelParameters(layers, 'reasoningLabel'),
     endpoint: pick('reasoningLabelEndpoint') ?? pick('activityEndpoint'),
     prompt: pick('reasoningLabelPrompt'),
     minChars: pick('reasoningLabelMinChars'),
@@ -389,14 +410,6 @@ export async function resolveActivityLabelModel({
     'titleModel',
     publicEndpoint,
   );
-  const titleModelParameters = pickTitleModelParameters(
-    getEndpointLayers(
-      appConfig,
-      agentEndpoint,
-      providerConfig.customEndpointConfig,
-      publicEndpoint,
-    ),
-  );
   let endpoint = agentEndpoint;
   if (activity.endpoint != null && activity.endpoint !== agentEndpoint) {
     try {
@@ -438,18 +451,16 @@ export async function resolveActivityLabelModel({
    *  model with different behavior and cost. The title fallback applies only
    *  when `activityModel` is absent. */
   let model: string | undefined;
-  let parameters = activity.modelParameters;
   if (activity.model === Constants.CURRENT_MODEL) {
     model = runModel;
   } else if (activity.model != null) {
     model = activity.model;
   } else if (titleModel != null && titleModel !== Constants.CURRENT_MODEL) {
     model = titleModel;
-    parameters ??= titleModelParameters;
   } else {
     model = runModel;
   }
-  const sideCall = { model, source: providerConfig, parameters };
+  const sideCall = { model, source: providerConfig, parameters: activity.modelParameters };
   const options = await providerConfig.getOptions({
     req,
     endpoint,

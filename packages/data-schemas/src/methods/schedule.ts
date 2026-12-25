@@ -95,7 +95,8 @@ function freePlace(rows: ReadonlyArray<number | undefined>, max: number): number
 /**
  * How long after its moment a one-time schedule counts as armed for the next one. A replica
  * that reads one run as a yearly cadence arms this year's up to two minutes late, and that
- * occurrence is still the run that was meant.
+ * occurrence is still the run that was meant. The last run of a repeating schedule may be up
+ * to two minutes after its end in the same way.
  */
 const REARMED_AFTER_MS = 5 * 60_000;
 
@@ -121,6 +122,14 @@ export interface ClaimDueScheduleParams {
 
 /** A due occurrence nobody holds: whose it is, and since when it waits. */
 export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
+
+/** What schedules plan for one chat that they continue. */
+export interface ScheduledChat {
+  /** When the next run is planned. In the past while that run waits for its start. */
+  nextRunAt?: Date;
+  /** Set from the start of a run until its answer is stored. */
+  running?: true;
+}
 
 export interface RecordRunOutcomeParams {
   scheduleId: string;
@@ -166,6 +175,8 @@ export interface RecordRunOutcomeParams {
   resumeClaimStaleBefore?: Date;
   /** Exact terminal job observed by the caller, not evidence of provider drain on its own. */
   fixedTerminal?: FixedScheduleDrain | FixedSchedulePrivateDrain;
+  /** Settle only while the row is still `started`, never overwriting a paused or ended run. */
+  onlyStarted?: boolean;
 }
 
 export interface UpdateScheduleOptions {
@@ -437,6 +448,11 @@ export type ScheduleMethods = {
     finishedBy?: Date,
   ) => Promise<ISchedule | null>;
   getActiveRunsForSchedule: (scheduleId: string) => Promise<IScheduleRun[]>;
+  /** What the user's schedules plan for one existing chat; empty when none continues it. */
+  getScheduledChat: (
+    userId: string | Types.ObjectId,
+    conversationId: string,
+  ) => Promise<ScheduledChat>;
   getActiveRunsForUser: (
     userId: string | Types.ObjectId,
     statuses?: readonly ScheduleRunStatus[],
@@ -2755,6 +2771,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         clearConversationId: params.clearConversationId,
         durationMs: params.durationMs,
         resumeClaimStaleBefore: params.resumeClaimStaleBefore,
+        ...(params.onlyStarted && { onlyStarted: true }),
       },
       params.fixedTerminal,
       requireFixedDrain,
@@ -3117,6 +3134,38 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<IScheduleRun[]>();
   }
 
+  /**
+   * What the owner's schedules plan for one chat; empty when none of them continues it. The
+   * schedules are read first: a run is recorded as started before its schedule's time moves on,
+   * so an answer with a later time and no run means that the run is over.
+   */
+  async function getScheduledChat(
+    userId: string | Types.ObjectId,
+    conversationId: string,
+  ): Promise<ScheduledChat> {
+    const schedules = await Schedule()
+      .find({
+        user: userId,
+        deleting: false,
+        slot: { $exists: true },
+        target: 'fixed',
+        targetConversationId: conversationId,
+      })
+      .sort({ nextRunAt: 1 })
+      .select('-_id id enabled nextRunAt')
+      .lean<Pick<ISchedule, 'id' | 'enabled' | 'nextRunAt'>[]>();
+    if (schedules.length === 0) {
+      return {};
+    }
+    const running = await ScheduleRun().exists({
+      scheduleId: { $in: schedules.map(({ id }) => id) },
+      status: 'started',
+      conversationId,
+    });
+    const nextRunAt = schedules.find((entry) => entry.enabled && entry.nextRunAt)?.nextRunAt;
+    return { ...(nextRunAt && { nextRunAt }), ...(running && { running: true }) };
+  }
+
   async function hasFixedScheduleHoldForUser(userId: string): Promise<boolean> {
     const run = await ScheduleRun()
       .exists({ user: userId, kind: null, fixedScheduleTarget: { $exists: true } })
@@ -3276,8 +3325,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         enabled: true,
         deleting: { $ne: true },
         nextRunAt: { $exists: false },
-        // A one-time schedule has a sweep of its own: unarmed is also how its run leaves it.
+        // One that ends has a sweep of its own: unarmed is also how its last run leaves it.
         'cadence.at': { $exists: false },
+        endsAt: { $exists: false },
       })
       .limit(limit)
       .lean<ISchedule[]>();
@@ -3318,29 +3368,30 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * An enabled one-time schedule with no run left. A `nextRunAt` well past its moment is a
-   * replica from before one-time schedules arming next year's; it is over all the same.
+   * An enabled schedule that runs once or until its end, with no run left. A `nextRunAt` well
+   * past that moment was armed by a replica that does not know it; it is over all the same.
    */
   function ended(now: Date): QueryFilter<ISchedule> {
+    const past = { $lte: new Date(now.getTime() - REARMED_AFTER_MS) };
+    const unarmed = { $exists: false };
+    const rearmed = { $gt: now };
     return {
       enabled: true,
       deleting: { $ne: true },
-      'cadence.at': { $exists: true },
       $or: [
-        { nextRunAt: { $exists: false } },
-        {
-          'cadence.at': { $lte: new Date(now.getTime() - REARMED_AFTER_MS) },
-          nextRunAt: { $gt: now },
-        },
+        { 'cadence.at': { $exists: true }, nextRunAt: unarmed },
+        { 'cadence.at': past, nextRunAt: rearmed },
+        { endsAt: { $exists: true }, nextRunAt: unarmed },
+        { endsAt: past, nextRunAt: rearmed },
       ],
     };
   }
 
   /**
-   * Ends a one-time schedule that has no run left, and leaves one alone while a run of it is
+   * Ends a schedule that has no run left, and leaves one alone while a run of it is
    * still going, waits for an approval or is about to be dispatched: a disabled schedule would
    * stop that run. The run's own outcome ends the schedule then, and the engine's sweep any
-   * that is left. For a schedule that repeats this is one read that finds nothing.
+   * that is left. For a schedule without an end this is one read that finds nothing.
    */
   async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
     const now = new Date();
@@ -3607,6 +3658,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     markScheduleDeleting,
     getActiveRunsForSchedule,
     getActiveRunsForUser,
+    getScheduledChat,
     listScheduleRunHistory,
     suspendUserSchedulesForDeletion,
     restoreUserSchedulesFromDeletion,

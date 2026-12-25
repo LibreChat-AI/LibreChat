@@ -3123,10 +3123,12 @@ export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTok
 /* Active Jobs */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** Of the chat asked about. Absent when none was, or when it cannot be read at the moment. */
+  scheduled?: sch.TScheduledChat;
 }
 
-export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
-  return request.get(endpoints.activeJobs());
+export const getActiveJobs = (params?: { scheduled?: string }): Promise<ActiveJobsResponse> => {
+  return request.get(endpoints.activeJobs(params));
 };
 
 export function getScheduleMCPConsent(id: string): Promise<RunGrantView> {

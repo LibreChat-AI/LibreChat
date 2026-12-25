@@ -19,6 +19,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 export interface SlackIdentity {
   teamId: string;
   botUserId: string;
+  appId: string;
 }
 
 function authenticatedUserId(req: Request): string | undefined {
@@ -147,7 +148,26 @@ export async function verifySlackChannelToken(token: string): Promise<SlackIdent
   ) {
     return null;
   }
-  return { teamId: result.data.team_id, botUserId: result.data.user_id };
+  const endpoint = new URL('https://slack.com/api/bots.info');
+  endpoint.searchParams.set('bot', result.data.bot_id);
+  endpoint.searchParams.set('team_id', result.data.team_id);
+  const botResponse = await fetch(endpoint, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!botResponse.ok) throw new Error('Slack bot identity service unavailable');
+  const bot = z
+    .object({
+      ok: z.literal(true),
+      bot: z.object({ id: z.string(), app_id: z.string().regex(/^A[A-Z0-9]+$/) }),
+    })
+    .safeParse(await botResponse.json());
+  if (!bot.success || bot.data.bot.id !== result.data.bot_id) return null;
+  return {
+    teamId: result.data.team_id,
+    botUserId: result.data.user_id,
+    appId: bot.data.bot.app_id,
+  };
 }
 
 export function createChannelHandlers(deps: ChannelDependencies): {
@@ -304,7 +324,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
       return;
     }
     const identity = await deps.verifySlackToken(parsed.data.slack.botToken);
-    if (!identity) {
+    if (!identity || identity.appId !== parsed.data.slack.appId) {
       res.status(400).json({ error: 'invalid_slack_token' });
       return;
     }
@@ -320,7 +340,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
       {
         status: 'active',
         revision: nanoid(),
-        slack: { ...identity, appId: parsed.data.slack.appId },
+        slack: { ...identity, appIdVerified: true },
         encryptedBotToken,
 
         encryptedSigningSecret,

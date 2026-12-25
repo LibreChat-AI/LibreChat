@@ -125,7 +125,7 @@ test.describe('tool intent labels (real provider)', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       /** Two facts in one turn — the reference case the feature exists for.
        *  Both calls hit the SAME tool, so only the intent can tell them apart. */

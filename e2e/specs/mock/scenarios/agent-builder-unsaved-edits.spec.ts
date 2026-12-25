@@ -40,7 +40,7 @@ test.describe('agent builder unsaved edits', () => {
       await name.fill(`${agentName} renamed`);
 
       await form.getByRole('button', { name: 'Version', exact: true }).click();
-      await expect(page.getByRole('list', { name: 'Version History' })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Version history' })).toBeVisible();
       await page.getByRole('button', { name: 'Back to builder' }).click();
 
       await expect(name).toHaveValue(`${agentName} renamed`);

@@ -498,7 +498,7 @@ test('a shared chat opens the artifacts that were shared with it, for as long as
         body: {},
       });
       await opens.click();
-      await expect(shown.getByText('No longer available.')).toBeVisible();
+      await expect(shown.getByText('No longer available')).toBeVisible();
       await visit.reload();
       await expect(visit.getByText('Not shared with this chat.')).toBeVisible();
       await expect(opens).toHaveCount(0);
@@ -564,7 +564,7 @@ test('a person changes a file of an artifact, and that is its next version', asy
       callPrompt('create_artifact', { title, kind: 'html', files }),
     );
     const shown = panel(page, title);
-    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Show code' }).click();
     await shown.getByRole('button', { name: 'Edit index.html' }).click();
     await shown.getByRole('textbox', { name: 'Text of index.html' }).fill(heading('By a person'));
     await expect(shown.getByText('1 file changed')).toBeVisible();
@@ -602,7 +602,7 @@ test('a React artifact is built from its sources, and only they are shown as its
 
     /** A person's change goes through the same build, which leads them to the line it refuses. */
     const shown = panel(page, title);
-    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Show code' }).click();
     await shown.getByRole('button', { name: 'Edit App.tsx' }).click();
     const field = shown.getByRole('textbox', { name: 'Text of App.tsx' });
     await field.fill(faulty);

@@ -240,7 +240,7 @@ test.describe('opt-in two-factor enrollment', () => {
         const enabling = page.waitForResponse((response) =>
           response.url().endsWith('/api/auth/2fa/enable'),
         );
-        await page.getByRole('button', { name: 'Generate QR Code' }).click();
+        await page.getByRole('button', { name: 'Generate QR code' }).click();
         const enabled = await enabling;
         expect(enabled.status()).toBe(200);
         const { otpauthUrl } = (await enabled.json()) as { otpauthUrl: string };
@@ -267,9 +267,9 @@ test.describe('opt-in two-factor enrollment', () => {
           page.getByText('Invalid two-factor authentication code', { exact: true }),
         ).toHaveCount(0);
         const download = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Download Backup Codes' }).click();
+        await page.getByRole('button', { name: 'Download backup codes' }).click();
         await download;
-        await page.getByRole('button', { name: 'Complete Setup' }).click();
+        await page.getByRole('button', { name: 'Complete setup' }).click();
         await expect(page).toHaveURL(/\/login/);
       } finally {
         await deleteUserByEmail(email);

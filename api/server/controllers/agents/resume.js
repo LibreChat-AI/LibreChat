@@ -81,6 +81,7 @@ const {
   sendScheduleResumeRejection,
   GENERIC_RESUME_ERROR,
   recordPublicScheduleResumeOutcome,
+  settleLostResumedTurn,
   resumedTokenCount,
   resumedTerminalOptions,
   resumedTerminalOutcome,
@@ -513,6 +514,16 @@ async function finalizeResumedTurn({
     logger.warn(
       `[ResumeAgentController] Skipping resumed finalization — job ${streamId} was replaced`,
     );
+    await settleLostResumedTurn({
+      jobs: GenerationJobManager,
+      streamId,
+      job,
+      observedJob: jobData,
+      conversationId,
+      fixedProvider,
+      recordSchedule: recordScheduleOutcome,
+      settleRun: (outcome) => settleResumedRun(req, job, outcome),
+    });
     return;
   }
   // Prefer the resumed run's live content: it's complete (seeded with the pre-pause
@@ -641,6 +652,15 @@ async function finalizeResumedTurn({
     logger.warn(
       `[ResumeAgentController] Skipping resumed FINAL — another terminal/pause transition won for ${streamId}`,
     );
+    await settleLostResumedTurn({
+      jobs: GenerationJobManager,
+      streamId,
+      job,
+      conversationId,
+      fixedProvider,
+      recordSchedule: recordScheduleOutcome,
+      settleRun: (outcome) => settleResumedRun(req, job, outcome),
+    });
     return;
   }
   let terminalPublicationStarted = false;
@@ -2191,8 +2211,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         }
         return;
       }
-      if (await execution.finalizeFailure(getUserFacingResumeError(err, req.config))) {
-        await deleteFailedResumeCheckpoint(
+      await execution.handleFailure(err, getUserFacingResumeError(err, req.config), () =>
+        deleteFailedResumeCheckpoint(
           {
             conversationId,
             checkpointerCfg,
@@ -2200,20 +2220,19 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             checkpointGeneration,
           },
           'failed resume finalization',
-        );
-        const settlement = execution.settleFailure(err);
-        if (settlement) await settlement;
-      }
+        ),
+      );
       if (!resumeAcknowledged && !res.headersSent) {
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
       }
     } finally {
       // However the resumed turn ended, a triggered run that is not a schedule's is recorded
       // as its generation was left: paused again, failed or stopped.
-      await settleResumedRun(req, job, {
-        conversationId,
-        checkpointNamespace: client?.checkpointNamespace,
-      });
+      await settleResumedRun(
+        req,
+        job,
+        execution.resumedOutcome(conversationId, client?.checkpointNamespace),
+      );
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with
         // request.js's finishResumableRequest). No-op if it was never seeded.

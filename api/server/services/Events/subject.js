@@ -60,6 +60,7 @@ module.exports = createSubscriptionHost({
   isOutOfBalance: createRunBalanceCheck(
     {
       getAppConfig,
+      getAgent: methods.getAgent,
       findBalance: (userId, options) =>
         methods.findBalanceByUser(userId, { includeReservedCredits: true, ...options }),
     },

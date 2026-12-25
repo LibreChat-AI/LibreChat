@@ -5,6 +5,7 @@ import type { AgentForm, AgentModelPanelProps } from '~/common';
 import { ModelSelectorHostProvider } from '~/components/Chat/Menus/Endpoints/ModelSelectorChatContext';
 import { ModelSelectorProvider } from '~/components/Chat/Menus/Endpoints/ModelSelectorContext';
 import { ModelSelectorContent } from '~/components/Chat/Menus/Endpoints/ModelSelector';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import useModelParameters from './useModelParameters';
 import { useAgentPanelContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
@@ -58,11 +59,13 @@ export default function ModelSelect({
         setValue('provider', endpoint, { shouldDirty: true, shouldValidate: true });
       }
       setValue('model', next, { shouldDirty: true, shouldValidate: true });
-      localStorage.setItem(LocalStorageKeys.LAST_AGENT_PROVIDER, endpoint);
-      if (next) {
-        localStorage.setItem(LocalStorageKeys.LAST_AGENT_MODEL, next);
-      } else {
-        localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+      if (canWriteAccountStorage()) {
+        localStorage.setItem(LocalStorageKeys.LAST_AGENT_PROVIDER, endpoint);
+        if (next) {
+          localStorage.setItem(LocalStorageKeys.LAST_AGENT_MODEL, next);
+        } else {
+          localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+        }
       }
     },
     [current, setValue],

@@ -50,11 +50,11 @@ test.describe('bookmarks with percent signs', () => {
       await expect(initialRow).toBeVisible({ timeout: 15000 });
 
       await initialRow.hover();
-      await initialRow.getByRole('button', { name: 'Edit Bookmark', exact: true }).click();
+      await initialRow.getByRole('button', { name: 'Edit bookmark', exact: true }).click();
 
       const editDialog = page.getByRole('dialog');
       await expect(editDialog).toBeVisible();
-      const titleInput = editDialog.getByRole('textbox', { name: 'Title' });
+      const titleInput = editDialog.getByRole('textbox', { name: 'Name' });
       await titleInput.fill(renamedTag);
 
       const [putResponse] = await Promise.all([
@@ -73,9 +73,9 @@ test.describe('bookmarks with percent signs', () => {
       await expect(initialRow).toHaveCount(0);
 
       await renamedRow.hover();
-      await renamedRow.getByRole('button', { name: 'Delete Bookmark', exact: true }).click();
+      await renamedRow.getByRole('button', { name: 'Delete bookmark', exact: true }).click();
 
-      const deleteDialog = page.getByRole('dialog', { name: 'Delete Bookmark' });
+      const deleteDialog = page.getByRole('dialog', { name: 'Delete bookmark' });
       await expect(deleteDialog).toBeVisible();
 
       const [deleteResponse] = await Promise.all([

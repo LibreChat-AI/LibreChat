@@ -154,7 +154,7 @@ export function buildActivityRows({
   const describe = (schedule?: TSchedule) =>
     [
       localize('com_ui_automations_trigger_schedule'),
-      schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined,
+      schedule != null ? nameOf(schedule.agent_id) : undefined,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -218,7 +218,7 @@ export function buildActivityRows({
     } else if (entry.type in eventLabels) {
       name = localize(eventLabels[entry.type as AgentEventType]);
     }
-    const agent = entry.agentId != null ? (nameOf(entry.agentId) ?? entry.agentId) : undefined;
+    const agent = entry.agentId != null ? nameOf(entry.agentId) : undefined;
     const actor =
       entry.actor != null ? localize('com_ui_events_activity_by', { 0: entry.actor }) : undefined;
     const { statusLabel, tone, bucket } = classifyEvent(entry, localize);

@@ -23,10 +23,10 @@ import { useWorkspace as usePagePresentation } from '~/components/Workspace/pres
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
+import ChannelStatus, { statusDot, needsAttention } from './ChannelStatus';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import { useOpenEventConnections } from '~/components/Events/state';
 import Binding from '~/components/Channels/discord/Binding';
-import ChannelStatus, { statusDot } from './ChannelStatus';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -296,6 +296,15 @@ function Channel({
       <div className="min-h-0 space-y-4 overflow-y-auto">
         {mutation.isError && (
           <Alert variant="error">{localize(channelErrorLabel(mutation.error))}</Alert>
+        )}
+        {needsAttention(channel) && (
+          <Alert variant="warning" role="status">
+            {localize(
+              channel.slack?.appIdVerified === false
+                ? 'com_ui_channels_app_mismatch'
+                : 'com_ui_channels_app_unconfirmed',
+            )}
+          </Alert>
         )}
         {mutation.isError && mutation.variables === 'activate' && (
           <p className="text-text-secondary text-sm">
@@ -725,6 +734,7 @@ function OwnedChannels({
         <ul className="flex flex-col gap-0.5">
           {channels.data.map((channel) => {
             const { title, subtitle } = channelLabel(channel);
+            const attention = needsAttention(channel);
             return (
               <li
                 key={channel.channelId}
@@ -734,7 +744,7 @@ function OwnedChannels({
                   <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
                     <SlackIcon className="size-4" />
                   </span>
-                  <span className={statusDot(channel.status)} />
+                  <span className={statusDot(channel.status, attention)} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="text-text-primary truncate text-sm font-medium">{title}</span>
@@ -743,13 +753,14 @@ function OwnedChannels({
                   )}
                   <ChannelStatus
                     status={channel.status}
+                    attention={attention}
                     pendingLabel={
                       channel.workspaceId ? 'com_ui_channels_workspace_not_assigned' : undefined
                     }
                     dot={false}
                     /* An active connection is the quiet default and the dot says it; every other
                        state needs an action, so its name is shown, not left to the dot's color. */
-                    className={channel.status === 'active' ? 'sr-only' : undefined}
+                    className={channel.status === 'active' && !attention ? 'sr-only' : undefined}
                   />
                 </div>
                 <div className="flex shrink-0 items-center">

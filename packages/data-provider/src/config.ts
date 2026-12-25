@@ -1142,7 +1142,11 @@ export const baseEndpointSchema = z.object({
   activityLabel: z.boolean().optional(),
   /** Model used to write activity labels. Defaults to `titleModel`, then the agent's model. */
   activityModel: z.string().optional(),
-  /** Model settings for activity labels. Labels that run on `titleModel` default to its settings. */
+  /**
+   * Model settings for activity labels. Labels that run on `titleModel` default to its settings.
+   * As with `titleModelParameters`, the settings of every label are ignored when a higher config
+   * level names the model or endpoint that the label runs on.
+   */
   activityModelParameters: sideCallModelParametersSchema.optional(),
   /** Endpoint whose credentials the label model runs on. Defaults to the agent's endpoint. */
   activityEndpoint: z.string().optional(),
@@ -2601,8 +2605,9 @@ export const automationLimitsSchema = z
     maxPerChat: z.number().int().min(1).max(100).optional(),
     /** Schedules: the shortest time between two runs. */
     minIntervalMinutes: z.number().int().min(1).max(525_600).optional(),
-    /** Subscriptions: how many days one lasts at most. */
-    maxDays: z.number().int().min(1).max(90).optional(),
+    /** How many days ahead a run may be, where a repeating schedule ends by then, or how many
+     *  days a subscription lasts at most. */
+    maxDays: z.number().int().min(1).max(3650).optional(),
     /** Subscriptions: how many runs an hour the events of one connection may start. */
     maxPerHour: z.number().int().min(1).max(1000).optional(),
   })
@@ -2617,7 +2622,7 @@ export const SCHEDULES_PER_CHAT = 5;
  * Creating a schedule asks the person first unless `toolApproval.allow` names the tool.
  */
 export const scheduleToolsConfigSchema = automationLimitsSchema
-  .pick({ maxPerChat: true, minIntervalMinutes: true })
+  .pick({ maxPerChat: true, minIntervalMinutes: true, maxDays: true })
   .extend({
     /** Lets a run that nobody asked for, a schedule's or an event's, create and cancel
      *  schedules too. Creating also needs `create_schedule` in `toolApproval.allow`, because
@@ -2633,8 +2638,10 @@ export type TScheduleToolsConfig = z.infer<typeof scheduleToolsConfigSchema>;
  * often, and neither can be exceeded here.
  */
 export const subscribeToolsConfigSchema = automationLimitsSchema
-  .pick({ maxPerChat: true, maxDays: true, maxPerHour: true })
+  .pick({ maxPerChat: true, maxPerHour: true })
   .extend({
+    /** How many days one lasts at most. */
+    maxDays: z.number().int().min(1).max(90).optional(),
     /** Lets a run that nobody asked for, a schedule's or an event's, subscribe and unsubscribe
      *  too. Subscribing also needs `subscribe` in `toolApproval.allow`. Default false. */
     unattended: z.boolean().optional(),
@@ -5317,9 +5324,9 @@ export const interfaceSchema = z
            *  schedule's owner, so a deployment-wide value only makes sense with
            *  a per-user/per-role config override. */
           projectId: z.string().trim().min(1).optional(),
-          /** One-time schedules. `lateMinutes`: how long after its moment one may still run when
-           *  the server was down or had no free place, before it counts as missed (default 1440);
-           *  `startWithinMinutes` is for repeating ones. `keepDays`: how
+          /** Schedules that end. `lateMinutes`: how long after its moment a one-time one may still
+           *  run when the server was down or had no free place, before it counts as missed (default
+           *  1440); `startWithinMinutes` is for repeating ones. `keepDays`: how
            *  long a finished schedule stays in Automations; its chats stay (default 30). It
            *  holds for the whole server: only the base configuration is read for it. */
           once: z

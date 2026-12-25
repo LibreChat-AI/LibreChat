@@ -587,6 +587,33 @@ test('active credentials require disabling before replacement', async () => {
   await next(user);
   expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
 });
+test.each([
+  [undefined, 'com_ui_channels_app_unconfirmed'],
+  [false, 'com_ui_channels_app_mismatch'],
+])(
+  'an active connection whose app Slack did not confirm (%s) needs attention and says why',
+  async (appIdVerified, notice) => {
+    const user = userEvent.setup();
+    const slack = { teamId: 'T123', appId: 'A123', botUserId: 'B123' };
+    jest.mocked(dataService.listAgentChannels).mockResolvedValue([
+      { ...pending, status: 'active', slack: { ...slack, appIdVerified } },
+      {
+        ...pending,
+        channelId: 'channel-2',
+        createdBy: 'admin-2',
+        status: 'active',
+        slack: { ...slack, appIdVerified: true },
+      },
+    ]);
+    renderChannels();
+    const [open, confirmed] = await screen.findAllByRole('listitem');
+    expect(within(open).getByText('com_ui_channel_links_attention')).not.toHaveClass('sr-only');
+    expect(within(open).queryByText('com_ui_channels_active')).not.toBeInTheDocument();
+    expect(within(confirmed).getByText('com_ui_channels_active')).toHaveClass('sr-only');
+    await openConnection(user, 'active');
+    expect(within(screen.getByRole('dialog')).getByText(notice)).toBeInTheDocument();
+  },
+);
 test.each(['per_user', 'shared'] as const)(
   'Manage shows the %s connection indicator, metadata and expanded manifest',
   async (credentialMode) => {

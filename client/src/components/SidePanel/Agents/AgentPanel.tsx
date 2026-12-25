@@ -73,6 +73,7 @@ import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
@@ -873,11 +874,13 @@ export default function AgentPanel() {
       models,
     });
 
-    if (storedSelection.provider !== storedProvider) {
-      localStorage.removeItem(LocalStorageKeys.LAST_AGENT_PROVIDER);
-      localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
-    } else if (storedSelection.model !== storedModel) {
-      localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+    if (canWriteAccountStorage()) {
+      if (storedSelection.provider !== storedProvider) {
+        localStorage.removeItem(LocalStorageKeys.LAST_AGENT_PROVIDER);
+        localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+      } else if (storedSelection.model !== storedModel) {
+        localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+      }
     }
 
     if (

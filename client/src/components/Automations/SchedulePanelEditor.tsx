@@ -319,7 +319,7 @@ function SchedulePanelBody({
   const pending = isDirty || (authorization.enabled && authorization.unsaved);
   const saveDisabled = !f.filled || !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
-  const headerTitle = base?.name || watchedName || localize('com_ui_schedule_new');
+  const headerTitle = base?.name || watchedName || localize('com_ui_automations_new');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
   const unsaved = pending && !readOnly;
@@ -662,6 +662,20 @@ function SchedulePanelBody({
                   )}
                 />
               </div>
+              {cadence.canEnd && (
+                <div className="flex flex-col gap-1">
+                  <Label id="schedule-panel-end-label" variant="secondary">
+                    {localize('com_ui_schedule_ends')}
+                  </Label>
+                  <DateField
+                    f={f}
+                    id="schedule-panel-end"
+                    name="endDate"
+                    labelledBy="schedule-panel-end-label"
+                    describedBy={cadence.endError ? 'schedule-panel-cadence-message' : undefined}
+                  />
+                </div>
+              )}
               {problem != null ? (
                 <p
                   id="schedule-panel-cadence-message"

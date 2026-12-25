@@ -1,8 +1,9 @@
 import { ContentTypes } from '@librechat/agents';
 import { ContentTypes as PartTypes } from 'librechat-data-provider';
-import type { SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
+import type { ToolCause, SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
+  responseCauses,
   responseSummary,
   responseSubagents,
   responseContextMeta,
@@ -457,6 +458,38 @@ describe('how a run counted and shortened its context', () => {
   it('is refused when what was stored is something else', () => {
     const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
     expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
+  });
+});
+
+describe('why the calls of a run gave no result', () => {
+  const reply = (id: string, cause?: ToolCause) => {
+    const value = response([call(id + '-item', id), result(id + '-result', id, '[]')], 1, '0.1');
+    if (cause) value[responseCauses] = new Map([[id, cause]]);
+    return value;
+  };
+  const restore = (from: Response) => {
+    const value: Response = JSON.parse(JSON.stringify(from));
+    const state = JSON.stringify(captureResponseProjectionState(from) ?? {});
+    readResponseProjectionState(value, JSON.parse(state));
+    return value;
+  };
+  const causes = (from: Response) =>
+    projectResponseMessage(from).content.map((part) =>
+      'tool_call' in part ? part.tool_call?.cause : undefined,
+    );
+
+  it('is stored with each call, before and after a pause, and shown to no caller', () => {
+    const paused = restore(reply('first', 'empty'));
+    expect(causes(paused)).toEqual(['empty']);
+    const whole = combineResponseSegments(paused, reply('second', 'timeout'), 'resume');
+    expect(causes(whole)).toEqual(['empty', 'timeout']);
+    expect(JSON.stringify(whole)).not.toContain('timeout');
+  });
+
+  it('is absent for a call that gave one', () => {
+    const [part] = projectResponseMessage(reply('first')).content;
+    expect(part).toHaveProperty('tool_call');
+    expect(part).not.toHaveProperty('tool_call.cause');
   });
 });
 

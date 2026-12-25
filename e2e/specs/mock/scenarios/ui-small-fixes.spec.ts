@@ -240,7 +240,7 @@ test('file library empty Trash and Files states center cleanly with no top space
   expect(emptyBgHover).toBe(emptyBgBefore);
 
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible({ timeout: 15000 });
+  await expect(dialog.getByText('Trash is empty')).toBeVisible({ timeout: 15000 });
 
   const trashSection = dialog.locator('#my-files-trash-list');
   const trashBgBefore = await trashSection.evaluate((el) => getComputedStyle(el).backgroundColor);

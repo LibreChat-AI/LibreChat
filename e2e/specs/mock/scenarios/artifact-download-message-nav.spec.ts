@@ -425,11 +425,11 @@ test('code block and diagram controls stay clickable beneath the message navigat
 
     const zoomIn = page.getByRole('button', { name: 'Zoom in' }).first();
     await expect(zoomIn).toBeAttached({ timeout: 20_000 });
-    const diagram = page.getByRole('button', { name: 'Show Code' }).first();
+    const diagram = page.getByRole('button', { name: 'Show code' }).first();
     const diagramBox = diagram.locator(
       'xpath=ancestor::div[contains(@class,"rounded-lg") and contains(@class,"border")][1]',
     );
-    await expectClearOfRail(page, 'Show Code', diagram, diagramBox);
+    await expectClearOfRail(page, 'Show code', diagram, diagramBox);
     await expectClearOfRail(
       page,
       'diagram Copy',

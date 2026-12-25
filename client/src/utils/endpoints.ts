@@ -16,6 +16,7 @@ import {
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
+import { canWriteAccountStorage } from './storageOwner';
 import { getTimestampedValue } from './timestamps';
 import { getAgentAvatarUrl } from './agents';
 
@@ -109,7 +110,7 @@ export function updateLastSelectedModel({
   endpoint: string;
   model?: string;
 }) {
-  if (!model) {
+  if (!model || !canWriteAccountStorage()) {
     return;
   }
   /* Note: an empty string value is possible */

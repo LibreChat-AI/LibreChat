@@ -79,7 +79,7 @@ async function continueBeside(
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: parentName }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(parentName);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 
   const response = await sendMessageAndWaitForCompletion(
     page,

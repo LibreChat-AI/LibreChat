@@ -520,4 +520,79 @@ describe('which block a label uses', () => {
     ).toBeUndefined();
     expect((await temperatures(all, { all: { titleModelParameters: t(0.7) } })).activity).toBe(0.7);
   });
+
+  describe('when a higher layer chose the model or endpoint', () => {
+    const none = { activity: undefined, phase: undefined, reasoning: undefined };
+    const own = {
+      activityModelParameters: t(0.1),
+      activityPhaseModelParameters: t(0.2),
+      reasoningLabelModelParameters: t(0.3),
+    };
+    const kept = { activity: 0.1, phase: 0.2, reasoning: 0.3 };
+
+    it.each([
+      ['activityModel', { activityModel: 'gpt-4o-mini' }],
+      ['activityEndpoint', { activityEndpoint: 'openAI' }],
+      ['titleModel, which labels fall back to', { titleModel: 'gpt-4o-mini' }],
+    ])('ignores every lower block below %s', async (_case, choice) => {
+      expect(await temperatures(own, { all: choice })).toEqual(none);
+      expect(await temperatures(own, { agents: choice }, 'agents')).toEqual(none);
+      expect(await temperatures({ ...own, ...choice })).toEqual(kept);
+      expect(await temperatures(choice, { all: own })).toEqual(kept);
+    });
+
+    it.each(['Model', 'Endpoint'])('checks a label against its own %s', async (field) => {
+      const value = field === 'Model' ? 'gpt-4.1' : 'openAI';
+      const phase = { [`activityPhase${field}`]: value };
+      const reasoning = { [`reasoningLabel${field}`]: value };
+      expect(await temperatures(own, { all: phase })).toEqual({ ...kept, phase: undefined });
+      expect(await temperatures(own, { all: reasoning })).toEqual({
+        ...kept,
+        reasoning: undefined,
+      });
+    });
+
+    it('keeps the settings of a label whose own model is named beside them', async () => {
+      const labels = {
+        ...own,
+        activityPhaseModel: 'gpt-4.1',
+        reasoningLabelModel: 'gpt-4.1',
+      };
+      expect(await temperatures(labels, { all: { activityModel: 'gpt-4o-mini' } })).toEqual({
+        ...kept,
+        activity: undefined,
+      });
+    });
+
+    it('checks the model a label falls back to when only its endpoint is its own', async () => {
+      const labels = {
+        ...own,
+        activityPhaseEndpoint: 'openAI',
+        reasoningLabelEndpoint: 'openAI',
+      };
+      expect(await temperatures(labels, { all: { activityModel: 'gpt-4o-mini' } })).toEqual(none);
+    });
+
+    it('uses the settings of the layer that chose instead', async () => {
+      const all = { activityModel: 'gpt-4o-mini', activityModelParameters: t(0.5) };
+      expect(await temperatures(own, { all })).toEqual({
+        activity: 0.5,
+        phase: 0.5,
+        reasoning: 0.5,
+      });
+      const titles = { titleModel: 'gpt-4o-mini', titleModelParameters: t(0.7) };
+      expect(await temperatures(own, { all: titles })).toEqual({
+        activity: 0.7,
+        phase: 0.7,
+        reasoning: 0.7,
+      });
+    });
+
+    it('keeps lower settings when the higher layer chose something the label does not use', async () => {
+      expect(await temperatures(own, { all: { titleModel: 'current_model' } })).toEqual(kept);
+      expect(
+        await temperatures({ ...own, activityModel: 'gpt-4.1' }, { all: { titleModel: 'gpt-4o' } }),
+      ).toEqual(kept);
+    });
+  });
 });

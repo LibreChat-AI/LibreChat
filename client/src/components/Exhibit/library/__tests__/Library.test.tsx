@@ -206,7 +206,7 @@ it('searches once after typing, keeps the search in the address and can clear it
   await screen.findByRole('link', { name: 'Garden' });
   listed.mockResolvedValue({ data: [], nextCursor: null });
   await userEvent.type(screen.getByRole('textbox', { name: 'Search artifacts' }), ' rose ');
-  expect(await screen.findByText('No artifact has this in its title.')).toBeInTheDocument();
+  expect(await screen.findByText('No artifact has this in its title')).toBeInTheDocument();
   expect(listed).toHaveBeenCalledTimes(2);
   expect(asked()).toEqual({ scope: 'mine', archived: false, query: 'rose' });
   expect(address).toBe('/workspace/artifacts?q=rose');

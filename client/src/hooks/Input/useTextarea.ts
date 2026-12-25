@@ -1,10 +1,12 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { v4 } from 'uuid';
+import { useAtom } from 'jotai';
 import debounce from 'lodash/debounce';
 import { useToastContext } from '@librechat/client';
 import { useRecoilValue, useRecoilState } from 'recoil';
 import { resolveComposerKeyDown } from '@librechat/chat';
 import { Constants, EToolResources } from 'librechat-data-provider';
+import { pendingComposerTextByConvoId } from '@librechat/chat/react';
 import type { TEndpointOption } from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
 import type { UploadLifecycleCallbacks } from '~/hooks/Files/useFileHandling';
@@ -102,8 +104,8 @@ export default function useTextarea({
   const reservedPasteFilenames = useRef<Set<string>>(new Set());
   const latestMessage = useLatestMessageMeta(index);
   const [activePrompt, setActivePrompt] = useRecoilState(store.activePromptByIndex(index));
-  const [pendingComposerText, setPendingComposerText] = useRecoilState(
-    store.pendingComposerTextByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
+  const [pendingComposerText, setPendingComposerText] = useAtom(
+    pendingComposerTextByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
   );
 
   const { endpoint = '' } = conversation || {};

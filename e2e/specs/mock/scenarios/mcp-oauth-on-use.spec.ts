@@ -62,7 +62,7 @@ async function runUntilSignIn(page: Page, serverName: string, serverTitle: strin
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agentName }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-    await form.getByRole('button', { name: 'Select Agent' }).click();
+    await form.getByRole('button', { name: 'Select agent' }).click();
 
     const label = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
     const admission = await sendMessage(page, `${PROMPT_MARKER}${label}`);

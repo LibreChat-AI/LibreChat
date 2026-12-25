@@ -44,12 +44,27 @@ export interface ToolMeta {
   failed: boolean;
   cancelled: boolean;
   preparing?: boolean;
+  /** Set for a call that finished with nothing to show. */
+  empty?: boolean;
   /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
   unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
    *  WORK is still going is a separate fact — the cards say "Running in
    *  background" until a status marker or harvested files arrive. */
   background?: 'running' | 'finished';
+}
+
+const FAILURES = new Set<PartMetadata['cause']>(['failed', 'timeout', 'unstarted']);
+
+/**
+ * The run closes a step as completed even when its tool never started or ran out of time. A card
+ * and every summary of it read the status here, so that they agree on such a call.
+ */
+export function settledStatus({
+  cause,
+  runStepStatus,
+}: Pick<PartMetadata, 'cause' | 'runStepStatus'>): PartMetadata['runStepStatus'] {
+  return runStepStatus === 'completed' && FAILURES.has(cause) ? 'failed' : runStepStatus;
 }
 
 function isPreparingTool(
@@ -128,7 +143,7 @@ export function getToolMeta(
   }
   /** Terminal verdict lives on the outer `tool_call` object (`PartMetadata`),
    *  not on the per-variant payload, so it is read before any narrowing cast. */
-  const runStepStatus = toolCall.runStepStatus;
+  const runStepStatus = settledStatus(toolCall);
   // A client handoff is not an action executed (or cancelled) by this agent.
   if (
     toolCall.clientToolCall &&
@@ -209,6 +224,10 @@ export function getToolMeta(
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),
+      ...(toolCall.cause === 'empty' &&
+        outcome.hasOutput &&
+        !outcome.failed &&
+        !outcome.cancelled && { empty: true }),
       ...outcome,
       ...(isPreparingTool(tc, outcome) && { preparing: true }),
     };
@@ -283,6 +302,8 @@ export function getOutcomeStatus({
 }
 
 export type SpanSummary = SpanOutcome & {
+  /** Calls that finished with nothing to show. */
+  empty: number;
   /** Actual tool calls, excluding reasoning, labels and sparse slots. */
   total: number;
   /** Consecutive uses of the last tool, reset by another tool or an agent handoff.
@@ -371,6 +392,7 @@ export function summarizeSpan(
   };
   let failed = 0;
   let cancelled = 0;
+  let empty = 0;
   let total = 0;
   let trailingToolCount = 0;
   let trailingTool: string | undefined;
@@ -393,6 +415,9 @@ export function summarizeSpan(
     if (meta?.cancelled === true) {
       cancelled += 1;
     }
+    if (meta?.empty === true) {
+      empty += 1;
+    }
   }
-  return { failed, cancelled, total, trailingToolCount, metaOf };
+  return { failed, cancelled, empty, total, trailingToolCount, metaOf };
 }

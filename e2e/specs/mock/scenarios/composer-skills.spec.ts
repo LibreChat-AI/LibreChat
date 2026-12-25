@@ -67,7 +67,7 @@ async function openSkills(page: Page) {
   await textarea.click();
   await textarea.fill('');
   await textarea.pressSequentially('$');
-  const combobox = page.getByRole('combobox', { name: /Select a Skill/ });
+  const combobox = page.getByRole('combobox', { name: /Select a skill/ });
   await expect(combobox).toBeFocused();
   return { textarea, combobox };
 }
@@ -88,7 +88,7 @@ test.describe('skills popover', () => {
       await expect(page.locator('[id="skill-item-1"]')).toHaveAttribute('aria-selected', 'true');
 
       await combobox.press('Escape');
-      await expect(page.getByRole('combobox', { name: /Select a Skill/ })).toHaveCount(0);
+      await expect(page.getByRole('combobox', { name: /Select a skill/ })).toHaveCount(0);
       await expect(textarea).toBeFocused();
     });
   });
@@ -103,7 +103,7 @@ test.describe('skills popover', () => {
       await expect(page.getByRole('option', { name: new RegExp(name) })).toBeVisible();
       await combobox.press('Enter');
 
-      await expect(page.getByRole('combobox', { name: /Select a Skill/ })).toHaveCount(0);
+      await expect(page.getByRole('combobox', { name: /Select a skill/ })).toHaveCount(0);
       await expect(textarea).toBeFocused();
       await expect(textarea).toHaveValue('');
       await expect(
@@ -132,7 +132,7 @@ test.describe('skills popover', () => {
       await expect(combobox).toHaveAttribute('aria-expanded', 'false');
       await combobox.press('Enter');
 
-      await expect(page.getByRole('combobox', { name: /Select a Skill/ })).toHaveCount(0);
+      await expect(page.getByRole('combobox', { name: /Select a skill/ })).toHaveCount(0);
       await expect(textarea).toBeFocused();
     });
   });

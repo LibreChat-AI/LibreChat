@@ -688,7 +688,7 @@ describe('createEndpointsConfigService', () => {
             endpoints: {
               [EModelEndpoint.agents]: {
                 capabilities: [AgentCapabilities.schedule],
-                schedule: { maxPerChat: 3, unattended: true },
+                schedule: { maxPerChat: 3, maxDays: 30, unattended: true },
               },
             },
           }),
@@ -698,7 +698,7 @@ describe('createEndpointsConfigService', () => {
       const agents = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents];
       expect(agents?.capabilities?.includes(AgentCapabilities.schedule)).toBe(isAdvertised);
       /** The Agent Builder shows the limits; who may run unattended is the operator's matter. */
-      expect(agents?.schedule).toEqual({ maxPerChat: 3 });
+      expect(agents?.schedule).toEqual({ maxPerChat: 3, maxDays: 30 });
     });
 
     it.each([

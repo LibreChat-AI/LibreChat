@@ -621,7 +621,7 @@ test.describe('detached subagent activity', () => {
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
             await row.hover();
-            await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+            await row.getByRole('button', { name: 'Conversation menu options' }).click();
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat).toBeVisible();
           }
@@ -650,7 +650,7 @@ test.describe('detached subagent activity', () => {
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
             await row.hover();
-            await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+            await row.getByRole('button', { name: 'Conversation menu options' }).click();
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
           }

@@ -9,9 +9,9 @@ import {
 } from '@librechat/client';
 import type { AgentChannel } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import ChannelStatus, { channelColor, needsAttention } from './ChannelStatus';
 import { formatRecentChatDate } from '~/components/Insights/dates';
 import ConnectionTile from '~/components/Channels/ConnectionTile';
-import ChannelStatus, { statusColors } from './ChannelStatus';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -48,7 +48,11 @@ export function ChannelDetails({ channel }: { channel: AgentChannel }) {
   return (
     <dl className="text-sm">
       <Row label={localize('com_ui_channels_status_label')}>
-        <ChannelStatus status={channel.status} className="text-text-primary text-sm" />
+        <ChannelStatus
+          status={channel.status}
+          attention={needsAttention(channel)}
+          className="text-text-primary text-sm"
+        />
       </Row>
       <Row label={localize('com_ui_channels_connection_type')}>
         {localize(
@@ -109,7 +113,7 @@ export function ChannelHeaderIcon({
           className="relative size-10 shrink-0"
           aria-label={localize('com_ui_channels_connection_details')}
         >
-          <ConnectionTile color={statusColors[channel.status]}>
+          <ConnectionTile color={channelColor(channel)}>
             <SlackIcon className="size-5" />
           </ConnectionTile>
         </Button>

@@ -4,21 +4,30 @@ import { act, renderHook } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { Constants, ReasoningEffort } from 'librechat-data-provider';
 import {
-  replyDraftsByConvoId,
-  pendingQuotesByConvoId,
-  pendingRepliesByConvoId,
-  pendingManualSkillsByConvoId,
-  pendingReasoningOverrideFamily,
   filesFamily,
   presetFamily,
+  detachFirstQueue,
+  settleFirstQueue,
   abortScrollFamily,
+  replyDraftsByConvoId,
   optionSettingsFamily,
   showStopButtonByIndex,
   submissionStartFamily,
+  pendingSteersByConvoId,
+  pendingQuotesByConvoId,
+  liveAppliedSteerIdsAtom,
+  queuedMessagesByConvoId,
+  pendingRepliesByConvoId,
+  pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
+  pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
 import type { TPreset } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
+import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { emptyBook } from '~/components/Exhibit/markup/book';
+import { bookAtom } from '~/components/Exhibit/unsent';
 import useClearStates from '../useClearStates';
 import store from '~/store';
 
@@ -162,5 +171,64 @@ describe('useClearStates', () => {
     expect([0, 1].map((key) => jotaiStore.get(filesFamily(key)).has('kept') || null)).toEqual(
       expected.map((kept) => (kept ? true : null)),
     );
+  });
+
+  it('clears queued messages, first-turn queues, steer atoms, pending composer text, and unsent artifact work', async () => {
+    const jotaiStore = createStore();
+    jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [
+      { id: 'q-1', text: 'first turn follow-up', createdAt: 1 },
+    ]);
+    detachFirstQueue(jotaiStore, 'req-1');
+    jotaiStore.set(queuedMessagesByConvoId('convo-1'), [
+      { id: 'q-2', text: 'queued follow-up', createdAt: 2 },
+    ]);
+    jotaiStore.set(pendingSteersByConvoId('convo-1'), [
+      { steerId: 's-1', text: 'steer', createdAt: 3, status: 'pending' },
+    ]);
+    jotaiStore.set(liveAppliedSteerIdsAtom, ['s-live']);
+    jotaiStore.set(draftsAtom, { 'artifact-1': 'unsaved text' } as never);
+    jotaiStore.set(bookAtom, emptyBook('account/one:1', { width: 800, height: 600 }));
+    jotaiStore.set(pendingComposerTextByConvoId('convo-1'), 'unsent handoff');
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <JotaiProvider store={jotaiStore}>
+        <RecoilRoot>{children}</RecoilRoot>
+      </JotaiProvider>
+    );
+
+    const { result } = renderHook(() => useClearStates(), { wrapper });
+
+    expect(jotaiStore.get(pendingComposerTextByConvoId('convo-1'))).toBe('unsent handoff');
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(jotaiStore.get(queuedMessagesByConvoId('convo-1'))).toEqual([]);
+    expect(settleFirstQueue(jotaiStore, 'req-1', 'convo-new')).toBe(false);
+    expect(jotaiStore.get(queuedMessagesByConvoId('convo-new'))).toEqual([]);
+    expect(jotaiStore.get(pendingSteersByConvoId('convo-1'))).toEqual([]);
+    expect(jotaiStore.get(liveAppliedSteerIdsAtom)).toEqual([]);
+    expect(jotaiStore.get(draftsAtom)).toEqual({});
+    expect(jotaiStore.get(bookAtom)).toBeNull();
+    expect(jotaiStore.get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
+  });
+
+  it('preserves shared browser storage when preserveStorage is set', async () => {
+    localStorage.setItem('textDraft_new', JSON.stringify('other account draft'));
+    const jotaiStore = createStore();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <JotaiProvider store={jotaiStore}>
+        <RecoilRoot>{children}</RecoilRoot>
+      </JotaiProvider>
+    );
+
+    const { result } = renderHook(() => useClearStates(), { wrapper });
+    await act(async () => {
+      await result.current(false, { preserveStorage: true });
+    });
+
+    expect(localStorage.getItem('textDraft_new')).toBe(JSON.stringify('other account draft'));
+    localStorage.clear();
   });
 });

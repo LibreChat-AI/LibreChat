@@ -43,6 +43,7 @@ import { NestedContentContext } from '../nested';
 import { AttachmentGroup } from './Attachment';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
+import { useToolNote } from './note';
 
 export interface SubagentCallProps {
   toolCallId: string;
@@ -257,6 +258,7 @@ export default function SubagentCall({
   const running = !finished && !cancelled;
   const detachedStatusUnknown = backgroundHandle != null && progress == null && !isSubmitting;
   const preparationText = useToolPreparation();
+  const note = useToolNote();
   /** The parent is still writing the call: its brief, and then whom it goes to. */
   const briefing = running && preparationText != null && !call.complete;
   /** The call is written but the child has not reported anything yet. */
@@ -298,7 +300,8 @@ export default function SubagentCall({
     if (running) return localize('com_ui_subagent_running');
     return localize('com_ui_subagent_complete');
   };
-  const headerText = getHeaderText();
+  const headerText =
+    note && finished && !detachedStatusUnknown ? `${getHeaderText()} · ${note}` : getHeaderText();
   /** What the call is waiting on before the child has a row of its own to show. */
   let pendingText: string | undefined;
   if (briefing) {

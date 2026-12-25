@@ -1,6 +1,6 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { RecoilRoot, useRecoilValue } from 'recoil';
 import { getDefaultStore, useAtomValue } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import {
   getReasoningStateKey,
   pendingQuotesByConvoId,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
 import type { TConversation, TMessage } from 'librechat-data-provider';
@@ -23,7 +24,6 @@ import { MessageContext } from '~/Providers/MessageContext';
 import AttachmentRecoveryActions from '../Error/recovery';
 import translation from '~/locales/en/translation.json';
 import { ChatContext } from '~/Providers/ChatContext';
-import store from '~/store';
 
 const catalog = translation as Record<string, string>;
 
@@ -92,7 +92,7 @@ const answer = (messageId: string, parentMessageId: string, fields: Partial<TMes
 let composerHandoff: { text?: string; quotes: string[]; skills: string[] } | undefined;
 function ComposerProbe() {
   composerHandoff = {
-    text: useRecoilValue(store.pendingComposerTextByConvoId('forked')),
+    text: useAtomValue(pendingComposerTextByConvoId('forked')),
     quotes: useAtomValue(pendingQuotesByConvoId('forked')),
     skills: useAtomValue(pendingManualSkillsByConvoId('forked')),
   };
@@ -195,6 +195,7 @@ describe('AttachmentRecoveryActions', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     composerHandoff = undefined;
+    getDefaultStore().set(pendingComposerTextByConvoId('forked'), undefined);
     getDefaultStore().set(pendingQuotesByConvoId('forked'), []);
     getDefaultStore().set(pendingManualSkillsByConvoId('forked'), []);
   });

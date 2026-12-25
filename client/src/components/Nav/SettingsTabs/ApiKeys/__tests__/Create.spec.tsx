@@ -33,10 +33,10 @@ describe('Create', () => {
     );
     expect(getByRole('button', { name: 'Create' })).toBeDisabled();
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: '   ' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: '   ' } });
     expect(getByRole('button', { name: 'Create' })).toBeDisabled();
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'CI key' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'CI key' } });
     expect(getByRole('button', { name: 'Create' })).toBeEnabled();
     expect(mutateAsync).not.toHaveBeenCalled();
   });
@@ -47,7 +47,7 @@ describe('Create', () => {
       <Create onCreated={onCreated} onCancel={jest.fn()} />,
     );
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: '  CI key  ' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: '  CI key  ' } });
     fireEvent.click(getByRole('button', { name: 'Create' }));
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(createdKey));
@@ -68,7 +68,7 @@ describe('Create', () => {
       <Create onCreated={onCreated} onCancel={jest.fn()} />,
     );
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'Strict key' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'Strict key' } });
     const strict = getByRole('checkbox', { name: 'Only run when every MCP server is ready' });
     expect(strict).toHaveAccessibleDescription(/goes on without that server/);
     fireEvent.click(strict);
@@ -84,7 +84,7 @@ describe('Create', () => {
       <Create onCreated={onCreated} onCancel={jest.fn()} />,
     );
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'Own chats' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'Own chats' } });
     const own = getByRole('checkbox', { name: 'Only chats this key has taken part in' });
     expect(own).not.toBeChecked();
     expect(own).toHaveAccessibleDescription(/can't change this after you create the key/);
@@ -108,7 +108,7 @@ describe('Create', () => {
     const { getByRole, getByLabelText } = render(
       <Create onCreated={onCreated} onCancel={jest.fn()} />,
     );
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'CI key' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'CI key' } });
     fireEvent.click(getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
     expect(onCreated).not.toHaveBeenCalled();

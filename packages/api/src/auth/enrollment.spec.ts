@@ -33,7 +33,7 @@ beforeAll(async () => {
   process.env.JWT_REFRESH_SECRET = 'enrollment-spec-refresh-secret';
   process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
 });

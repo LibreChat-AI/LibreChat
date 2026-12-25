@@ -267,11 +267,11 @@ async function grant(
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   // The indexes the schema declares: neither of the two earlier releases held every row by, so
   // a subscription's runs can be put on record. The tests of a collection that has them build them.
-  await mongoose.models.ScheduleRun.init();
+  await mongoose.models.ScheduleRun.createIndexes();
 }, DB_SETUP_TIMEOUT_MS);
 
 describe('signed Linear Stop before run admission', () => {

@@ -59,7 +59,7 @@ async function playbackRate(page: Page, theme: ThemeChoice, mode: Mode): Promise
     timeout: 15000,
   });
   await dialog.getByRole('tab', { name: 'Speech' }).click();
-  const input = dialog.getByRole('spinbutton', { name: 'Audio Playback Rate' });
+  const input = dialog.getByRole('spinbutton', { name: 'Audio playback rate' });
   await expect(input).toBeVisible();
   await expect(input).toBeEnabled();
   return input;
@@ -116,7 +116,7 @@ test.describe('InputNumber option variant focus', () => {
       const resting = await backgroundOf(wrapper);
       expect(resting).not.toBe(focusedFill);
 
-      await page.getByRole('slider', { name: 'Audio Playback Rate' }).focus();
+      await page.getByRole('slider', { name: 'Audio playback rate' }).focus();
       await page.keyboard.press('Tab');
       await expect(input).toBeFocused();
       await expect.poll(() => backgroundOf(wrapper)).toBe(focusedFill);

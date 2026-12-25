@@ -30,7 +30,7 @@ describe('Feedback', () => {
   beforeEach(() => handleFeedback.mockReset());
 
   it.each([
-    ['Love this', 'thumbsUp', 'Accurate and Reliable', 'accurate_reliable'],
+    ['Love this', 'thumbsUp', 'Accurate and reliable', 'accurate_reliable'],
     ['Needs improvement', 'thumbsDown', "Didn't match my request", 'not_matched'],
   ])('sends the tag picked in the %s panel', async (row, rating, tag, key) => {
     render(
@@ -59,7 +59,7 @@ describe('Feedback', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /^Love this selected$/i }));
     const panel = await screen.findByRole('menu', { name: 'Love this' });
     expect(
-      await within(panel).findByRole('menuitem', { name: /^Accurate and Reliable selected$/i }),
+      await within(panel).findByRole('menuitem', { name: /^Accurate and reliable selected$/i }),
     ).toBeVisible();
   });
 
@@ -86,7 +86,7 @@ describe('Feedback', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Love this' }));
     const panel = await screen.findByRole('menu', { name: 'Love this' });
-    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Accurate and Reliable' }));
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Accurate and reliable' }));
     const rated = await screen.findByRole('menuitem', { name: /^Love this selected$/i });
     await waitFor(() => expect(rated).toHaveFocus());
 

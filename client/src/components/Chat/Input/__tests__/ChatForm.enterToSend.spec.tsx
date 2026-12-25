@@ -201,8 +201,8 @@ describe('ChatForm textarea identity', () => {
     await userEvent.type(textarea, 'one{Shift>}{Enter}{/Shift}two');
     expect(textarea).toHaveValue('one\ntwo');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Collapse Chat' }));
-    expect(await screen.findByRole('button', { name: 'Expand Chat' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Collapse chat' }));
+    expect(await screen.findByRole('button', { name: 'Expand chat' })).toBeInTheDocument();
     expect(screen.getByTestId('text-input')).toBe(textarea);
 
     act(() => {

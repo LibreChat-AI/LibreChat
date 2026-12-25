@@ -8,7 +8,7 @@ import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
-import { onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
+import { hasEnd, onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { PreflightError } from '~/agents/authority/preflight';
@@ -162,6 +162,7 @@ export async function fireSchedule(
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     scheduleId: schedule.id,
+    endsAt: schedule.endsAt,
     after: new Date(Math.max(now.getTime(), scheduledFor.getTime())),
   });
   // Every worker-side schedule write is fenced on the claim token so a stale
@@ -257,8 +258,8 @@ export async function fireSchedule(
     return { fired: false, skipped: 'workspace_enable_required' };
   }
 
-  // For a one-time schedule, no next occurrence means that this is the only one.
-  if (nextRunAt == null && onceAt(schedule.cadence) == null) {
+  // For a schedule that ends, no next occurrence means that this is the last one.
+  if (nextRunAt == null && !hasEnd(schedule)) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();
     return { fired: false, error: 'No next occurrence computable' };
@@ -430,7 +431,7 @@ export async function fireSchedule(
         );
     }
 
-    if (await deps.isOutOfBalance(user)) {
+    if (await deps.isOutOfBalance(user, schedule.agent_id)) {
       // Revalidate BEFORE writing the skip. Everything above (user, config, permission
       // and balance lookups) can outlast the 5-minute lease, and a skip is not a no-op:
       // it stamps the card and walks the balance-skip streak toward auto-disable. Under

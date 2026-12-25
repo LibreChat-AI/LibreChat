@@ -36,6 +36,7 @@ const FIELDS: Record<Capability, Field[]> = {
       strictest: 'high',
       fallback: 1,
     },
+    { key: 'maxDays', label: 'com_agents_automation_max_ahead', strictest: 'low' },
   ],
   [AgentCapabilities.subscribe]: [
     { key: 'maxPerChat', label: 'com_agents_automation_max_followed', strictest: 'low' },

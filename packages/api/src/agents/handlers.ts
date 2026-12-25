@@ -85,6 +85,7 @@ import type { RunFileSession } from './files/session';
 import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
+import type { CallTrack } from '~/insights/tools';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -201,11 +202,11 @@ import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities'
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
-import { bindToolUsage, createCallUsage } from '~/insights/tools';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
+import { trackCalls, bindCallTrack } from '~/insights/tools';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
@@ -6208,6 +6209,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   } = handlerOptions;
   /** Kept by each task this run sends to the background, for the turn that reports it. */
   const trigger = captureTrigger(runContext);
+  const callTrack: CallTrack = { causes: new Map(), usage: handlerOptions.turnUsage };
 
   const handler: EventHandler = {
     handle: async (_event: string, data: ToolExecuteBatchRequest) => {
@@ -6269,7 +6271,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
        * {@link createSkillFilesHandoff}); `undefined` leaves every other batch
        * fully concurrent. */
       let skillFilesHandoff: SkillFilesHandoff | undefined;
-      const calls = createCallUsage(options.turnUsage, toolCalls, runSignal);
+      const calls = trackCalls(callTrack, toolCalls, runSignal);
       /** Reports a settled result so the agent graph can emit that call's
        * completion immediately instead of waiting for the whole batch;
        * `resolve` below remains the authoritative batch outcome. */
@@ -6278,7 +6280,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
          * the one place that observes a `skill` call settling whatever path
          * produced its result, including the filtered and error paths. */
         skillFilesHandoff?.record(result);
-        calls?.report(result);
+        calls.report(result);
         try {
           onResult?.(result);
         } catch (callbackError) {
@@ -6314,7 +6316,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               return;
             }
             const toolNames = [...new Set(allowedToolCalls.map((tc) => tc.name))];
-            calls?.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
+            calls.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
             const runFileSharingActive = runFiles?.isActive() === true;
             if (runFileSharingActive) {
@@ -6401,7 +6403,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               );
             }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
-            calls?.know([...toolMap.keys(), ...(mcpSignIns?.keys() ?? []), ...HOST_FILE_TOOLS]);
+            calls.know([...toolMap.keys(), ...(mcpSignIns?.keys() ?? []), ...HOST_FILE_TOOLS]);
             const loadedConfigurable = toolConfigurable as Record<string, unknown> | undefined;
             const authoredScopeKey = JSON.stringify(authoredScope);
             let resumedSkillConfigurable = resumedSkillConfigurables.get(authoredScopeKey);
@@ -6580,7 +6582,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             /** Provenance is the resolved tool instance, never the output. */
             const recordAttachedCommand = (tc: ToolCallRequest, tool: unknown): void => {
               if (!isAttachedWorkspaceBashTool(tool)) return;
-              calls?.command(tc.id);
+              calls.command(tc.id);
               if (tc.stepId) attachedCommandStepIds?.add(tc.stepId);
             };
             const authoringQueues = new Map<string, Promise<void>>();
@@ -6681,7 +6683,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   ? undefined
                   : backgroundTaskRegistry.reserveCapacity(registration);
               if (capacityAdmission != null && 'atCapacity' in capacityAdmission) {
-                calls?.refuse(tc.id);
+                calls.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6720,7 +6722,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               if (detachedReservation?.status === 'terminal') {
-                calls?.skip(tc.id);
+                calls.skip(tc.id);
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
@@ -6743,7 +6745,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
-                calls?.skip(tc.id);
+                calls.skip(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6777,7 +6779,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (detachedReservation?.status === 'reserved') {
                   throw new Error('Detached Event Actor lost its pre-admitted background capacity');
                 }
-                calls?.refuse(tc.id);
+                calls.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6785,7 +6787,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               const { task, isNew } = created;
-              if (!isNew) calls?.skip(tc.id);
+              if (!isNew) calls.skip(tc.id);
               let completionPreregistered = task.completionWakeup === true;
               let completionAdmission: BackgroundToolWakeupAdmission | undefined;
               if (isNew) {
@@ -7253,7 +7255,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 invokePromise = invokePromise.finally(() =>
                   finishToolApprovalDispatch(approvalDispatch),
                 );
-                calls?.settle(tc.id, invokePromise, () => backgroundAbortSource);
+                calls.settle(tc.id, invokePromise, () => backgroundAbortSource);
                 const persistDetachedTerminal = async (
                   input:
                     | { status: 'succeeded'; result: unknown }
@@ -8008,7 +8010,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   const signIn = mcpSignIns?.get(tc.name);
                   if (signIn) {
                     try {
-                      calls?.start(tc.id);
+                      calls.start(tc.id);
                       const { content, toolAdditions } = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         () =>
@@ -8022,7 +8024,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return { toolCallId: tc.id, status: 'success', content, toolAdditions };
                     } catch {
                       /** It only rejects when the run was stopped while the user was asked. */
-                      calls?.stop(tc.id);
+                      calls.stop(tc.id);
                       return runSignal?.reason instanceof SteerToolInterrupt
                         ? interruptedToolResult(tc.id)
                         : errorResult(tc, 'The sign-in was stopped.');
@@ -8074,7 +8076,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     let handlerResult: ToolExecuteResult;
                     try {
-                      calls?.start(tc.id);
+                      calls.start(tc.id);
                       handlerResult = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         async () => {
@@ -8141,7 +8143,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         { signal: runSignal },
                       );
                     } catch (toolError) {
-                      if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
+                      if (isOwnedAbortError(toolError, runSignal)) calls.stop(tc.id);
                       if (toolError instanceof ContentFilterError) {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                           name: toolError.name,
@@ -8444,7 +8446,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
-                    calls?.start(tc.id);
+                    calls.start(tc.id);
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
                       () =>
@@ -8561,7 +8563,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       }),
                     };
                   } catch (toolError) {
-                    if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
+                    if (isOwnedAbortError(toolError, runSignal)) calls.stop(tc.id);
                     if (toolError instanceof ContentFilterError) {
                       logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                         name: toolError.name,
@@ -8662,7 +8664,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             resolve(results);
           } catch (error) {
             logger.error('[ON_TOOL_EXECUTE] Fatal error:', error);
-            calls?.drop();
+            calls.drop();
             reject(error as Error);
           }
         });
@@ -8673,7 +8675,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
-  bindToolUsage(handler, handlerOptions.turnUsage);
+  bindCallTrack(handler, callTrack);
   bindCalculatorLoader(handler, loadTools, (call, req, content) =>
     content === undefined
       ? filteredToolArgumentsResult(call, req, call.args) != null

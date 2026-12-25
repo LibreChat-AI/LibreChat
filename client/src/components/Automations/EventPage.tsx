@@ -234,9 +234,9 @@ function EventPageBody({
   const derivedTitle =
     f.events.length > 0
       ? subscriptionTitle({ events: f.events }, localize)
-      : localize('com_ui_events_add');
+      : localize('com_ui_automations_new');
   const title = current != null && !isNew ? subscriptionTitle(current, localize) : derivedTitle;
-  const agentName = agents?.[f.agentId]?.name || f.agentId;
+  const agentName = agents?.[f.agentId]?.name || localize('com_ui_agent');
 
   const insertPlaceholder = (placeholder: string) => {
     const field = promptRef.current;

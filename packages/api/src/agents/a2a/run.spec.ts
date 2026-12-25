@@ -626,6 +626,52 @@ describe('A2A run', () => {
       expect(server.calls()).toEqual(['SendStreamingMessage']);
     });
 
+    it('counts returned files together against the endpoint total size limit', async () => {
+      const stored: Array<Record<string, unknown>> = [];
+      const a2aFiles = createA2AFileHost({
+        req: {
+          user: { id: 'user-1', role: 'USER' },
+          config: {
+            fileConfig: {
+              endpoints: {
+                agents: { fileSizeLimit: 0.0001, totalSizeLimit: 0.0001 },
+              },
+            },
+          },
+        },
+        agentId: 'agent-1',
+        getInputs: () => [],
+        loadFiles: async () => [],
+        filterFiles: async ({ files }: { files: unknown[] }) => files,
+        findFileById: async () => null,
+        getFileStrategy: () => 'local',
+        getStrategyFunctions: () => ({
+          saveBuffer: async ({ fileName }: { fileName: string }) => `/uploads/${fileName}`,
+        }),
+        createFile: async (doc: Record<string, unknown>) => {
+          stored.push(doc);
+          return doc;
+        },
+        getRetentionExpiry: async () => ({}),
+      } as unknown as Parameters<typeof createA2AFileHost>[0]);
+      const first = {
+        content: { $case: 'raw', value: Buffer.from(`<h1>${'a'.repeat(70)}</h1>`) },
+        filename: 'a.html',
+        mediaType: 'text/html',
+      };
+      const second = {
+        content: { $case: 'raw', value: Buffer.from(`<h1>${'b'.repeat(70)}</h1>`) },
+        filename: 'b.html',
+        mediaType: 'text/html',
+      };
+      const server = await returning(() => [first, second]);
+      const { start, toolEnds } = await build({ server }, { a2aFiles });
+      await start();
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ filename: 'a.html', text: first.content.value.toString() });
+      expect(JSON.stringify(toolEnds)).toContain('b.html: could not be stored');
+    });
+
     it('fetches an address only when told to, without our credentials', async () => {
       const url = (origin: string) => [
         {
@@ -811,6 +857,94 @@ describe('A2A run', () => {
       await expect(second.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
       release();
       await running;
+    });
+
+    it('reports a response over maxResponseBytes as too large', async () => {
+      const server = await serve((script) => {
+        script.artifact('x'.repeat(12_000), { last: true });
+        script.status(TaskState.TASK_STATE_COMPLETED);
+      });
+      const { start } = await build({
+        server,
+        options: { maxArtifactBytes: 1024, maxFileBytes: 1024 },
+      });
+      await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_TOO_LARGE });
+    });
+
+    it('re-reads a cached card after a call fails against its old interface', async () => {
+      let version = 1;
+      let cardReads = 0;
+      const { createServer, request: httpRequest } = await import('node:http');
+      const live = await serve(answering('Updated.'));
+      const liveUrl = new URL(`${live.origin}/rpc`);
+      const proxy = createServer((req, res) => {
+        if (req.url === '/.well-known/agent-card.json') {
+          cardReads += 1;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              name: 'Rotating',
+              description: 'Rotates its RPC path',
+              version: String(version),
+              capabilities: { streaming: true },
+              defaultInputModes: ['text/plain'],
+              defaultOutputModes: ['text/plain'],
+              skills: [],
+              supportedInterfaces: [
+                {
+                  url: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/rpc-v${version}`,
+                  protocolBinding: 'JSONRPC',
+                  protocolVersion: '1.0',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (req.url !== `/rpc-v${version}`) {
+          res.writeHead(404).end();
+          return;
+        }
+        const upstream = httpRequest(
+          {
+            hostname: liveUrl.hostname,
+            port: liveUrl.port,
+            path: liveUrl.pathname,
+            method: 'POST',
+            headers: { ...req.headers, host: liveUrl.host },
+          },
+          (upstreamRes) => {
+            res.writeHead(upstreamRes.statusCode ?? 500, upstreamRes.headers);
+            upstreamRes.pipe(res);
+          },
+        );
+        req.pipe(upstream);
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+      const { port } = proxy.address() as { port: number };
+      const address = `127.0.0.1:${port}`;
+      const options = {
+        card: `http://${address}/.well-known/agent-card.json`,
+        allowedAddresses: [address],
+        cardTtlMs: 60_000,
+      };
+      try {
+        const first = await build({ server: live, options });
+        await first.start();
+        expect(first.answer()).toBe('Updated.');
+        expect(cardReads).toBe(1);
+
+        version = 2;
+        const stale = await build({ server: live, options });
+        await expect(stale.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+
+        const refreshed = await build({ server: live, options });
+        await refreshed.start();
+        expect(refreshed.answer()).toBe('Updated.');
+        expect(cardReads).toBe(2);
+      } finally {
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      }
     });
   });
 });

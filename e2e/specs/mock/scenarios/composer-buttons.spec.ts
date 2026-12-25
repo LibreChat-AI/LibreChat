@@ -143,7 +143,7 @@ test.describe('composer controls on the shared Button', () => {
     await openComposer(page);
     await page.getByRole('button', { name: 'Attach and tools' }).click();
     const palette = page.getByRole('dialog', { name: 'Attach and tools' });
-    const runCode = palette.getByRole('button', { name: 'Run Code', exact: true });
+    const runCode = palette.getByRole('button', { name: 'Run code', exact: true });
     await expect(runCode).toBeVisible();
     expect(await box(runCode)).toMatchObject({
       radius: '8px',

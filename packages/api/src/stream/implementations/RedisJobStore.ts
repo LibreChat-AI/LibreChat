@@ -11,8 +11,8 @@ import {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
+import type { Agents, ToolCause } from 'librechat-data-provider';
 import type { StandardGraph } from '@librechat/agents';
-import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type {
   FixedResumeOutcome,
@@ -96,6 +96,7 @@ import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
+import { parseA2APausedTasks } from '~/agents/a2a/run';
 import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
@@ -5145,6 +5146,7 @@ export class RedisJobStore implements IJobStoreV2 {
           status?: Agents.RunStepClosedStatus;
           created_at?: number;
           closed_at?: number;
+          cause?: ToolCause;
         };
         const index = closed.id != null ? replayedStepIndices.get(closed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
@@ -6487,6 +6489,7 @@ export class RedisJobStore implements IJobStoreV2 {
       contextUsage: data.contextUsage || undefined,
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
+      a2aPausedTasks: parseA2APausedTasks(data.a2aPausedTasks),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
       resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,

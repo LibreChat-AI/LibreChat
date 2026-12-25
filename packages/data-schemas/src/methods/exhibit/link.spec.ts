@@ -36,7 +36,7 @@ let Version: mongoose.Model<IArtifactVersion>;
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   const models = createModels(mongoose);
   Link = models.ArtifactLink;
   Version = models.ArtifactVersion;

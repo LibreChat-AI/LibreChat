@@ -29,7 +29,7 @@ describe('CreateKeyDialog', () => {
 
   it('renders nothing when closed', () => {
     const { queryByRole } = render(<CreateKeyDialog open={false} onOpenChange={jest.fn()} />);
-    expect(queryByRole('heading', { name: 'Create API Key' })).not.toBeInTheDocument();
+    expect(queryByRole('heading', { name: 'Create API key' })).not.toBeInTheDocument();
   });
 
   it('creates a key, reveals it, and closes on done', async () => {
@@ -38,9 +38,9 @@ describe('CreateKeyDialog', () => {
       <CreateKeyDialog open onOpenChange={onOpenChange} />,
     );
 
-    expect(getByRole('heading', { name: 'Create API Key' })).toBeInTheDocument();
+    expect(getByRole('heading', { name: 'Create API key' })).toBeInTheDocument();
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'CI key' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'CI key' } });
     fireEvent.click(getByRole('button', { name: 'Create' }));
 
     await waitFor(() =>

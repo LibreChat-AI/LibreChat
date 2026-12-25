@@ -287,7 +287,7 @@ export default function Row({
               {item.name}
             </span>
             <span dir="auto" className="text-text-secondary truncate text-xs font-normal">
-              {item.when} · {agentName}
+              {[item.when, agentName].filter(Boolean).join(' · ')}
             </span>
           </span>
         </span>

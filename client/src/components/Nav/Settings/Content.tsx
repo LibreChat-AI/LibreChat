@@ -58,7 +58,7 @@ export default function Content({
         ) : (
           <div className="text-text-primary text-sm">
             {results.map(({ entry, label }) => {
-              const Cmp = entry.Component;
+              const Cmp = entry.Result ?? entry.Component;
               const tabMeta = TABS.find((t) => t.id === entry.tab)!;
               const sectionMeta = tabMeta.sections.find((s) => s.id === entry.section);
               return (

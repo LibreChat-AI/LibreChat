@@ -13,7 +13,7 @@ import {
   grantLabels,
   runsAsApproved,
 } from '~/components/SidePanel/Agents/Events/labels';
-import { describeCadence } from '~/components/SidePanel/Schedules/cadence';
+import { describeSchedule } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
 import { resultWords } from './results';
@@ -103,14 +103,7 @@ export function scheduleItem(
     kind: 'schedule',
     name: schedule.name,
     agentId: schedule.agent_id,
-    when: describeCadence(
-      schedule.cadence,
-      localize,
-      locale,
-      hour12,
-      weekStartsOn,
-      schedule.timezone,
-    ),
+    when: describeSchedule(schedule, localize, locale, hour12, weekStartsOn),
     enabled: schedule.enabled,
     finished: schedule.finishedAt != null,
     attention,

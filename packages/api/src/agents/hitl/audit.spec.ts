@@ -27,7 +27,7 @@ let manager: GenerationJobManagerClass;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
   const user = await mongoose.models.User.create({

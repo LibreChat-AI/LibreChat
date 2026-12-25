@@ -1,7 +1,8 @@
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { useChatSurface } from '@librechat/chat/react';
 import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
+import { createStore, Provider as JotaiProvider, useAtomValue } from 'jotai';
+import { pendingComposerTextByConvoId, useChatSurface } from '@librechat/chat/react';
 import type { ChatSurface } from '@librechat/chat/react';
 import AppChatSurface from '../Surface';
 import store from '~/store';
@@ -11,6 +12,7 @@ import store from '~/store';
  *  preferences and drives the real shell when the feature asks. */
 describe('AppChatSurface', () => {
   const renderSurface = () => {
+    const jotaiStore = createStore();
     const seen = { current: null as ChatSurface | null };
     const app = {
       artifactsVisible: true as boolean,
@@ -25,7 +27,7 @@ describe('AppChatSurface', () => {
     const AppObserver = () => {
       app.artifactsVisible = useRecoilValue(store.artifactsVisibility);
       app.currentArtifactId = useRecoilValue(store.currentArtifactId);
-      app.handedOff = useRecoilValue(store.pendingComposerTextByConvoId('continued-chat'));
+      app.handedOff = useAtomValue(pendingComposerTextByConvoId('continued-chat'));
       return null;
     };
     const Preferences = () => {
@@ -43,13 +45,15 @@ describe('AppChatSurface', () => {
     };
 
     render(
-      <RecoilRoot>
-        <AppObserver />
-        <Preferences />
-        <AppChatSurface>
-          <Consumer />
-        </AppChatSurface>
-      </RecoilRoot>,
+      <JotaiProvider store={jotaiStore}>
+        <RecoilRoot>
+          <AppObserver />
+          <Preferences />
+          <AppChatSurface>
+            <Consumer />
+          </AppChatSurface>
+        </RecoilRoot>
+      </JotaiProvider>,
     );
     return { seen, app };
   };
