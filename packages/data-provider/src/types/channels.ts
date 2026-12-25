@@ -339,6 +339,13 @@ export function isSlackAppVerified(
   return Boolean(channel.slack && (channel.workspaceId || channel.slack.appIdVerified === true));
 }
 
+/** Whether Slack has yet to name the app of a channel with its own bot token. */
+export function isSlackAppUnanswered(
+  channel: Pick<SlackAgentChannel, 'workspaceId' | 'slack'>,
+): boolean {
+  return Boolean(channel.slack && !channel.workspaceId && channel.slack.appIdVerified == null);
+}
+
 export interface DiscordDestination {
   applicationId: string;
   guildId: string;

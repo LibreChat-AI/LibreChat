@@ -5,6 +5,7 @@ import {
   slackRunActorSchema,
   sameChannelRunActor,
   channelActorMatchesChannel,
+  isSlackAppUnanswered,
   responseReviewDecisionSchema,
   BACKGROUND_SIGN_IN_PATH,
   CHANNEL_SIGN_IN_REQUIRED,
@@ -43,6 +44,7 @@ import type { createChannelArtifactService } from './artifacts';
 import type { ChannelInboundFileService } from './inboundFiles';
 import type { ChannelResponseProjection } from './responses';
 import type { SlackProfileReader } from './slackProfile';
+import type { ChannelResolveOptions } from './identity';
 import type { ChannelServiceGuard } from './types';
 import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
@@ -68,7 +70,7 @@ export interface ChannelRunDependencies {
   resolvePrincipal: (
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
-    options?: { slide?: boolean },
+    options?: ChannelResolveOptions,
   ) => Promise<ChannelRunPrincipal | null>;
   /**
    * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
@@ -533,6 +535,7 @@ export async function hasChannelRunAuthority(
   channel: AgentChannelRecord,
   run: ChannelRunRecord,
   resolve: ChannelRunDependencies['resolvePrincipal'],
+  options?: ChannelResolveOptions,
 ): Promise<boolean> {
   if (
     run.errorCode === 'channel_authority_changed' ||
@@ -540,7 +543,7 @@ export async function hasChannelRunAuthority(
     run.workspaceId !== channel.workspaceId
   )
     return false;
-  const principal = await resolve(channel, run.admission.actor);
+  const principal = await resolve(channel, run.admission.actor, options);
   return Boolean(
     principal &&
       principal.userId === run.principal.userId &&
@@ -615,10 +618,14 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }
     return view;
   }
+  /** Ends a refused run, unless all it lacks is Slack's answer about an app: that one waits. */
   async function retireAuthorityLost(
+    channel: AgentChannelRecord,
     run: ChannelRunRecord,
     fence: Parameters<ChannelRunStorage['markAuthorityLost']>[1],
   ) {
+    if (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal, { unanswered: true }))
+      return;
     const stopped = await deps.storage.markAuthorityLost(run.tenantId, fence, now());
     if ((await deps.retireForAuthorityLoss(stopped)) === 'stopped')
       await deps.storage.finishAuthorityLost(run.tenantId, fence, now());
@@ -667,7 +674,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       return null;
     }
     if (!(await hasAuthority(channel, run))) {
-      await retireAuthorityLost(run, fence.data);
+      await retireAuthorityLost(channel, run, fence.data);
       res.status(403).json({ error: 'channel_authority_changed' });
       return null;
     }
@@ -937,6 +944,10 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_run_claim' });
         return;
       }
+      if (isSlackAppUnanswered(channel)) {
+        res.status(204).end();
+        return;
+      }
       const run = await deps.storage.claim(
         channel.tenantId ?? '_',
         channel.channelId,
@@ -949,7 +960,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       if (!(await hasAuthority(channel, run))) {
-        await retireAuthorityLost(run, {
+        await retireAuthorityLost(channel, run, {
           runId: run.runId,
           owner: run.leaseOwner!,
           epoch: run.leaseEpoch,
@@ -1109,7 +1120,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       let cleanupDecision: 'keep' | 'delete' | 'verify' = 'delete';
       try {
         if (!(await hasAuthority(channel, binding.run))) {
-          await retireAuthorityLost(binding.run, binding.fence);
+          await retireAuthorityLost(channel, binding.run, binding.fence);
           res.status(403).json({ error: 'channel_authority_changed' });
           return;
         }
@@ -1446,7 +1457,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         }
       }
       if (!(await hasAuthority(channel, run))) {
-        await retireAuthorityLost(run, fence);
+        await retireAuthorityLost(channel, run, fence);
         res.status(403).json({ error: 'channel_authority_changed' });
         return;
       }
@@ -1462,7 +1473,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           delete result.snapshot.summary;
         }
         if (!(await hasAuthority(channel, run))) {
-          await retireAuthorityLost(run, fence);
+          await retireAuthorityLost(channel, run, fence);
           res.status(403).json({ error: 'channel_authority_changed' });
           return;
         }

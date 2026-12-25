@@ -3,6 +3,7 @@ import {
   PermissionTypes,
   PermissionBits,
   isSlackAppVerified,
+  isSlackAppUnanswered,
   channelConfigSchema,
   channelActorMatchesChannel,
 } from 'librechat-data-provider';
@@ -21,7 +22,7 @@ import type {
   ChannelRunPrincipal,
   ChannelConfig,
 } from 'librechat-data-provider';
-import type { ChannelIdentityDependencies } from './identity';
+import type { ChannelIdentityDependencies, ChannelResolveOptions } from './identity';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { createChannelIdentityService } from './identity';
 import { allowsEvent } from './threadText';
@@ -82,7 +83,7 @@ export interface ChannelAuthority {
   resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
-    options?: { slide?: boolean },
+    options?: ChannelResolveOptions,
   ): Promise<ChannelRunPrincipal | null>;
   /**
    * Resolves a Slack user's live-eligible LibreChat identity across a shared workspace.
@@ -101,27 +102,30 @@ export interface ChannelAuthority {
 
 export function createChannelAuthority(deps: ChannelAuthorityDependencies): ChannelAuthority {
   const defaults = channelConfigSchema.parse({});
+  const hasUsableApp = (channel: Parameters<typeof isSlackAppVerified>[0], unanswered: boolean) =>
+    isSlackAppVerified(channel) || (unanswered && isSlackAppUnanswered(channel));
   async function isTrustedLinkOrigin(
     actor: ChannelExternalIdentity,
     verified = false,
+    unanswered = false,
   ): Promise<boolean> {
     const channel = await deps.channels.getAgentChannelMetadata(actor.channelId);
     if (!channel) return verified;
     return (
       channel.type === 'slack' &&
-      isSlackAppVerified(channel) &&
+      hasUsableApp(channel, unanswered) &&
       (channel.tenantId || '_') === actor.tenantId &&
       channel.slack?.teamId === actor.teamId &&
       channel.slack?.appId === actor.appId
     );
   }
-  async function current(identity: ChannelExternalIdentity) {
+  async function current(identity: ChannelExternalIdentity, unanswered = false) {
     if (identity.provider !== undefined) return null;
     const channel = await deps.channels.getAgentChannelMetadata(identity.channelId);
     return channel &&
       channel.type === 'slack' &&
       channel.status === 'active' &&
-      isSlackAppVerified(channel) &&
+      hasUsableApp(channel, unanswered) &&
       (channel.tenantId || '_') === identity.tenantId &&
       channel.agentId === identity.agentId &&
       channel.slack?.teamId === identity.teamId &&
@@ -184,10 +188,10 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
   const identity = createChannelIdentityService({
     storage: deps.identityStorage,
     reply: deps.reply,
-    channelIsCurrent: async (actor) => Boolean(await current(actor)),
+    channelIsCurrent: async (actor, unanswered) => Boolean(await current(actor, unanswered)),
     isTrustedLinkOrigin,
-    canUse: async (actor, userId) => {
-      const channel = await current(actor);
+    canUse: async (actor, userId, unanswered) => {
+      const channel = await current(actor, unanswered);
       if (!channel || (channel.credentialMode === 'shared' && channel.createdBy !== userId))
         return false;
       const user = await loadEligibleUser(actor.tenantId, userId);
@@ -262,7 +266,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
   async function resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
-    options?: { slide?: boolean },
+    options?: ChannelResolveOptions,
   ): Promise<ChannelRunPrincipal | null> {
     if (channel.type !== 'slack' || !channelActorMatchesChannel(channel, actor)) return null;
     const linked = await identity.resolve(

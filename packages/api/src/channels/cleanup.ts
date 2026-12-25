@@ -51,7 +51,7 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
             if (stopped) return true;
             const config = channelWorkerSettings(await deps.getWorkerSettings());
             const pageSize = Math.min(config.cleanup.batchSize, config.maxMetadataPageSize);
-            // Before the runs: a run has no authority until Slack vouches for its channel's app.
+            // First, so that a run can start in the same scan that confirms its channel.
             let checked = true;
             try {
               checked =
@@ -84,9 +84,12 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
                     );
                     if (!run) return;
                     const channel = await deps.channels.getAgentChannelMetadata(target.channelId);
+                    // A run whose channel Slack has not answered about cannot start, but waits.
                     if (
                       channel &&
-                      (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal)) &&
+                      (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal, {
+                        unanswered: true,
+                      })) &&
                       (await deps.isCredentialCurrent(run))
                     )
                       return;
