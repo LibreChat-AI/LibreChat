@@ -11,6 +11,7 @@ import { initializeCustom } from '../custom/initialize';
 import { initializeGoogle } from '../google/initialize';
 import { initializeOpenAI } from '../openai/initialize';
 import { getCustomEndpointConfig } from '~/app/config';
+import { pickModelParameters } from './parameters';
 import { resolveEndpointRuntime } from '~/types';
 
 /**
@@ -194,17 +195,15 @@ export function resolveTitleConfig({
   );
   const pick = <K extends keyof TitleConfig>(field: K): TitleConfig[K] =>
     layers.find((layer) => layer[field] != null)?.[field];
-  const routingIndex = layers.findIndex(
-    (layer) => layer.titleEndpoint != null || layer.titleModel != null,
-  );
-  const routing = layers[routingIndex];
-  const parameterLayers = routing == null ? layers : layers.slice(0, routingIndex + 1);
+  const routing = layers.find((layer) => layer.titleEndpoint != null || layer.titleModel != null);
   return {
     titleConvo: pick('titleConvo'),
     titleEndpoint: routing?.titleEndpoint,
     titleModel: routing?.titleModel,
-    titleModelParameters: parameterLayers.find((layer) => layer.titleModelParameters != null)
-      ?.titleModelParameters,
+    titleModelParameters: pickModelParameters(layers, 'titleModelParameters', [
+      'titleEndpoint',
+      'titleModel',
+    ]),
     titleMethod: pick('titleMethod'),
     titlePrompt: pick('titlePrompt'),
     titlePromptTemplate: pick('titlePromptTemplate'),

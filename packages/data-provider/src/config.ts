@@ -1142,7 +1142,11 @@ export const baseEndpointSchema = z.object({
   activityLabel: z.boolean().optional(),
   /** Model used to write activity labels. Defaults to `titleModel`, then the agent's model. */
   activityModel: z.string().optional(),
-  /** Model settings for activity labels. Labels that run on `titleModel` default to its settings. */
+  /**
+   * Model settings for activity labels. Labels that run on `titleModel` default to its settings.
+   * As with `titleModelParameters`, the settings of every label are ignored when a higher config
+   * level names the model or endpoint that the label runs on.
+   */
   activityModelParameters: sideCallModelParametersSchema.optional(),
   /** Endpoint whose credentials the label model runs on. Defaults to the agent's endpoint. */
   activityEndpoint: z.string().optional(),
