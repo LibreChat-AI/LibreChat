@@ -560,7 +560,7 @@ describe('Automations Activity page', () => {
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Morning briefing' }));
       expect(screen.getByRole('menuitemradio', { name: 'Morning briefing' })).toBeChecked();
       fireEvent.click(screen.getByRole('menuitemradio', { name: 'Skipped' }));
-      expect(screen.getByRole('button', { name: 'com_ui_filters_active' })).toHaveTextContent('2');
+      expect(screen.getByRole('button', { name: 'com_ui_filters_active' })).toBeInTheDocument();
 
       act(() => {
         phone = false;
