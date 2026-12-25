@@ -8,8 +8,8 @@ const RING = 'focus-visible:ring-text-primary rounded-xs focus-visible:ring-2';
 /**
  * What an activity row is about, below its name: what it links to, who and what took part, and
  * why it ended as it did. Names keep their own direction; the rest follows the interface.
- * A phone has no tooltip, so there the reason has its own lines and the time joins the first;
- * a link keeps that line to itself, and the names move down to the reason.
+ * A phone has no tooltip, so there the names and the reason wrap instead of being cut, and the
+ * time follows the names; beside a link it follows that, and the names move down to the reason.
  */
 export default function Line({
   item,
@@ -47,17 +47,18 @@ export default function Line({
     const below = [linked ? detail : '', extraNote].filter(Boolean);
     return (
       <span className="text-text-secondary flex flex-col text-xs">
-        <span className="flex min-w-0">
-          {link}
-          {!linked && detail !== '' && (
-            <span dir="auto" className="min-w-0 truncate">
-              {detail}
-            </span>
-          )}
-          {time != null && (
-            <span className="shrink-0">{linked || detail !== '' ? SEPARATOR + time : time}</span>
-          )}
-        </span>
+        {linked ? (
+          <span className="flex min-w-0">
+            {link}
+            {time != null && <span className="shrink-0">{SEPARATOR + time}</span>}
+          </span>
+        ) : (
+          <span className="wrap-break-word whitespace-normal">
+            <bdi>{detail}</bdi>
+            {detail !== '' && time != null && ' · '}
+            {time != null && <span className="whitespace-nowrap">{time}</span>}
+          </span>
+        )}
         {below.length > 0 && (
           <span className="wrap-break-word whitespace-normal">
             {below.map((part, index) => (

@@ -334,15 +334,16 @@ export default function Activity() {
   };
 
   const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(() => {
+    const reviews = (item: ActivityRow) => canReviewFixed && item.fixedPauseRunId != null;
     const openChat = (item: ActivityRow) => {
       const cid = item.conversationId;
       if (cid == null || cid === '') {
         return null;
       }
-      const run = canReviewFixed ? item.fixedPauseRunId : undefined;
+      const run = reviews(item) ? item.fixedPauseRunId : undefined;
       const search = run ? `?${new URLSearchParams({ [FIXED_RUN_PARAM]: run })}` : '';
       return (
-        <Button asChild variant="ghost" size="sm">
+        <Button asChild variant="ghost" size="sm" className={cn(mobile && '-ms-3 self-start')}>
           <GuardedLink to={`/c/${encodeURIComponent(cid)}${search}`}>
             {localize(run ? 'com_ui_fixed_run_review' : 'com_ui_automations_open_chat')}
           </GuardedLink>
@@ -355,7 +356,7 @@ export default function Activity() {
         header: localize('com_ui_automations_col_automation'),
         enableSorting: false,
         meta: mobile
-          ? { isRowHeader: true, className: 'w-full align-top' }
+          ? { isRowHeader: true, className: 'w-full overflow-visible align-top' }
           : { isRowHeader: true, width: 42 },
         cell: ({ row }) => {
           const item = row.original;
@@ -383,6 +384,8 @@ export default function Activity() {
                   {item.name}
                 </span>
                 <Line item={item} time={ts?.relative} phone={mobile} />
+                {/* Longer than any result, so beside one it would take the width of every name. */}
+                {mobile && reviews(item) && openChat(item)}
               </div>
             </div>
           );
@@ -392,7 +395,7 @@ export default function Activity() {
         accessorKey: 'statusLabel',
         header: localize('com_ui_automations_col_result'),
         enableSorting: false,
-        meta: mobile ? { className: 'max-w-none align-top' } : { width: 20 },
+        meta: mobile ? { className: 'max-w-none overflow-visible align-top' } : { width: 20 },
         cell: ({ row }) => {
           const { tone, statusLabel } = row.original;
           const pill = (
@@ -413,9 +416,9 @@ export default function Activity() {
             return pill;
           }
           return (
-            <div className="flex flex-col items-start gap-1 py-1">
+            <div className="flex flex-col items-start py-1">
               {pill}
-              {openChat(row.original)}
+              {!reviews(row.original) && openChat(row.original)}
             </div>
           );
         },
