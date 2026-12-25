@@ -41,7 +41,7 @@ const Filename = memo(function Filename({ file, detail }: { file: TFile; detail:
             >
               <span className="truncate [unicode-bidi:isolate]">{stem}</span>
               {extension && (
-                <span className="max-w-[45%] shrink-0 truncate [unicode-bidi:isolate]">
+                <span className="max-w-24 shrink-0 truncate [unicode-bidi:isolate]">
                   {extension}
                 </span>
               )}
