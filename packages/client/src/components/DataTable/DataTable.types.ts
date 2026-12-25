@@ -98,6 +98,8 @@ export interface DataTableProps<TData extends Record<string, unknown>, TValue> {
   data: TData[];
   getRowId?: (row: TData, index: number) => string;
   className?: string;
+  /** What the table sits on, which its sticky header takes as its fill: a dialog, or a page. */
+  surface?: 'dialog' | 'page';
   isLoading?: boolean;
   isFetching?: boolean;
   config?: DataTableConfig;

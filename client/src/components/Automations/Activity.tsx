@@ -590,6 +590,7 @@ export default function Activity() {
             columns={columns}
             data={rows}
             className="max-h-none"
+            surface="page"
             isLoading={loading}
             getRowId={(row) => row.id}
             hasNextPage={hasNextPage}
