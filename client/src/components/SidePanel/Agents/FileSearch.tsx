@@ -106,12 +106,12 @@ function FileSearch({
     {
       label: localize('com_files_upload_local_machine'),
       onClick: handleLocalFileClick,
-      icon: <Folder className="icon-md" />,
+      icon: <Folder className="size-4" />,
     },
     {
       label: localize('com_files_upload_sharepoint'),
       onClick: () => setIsSharePointDialogOpen(true),
-      icon: <SharePointIcon className="icon-md" />,
+      icon: <SharePointIcon className="size-4" />,
     },
   ];
 

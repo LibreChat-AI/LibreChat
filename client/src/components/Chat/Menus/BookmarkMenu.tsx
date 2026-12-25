@@ -26,9 +26,9 @@ const BookmarkMenu: FC = () => {
       return <Spinner aria-label="Spinner" />;
     }
     if (hasBookmarks) {
-      return <BookmarkFilledIcon className="icon-md" aria-hidden="true" />;
+      return <BookmarkFilledIcon className="size-4" aria-hidden="true" />;
     }
-    return <BookmarkIcon className="icon-md" aria-hidden="true" />;
+    return <BookmarkIcon className="size-4" aria-hidden="true" />;
   };
 
   return (

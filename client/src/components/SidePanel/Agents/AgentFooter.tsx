@@ -99,7 +99,7 @@ export default function AgentFooter({
         {saveLabel}
       </span>
       <span className="t-icon" data-icon="b">
-        <Spinner className="icon-md" aria-hidden="true" />
+        <Spinner className="size-4" aria-hidden="true" />
       </span>
     </span>
   );

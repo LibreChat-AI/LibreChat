@@ -219,7 +219,7 @@ export default function ActionsInput({
 
   const getButtonContent = () => {
     if (updateAgentAction.isLoading) {
-      return <Spinner className="icon-md" />;
+      return <Spinner className="size-4" />;
     }
 
     if (action?.action_id != null && action.action_id) {

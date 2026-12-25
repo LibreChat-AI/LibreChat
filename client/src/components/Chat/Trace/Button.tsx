@@ -19,7 +19,7 @@ export default function TraceButton({ onClick }: { onClick: () => void }) {
           data-testid="header-trace-button"
           className="bg-presentation hover:bg-surface-tertiary size-9 shrink-0 rounded-xl"
         >
-          <ChartNoAxesGantt className="icon-md" aria-hidden="true" />
+          <ChartNoAxesGantt className="size-4" aria-hidden="true" />
         </Button>
       }
     />

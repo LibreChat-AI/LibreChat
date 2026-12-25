@@ -55,7 +55,7 @@ export default function ExportAndShareMenu({
                 className="relative size-9 shrink-0"
               >
                 <Ellipsis
-                  className="icon-md text-text-primary"
+                  className="text-text-primary size-4"
                   aria-hidden="true"
                   focusable="false"
                 />

@@ -38,7 +38,7 @@ export function TemporaryChat() {
               isEnforced && 'cursor-not-allowed',
             )}
           >
-            <HatGlasses className="icon-md" aria-hidden="true" />
+            <HatGlasses className="size-4" aria-hidden="true" />
           </Button>
         }
       />

@@ -79,7 +79,7 @@ const PresetsMenu: FC = () => {
               aria-label={localize('com_endpoint_examples')}
               className="size-9 shrink-0"
             >
-              <BookCopy className="icon-md" aria-hidden="true" />
+              <BookCopy className="size-4" aria-hidden="true" />
             </Button>
           }
         ></TooltipAnchor>

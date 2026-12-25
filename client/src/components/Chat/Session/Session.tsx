@@ -167,7 +167,7 @@ function Session({
             onClick={() => setOpen(!open)}
             className="relative size-9 shrink-0"
           >
-            <ListTodo className="icon-md" aria-hidden="true" />
+            <ListTodo className="size-4" aria-hidden="true" />
             {(activeCount > 0 || awaitingCount > 0 || failedCount > 0 || incomplete) && (
               <span
                 aria-hidden="true"

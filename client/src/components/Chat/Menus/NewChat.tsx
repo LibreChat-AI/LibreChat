@@ -33,7 +33,7 @@ export default function NewChat({ className }: { className?: string }) {
             aria-keyshortcuts={ariaKey}
             onClick={handleNewChatClick}
           >
-            <SectionIcons.newChat className="icon-md" aria-hidden="true" />
+            <SectionIcons.newChat className="size-4" aria-hidden="true" />
           </a>
         </Button>
       }
