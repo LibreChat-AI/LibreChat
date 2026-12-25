@@ -12,6 +12,7 @@ on:
       - 'docker-compose.agent-host.yml'
       - 'agent-host.env.example'
       - 'utils/docker/mongo-logins.js'
+      - '.github/scripts/agent-host-*'
       - 'package.json'
       - 'package-lock.json'
       - 'api/**'
@@ -160,24 +161,28 @@ jobs:
           fi
 
       # Both processes of docker-compose.agent-host.yml, from the image built above: the logins are
-      # made first, the health check passes, and each process reaches the other.
-      - name: Start the agent host overlay
+      # made first, the health check passes, each process reaches the other, and a chat message is
+      # answered. The run process gets none of the web process's secrets.
+      - name: Start the agent host overlay and send a message
         run: |
           set -euo pipefail
           docker tag librechat-api-smoke:ci ghcr.io/librechat-ai/librechat:smoke
           cp .env.example .env
           mkdir -p data-node images uploads logs
           secret() { openssl rand -hex "$1"; }
-          shared=$(printf '%s\n' "CREDS_KEY=$(secret 32)" "CREDS_IV=$(secret 16)" \
-            "JWT_SECRET=$(secret 32)" "JWT_REFRESH_SECRET=$(secret 32)")
+          shared=$(printf '%s\n' "CREDS_KEY=$(secret 32)" "CREDS_IV=$(secret 16)")
           echo "$shared" > .env.agent-host
           cat >> .env <<EOF_ENV
           $shared
+          JWT_SECRET=$(secret 32)
+          JWT_REFRESH_SECRET=$(secret 32)
           UID=$(id -u)
           GID=$(id -g)
           SEARCH=false
           LIBRECHAT_IMAGE_TAG=smoke
           AGENT_HOST_TOKEN=$(secret 32)
+          AGENT_SIGNING_KEY=$(secret 32)
+          RAG_JWT_SECRET=$(secret 32)
           MONGO_ROOT_PASSWORD=$(secret 16)
           MONGO_APP_PASSWORD=$(secret 16)
           MONGO_AGENT_HOST_PASSWORD=$(secret 16)
@@ -191,6 +196,12 @@ jobs:
                 url: http://agent-host:3081
                 webUrl: http://api:3080
                 tokenFile: /run/secrets/agent-host-token
+            custom:
+              - name: Smoke
+                apiKey: smoke
+                baseURL: http://127.0.0.1:9000/v1
+                models: { default: [smoke], fetch: false }
+                titleConvo: false
           EOF_YAML
           overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml "$@"; }
           ready() {
@@ -206,4 +217,12 @@ jobs:
             echo "::error::Not ready: $direction"
             exit 1
           done
-          test -z "$(docker port "$(overlay ps -q agent-host)")"
+          host=$(overlay ps -q agent-host)
+          test -z "$(docker port "$host")"
+          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | grep -qE '^JWT_(REFRESH_)?SECRET='; then
+            echo '::error::The run process has a login secret'
+            exit 1
+          fi
+          # The model listens on the run process's own address, so only a run there can reach it.
+          overlay exec -d agent-host node -e "$(cat .github/scripts/agent-host-model.cjs)"
+          node .github/scripts/agent-host-message.mjs http://localhost:3080
