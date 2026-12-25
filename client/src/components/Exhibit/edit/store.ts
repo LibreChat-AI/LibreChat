@@ -21,6 +21,6 @@ export interface Draft {
 
 /**
  * Keyed by account and artifact. Above the frame, so switching between the page and the code loses
- * nothing. Emptied when the session ends.
+ * nothing. Emptied when the session of this tab ends.
  */
 export const draftsAtom = atom<Record<string, Draft>>({});

@@ -49,9 +49,11 @@ export default function Leave({
               {localize(canSave ? 'com_agents_editor_leave_keep' : 'com_ui_cancel')}
             </Button>
           </OGDialogClose>
-          <Button type="button" variant="submit" onClick={onSave} disabled={!canSave}>
-            {localize('com_agents_editor_leave_save')}
-          </Button>
+          {canSave && (
+            <Button type="button" variant="submit" onClick={onSave}>
+              {localize('com_agents_editor_leave_save')}
+            </Button>
+          )}
         </div>
       </OGDialogContent>
     </OGDialog>

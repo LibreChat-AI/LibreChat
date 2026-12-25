@@ -546,14 +546,6 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
   it.each([
     ['logout', () => mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' })],
     [
-      'another tab signing out',
-      () => window.dispatchEvent(new StorageEvent('storage', { key: 'librechat-signed-out' })),
-    ],
-    [
-      'another tab signing in as someone else',
-      () => window.dispatchEvent(new StorageEvent('storage', { key: 'librechat-storage-owner' })),
-    ],
-    [
       'a refused session that leaves the page',
       () =>
         window.dispatchEvent(

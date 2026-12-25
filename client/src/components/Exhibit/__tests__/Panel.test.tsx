@@ -12,6 +12,7 @@ import type {
   TArtifactAddress,
   TArtifactVersion,
   TArtifactFindings,
+  TArtifactDetail,
   TArtifactErrorCode,
 } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
@@ -143,10 +144,12 @@ const open = (first: number) =>
   );
 function later<T>() {
   let resolve: (value: T) => void = () => {};
-  const promise = new Promise<T>((done) => {
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 /** Lets an answer that has arrived reach the page. */
 const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
@@ -1121,6 +1124,7 @@ describe('editing the text', () => {
     expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.queryByLabelText('Note for this version (optional)')).toBeNull();
     await press('Copy code');
     expect(mockCopy).toHaveBeenLastCalledWith('<h1>Mine</h1>');
     expect(onClose).not.toHaveBeenCalled();
@@ -1146,12 +1150,12 @@ describe('editing the text', () => {
     expect(text).toHaveAttribute('readonly');
     /** Save had the focus and is switched off. */
     expect(text).toHaveFocus();
-    expect(screen.getByLabelText('Note for this version (optional)')).toBeDisabled();
+    expect(screen.queryByLabelText('Note for this version (optional)')).toBeNull();
     await userEvent.keyboard('{Escape}');
     const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
     expect(within(asked).getByText(viewOnly)).toBeInTheDocument();
     expect(within(asked).getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
-    expect(within(asked).getByRole('button', { name: 'Save and leave' })).toBeDisabled();
+    expect(within(asked).queryByRole('button', { name: 'Save and leave' })).toBeNull();
   });
 
   it.each([
@@ -1221,8 +1225,31 @@ describe('editing the text', () => {
     await edit('<h1>Mine</h1>');
     await press('Save');
     await settle();
-    expect(screen.getByRole('alert')).toHaveTextContent(gone);
+    /** Saving can be tried again, so the message claims nothing about the access. */
+    expect(screen.getByRole('alert')).toHaveTextContent('Your changes could not be saved');
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('does not let the late refusal of a save replace a newer answer', async () => {
+    const first = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(first.promise);
+    let time = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time);
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await press('Save');
+    time += 60_000;
+    get.mockClear();
+    await comeBack();
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await settle();
+    get.mockRejectedValue(new AxiosError('offline'));
+    await act(async () => first.reject(failure(403, 'forbidden')));
+    await settle();
+    expect(screen.queryByText(viewOnly)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    clock.mockRestore();
   });
 
   it('does not open an unchanged edit again after the right was gone', async () => {

@@ -35,8 +35,6 @@ import {
   isLogoutPending,
   markLogoutPending,
   clearLogoutPending,
-  watchOtherSessions,
-  announceSignOut,
   retryLogout,
   waitForLogoutRetry,
   withBasePath,
@@ -307,7 +305,6 @@ const AuthContextProvider = ({
   const { mutate: logoutMutate } = useLogoutUserMutation({
     onSuccess: (data) => {
       clearLogoutPending();
-      announceSignOut();
       if (data.redirect) {
         /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
          * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
@@ -330,7 +327,6 @@ const AuthContextProvider = ({
     onError: (error) => {
       /** The refresh cookie may have survived; keep this browser signed out until it is gone. */
       markLogoutPending();
-      announceSignOut();
       endSession();
       doSetError((error as Error).message);
       setUserContext({
@@ -626,8 +622,6 @@ const AuthContextProvider = ({
       window.removeEventListener('tokenUpdated', handleTokenUpdate as EventListener);
     };
   }, [setUserContext, user]);
-
-  useEffect(() => watchOtherSessions(dropDrafts), []);
 
   useEffect(() => {
     const handleAuthRedirect = (event: CustomEvent<{ inDocument?: boolean }>) => {

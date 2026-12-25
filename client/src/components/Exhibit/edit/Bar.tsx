@@ -136,9 +136,6 @@ function Failure({
     case 'builder':
       return line(localize('com_ui_exhibit_editor_builder'));
 
-    case 'gone':
-      return line(localize('com_ui_exhibit_editor_gone'));
-
     case 'failed':
       return line(localize('com_ui_exhibit_editor_failed'));
   }
@@ -282,15 +279,17 @@ export default function Bar({
             ` · ${localize('com_ui_exhibit_editor_older', { 0: String(draft.base) })}`}
         </span>
 
-        <Input
-          value={note}
-          maxLength={MAX_NOTE}
-          onChange={(event) => setNote(event.target.value)}
-          disabled={ended !== undefined}
-          placeholder={localize('com_ui_exhibit_editor_note')}
-          aria-label={localize('com_ui_exhibit_editor_note')}
-          className="h-8 min-w-32 flex-1"
-        />
+        {/* What was typed waits here for when saving is possible again. */}
+        {!ended && (
+          <Input
+            value={note}
+            maxLength={MAX_NOTE}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder={localize('com_ui_exhibit_editor_note')}
+            aria-label={localize('com_ui_exhibit_editor_note')}
+            className="h-8 min-w-32 flex-1"
+          />
+        )}
 
         <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
           {localize(

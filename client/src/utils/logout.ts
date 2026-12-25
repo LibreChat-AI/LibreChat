@@ -1,5 +1,4 @@
 import { getClientLimit, readSessionHint } from 'librechat-data-provider';
-import { STORAGE_OWNER_KEY } from './localStorage';
 
 /**
  * Records that a logout did not reach the server. The refresh cookie is httpOnly, so only the
@@ -178,26 +177,4 @@ export const waitForLogoutRetry = (
       resolve();
     });
   });
-};
-
-/** Written by a tab that signs out, to tell the other tabs of this browser. */
-const SIGNED_OUT_KEY = 'librechat-signed-out';
-
-export const announceSignOut = (): void => {
-  try {
-    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
-  } catch {
-    /* Storage is unavailable. */
-  }
-};
-
-/** Calls `listener` when another tab signs out, or signs in as someone else. */
-export const watchOtherSessions = (listener: () => void): (() => void) => {
-  const onStorage = ({ key }: StorageEvent) => {
-    if (key === SIGNED_OUT_KEY || key === STORAGE_OWNER_KEY) {
-      listener();
-    }
-  };
-  window.addEventListener('storage', onStorage);
-  return () => window.removeEventListener('storage', onStorage);
 };
