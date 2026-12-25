@@ -175,6 +175,13 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
   async function permitted(record: ChannelIdentityRecord, userId: string): Promise<boolean> {
     return permittedForIdentity(originIdentity(record), userId);
   }
+  async function hasTrustedOrigin(record: ChannelIdentityRecord): Promise<boolean> {
+    return (
+      record.originAppVerified === true ||
+      deps.isTrustedLinkOrigin == null ||
+      (await deps.isTrustedLinkOrigin(originIdentity(record)))
+    );
+  }
   async function workspaceAvailable(
     record: ChannelIdentityRecord,
     userId: string,
@@ -182,7 +189,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     if (record.scope !== 'workspace') return permitted(record, userId);
     const appId = record.identity.appId;
     if (!appId) return false;
-    const [eligible, teamActive] = await Promise.all([
+    const [eligible, teamActive, trustedOrigin] = await Promise.all([
       deps.isWorkspaceUserEligible
         ? deps.isWorkspaceUserEligible(record.tenantId, userId)
         : permitted(record, userId),
@@ -194,8 +201,9 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
             appId,
             userId,
           ),
+      hasTrustedOrigin(record),
     ]);
-    return eligible && teamActive;
+    return eligible && teamActive && trustedOrigin;
   }
   async function currentView(
     record: ChannelIdentityRecord,
@@ -423,6 +431,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       if (!deps.publicBaseUrl) return failure('unavailable');
       if (!identity.appId) return failure('forbidden');
       if (!(await deps.channelIsCurrent(identity))) return failure('changed');
+      const originAppVerified = await deps.isTrustedLinkOrigin?.(identity);
+      if (originAppVerified === false) return failure('forbidden');
       const currentTime = now();
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
@@ -506,6 +516,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         identity: workspaceIdentity,
         scope: 'workspace',
         originChannelId: identity.channelId,
+        ...(originAppVerified === true && { originAppVerified }),
         ...(originExternalChannelId ? { originExternalChannelId } : {}),
         linkId: existingWorkspace?.linkId ?? nonce(),
         revision: nonce(),
@@ -759,8 +770,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       if (
         record.scope === 'workspace' &&
         record.originChannelId !== identity.channelId &&
-        deps.isTrustedLinkOrigin &&
-        !(await deps.isTrustedLinkOrigin(originIdentity(record)))
+        !(await hasTrustedOrigin(record))
       )
         return failure('forbidden');
       if (expectedRevision && record.revision !== expectedRevision) return failure('changed');

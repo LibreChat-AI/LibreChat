@@ -307,6 +307,31 @@ it(
 );
 
 it(
+  'preserves a verified workspace link after removing the channel that issued it',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    const origin = (await db.getAgentChannel('channel'))!;
+    const remaining = await db.createAgentChannel({
+      tenantId,
+      agentId: origin.agentId,
+      createdBy: origin.createdBy,
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      slack: origin.slack,
+      channelId: 'remaining',
+      revision: 'remaining-revision',
+    });
+    await models.AgentChannel.deleteOne({ channelId: 'channel' });
+
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      userId: users[0].id,
+      linkId: linked.linkId,
+    });
+  }),
+);
+
+it(
   'refuses a run before it is stored while its user must sign in, and admits the repeat',
   scoped(async () => {
     await link('U1', users[0]);

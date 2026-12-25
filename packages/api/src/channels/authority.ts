@@ -305,6 +305,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       return null;
     if (
       record.scope === 'workspace' &&
+      record.originAppVerified !== true &&
       !(await isTrustedLinkOrigin({
         ...record.identity,
         channelId: record.originChannelId ?? record.identity.channelId,
