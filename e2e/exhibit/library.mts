@@ -106,6 +106,8 @@ export function createLibrary(
 
   /** The last report on each version, as the server would keep it for this person. */
   const reports = new Map<string, unknown>();
+  /** What was sent of each drawing. */
+  const markups: unknown[] = [];
 
   const artifactOf = (id: string, { permissions, versions, fixture }: Shelf): TArtifact => ({
     _id: id,
@@ -197,6 +199,10 @@ export function createLibrary(
   router.post('/:id/versions/:number/report', ({ params, body }, res) => {
     reports.set(`${params.id}:${params.number}`, body);
     res.status(204).end();
+  });
+  router.post('/:id/versions/:number/markup', ({ body }, res) => {
+    markups.push(body);
+    res.status(201).json({ markupId: `mk_${String(markups.length).padStart(16, '0')}` });
   });
   router.get('/:id/versions/:number/report', ({ params }, res) => {
     res.json(reports.get(`${params.id}:${params.number}`) ?? null);

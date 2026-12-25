@@ -105,15 +105,25 @@ function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
     }
   }, [id, name, isChanging]);
   const [version, setVersion] = useState(first);
+  const [asked, setAsked] = useState('');
   return (
-    <ArtifactPanel
-      kind="html"
-      artifactId={id}
-      version={version}
-      title="Garden shop report"
-      onShow={setVersion}
-      onClose={onClose}
-    />
+    <div className="flex h-full flex-col">
+      <ArtifactPanel
+        kind="html"
+        artifactId={id}
+        version={version}
+        title="Garden shop report"
+        onShow={setVersion}
+        onClose={onClose}
+        canMark={query.has('mark')}
+        onAsk={query.has('mark') ? (text) => setAsked(text) : undefined}
+      />
+      {asked && (
+        <pre data-testid="asked" className="p-3 text-sm whitespace-pre-wrap">
+          {asked}
+        </pre>
+      )}
+    </div>
   );
 }
 

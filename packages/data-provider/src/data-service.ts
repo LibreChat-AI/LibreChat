@@ -2566,6 +2566,14 @@ export function reportArtifact(
   return request.post(endpoints.artifactReport(id, number), report);
 }
 
+export function saveArtifactMarkup(
+  id: string,
+  number: number,
+  markup: ex.TArtifactMarkup,
+): Promise<ex.TSavedArtifactMarkup> {
+  return request.post(endpoints.artifactMarkup(id, number), markup);
+}
+
 export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
   return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }

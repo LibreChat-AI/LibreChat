@@ -176,6 +176,7 @@ beforeAll(async () => {
   router.get('/:id/versions/:number/view', on(handlers.view));
   router.patch('/:id/versions/:number', on(handlers.label));
   router.post('/:id/versions/:number/report', on(handlers.report));
+  router.post('/:id/versions/:number/markup', on(handlers.markup));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
   app = express();
   app.use(express.json({ limit: '3mb' }));
@@ -221,6 +222,15 @@ async function create(user: string, body: object = page(), tenant?: string) {
 }
 
 describe('what a signed-in client is told', () => {
+  it('hears of drawing only where that is on', () => {
+    const told = (exhibits: object) =>
+      exhibitCapabilities({ ...config, exhibits: exhibitsConfigSchema.parse(exhibits) })
+        .exhibitsMarkup;
+    expect(told({ enabled: true })).toBeUndefined();
+    expect(told({ enabled: true, markup: { enabled: true } })).toBe(true);
+    expect(told({ enabled: false, markup: { enabled: true } })).toBeUndefined();
+  });
+
   it('has what the browser goes by for live data, only while that is on', () => {
     const told = (live: object) =>
       exhibitCapabilities({
@@ -505,8 +515,16 @@ const report = {
   failedRequests: [],
   violations: [],
 };
+const drawing = {
+  size: [800, 600],
+  marks: [{ type: 'box', box: [20, 140, 900, 240], element: { name: 'h1#top', text: 'Hi' } }],
+};
 
 describe('access', () => {
+  beforeEach(() => {
+    settings = { markup: { enabled: true } };
+  });
+
   const routes: [string, Method, string, object?][] = [
     ['get', 'get', ''],
     ['versions', 'get', '/versions'],
@@ -515,6 +533,7 @@ describe('access', () => {
     ['view', 'get', '/versions/1/view'],
     ['newest', 'get', '/versions/live/view'],
     ['report', 'post', '/versions/1/report', report],
+    ['markup', 'post', '/versions/1/markup', drawing],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
@@ -524,7 +543,8 @@ describe('access', () => {
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
   const looks = { view: 200, newest: 200 };
-  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204, ...looks };
+  const saves = { report: 204, markup: 201 };
+  const reads = { get: 200, versions: 200, version: 200, file: 200, ...saves, ...looks };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
@@ -1710,6 +1730,15 @@ describe('live artifacts', () => {
     expect(JSON.stringify(data)).not.toContain('warehouse');
   });
 
+  it('keeps a drawing on it without the words of the page', async () => {
+    settings = { ...settings, markup: { enabled: true } };
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const saved = await call(user, 'post', `${url}/versions/1/markup`, drawing);
+    const found = await db.getArtifactMarkup({ markupId: saved.body.markupId, user });
+    expect(found?.marks).toEqual([{ ...drawing.marks[0], element: { name: 'h1' } }]);
+  });
+
   it('takes them along into a copy', async () => {
     const user = newUser();
     const { url } = await create(user, { ...page([shop]), live });
@@ -1794,5 +1823,58 @@ describe('live artifacts', () => {
       expect(refused.status).toBe(400);
       expect(refused.body.error).toBe('content_filter_block');
     }
+  });
+});
+
+describe('a drawing', () => {
+  const draw = (user: string, url: string, body: object = drawing, number = 1) =>
+    call(user, 'post', `${url}/versions/${number}/markup`, body);
+
+  it('is kept for whoever drew it, and only for this artifact', async () => {
+    settings = { markup: { enabled: true } };
+    const user = newUser();
+    const { url, artifact } = await create(user);
+    const { status, body } = await draw(user, url);
+    expect(status).toBe(201);
+    expect(body).toEqual({ markupId: expect.stringMatching(/^mk_[0-9a-f]{16}$/) });
+    const as = (id: string) => ({
+      user: { id, role: SystemRoles.USER, idOnTheSource: null },
+      config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+    });
+    const { artifactId } = artifact;
+    expect(await service.findMarkup(as(user), artifactId, body.markupId)).toMatchObject({
+      number: 1,
+      size: drawing.size,
+      marks: drawing.marks,
+    });
+    expect(await service.findMarkup(as(user), 'another', body.markupId)).toBeNull();
+    expect(await service.findMarkup(as(newUser()), artifactId, body.markupId)).toBeNull();
+    settings = {};
+    expect(await service.findMarkup(as(user), artifactId, body.markupId)).toBeNull();
+  });
+
+  it('is refused where drawing is off, and says nothing of what cannot be seen', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const refused = await draw(user, url);
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ error: { code: 'markup_disabled' } });
+    expect((await draw(newUser(), url)).body).toEqual(notFound);
+    settings = { markup: { enabled: true } };
+    expect((await draw(user, url, drawing, 9)).body).toEqual({
+      error: { code: 'version_not_found' },
+    });
+    expect((await draw(user, url, { size: [1, 1], marks: [] })).status).toBe(400);
+  });
+
+  it('ends when the deployment says so', async () => {
+    settings = { markup: { enabled: true, retentionDays: 2 } };
+    const user = newUser();
+    const { url } = await create(user);
+    await draw(user, url);
+    const row = await mongoose.models.ArtifactMarkup.findOne();
+    const days = (row.endsAt.getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(1.9);
+    expect(days).toBeLessThanOrEqual(2);
   });
 });

@@ -88,10 +88,11 @@ export async function startExhibitServer({
   if (panel) {
     await build('e2e/exhibit/panel/vite.config.mts');
   }
-  const [reader, view, shim, check, gallery] = await Promise.all([
+  const [reader, view, shim, mark, check, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
     readFile(root('client/public/exhibit/shim.js'), 'utf8'),
+    readFile(root('client/public/exhibit/mark.js'), 'utf8'),
     readFile(root('client/public/exhibit/check.js'), 'utf8'),
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
   ]);
@@ -116,7 +117,7 @@ export async function startExhibitServer({
       tokens,
       origin: origin.value,
       reader,
-      scripts: { view, shim, check },
+      scripts: { view, shim, mark, check },
       loadVersion: async (grant) => {
         const { artifactId, version: number } = grant;
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);

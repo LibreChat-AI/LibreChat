@@ -2659,6 +2659,10 @@ endpoints:
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed
 #     maxPerMinute: 30       # Reports one person may send in a minute
+#   markup:                  # People draw on an artifact and add notes, to show their agent what they mean
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     # retentionDays: 90    # The most days a drawing lasts. Without it: as long as the chat it was sent in
+#     maxPerMinute: 30       # Drawings one person may send in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or

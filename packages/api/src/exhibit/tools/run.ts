@@ -10,7 +10,10 @@ import { formatError, formatFailure } from './format';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface ArtifactToolDeps {
-  service: Pick<ArtifactService, 'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport'>;
+  service: Pick<
+    ArtifactService,
+    'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport' | 'findMarkup'
+  >;
   checker: Pick<DraftChecker, 'run'>;
   logger: { error: (...args: unknown[]) => void };
   /** Where people open LibreChat, with its path. Without it results name no address. */

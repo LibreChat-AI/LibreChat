@@ -7,6 +7,8 @@ import type {
   TArtifactDetail,
   TCopyArtifact,
   TArtifactReport,
+  TArtifactMarkup,
+  TSavedArtifactMarkup,
   TUpdateArtifact,
   TArtifactLink,
   TPublishArtifact,
@@ -60,6 +62,12 @@ export const useWithdrawArtifactLinkMutation = (id: string) => {
     },
   );
 };
+
+/** Saves where a person marked a version, for the message that they put it in. */
+export const useSaveArtifactMarkupMutation = (id: string) =>
+  useMutation<TSavedArtifactMarkup, unknown, { version: number; markup: TArtifactMarkup }>(
+    ({ version, markup }) => dataService.saveArtifactMarkup(id, version, markup),
+  );
 
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();

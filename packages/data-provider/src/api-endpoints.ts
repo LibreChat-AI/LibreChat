@@ -931,6 +931,9 @@ export const artifactHidden = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersion(id, version)}/embeds`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
+
+export const artifactMarkup = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/markup`;
 export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
 export const artifactQuestion = (id: string, number: number) =>
   `${artifactVersion(id, number)}/consent`;

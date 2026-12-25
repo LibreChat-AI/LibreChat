@@ -563,6 +563,7 @@ describe('the address a visitor loads an artifact from', () => {
       fs.writeFile(path.join(root, 'exhibit/manifest.json'), JSON.stringify(bundle)),
       fs.writeFile(path.join(root, 'exhibit/view.js'), ''),
       fs.writeFile(path.join(root, 'exhibit/shim.js'), ''),
+      fs.writeFile(path.join(root, 'exhibit/mark.js'), ''),
       fs.writeFile(path.join(root, 'exhibit/check.js'), ''),
     ]);
   });

@@ -11,6 +11,7 @@
   const MAX_PER_SECOND = 20;
   const MAX_REPORTS = 2;
   const MAX_ENTRIES = 20;
+  const MAX_PLACES = 50;
   const MAX_TEXT = 500;
   const MAX_CALLS = 50;
   const MAX_PARAMS = 10;
@@ -63,8 +64,24 @@
           typeof value === 'string' ? value.slice(0, MAX_TEXT) : value,
         ]),
     );
-  const readAll = (entries, names) =>
-    Array.isArray(entries) ? entries.slice(0, MAX_ENTRIES).map((entry) => read(entry, names)) : [];
+  const readAll = (entries, names, max = MAX_ENTRIES) =>
+    Array.isArray(entries) ? entries.slice(0, max).map((entry) => read(entry, names)) : [];
+
+  /** What the page has where somebody draws on it, and how far it is scrolled. */
+  const passMarked = ({ id, params }) => {
+    const { element, inside, places } = params ?? {};
+    const about = ['name', 'text'];
+    host.postMessage({
+      ...read({ id }, ['id']),
+      method: 'exhibit/marked',
+      params: {
+        ...read(params, ['page', 'part', 'x', 'y', 'isInPart', 'isMoving']),
+        ...(element && { element: read(element, about) }),
+        inside: readAll(inside, about),
+        places: readAll(places, about, MAX_PLACES),
+      },
+    });
+  };
 
   /** Only its size and shape. LibreChat checks and cleans what is in it. */
   const passReport = (sender, params) => {
@@ -145,6 +162,10 @@
       passReport(currentTarget, data.params);
       return;
     }
+    if (data?.method === 'exhibit/marked') {
+      passMarked(data);
+      return;
+    }
     if (data?.method !== 'ui/open-link') {
       return;
     }
@@ -160,6 +181,15 @@
   };
 
   const fromHost = ({ data }) => {
+    if (data?.method === 'exhibit/mark') {
+      /** A picture or a text has no script that could answer. */
+      if (page) {
+        page.postMessage(data);
+      } else {
+        host.postMessage({ id: data.id, method: 'exhibit/marked', params: { isPlain: true } });
+      }
+      return;
+    }
     const call = calls.get(data?.id);
     if (call) {
       calls.delete(data.id);

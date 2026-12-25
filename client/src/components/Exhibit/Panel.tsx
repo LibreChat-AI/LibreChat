@@ -2,8 +2,8 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
-import { CodeXml, ExternalLink, Eye, MessageSquarePlus } from 'lucide-react';
 import { PermissionBits, ResourceType, dataService } from 'librechat-data-provider';
+import { CodeXml, ExternalLink, Eye, Highlighter, MessageSquarePlus } from 'lucide-react';
 import type {
   TArtifact,
   TArtifactKind,
@@ -45,6 +45,7 @@ import Viewer from './Viewer';
 import Code from './Code';
 
 const Live = lazyWithRecovery(() => import('./live/Live'));
+const Layer = lazyWithRecovery(() => import('./markup/Layer'));
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
@@ -86,6 +87,12 @@ function editedOf(
   return { ...base, files: [...base.files, ...added] };
 }
 
+interface Marked {
+  /** What is asked for to show it. Another address for the same would load the page again. */
+  shown: TArtifactVersionRef;
+  number: number;
+}
+
 export interface PanelProps {
   artifactId: string;
   version: TArtifactVersionRef;
@@ -110,6 +117,8 @@ export interface PanelProps {
   absent?: ReactNode;
   /** Largest file in bytes the server takes, so that the editor can say so before sending. */
   fileLimit?: number;
+  /** People may draw on artifacts here, to show an agent what they mean. */
+  canMark?: boolean;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
@@ -127,10 +136,13 @@ export default function Panel({
   lead,
   absent,
   fileLimit,
+  canMark = false,
 }: PanelProps) {
   const localize = useLocalize();
   const [isCode, setCode] = useState(false);
   const [path, setPath] = useState<string | null>(null);
+  /** The version that the person draws on. */
+  const [marked, setMarked] = useState<Marked | null>(null);
   const isChanging = useAtomValue(changingAtom).has(artifactId);
   const guard = useAskBeforeLeaving();
   /** Showing another version, or closing, asks first while there are unsaved edits. */
@@ -145,6 +157,7 @@ export default function Panel({
     (next: number, held: boolean) =>
       guard(() => {
         drop();
+        setMarked(null);
         display(next, held);
       }),
     [guard, display, drop],
@@ -156,8 +169,12 @@ export default function Panel({
         drop();
         hide();
       }));
-  /** The version being edited stays on screen, even when another one is published meanwhile. */
-  const version = edit.draft?.from ?? chosen;
+  const isMarking = marked !== null && canMark && onAsk !== undefined;
+  /**
+   * The version being edited stays on screen, even when another one is published meanwhile. So does
+   * the one that is drawn on.
+   */
+  const version = edit.draft?.from ?? (isMarking ? marked.shown : chosen);
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Edits that are not saved stay on screen, whatever becomes of the artifact meanwhile. */
   const isUnsaved = edit.changed.length > 0;
@@ -235,6 +252,13 @@ export default function Panel({
   const shown =
     data?.version.number ?? (typeof version === 'number' ? version : known?.currentVersion);
   const newest = known?.currentVersion ?? shown;
+  /** What was the newest version is no longer, but it is still the one that is drawn on. */
+  const isOvertaken = marked !== null && shown !== undefined && shown !== marked.number;
+  useEffect(() => {
+    if (isOvertaken) {
+      setMarked((current) => current && { ...current, shown: current.number });
+    }
+  }, [isOvertaken]);
   /** The list of versions may have been loaded since, and know of a newer one. */
   const show = (next: number, listed = next) =>
     onShow(next, next < Math.max(newest ?? next, listed));
@@ -272,6 +296,24 @@ export default function Panel({
         onCall={answer}
         slots={slots}
         round={round}
+        layer={
+          isMarking && shown === marked.number
+            ? (link, isAway) => (
+                <Suspense fallback={null}>
+                  <Layer
+                    link={link}
+                    isAway={isAway}
+                    version={marked.number}
+                    artifactId={artifactId}
+                    title={known?.title ?? title}
+                    canEdit={can(PermissionBits.EDIT)}
+                    onAsk={onAsk}
+                    onClose={() => setMarked(null)}
+                  />
+                </Suspense>
+              )
+            : undefined
+        }
         footer={
           address.status === 'ready' && (
             <>
@@ -336,6 +378,26 @@ export default function Panel({
                       className="size-9"
                     >
                       <MessageSquarePlus className="size-4" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+              )}
+              {canMark && onAsk && !isMarking && !isCode && address.status === 'ready' && (
+                <TooltipAnchor
+                  side="bottom"
+                  description={localize('com_ui_exhibit_mark')}
+                  render={
+                    <Button
+                      size="icon"
+                      type="button"
+                      variant="ghost"
+                      onClick={() =>
+                        shown !== undefined && setMarked({ shown: version, number: shown })
+                      }
+                      aria-label={localize('com_ui_exhibit_mark')}
+                      className="size-9"
+                    >
+                      <Highlighter className="size-4" aria-hidden="true" />
                     </Button>
                   }
                 />

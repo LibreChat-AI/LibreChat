@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [origin, live, embed, places]
+        part: [origin, live, embed, places, mark]
         include:
           # Playwright divides these tests by browser. The captures go with the smaller half.
           - { part: panel, shard: 1/2 }

@@ -6,6 +6,7 @@ import type {
 import type { ReactNode } from 'react';
 import type { AnswerCall } from './live/desk';
 import type { Slots } from './embed/slots';
+import type { FrameProps } from './Frame';
 import Loading from './Loading';
 import Notice from './Notice';
 import { cn } from '~/utils';
@@ -37,6 +38,8 @@ export interface ViewerProps {
   slots: Slots;
   /** See `Frame`. */
   round?: number;
+  /** See `Frame`. */
+  layer?: FrameProps['layer'];
   /** See `Shell`. */
   onClose?: () => void;
   /** See `Shell`. */
@@ -68,6 +71,7 @@ export default function Viewer({
   onCall,
   slots,
   round,
+  layer,
   onClose,
   quiet,
   lead,
@@ -94,6 +98,7 @@ export default function Viewer({
               onCall={onCall}
               slots={slots}
               round={round}
+              layer={layer}
               cover={cover}
             />
           </div>

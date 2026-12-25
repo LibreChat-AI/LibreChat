@@ -13,6 +13,7 @@ import {
 import { areEmbedsOn, describeEmbeds } from './embeds';
 import { contentTypeOf } from '../origin/policy';
 import { describeCalls, isLiveOn } from './live';
+import { describeMarkup } from '../markup';
 import { settingsOf } from '../service';
 import { artifactUrl } from './link';
 import { answer } from './run';
@@ -25,6 +26,9 @@ const PAGE_SIZE = 20;
  */
 const NONE_HERE_HINT =
   'No more were made in this chat, but the artifact may belong to another one, for example if this chat is a copy. If you have its id, read it. Otherwise look for it with scope mine or shared.';
+/** The person's notes are in their message, so there is something to go by. */
+const NO_MARKUP_HINT =
+  'This drawing is not kept any more, or is not one on this artifact. Work from the notes in the message. If they do not say what is meant, ask the person to mark it again.';
 /** An entry file up to this size comes with the details, which saves a second call. */
 const SMALL_ENTRY_BYTES = 32 * KB;
 
@@ -37,10 +41,12 @@ const formatData = (data: Readonly<Record<string, unknown>>): string =>
 export const readArtifact = (
   { service, logger, appUrl }: ReadDeps,
   { caller, signal }: Omit<ArtifactToolRun, 'call'>,
-  { artifact_id: id, version: number, path: requested, offset, limit }: ReadArtifactArgs,
+  { artifact_id: id, version: number, path: requested, offset, limit, markup }: ReadArtifactArgs,
 ): Promise<string> =>
   answer({ logger, signal }, false, async () => {
-    const opened = await service.open(caller, id, 'content', number);
+    /** First, because it says which version was open. It finds only what this person has drawn. */
+    const drawing = markup === undefined ? null : await service.findMarkup(caller, id, markup);
+    const opened = await service.open(caller, id, 'content', number ?? drawing?.number);
     if (!opened.ok) {
       return formatError({ code: opened.error.code });
     }
@@ -62,6 +68,9 @@ export const readArtifact = (
       ...(version.live && isLiveOn(caller.config) && { live: describeCalls(version.live) }),
       ...(version.embeds &&
         areEmbedsOn(caller.config) && { embeds: describeEmbeds(version.embeds) }),
+      ...(markup !== undefined && {
+        markup: drawing ? describeMarkup(drawing) : { id: markup, missing: NO_MARKUP_HINT },
+      }),
       ...listFiles(describeFiles(version)),
     };
     const path = requested ?? version.entry;
