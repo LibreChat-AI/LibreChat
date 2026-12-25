@@ -19,6 +19,7 @@ const {
   resolveImageEditFiles,
   planAreaEdit,
   appendAreaParts,
+  resolveDownloadPath,
   resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -287,7 +288,7 @@ function createOpenAIImageTools(fields = {}) {
         if (!getDownloadStream) {
           throw new Error(`No download stream method found for source: ${source}`);
         }
-        stream = await getDownloadStream(req, imageFile.filepath);
+        stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
         if (!stream) {
           throw new Error('Failed to get download stream for image file');
         }

@@ -17,6 +17,8 @@ export enum ImageEditErrorCode {
   imageTooLarge = 'image_edit_image_too_large',
   checkFailed = 'image_edit_check_failed',
   notQueueable = 'image_edit_not_queueable',
+  /** The agent or the server cannot edit a selected area. */
+  notSupported = 'image_edit_not_supported',
 }
 
 /** A position or length relative to the image as it is displayed. */

@@ -907,8 +907,9 @@ registration:
 
 # Editing a selected area of an image with an agent's image tool.
 # auto (default): a mask for image_edit_oai, a marked copy of the image for gemini_image_gen.
-# marked: a marked copy for both, for OpenAI-compatible image servers that reject a mask.
-# off: no area editing.
+# marked: a marked copy for both. An OpenAI-compatible image server that rejects or ignores a mask
+#         needs this: under auto it is sent a mask, and ignoring it changes the whole image.
+# off: no area editing. A message that selects an area is refused.
 # imageEdit:
 #   area: auto
 

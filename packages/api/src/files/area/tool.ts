@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { ImageEditErrorCode } from 'librechat-data-provider';
 import type { TImageEdit } from 'librechat-data-provider';
 import type { ImageAreaConfig } from './capability';
 import { imageAreaTools, resolveToolArea } from './capability';
@@ -41,9 +42,14 @@ export function planAreaEdit(
     );
   }
   const { file_id } = area.edit;
-  const mode = resolveToolArea(toolName, req?.config);
-  if (mode === 'none' || !ids.includes(file_id)) {
+  if (!ids.includes(file_id)) {
     return undefined;
+  }
+  const mode = resolveToolArea(toolName, req?.config);
+  if (mode === 'none') {
+    throw new ToolInputError(
+      `The selected image area cannot be applied (${ImageEditErrorCode.notSupported}). Do not edit the image; tell the user.`,
+    );
   }
   return { edit: area.edit, mode, ids: [file_id, ...ids.filter((id) => id !== file_id)] };
 }
@@ -89,13 +95,20 @@ async function drawMarkedCopy(
     .toBuffer();
   const tint = await sharp({ create: { width, height, channels: 3, background: '#ff0000' } })
     .joinChannel(alpha, { raw })
-    .png()
+    .raw()
     .toBuffer();
   return sharp(image)
-    .composite([{ input: tint }])
+    .composite([{ input: tint, raw: { width, height, channels: 4 } }])
     .flatten({ background: '#ffffff' })
     .jpeg({ quality: 92 })
     .toBuffer();
+}
+
+/** A file whose header reads but whose pixels do not is as unsupported as any other. */
+function unreadable(): never {
+  throw new ToolInputError(
+    `The image cannot be edited by area (${ImageEditErrorCode.unsupportedImage}).`,
+  );
 }
 
 /** The upright source with what `call` needs beside it: a mask of its size, or a marked copy. */
@@ -111,7 +124,7 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
       images: [
         { buffer, type: `image/${format}`, filename: `image.${format}` },
         {
-          buffer: await drawMarkedCopy(buffer, shapes, width, height),
+          buffer: await drawMarkedCopy(buffer, shapes, width, height).catch(unreadable),
           type: 'image/jpeg',
           filename: 'marked.jpg',
         },
@@ -120,7 +133,7 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
     };
   }
   /** A mask must match its image's format, and a mask with alpha is a PNG. */
-  const png = format === 'png' ? buffer : await sharp(buffer).png().toBuffer();
+  const png = format === 'png' ? buffer : await sharp(buffer).png().toBuffer().catch(unreadable);
   if (png.length > MAX_AREA_SOURCE_BYTES) {
     throw new ToolInputError('The image is too large to edit by area.');
   }
@@ -155,7 +168,7 @@ export async function appendAreaParts(
   stream: AsyncIterable<Buffer | string>,
   call: AreaCall,
 ): Promise<{ note: string; attach: AttachArea }> {
-  const source = await readImageStream(stream);
+  const source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
   const { images, mask, note } = await prepareAreaInputs(source, call);
   for (const { buffer, filename, type } of images) {
     form.append('image[]', buffer, { filename, contentType: type });
@@ -177,10 +190,10 @@ interface InlinePart {
  */
 export async function loadAreaParts(
   call: AreaCall,
-  load: (ids: string[]) => Promise<InlinePart[]>,
+  load: (ids: string[], maxBytes?: number) => Promise<InlinePart[]>,
 ): Promise<{ parts: InlinePart[]; note: string; attach: AttachArea }> {
   const [sourceId, ...otherIds] = call.ids;
-  const [stored] = await load([sourceId]);
+  const [stored] = await load([sourceId], MAX_AREA_SOURCE_BYTES);
   if (!stored) {
     throw new ToolInputError('The image of the selected area could not be read.');
   }

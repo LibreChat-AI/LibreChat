@@ -20,6 +20,7 @@ jest.mock('@librechat/api', () => ({
   formatToolError: jest.requireActual('@librechat/api').formatToolError,
   readImageResult: jest.requireActual('@librechat/api').readImageResult,
   assertImagePrompt: jest.requireActual('@librechat/api').assertImagePrompt,
+  resolveDownloadPath: jest.requireActual('@librechat/api').resolveDownloadPath,
   logAxiosError: jest.fn(),
   oaiToolkit: {
     image_gen_oai: {
@@ -865,16 +866,17 @@ describe('image_edit_oai with a selected area', () => {
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#000' } })
       .png()
       .toBuffer();
-    getStrategyFunctions.mockReturnValue({
-      getDownloadStream: jest.fn(async () => Readable.from([png])),
-    });
+    const getDownloadStream = jest.fn(async () => Readable.from([png]));
+    getStrategyFunctions.mockReturnValue({ getDownloadStream });
     axios.post.mockResolvedValue({ data: { data: [{ b64_json: 'result' }] } });
     const append = jest.spyOn(FormData.prototype, 'append');
-    const req = { user: { id: 'test-user' }, body: {} };
+    const agent = Promise.resolve({ tools: ['image_gen_oai'] });
+    const req = { user: { id: 'test-user' }, body: { endpointOption: { agent } } };
     const image = (file_id) => ({
       file_id,
       source: 'local',
       filepath: `${file_id}.png`,
+      storageKey: `keys/${file_id}.png`,
       filename: `${file_id}.png`,
       type: 'image/png',
     });
@@ -905,5 +907,7 @@ describe('image_edit_oai with a selected area', () => {
       'image[]:logo.png',
     ]);
     expect(getEditSource(message.artifact)).toEqual({ file_id: 'source' });
+    /* A record with an object key is read by it, not by its URL. */
+    expect(getDownloadStream).toHaveBeenCalledWith(req, 'keys/source.png');
   });
 });

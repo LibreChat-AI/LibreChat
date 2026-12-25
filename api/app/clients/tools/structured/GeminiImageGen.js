@@ -13,6 +13,8 @@ const {
   attachProviderImage,
   planAreaEdit,
   loadAreaParts,
+  readImageStream,
+  resolveDownloadPath,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
@@ -136,7 +138,7 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy }) {
+async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy, maxBytes }) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -191,14 +193,10 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
       }
       if (!getDownloadStream) continue;
 
-      const stream = await getDownloadStream(req, imageFile.filepath);
+      const stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
       if (!stream) continue;
 
-      const chunks = [];
-      for await (const chunk of stream) {
-        chunks.push(chunk);
-      }
-      const buffer = Buffer.concat(chunks);
+      const buffer = await readImageStream(stream, maxBytes);
       const base64Data = buffer.toString('base64');
       const mimeType = imageFile.type || 'image/png';
 
@@ -352,8 +350,8 @@ function createGeminiImageTool(fields = {}) {
 
       let attachArea = (artifact) => artifact;
       if (area) {
-        const { parts, note, attach } = await loadAreaParts(area, (ids) =>
-          convertImagesToInlineData({ imageFiles, image_ids: ids, req, fileStrategy }),
+        const { parts, note, attach } = await loadAreaParts(area, (ids, maxBytes) =>
+          convertImagesToInlineData({ imageFiles, image_ids: ids, req, fileStrategy, maxBytes }),
         );
         contents[0] = { text: `${contents[0].text}${note}` };
         contents.push(...parts);

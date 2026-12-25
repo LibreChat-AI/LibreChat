@@ -3,6 +3,7 @@ import {
   IMAGE_EDIT_OAI_TOOL,
   GEMINI_IMAGE_GEN_TOOL,
   hasOpenAIImageEditTool,
+  toolkitParent,
 } from '~/tools/toolkits/mapping';
 
 /** How an image tool takes the selected area: as a mask, or as a second, marked copy. */
@@ -43,9 +44,11 @@ export function imageAreaTools(
     return [];
   }
   const included = config?.includedTools ?? [];
-  const allowed = tools.filter((tool) =>
-    included.length ? included.includes(tool) : !config?.filteredTools?.includes(tool),
-  );
+  /* The admin lists name toolkits, as tool loading reads them: `image_edit_oai` is `image_gen_oai`. */
+  const allowed = tools.filter((tool) => {
+    const key = toolkitParent[tool] ?? tool;
+    return included.length ? included.includes(key) : !config?.filteredTools?.includes(key);
+  });
   const names = [
     ...(hasOpenAIImageEditTool(allowed) ? [IMAGE_EDIT_OAI_TOOL] : []),
     ...(allowed.includes(GEMINI_IMAGE_GEN_TOOL) ? [GEMINI_IMAGE_GEN_TOOL] : []),

@@ -7215,8 +7215,9 @@ export const configSchema = z.object({
   /** Editing a selected area of an image with the agent's image tool. */
   imageEdit: z
     .object({
-      /** `auto` sends each tool what it takes, `marked` sends every tool a marked copy instead
-       *  of a mask, for image servers that reject masks, and `off` turns the feature off. */
+      /** `auto` sends each tool what it takes: OpenAI-compatible servers get a mask. `marked`
+       *  sends every tool a marked copy instead, which a server that rejects or ignores masks
+       *  needs. `off` refuses a message that selects an area. */
       area: z.enum(['auto', 'marked', 'off']).default('auto'),
     })
     .strict()
