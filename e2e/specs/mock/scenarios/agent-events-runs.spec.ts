@@ -419,7 +419,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
     await editor.getByRole('button', { name: 'Back to automations' }).click();
     editor = await openAgentEventEditor(page, staged.agent.name);
-    await expect(editor.getByTestId('event-last-run')).toContainText('Last run finished');
+    await expect(editor.getByTestId('event-last-run')).toContainText('Ran');
 
     /** An event whose subscription is turned off before it fires: refused, with the reason. */
     const held = await deliver(request, 'pull_request_review', review(44, 4401));
@@ -433,7 +433,7 @@ test.describe('agent events that start runs', () => {
     await editor.getByRole('button', { name: 'Back to automations' }).click();
     editor = await openAgentEventEditor(page, staged.agent.name);
     const line = editor.getByTestId('event-last-run');
-    await expect(line).toContainText('Last event did not start a run');
+    await expect(line).toContainText('Not run');
     await expect(
       editor.getByText(
         'The subscription was off or changed, or its tool access no longer matched it.',

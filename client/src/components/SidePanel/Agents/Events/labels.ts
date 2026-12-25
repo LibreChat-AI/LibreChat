@@ -200,21 +200,7 @@ export function grantWarning({ state, targets, tools }: RunGrantView): Translati
   return bare && state !== 'changed' ? undefined : grantLabels[state];
 }
 
-/** What the latest event did for a subscription, as its card says it. */
-export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
-  started: 'com_ui_events_run_started',
-  requires_action: 'com_ui_events_run_waiting',
-  success: 'com_ui_events_run_success',
-  error: 'com_ui_events_run_error',
-  interrupted: 'com_ui_events_run_interrupted',
-  skipped_overlap: resultWords.skipped,
-  skipped_balance: resultWords.skipped,
-  skipped_cap: resultWords.skipped,
-  refused: 'com_ui_events_run_refused',
-  missed: resultWords.missed,
-};
-
-/** How one event's run went, as its subscription's activity names it, entry by entry. */
+/** How one run went, by the same words in every list of runs. */
 export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   started: 'com_ui_events_activity_run_started',
   requires_action: 'com_ui_events_activity_run_waiting',
@@ -302,11 +288,9 @@ type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'withheld'>;
 export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
   status === 'success' && withheld != null;
 
-/** A run's result, in the words of the list that shows it. */
-export const runLabel = (
-  run: RanRun,
-  words: Record<ScheduleRunStatus, TranslationKeys>,
-): TranslationKeys => (ranWithoutTools(run) ? resultWords.withoutTools : words[run.status]);
+/** An event run's result, in the words every list of runs uses. */
+export const runLabel = (run: RanRun): TranslationKeys =>
+  ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
 
 /** Why a run ended as it did, or went without tools, where the server's code has words. */
 export const runReason = ({ status, reason, withheld }: RanRun): TranslationKeys | undefined =>

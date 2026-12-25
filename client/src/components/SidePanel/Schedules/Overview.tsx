@@ -2,12 +2,12 @@ import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
-import type { ScheduleRowState } from './state';
+import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
-import { passedReason, resultWords } from '~/components/Automations/results';
-import { CHAT_RUNS } from '~/components/SidePanel/Agents/Events/labels';
+import { classifyRunStatus } from '~/components/Automations/activityRows';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { passedReason } from '~/components/Automations/results';
 import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import useScheduleActions from './actions';
@@ -21,7 +21,6 @@ export default function Overview({
   canWrite,
   saving = false,
   nextRun,
-  rowState,
   agentNames,
   actions,
 }: {
@@ -29,7 +28,6 @@ export default function Overview({
   canWrite: boolean;
   saving?: boolean;
   nextRun: { relative: string } | null;
-  rowState: ScheduleRowState;
   agentNames: Record<string, string>;
   actions: ReturnType<typeof useScheduleActions>;
 }) {
@@ -43,14 +41,9 @@ export default function Overview({
     else go();
   };
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
-  const conversationId = schedule.lastRun?.conversationId;
-  const opens = schedule.lastRun != null && CHAT_RUNS.has(schedule.lastRun.status);
-  /** Why the last run did not take place, while that run is what the row speaks of. */
-  const why =
-    schedule.lastRun != null && (rowState.result === true || rowState.label == null)
-      ? passedReason(schedule.lastRun)
-      : undefined;
-  const lastResult = rowState.label ?? (why != null ? localize(resultWords.skipped) : null);
+  const { lastRun } = schedule;
+  const conversationId = lastRun?.conversationId;
+  const why = lastRun != null ? passedReason(lastRun) : undefined;
   return (
     <Section title={localize('com_ui_schedule_state')}>
       {toggleError != null && (
@@ -78,12 +71,12 @@ export default function Overview({
             <span className="text-text-secondary text-sm">{nextRun.relative}</span>
           </RowHead>
         )}
-        {schedule.lastRun != null && (
+        {lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            {lastResult != null && rowState.tone !== 'paused' && (
-              <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{lastResult}</Chip>
-            )}
-            {opens && conversationId != null && conversationId !== '' && (
+            <Chip tone={classifyRunStatus(lastRun.status).tone}>
+              {localize(activityRunLabels[lastRun.status])}
+            </Chip>
+            {CHAT_RUNS.has(lastRun.status) && conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>
               </Button>

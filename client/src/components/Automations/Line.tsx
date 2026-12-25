@@ -8,8 +8,8 @@ const RING = 'focus-visible:ring-text-primary rounded-xs focus-visible:ring-2';
 /**
  * What an activity row is about, below its name: what it links to, who and what took part, and
  * why it ended as it did. Names keep their own direction; the rest follows the interface.
- * A phone has no tooltip, so there the names and the reason wrap instead of being cut, and the
- * time follows the names; beside a link it follows that, and the names move down to the reason.
+ * A phone has no tooltip, so there the names and the reason wrap instead of being cut, with the
+ * time on a line between them; beside a link it follows that, and the names move down to the reason.
  */
 export default function Line({
   item,
@@ -55,8 +55,7 @@ export default function Line({
         ) : (
           <span className="wrap-break-word whitespace-normal">
             <bdi>{detail}</bdi>
-            {detail !== '' && time != null && ' · '}
-            {time != null && <span className="whitespace-nowrap">{time}</span>}
+            {time != null && <span className="block">{time}</span>}
           </span>
         )}
         {below.length > 0 && (

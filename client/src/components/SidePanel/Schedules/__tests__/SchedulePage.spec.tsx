@@ -281,6 +281,15 @@ describe('SchedulePage', () => {
     expect(screen.queryByRole('link', { name: 'com_ui_open' })).not.toBeInTheDocument();
   });
 
+  it.each([true, false])('says that the last run worked, switched on: %s', (enabled) => {
+    renderPage({
+      ...stored,
+      enabled,
+      lastRun: { conversationId: 'conv-1', status: 'success', firedAt: '2026-11-30T08:00:00.000Z' },
+    });
+    expect(screen.getByText('com_ui_events_activity_run_success')).toBeInTheDocument();
+  });
+
   it('asks before the last run link leaves unsaved edits', async () => {
     const user = userEvent.setup();
     renderPage({

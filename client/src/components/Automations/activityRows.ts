@@ -51,7 +51,7 @@ export function providerFromEventType(type: string): ConnectionProvider | undefi
   return undefined;
 }
 
-function classifyRunStatus(status: ScheduleRunStatus): {
+export function classifyRunStatus(status: ScheduleRunStatus): {
   tone: ActivityTone;
   bucket: ActivityRow['bucket'];
 } {
@@ -81,7 +81,7 @@ function classifyEvent(
   if (entry.run != null) {
     const { tone, bucket } = classifyRunStatus(entry.run.status);
     return {
-      statusLabel: localize(runLabel(entry.run, activityRunLabels)),
+      statusLabel: localize(runLabel(entry.run)),
       tone: ranWithoutTools(entry.run) ? 'warning' : tone,
       bucket,
     };

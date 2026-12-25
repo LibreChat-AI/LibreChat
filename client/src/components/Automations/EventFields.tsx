@@ -5,6 +5,7 @@ import {
   EmptyState,
   Button,
   Checkbox,
+  Chip,
   ControlCombobox,
   Input,
   Label,
@@ -28,7 +29,6 @@ import {
   ranWithoutTools,
   replyLabel,
   runLabel,
-  runLabels,
   runReason,
 } from '~/components/SidePanel/Agents/Events/labels';
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
@@ -72,20 +72,13 @@ export function EventConnectionField({
           <ConnectionLabel connection={f.choice} />
         </span>
         {f.choice != null && (
-          <span
-            className={cn(
-              'shrink-0 rounded-full px-2 py-0.5 text-xs font-medium',
-              status === 'suspended'
-                ? 'bg-status-warning-subtle text-status-warning'
-                : 'bg-status-success-subtle text-status-success',
-            )}
-          >
+          <Chip tone={status === 'suspended' ? 'warning' : 'success'} className="shrink-0">
             {localize(
               status === 'suspended'
                 ? 'com_ui_events_connection_suspended'
                 : 'com_ui_automations_connected',
             )}
-          </span>
+          </Chip>
         )}
       </div>
     );
@@ -474,7 +467,7 @@ export function EventRecentRuns({
           {items.map((run, index) => {
             const reason = runReason(run);
             const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
-            const statusText = localize(runLabel(run, runLabels));
+            const statusText = localize(runLabel(run));
             const conversation = CHAT_RUNS.has(run.status) ? run.conversationId : undefined;
             let dotClass = 'bg-status-warning';
             if (run.status === 'success' && !ranWithoutTools(run)) {

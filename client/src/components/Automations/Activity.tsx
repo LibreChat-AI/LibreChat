@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Clock, History } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Clock, Eye, History, UserRound, Users, Workflow } from 'lucide-react';
 import {
   Alert,
   Button,
+  Chip,
   Dropdown,
   EmptyState,
   Radio,
@@ -13,7 +14,8 @@ import {
   VirtualizedDataTable,
 } from '@librechat/client';
 import type { TableColumn } from '@librechat/client';
-import type { ActivityResultFilter, ActivityRow, ActivityTone } from './activityRows';
+import type { ActivityResultFilter, ActivityRow } from './activityRows';
+import type { FilterGroup } from '~/components/ui';
 import {
   useAllEventSubscriptions,
   useEventActivityFeed,
@@ -31,25 +33,12 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './fixed/route';
+import { FilterMenu } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import { resultWords } from './results';
 import Line from './Line';
 
 type ActivityScope = 'mine' | 'everyone';
-
-const STATUS_PILL_CLASSES: Record<ActivityTone, string> = {
-  success: 'bg-status-success-subtle text-status-success',
-  error: 'bg-status-error-subtle text-status-error',
-  warning: 'bg-status-warning-subtle text-status-warning',
-  neutral: 'bg-surface-tertiary text-text-secondary',
-};
-
-const STATUS_DOT_CLASSES: Record<ActivityTone, string> = {
-  success: 'bg-status-success',
-  error: 'bg-status-error',
-  warning: 'bg-status-warning',
-  neutral: 'bg-text-tertiary',
-};
 
 /**
  * Automations Activity page (`/workspace/automations/activity`).
@@ -239,6 +228,69 @@ export default function Activity() {
   };
 
   const hasFilters = resultFilter !== 'all' || selectedAutomation !== 'all';
+  const choosesScope = canEveryone && !onlyEveryone;
+  const choosesAutomation = scope === 'mine' && automationOptions.length > 1;
+  const scopeOptions = [
+    { value: 'mine', label: localize('com_ui_automations_scope_mine') },
+    { value: 'everyone', label: localize('com_ui_automations_scope_everyone') },
+  ];
+  const resultOptions = [
+    { value: 'all', label: localize('com_ui_automations_all_results') },
+    { value: 'success', label: localize('com_ui_automations_result_succeeded') },
+    { value: 'failed', label: localize('com_ui_automations_result_failed') },
+    { value: 'skipped', label: localize(resultWords.skipped) },
+    { value: 'missed', label: localize(resultWords.missed) },
+  ];
+  const setResult = (value: string) => setResultFilter(value as ActivityResultFilter);
+  const clearFilters = () => {
+    setResultFilter('all');
+    if (choosesScope && scope === 'everyone') {
+      setScope('mine');
+    } else {
+      setAutomation('all');
+    }
+  };
+  /** The desktop toolbar's controls, in the one menu a phone has room for. */
+  const filterMenu = () => {
+    const groups: FilterGroup[] = [];
+    if (choosesScope) {
+      groups.push({
+        id: 'scope',
+        label: localize('com_ui_show'),
+        value: scope,
+        options: scopeOptions.map((option) => ({
+          ...option,
+          icon: option.value === 'mine' ? <UserRound /> : <Users />,
+        })),
+        onChange: setScope,
+      });
+    }
+    groups.push({
+      id: 'result',
+      label: localize('com_ui_automations_col_result'),
+      value: resultFilter,
+      options: resultOptions.map((option) => ({ ...option, icon: <History /> })),
+      onChange: setResult,
+    });
+    /** Last, as the one group that can be long. */
+    if (choosesAutomation) {
+      groups.push({
+        id: 'automation',
+        label: localize('com_ui_automations_col_automation'),
+        value: selectedAutomation,
+        options: automationOptions.map((option) => {
+          if (option.value === 'all') return { ...option, icon: <Eye /> };
+          return { ...option, icon: option.value.startsWith('event:') ? <Workflow /> : <Clock /> };
+        }),
+        onChange: setAutomation,
+      });
+    }
+    const active =
+      (choosesScope && scope === 'everyone' ? 1 : 0) +
+      (selectedAutomation !== 'all' ? 1 : 0) +
+      (resultFilter !== 'all' ? 1 : 0);
+    return <FilterMenu groups={groups} active={active} onClear={clearFilters} />;
+  };
 
   const needsAccessCheck =
     isAuthenticated && eventsOn && ((!canSchedules && !canEvents) || requestedScope === 'everyone');
@@ -408,26 +460,13 @@ export default function Activity() {
         meta: mobile ? { className: 'max-w-none overflow-visible align-top' } : { width: 20 },
         cell: ({ row }) => {
           const { tone, statusLabel } = row.original;
-          const pill = (
-            <span
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
-                STATUS_PILL_CLASSES[tone],
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT_CLASSES[tone])}
-              />
-              {statusLabel}
-            </span>
-          );
+          const chip = <Chip tone={tone}>{statusLabel}</Chip>;
           if (!mobile) {
-            return pill;
+            return chip;
           }
           return (
             <div className="flex flex-col items-start py-1">
-              {pill}
+              {chip}
               {!reviews(row.original) && openChat(row.original)}
             </div>
           );
@@ -528,6 +567,7 @@ export default function Activity() {
           <VirtualizedDataTable
             columns={columns}
             data={rows}
+            className="max-h-none"
             isLoading={loading}
             getRowId={(row) => row.id}
             hasNextPage={hasNextPage}
@@ -540,7 +580,7 @@ export default function Activity() {
             }}
           />
           {hasNextPage && !loading && (
-            <div className="mt-3 flex justify-center">
+            <div className="my-3 flex justify-center">
               <Button
                 type="button"
                 variant="outline"
@@ -568,44 +608,39 @@ export default function Activity() {
           <h1 className="text-text-primary text-base font-semibold">
             {localize('com_ui_events_activity')}
           </h1>
-          <div className="ms-auto flex flex-wrap items-center gap-2">
-            {canEveryone && !onlyEveryone && (
-              <Radio
-                value={scope}
-                onChange={setScope}
-                aria-label={localize('com_ui_automations_activity_scope')}
-                options={[
-                  { value: 'mine', label: localize('com_ui_automations_scope_mine') },
-                  { value: 'everyone', label: localize('com_ui_automations_scope_everyone') },
-                ]}
-              />
-            )}
-            {scope === 'mine' && automationOptions.length > 1 && (
+          {mobile ? (
+            <div className="ms-auto">{filterMenu()}</div>
+          ) : (
+            <div className="ms-auto flex flex-wrap items-center gap-2">
+              {choosesScope && (
+                <Radio
+                  value={scope}
+                  onChange={setScope}
+                  aria-label={localize('com_ui_automations_activity_scope')}
+                  options={scopeOptions}
+                />
+              )}
+              {choosesAutomation && (
+                <Dropdown
+                  value={selectedAutomation}
+                  onChange={setAutomation}
+                  ariaLabel={localize('com_ui_automations_filter_automation')}
+                  testId="activity-filter-automation"
+                  options={automationOptions}
+                />
+              )}
               <Dropdown
-                value={selectedAutomation}
-                onChange={setAutomation}
-                ariaLabel={localize('com_ui_automations_filter_automation')}
-                testId="activity-filter-automation"
-                options={automationOptions}
+                value={resultFilter}
+                onChange={setResult}
+                ariaLabel={localize('com_ui_automations_filter_result')}
+                testId="activity-filter-result"
+                options={resultOptions}
               />
-            )}
-            <Dropdown
-              value={resultFilter}
-              onChange={(value) => setResultFilter(value as ActivityResultFilter)}
-              ariaLabel={localize('com_ui_automations_filter_result')}
-              testId="activity-filter-result"
-              options={[
-                { value: 'all', label: localize('com_ui_automations_all_results') },
-                { value: 'success', label: localize('com_ui_automations_result_succeeded') },
-                { value: 'failed', label: localize('com_ui_automations_result_failed') },
-                { value: 'skipped', label: localize(resultWords.skipped) },
-                { value: 'missed', label: localize(resultWords.missed) },
-              ]}
-            />
-          </div>
+            </div>
+          )}
         </div>
       </header>
-      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-y-auto px-4 pt-5 pb-4 md:px-6">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-y-auto px-4 pt-5 md:px-6">
         {renderContent()}
       </div>
     </main>
