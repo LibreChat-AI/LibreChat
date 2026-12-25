@@ -6,6 +6,7 @@ import type { Response, Router } from 'express';
 import type { RunAnswers, RunAsker } from './question';
 import type { RunViolationReport } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getViolationUser } from '~/middleware/ban';
 import { dropSessionCookies } from '~/oauth/csrf';
 import { getRunViolationReport } from './context';
 import { runQuestion } from './question';
@@ -38,7 +39,7 @@ export const createRunViolationReport =
  * of it. False where this process counts it itself. The run is refused in any case, so a failure
  * here is logged.
  */
-export async function reportRunViolation(
+async function reportRunViolation(
   res: Response,
   type: string,
   details: Record<string, unknown>,
@@ -63,6 +64,25 @@ export async function reportRunViolation(
 interface Offence {
   req: { user: IUser; ip?: string; config: Pick<AppConfig, 'violationLog'> };
   res: { headersSent: boolean; clearCookie: (name: string) => unknown };
+}
+
+type LogViolation = (
+  req: Parameters<typeof getViolationUser>[0],
+  res: Response,
+  type: string,
+  details: Record<string, unknown>,
+  score?: number | string,
+) => Promise<void>;
+
+/**
+ * Counts a violation where it belongs: a run in a process of its own has the web process count
+ * it, and ban the user. Everything else goes to `count`.
+ */
+export function createViolationLogger(count: LogViolation): LogViolation {
+  return async (req, res, type, details, score = 1) => {
+    if (getViolationUser(req) && (await reportRunViolation(res, type, details, score))) return;
+    await count(req, res, type, details, score);
+  };
 }
 
 export interface RunViolationDependencies {

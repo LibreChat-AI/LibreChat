@@ -8,7 +8,7 @@ import type { Response } from 'express';
 import type { RunViolationDependencies } from './violation';
 import type { RunViolationReport } from './context';
 import type { RunTicketClaims } from './ticket';
-import { createRunViolationReport, reportRunViolation } from './violation';
+import { createRunViolationReport, createViolationLogger } from './violation';
 import { createRunQueueRouter } from './queue';
 import { createRunAsker } from './question';
 import { withRunTicket } from './context';
@@ -78,25 +78,31 @@ beforeAll(async () => {
 
 afterAll(() => new Promise((resolve) => server.close(resolve)));
 
-beforeEach(() => logViolation.mockReset());
+beforeEach(() => {
+  logViolation.mockReset();
+  countHere.mockClear();
+});
+
+const countHere = jest.fn(async () => undefined);
+const log = createViolationLogger(countHere);
+const caller = { user: { id: 'user-1' } };
 
 /** Counts one as a run does, and says what its caller's response went through. */
 async function count(details: Record<string, unknown>, kind: string = type) {
   const clearCookie = jest.fn();
   const res = { headersSent: false, clearCookie } as unknown as Response;
-  const counted = await withRunTicket(
+  await withRunTicket(
     mintRunTicket(run, signing).ticket,
-    () => reportRunViolation(res, kind, details, 2),
+    () => log(caller, res, kind, details, 2),
     { report },
   );
-  return { counted, clearCookie };
+  return { clearCookie };
 }
 
 describe('a violation of a run', () => {
   it('counts against the user and the address the ticket names, whatever the run says', async () => {
     const details = { limit: 1, user_id: 'user-2', ip: '198.51.100.1', duration: 1 };
-    const { counted } = await count(details);
-    expect(counted).toBe(true);
+    await count(details);
     const [[req, , kind, told, score]] = logViolation.mock.calls;
     expect(req).toMatchObject({ user: { id: 'user-1' }, ip: '203.0.113.7', config });
     expect([kind, score]).toEqual([type, 2]);
@@ -122,15 +128,19 @@ describe('a violation of a run', () => {
   });
 
   it('is not written where bans are kept, and a failure does not reach the run', async () => {
-    await expect(count({}, ViolationTypes.BAN)).resolves.toMatchObject({ counted: true });
-    await expect(count({}, ViolationTypes.GENERAL)).resolves.toMatchObject({ counted: true });
+    await count({}, ViolationTypes.BAN);
+    await count({}, ViolationTypes.GENERAL);
     expect(logViolation).not.toHaveBeenCalled();
     logViolation.mockRejectedValueOnce(new Error('mongodb://name:password@db'));
-    await expect(count({})).resolves.toMatchObject({ counted: true });
+    await expect(count({})).resolves.toBeDefined();
+    expect(countHere).not.toHaveBeenCalled();
   });
 
   it('is counted here where one process does everything', async () => {
     const res = { headersSent: false } as Response;
-    await expect(reportRunViolation(res, type, {}, 1)).resolves.toBe(false);
+    const details = { limit: 1 };
+    await log(caller, res, type, details, 1);
+    expect(countHere).toHaveBeenCalledWith(caller, res, type, details, 1);
+    expect(logViolation).not.toHaveBeenCalled();
   });
 });
