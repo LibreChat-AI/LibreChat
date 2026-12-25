@@ -54,6 +54,11 @@ export interface RunGrantInvocation<Identity extends RunGrantIdentity = Schedule
     toolCallId?: string;
     /** A readiness check, which calls nothing. Anything else must hold the owner's approval. */
     readiness?: true;
+    /**
+     * A readiness check made before its server is connected to. It decides whether the grant
+     * lets this run reach the server as configured, and lists no tools.
+     */
+    connecting?: true;
   }) => Promise<void>;
   /** Tells the subject a call found the server refusing, or asking for, the owner's sign-in. */
   readonly rejected?: (serverName: string) => void;
@@ -67,12 +72,6 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly enrolled: boolean;
   /** Why the grant, as read when this run was admitted, no longer covers a server. */
   readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
-  /** Checks the recipient before a readiness probe can obtain a delegated bearer. */
-  readonly checkRecipient: (
-    serverName: string,
-    config: ParsedServerConfig,
-    agentId?: string,
-  ) => void;
   /** The grant snapshot fenced at admission, when the caller requires a live revision. */
   readonly admission?: { grant: string; expiresAtMs: number };
   /**
@@ -426,18 +425,6 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         structuredClone(resource),
       ]),
     );
-    const matchesRecipient = (serverName: string, config: ParsedServerConfig): boolean => {
-      const resource = resources.get(serverName);
-      if (!resource) return !config.obo;
-      try {
-        return (
-          getRunGrantConfigurationRevision(config, resource) === resource.configurationRevision
-        );
-      } catch (error) {
-        if (!(error instanceof RunGrantError)) throw error;
-        return false;
-      }
-    };
     const granted = new Map<string, Map<string, ReadonlySet<string>>>(
       (snapshot.enrollment?.consents ?? []).map(({ resource, permittedTools }) => [
         resource.serverName,
@@ -624,11 +611,6 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
-      checkRecipient: (serverName, config, agentId) => {
-        if (!matchesRecipient(serverName, config)) {
-          throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
-        }
-      },
       lapsed: (serverName: string) => {
         const grant = snapshot.enrollment;
         if (!grant) return undefined;
@@ -715,6 +697,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
             signal,
             toolCallId,
             readiness,
+            connecting,
           }: Parameters<RunGrantInvocation<Identity>['authorize']>[0]): Promise<void> {
             signal?.throwIfAborted();
             const deny = (reason: ConstructorParameters<typeof RunGrantPolicyError>[0]): never => {
@@ -777,7 +760,17 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               return;
             }
             if (!resource) deny('tool_policy_denied');
-            if (!matchesRecipient(serverName, serverConfig)) deny('binding_mismatch');
+            try {
+              if (
+                getRunGrantConfigurationRevision(serverConfig, resource!) !==
+                resource!.configurationRevision
+              )
+                deny('binding_mismatch');
+            } catch (error) {
+              if (error instanceof RunGrantError) deny('binding_mismatch');
+              throw error;
+            }
+            if (readiness === true && connecting === true) return;
             // Resolve the actual upstream operation, including legacy and prefix-stripped keys.
             if (
               selectionName !== toolName &&

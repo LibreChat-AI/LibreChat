@@ -507,25 +507,27 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             throwIfAborted();
             let reauth = false;
             try {
-              /** The owner's stored token goes nowhere without the consent this run needs. */
+              /**
+               * The owner's stored token goes nowhere the run could not make a call. Every tool
+               * left here is one the grant covers, so asking for the first answers for the server.
+               */
               const [ownerId] = serverAgentIds.get(server) ?? [];
               if (execution && (upstreamTokenProvider || upstreamTokenProviderResolver)) {
                 const lapsed = execution.lapsed?.(server);
                 if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
-                if (execution.enrolled) {
-                  execution.checkRecipient(server, serverConfig, ownerId);
-                } else {
-                  const everyTool = String(Constants.mcp_all);
-                  await execution.bind(ownerId, everyTool).authorize({
-                    user,
-                    serverName: server,
-                    serverConfig,
-                    toolName: everyTool,
-                    loadTools: () => Promise.reject(new Error('Not connected yet')),
-                    signal,
-                    readiness: true,
-                  });
-                }
+                const everyTool = `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`;
+                const [toolKey = everyTool] = toolAgentIds.get(server)?.keys() ?? [];
+                const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
+                await execution.bind(ownerId, selectionName).authorize({
+                  user,
+                  serverName: server,
+                  serverConfig,
+                  toolName: selectionName,
+                  loadTools: () => Promise.reject(new Error('Not connected yet')),
+                  signal,
+                  readiness: true,
+                  connecting: true,
+                });
               }
               const connection = await deps.connect({
                 user,
