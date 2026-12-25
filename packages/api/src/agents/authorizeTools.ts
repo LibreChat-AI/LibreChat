@@ -55,6 +55,28 @@ export interface AgentToolAuthorizationDeps {
   canUseServers: (user?: { id: string; role?: string }) => Promise<boolean>;
 }
 
+/** Runtime additions need direct access, even when an agent already conveys use of the server. */
+export function filterDirectMcpToolAttachments(
+  tools: string[],
+  configs: Record<string, ParsedServerConfig>,
+): string[] {
+  const serverNames = Object.keys(configs);
+  const aliases = buildServerNameAliases(serverNames);
+  const spellings = [...serverNames, ...aliases.keys()];
+  const shadowed = findShadowedServerNames(serverNames);
+  return tools.filter((tool) => {
+    const [, name] = splitMCPToolKey(tool, spellings);
+    if (!name) return false;
+    const server = Object.prototype.hasOwnProperty.call(configs, name) ? name : aliases.get(name);
+    return (
+      server != null &&
+      !shadowed.has(server) &&
+      Object.prototype.hasOwnProperty.call(configs, server) &&
+      configs[server].consumeOnly !== true
+    );
+  });
+}
+
 /** Resolve authorized tool keys and store only the identities resolved against the same registry. */
 export async function authorizeAgentTools(
   input: AgentToolAuthorization,

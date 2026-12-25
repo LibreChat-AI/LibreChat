@@ -25,7 +25,11 @@ const {
   getEffectivePermissions,
 } = require('~/server/services/PermissionService');
 const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
-const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
+const {
+  resolveConfigServers,
+  getAccessibleMcpServerNames,
+  getAccessibleMCPServers,
+} = require('~/server/services/MCP');
 const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
 const { loadAgentTools, loadToolsForExecution } = require('~/server/services/ToolService');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
@@ -71,6 +75,7 @@ module.exports = createRemoteAgentPorts({
   filterFilesByAgentAccess,
   resolveMemoryAvailability,
   getAccessibleMcpServerNames,
+  getAccessibleMCPServers,
   getLinkedInstructionsResolver,
   getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,

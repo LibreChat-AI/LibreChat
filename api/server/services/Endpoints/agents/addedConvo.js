@@ -237,6 +237,7 @@ const processAddedConvo = async ({
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
+        getAccessibleMCPServers,
         turnUsage,
         recordFilesUsage: db.recordFilesUsage,
         getUserCodeFiles: db.getUserCodeFiles,

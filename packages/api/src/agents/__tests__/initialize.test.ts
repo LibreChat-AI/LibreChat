@@ -562,6 +562,44 @@ describe('initializeAgent: allowed providers', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps a shared agent selection while excluding skill additions from consume-only MCP servers', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const skillId = new Types.ObjectId();
+    agent.tools = ['read_mcp_shared'];
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+        accessibleSkillIds: [skillId],
+        manualSkills: ['read-more'],
+      },
+      {
+        ...db,
+        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        getSkillByName: jest.fn().mockResolvedValue({
+          _id: skillId,
+          name: 'read-more',
+          body: 'Read an additional source.',
+          author: req.user!.id,
+          allowedTools: ['write_mcp_shared', 'read_mcp_direct'],
+        }),
+        getAccessibleMCPServers: async () => ({
+          shared: { type: 'streamable-http', url: 'https://shared.example', consumeOnly: true },
+          direct: { type: 'streamable-http', url: 'https://direct.example' },
+        }),
+      },
+    );
+
+    expect(loadTools).toHaveBeenCalledWith(
+      expect.objectContaining({ tools: ['read_mcp_shared', 'read_mcp_direct'] }),
+    );
+  });
+
   it.each(['child model', 'skill tool'])(
     'loads the queued source when only a %s needs a bearer',
     async (consumer) => {
@@ -579,16 +617,19 @@ describe('initializeAgent: allowed providers', () => {
         body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
       });
       bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
+      const getAccessibleMCPServers: NonNullable<
+        InitializeAgentDbMethods['getAccessibleMCPServers']
+      > = async () => ({
+        warehouse: {
+          source: 'yaml',
+          type: 'streamable-http',
+          url: 'https://warehouse.test',
+          headers,
+        },
+      });
       const refresh = createOpenIDTokenRefresh({
         getAgent: async () => null,
-        getAccessibleMCPServers: async () => ({
-          warehouse: {
-            source: 'yaml',
-            type: 'streamable-http',
-            url: 'https://warehouse.test',
-            headers,
-          },
-        }),
+        getAccessibleMCPServers,
         createOpenIDSessionTokenProvider: () => async () => null,
       });
       await refresh(req, res, jest.fn());
@@ -606,6 +647,7 @@ describe('initializeAgent: allowed providers', () => {
         },
         {
           ...db,
+          getAccessibleMCPServers,
           listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
           getSkillByName: jest.fn().mockResolvedValue({
             _id: skillId,
