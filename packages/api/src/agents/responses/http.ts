@@ -26,7 +26,11 @@ function owner(req: Request): ResponseOwner | null {
 }
 
 function send(res: HttpResponse, result: BackgroundResponseResult, accepted = false): void {
-  if (result.ok) return void res.status(accepted ? 202 : 200).json(result.response);
+  if (result.ok) {
+    /** A channel reads why its run failed inside the server; the public API has no such field. */
+    const { reason: _reason, ...response } = result.response;
+    return void res.status(accepted ? 202 : 200).json(response);
+  }
   return void sendResponsesErrorResponse(
     res,
     result.status,

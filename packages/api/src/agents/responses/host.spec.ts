@@ -2201,7 +2201,10 @@ describe('a stopped run keeps its output', () => {
         .set('Idempotency-Key', name)
         .send({ model: 'agent', input: 'Fail', background: true, store: true });
 
-      expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBe(reason);
+      expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBeUndefined();
+      const owner = { userId: String(user._id), tenantId };
+      const stored = await scoped(() => storage.read(owner, created.body.id));
+      expect(JSON.parse(stored?.responseJSON ?? '{}').reason).toBe(reason);
     },
   );
 

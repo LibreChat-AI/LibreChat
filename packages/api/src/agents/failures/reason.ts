@@ -11,9 +11,10 @@ import {
   getLangChainErrorCode,
   getModelStreamFailure,
 } from '../errors';
-import { preflightCode, MCPRefusal } from '../authority/readiness';
+import { preflightCode, mcpFailure, MCPRefusal } from '../authority/readiness';
 import { getContentFilterError } from '~/middleware/contentFilter';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import { isMCPInitializationError } from '~/mcp/errors';
+import { getProviderStatus } from '~/utils/errors';
 
 const TOOL_FAILURES: Record<Exclude<ScheduleMCPStatus, 'ready'>, ChannelRunFailureCode> = {
   mcp_reauth_required: 'tool_sign_in',
@@ -54,7 +55,7 @@ function typedFailure(error: unknown): ChannelRunFailureCode | undefined {
 }
 
 function providerFailure(upstream: object): ChannelRunFailureCode | undefined {
-  const { status } = getSafeErrorMetadata(upstream);
+  const status = getProviderStatus(upstream);
   if (status === 401 || status === 403) return 'model_sign_in';
   if (status === 404 || getLangChainErrorCode(upstream) === 'MODEL_NOT_FOUND')
     return 'model_unavailable';
@@ -73,6 +74,8 @@ export function getRunFailureReason(
   upstream?: object | null,
 ): ChannelRunFailureCode | undefined {
   if (error instanceof MCPRefusal) return getToolFailure(error.outcomes);
+  /** A run that is not strict ends with the server's own error; its state is judged the same. */
+  if (isMCPInitializationError(error)) return TOOL_FAILURES[mcpFailure({ error }).status];
   if (error instanceof AgentRunBalanceError) return 'insufficient_quota';
   if (error instanceof AgentModelPolicyError) return 'model_unavailable';
   if (getContentFilterError(error)) return 'content_blocked';

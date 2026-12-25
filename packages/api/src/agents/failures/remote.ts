@@ -17,7 +17,7 @@ import {
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
 import { isNothingToSendError, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
-import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
+import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
@@ -80,14 +80,6 @@ function read(value: unknown, property: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-/** The HTTP status a provider answered with. The AWS SDK keeps its own in `$metadata`. */
-function getProviderStatus(error: unknown): number | undefined {
-  const { status } = getSafeErrorMetadata(error);
-  if (status != null) return status;
-  const aws = read(read(error, '$metadata'), 'httpStatusCode');
-  return typeof aws === 'number' && Number.isInteger(aws) ? aws : undefined;
 }
 
 function getHost(address: unknown): string | undefined {

@@ -229,6 +229,16 @@ describe('Slack answer rendering', () => {
     else expect(plan.parts[0].text).toContain('omitted');
   });
 
+  it('keeps what an answer went without when its text is shortened', () => {
+    const view = run();
+    view.snapshot!.text = 'answer '.repeat(15000);
+    view.snapshot!.toolsLeftOut = 'tool_unavailable';
+    const [part] = makeSlackPlan(view, false, 1).parts;
+    expect(part.text).toContain('Reply shortened');
+    expect(part.text).toContain('I answered without a tool server that did not respond.');
+    expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(39000);
+  });
+
   it('reflows rich blocks and explicitly bounds oversized required output under a reduced budget', () => {
     const view = run();
     view.snapshot!.text = 'answer '.repeat(15000);

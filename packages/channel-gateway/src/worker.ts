@@ -910,7 +910,9 @@ export class ChannelWorker {
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.reportUndelivered(run, token, signal);
-    await this.tellPrivately(run, bundle, signal);
+    /** A note about what an answer left out means nothing when the answer did not arrive. */
+    if (!deliveryFailed || run.snapshot?.status === 'failed')
+      await this.tellPrivately(run, bundle, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);

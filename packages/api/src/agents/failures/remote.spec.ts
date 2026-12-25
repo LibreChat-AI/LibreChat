@@ -6,6 +6,7 @@ import {
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createRemoteRunFailure, getSafeErrorCode } from './remote';
+import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { PreflightError } from '../authority/readiness';
 
 const ID = 'chatcmpl-1';
@@ -56,15 +57,21 @@ describe('getSafeErrorCode', () => {
 
 describe('createRemoteRunFailure', () => {
   it.each([
-    ['a sign-in the provider refused', 401, 'model_sign_in'],
-    ['a model the provider does not have', 404, 'model_unavailable'],
-    ['a provider that limits requests', 429, 'model_busy'],
-    ['an overloaded provider', 529, 'model_busy'],
-    ['a request too large for the model', 413, 'input_too_long'],
-    ['a refusal it has no reason for', 418, undefined],
-  ])('gives %s a fixed reason without any of its text', (_case, status, reason) => {
+    ['a sign-in the provider refused', { status: 401 }, 'model_sign_in'],
+    ['a model the provider does not have', { status: 404 }, 'model_unavailable'],
+    [
+      'a sign-in Bedrock refused',
+      { status: undefined, $metadata: { httpStatusCode: 403 } },
+      'model_sign_in',
+    ],
+    ['a provider that limits requests', { status: 429 }, 'model_busy'],
+    ['an overloaded provider', { status: 529 }, 'model_busy'],
+    ['a request too large for the model', { status: 413 }, 'input_too_long'],
+    ['a refusal it has no reason for', { status: 418 }, undefined],
+  ])('gives %s a fixed reason without any of its text', (_case, answer, reason) => {
     const { failure, fail } = setup();
-    const error = fail(refusal(`rejected key sk-fake0123456789abcdefghijklmnop`, status));
+    const refused = refusal(`rejected key sk-fake0123456789abcdefghijklmnop`);
+    const error = fail(Object.assign(refused, answer));
     expect(failure.reason(error)).toBe(reason);
   });
 
@@ -80,6 +87,11 @@ describe('createRemoteRunFailure', () => {
     [
       'a tool server that needs a sign-in',
       new PreflightError([{ server: 'files', status: 'mcp_reauth_required' }]),
+      'tool_sign_in',
+    ],
+    [
+      'a tool server that refuses the sign-in of a run that is not strict',
+      new MCPAuthenticationRejectedError('files', false),
       'tool_sign_in',
     ],
     ['anything else', new Error('socket fell over'), undefined],

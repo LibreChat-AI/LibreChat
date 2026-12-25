@@ -808,6 +808,8 @@ describe('durable Channels worker', () => {
   test('retries the failed terminal commit without posting again or starting optional delivery', async () => {
     const f = fixture();
     f.savedPlan(true);
+    /** A note about an answer that never arrived would read as if it had. */
+    f.state.snapshot!.toolsLeftOut = 'tool_sign_in';
     f.hooks.slack = async () => json({ ok: false, error: 'channel_not_found' });
     let commits = 0;
     f.hooks.commit = () => (commits++ === 0 ? json({ error: 'unavailable' }, 503) : undefined);

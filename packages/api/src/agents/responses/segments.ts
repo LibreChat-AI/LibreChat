@@ -175,6 +175,15 @@ function callKey(item: OutputItem): string | undefined {
 }
 
 /** Compose a new provider segment once with its saved prefix; never send old usage back to billing. */
+/** What either part of a paused run went without, each agent's server once. */
+function composeResponseMCP(previous: Response, current: Response, result: Response): void {
+  if (!previous.mcp?.length) return;
+  const key = ({ agentId, server }: NonNullable<Response['mcp']>[number]) =>
+    JSON.stringify([agentId, server]);
+  const later = new Set(current.mcp?.map(key));
+  result.mcp = [...previous.mcp.filter((item) => !later.has(key(item))), ...(current.mcp ?? [])];
+}
+
 export function combineResponseSegments(
   previous: Response,
   current: Response,
@@ -236,6 +245,7 @@ export function combineResponseSegments(
   composeResponseReasoning(previous, current, result);
   composeResponseSummary(previous, current, result);
   composeResponseSubagents(previous, current, result);
+  composeResponseMCP(previous, current, result);
   /** The later part started from the state of the one before it. */
   const contextMeta = current[responseContextMeta] ?? previous[responseContextMeta];
   if (contextMeta) result[responseContextMeta] = contextMeta;

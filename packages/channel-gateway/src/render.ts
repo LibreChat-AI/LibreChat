@@ -1264,6 +1264,7 @@ export function makeSlackPlan(
         : '';
     const shortNotice =
       (ending ? `\n\n${ending}` : '') +
+      notice +
       '\n\nReply shortened to fit this channel’s delivery limit.' +
       (showContinue ? '' : ' The full answer remains in the saved execution.');
     const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
