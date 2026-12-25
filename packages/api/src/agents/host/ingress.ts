@@ -31,7 +31,7 @@ export interface RunIngressDependencies {
   readTurnSignIn: (req: RunHandoverRequest) => Promise<RunSignIn | undefined>;
   /** What a run of this user needs from the start, and only this process can open or derive. */
   readGrant: (owner: RunOwner) => Promise<RunGrant>;
-  /** Told what became of a run that may ask for tokens. */
+  /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
 
@@ -89,7 +89,7 @@ export function createRunIngress({
     const handover = createRunHandover(req, { ...input, requestId, ticket, hasTokens });
     /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
     rejectPrivateTextAdmission(req);
-    if (!run.signIn || run.queued) return sendRun(to, handover, res);
+    if (run.queued) return sendRun(to, handover, res);
     let begun: TurnGeneration | undefined;
     let answered = false;
     try {

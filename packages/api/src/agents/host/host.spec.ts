@@ -357,9 +357,12 @@ describe('a chat turn on a host', () => {
       user: { federatedTokens: { access_token: 'live' } },
     };
 
-    it('ends with the generation the turn began, which only the web process is told', async () => {
+    it.each<[string, Sent]>([
+      ['a person with a live sign-in', typed],
+      ['a local account', { user: { provider: 'local' } }],
+    ])('ends for %s with the generation it began, which stays here', async (_name, sent) => {
       const begun = { streamId: 'chat 1:ü', createdAt: 1234 };
-      const { noted, response, ticket } = await send(typed, (req, res) => {
+      const { noted, response, ticket } = await send(sent, (req, res) => {
         announceTurn(req, res, begun);
         res.json({});
       });
@@ -566,12 +569,18 @@ describe('a run on a host', () => {
     expect(ended).toHaveLength(1);
   });
 
-  it('marks nothing for a run that has no sign-in to ask for', async () => {
-    const end = jest.fn(async () => undefined);
-    const url = await host((_req, res) => void res.end());
-    await (await post(await web({ url, token }, undefined, { end }), {})).text();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(end).not.toHaveBeenCalled();
+  it('marks the end of a run without a sign-in, which can ask for stored credentials', async () => {
+    let seen: RunTicket | null = null;
+    const url = await host((_req, res) => {
+      seen = readRunTicket(getRunTicket() ?? '', secret);
+      res.end();
+    });
+    const ended = await new Promise<string>((resolve) => {
+      const end = async (id: string) => resolve(id);
+      void web({ url, token }, undefined, { end }).then((origin) => post(origin, {}));
+    });
+    expect(seen).toMatchObject({ runId: 'request-1', ticketId: ended });
+    expect(seen).not.toHaveProperty('signIn');
   });
 
   it('leaves the end of a queued response to its record', async () => {
