@@ -260,6 +260,7 @@ async function fixture(
       const runtime = createResponseExecutionRuntime(req, res, {
         describeFailure: (error) => failure.describe(error, []),
         failureReason: (error) => failure.reason(error),
+        getAgentApiKeyById: db.getAgentApiKeyById,
         getMessage: db.getMessage,
         jobs: GenerationJobManager,
       });
@@ -2178,21 +2179,31 @@ describe('a stopped run keeps its output', () => {
   });
 
   it.each([
-    ['a channel run', 'channel:0123456789abcdef', 'insufficient_quota'],
-    ['another caller’s run', 'caller-key', undefined],
-  ])('stores why %s failed only where a channel words it', async (_case, key, reason) => {
-    const f = await fixture();
-    f.setGenerate(async () => {
-      throw new AgentRunBalanceError();
-    });
-    const created = await f.client
-      .post('/api/agents/v1/responses')
-      .auth(f.credential.key, { type: 'bearer' })
-      .set('Idempotency-Key', key)
-      .send({ model: 'agent', input: 'Fail', background: true, store: true });
+    ['a channel run', 'channel:0123456789abcdef', 'channel_run', 'insufficient_quota'],
+    ['a run with an ordinary key', 'channel:0123456789abcdef', undefined, undefined],
+    ['another caller’s run', 'caller-key', undefined, undefined],
+  ] as const)(
+    'stores why %s failed only where a channel words it',
+    async (_case, name, kind, reason) => {
+      const f = await fixture();
+      const read = db.getAgentApiKeyById;
+      if (kind)
+        jest.spyOn(db, 'getAgentApiKeyById').mockImplementation(async (keyId, userId) => {
+          const key = await read(keyId, userId);
+          return key && { ...key, binding: { kind, id: 'channel/run' } };
+        });
+      f.setGenerate(async () => {
+        throw new AgentRunBalanceError();
+      });
+      const created = await f.client
+        .post('/api/agents/v1/responses')
+        .auth(f.credential.key, { type: 'bearer' })
+        .set('Idempotency-Key', name)
+        .send({ model: 'agent', input: 'Fail', background: true, store: true });
 
-    expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBe(reason);
-  });
+      expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBe(reason);
+    },
+  );
 
   const beforePause: OutputItem[] = [
     {

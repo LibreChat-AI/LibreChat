@@ -586,10 +586,14 @@ export function createResponseExecutionRuntime(
               },
             };
 
-          const { requestKey } = admission.record;
-          if (final.status === 'failed' && requestKey.startsWith(CHANNEL_PREFIX)) {
+          const { getAgentApiKeyById } = continuation;
+          if (
+            final.status === 'failed' &&
+            getAgentApiKeyById &&
+            (await isRunOfPerson(req, { getAgentApiKeyById }).catch(() => false))
+          ) {
             const reason = continuation.failureReason?.(error);
-            const runId = requestKey.slice(CHANNEL_PREFIX.length);
+            const runId = admission.record.requestKey.slice(CHANNEL_PREFIX.length);
             logger.warn('[Channels] A run failed', {
               runId,
               ref: runId.slice(-8),
