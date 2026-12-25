@@ -23,6 +23,7 @@ import type { GetAppConfigOptions } from '~/app/service';
 import type { People, Person, Unseen } from './person';
 import type { Followed, Follows } from './provider';
 import type { EventSettings } from './settings';
+import type { TokenUpkeep } from './handlers';
 import type { ServerRequest } from '~/types';
 import {
   READ,
@@ -88,6 +89,8 @@ export interface SubscribeToolDeps {
     connection: Connection,
     user: { id: string; role?: string; tenantId?: string },
   ) => Promise<boolean>;
+  /** Asks for a token connection's webhooks to deliver what is followed through it now. */
+  changed: TokenUpkeep['changed'];
   getConvo: (userId: string, conversationId: string) => Promise<object | null>;
   /** The address of the app, for links into Automations. */
   clientUrl?: string;
@@ -328,6 +331,8 @@ async function subscribe(
     },
   );
   if (!added.ok) return LIMIT;
+  // The webhook that covers the item may have been made for a trigger that needs fewer events.
+  if (connection.kind === 'github_token') await deps.changed(connection.id);
   return {
     subscribed: shown(added.value),
     ...(!added.created && { renewed: true }),

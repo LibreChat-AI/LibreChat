@@ -14,7 +14,12 @@ import {
   AgentCapabilities,
   FIND_SUBSCRIPTIONS,
 } from 'librechat-data-provider';
-import type { TAutomationLimits, TSubscribeToolsConfig, Watch } from 'librechat-data-provider';
+import type {
+  Watch,
+  Connection,
+  TAutomationLimits,
+  TSubscribeToolsConfig,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { Followed, Reply, Sought } from './provider';
@@ -160,6 +165,7 @@ async function open(setup: Setup = {}) {
       },
     },
     usable: async () => true,
+    changed: async () => undefined,
     getConvo: async () => ({}),
     clientUrl: 'https://chat.example.com/',
     ...setup.deps,
@@ -504,6 +510,17 @@ describe('who gets the tools', () => {
     expect((await find_all()).cannot_subscribe?.code).toBe('not_permitted');
     const none = await open({ permissions: { [Permissions.USE]: false } });
     expect(none.toolNames).toEqual([]);
+  });
+
+  it('brings the webhooks of a token connection in line with what is followed', async () => {
+    const changed = jest.fn(async () => undefined);
+    const app = await connect();
+    await (await open({ deps: { changed } })).subscribe();
+    expect(changed).not.toHaveBeenCalled();
+    const byToken: Connection = { ...app, kind: 'github_token' };
+    const run = await open({ deps: { changed, connections: { list: async () => [byToken] } } });
+    expect((await run.subscribe()).subscribed).toBeDefined();
+    expect(changed).toHaveBeenCalledWith(byToken.id);
   });
 
   it('loads nothing once the capability is off', async () => {

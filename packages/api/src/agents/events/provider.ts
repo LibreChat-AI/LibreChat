@@ -225,13 +225,6 @@ export interface Watching {
    * without one it is taken to be a pull request.
    */
   find(installation: string, reference: string, kind?: string): Promise<Reply<Followed>>;
-  /**
-   * The item as the account whose `token` this is sees it. `missing` or `forbidden` when that
-   * account may not read it, and `credential` when the provider no longer takes the token.
-   * Throws a `ProviderError` when the provider cannot be asked. Absent where the provider
-   * cannot be asked as a person.
-   */
-  see?(token: string, target: Sought): Promise<Reply<Seen>>;
 }
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
@@ -566,6 +559,13 @@ export interface Source {
   /** The actor rule. Absent, a subscription that asks for write access starts nothing. */
   actors?: Actors;
   watch?: Watching;
+  /**
+   * An item as the account whose `token` this is sees it, whatever installs the source can
+   * reach. `missing` or `forbidden` when that account may not read it, and `credential` when
+   * the provider no longer takes the token. Throws a `ProviderError` when the provider cannot
+   * be asked. Absent where the provider cannot be asked as a person.
+   */
+  see?(token: string, target: Sought): Promise<Reply<Seen>>;
   redelivery?: Redelivery;
   /**
    * Whether an event is the deployment's own app acting in the install, such as an agent's

@@ -10,6 +10,7 @@ const { getAppConfig } = require('~/server/services/Config/app');
 const { getConvo } = require('~/models');
 const people = require('./people');
 const sharing = require('./sharing');
+const tokens = require('./tokens');
 
 const watches = createWatches(mongoose);
 const connections = createConnections(mongoose);
@@ -35,6 +36,7 @@ module.exports = {
     }),
   }),
   usable: sharing.usable,
+  changed: tokens.upkeep.changed,
   getConvo,
   clientUrl: process.env.DOMAIN_CLIENT,
 };

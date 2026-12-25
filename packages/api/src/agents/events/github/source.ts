@@ -194,7 +194,6 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
               ? found.find(installation, reference, kind)
               : Promise.resolve({ ok: false, error: { code: 'missing' } });
           },
-          see: gitHubSeeing(person, settings.host),
         }
       : undefined;
 
@@ -255,6 +254,7 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     },
     ...(actors && { actors }),
     ...(watch && { watch }),
+    see: gitHubSeeing(person, settings.host),
     ...(hooks && { tokens: hooks }),
     // An install is bound with the app's OAuth client, so without one nothing can be set up.
     ...(app &&

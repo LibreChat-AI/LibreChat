@@ -109,6 +109,20 @@ describe('what a person sees', () => {
     expect(new Set(run.calls.map(({ auth }) => auth))).toEqual(new Set(['Bearer gho_person']));
   });
 
+  it('asks where the deployment has token connections and no app', async () => {
+    const connections: EventConfig['connections'] = { kinds: ['github_token'] };
+    const run = setup(
+      {
+        '/repos/example-org/widgets/issues/42': page('pull'),
+        '/repositories/7001/issues/42': page('pull'),
+      },
+      { events: { connections, github: undefined } },
+    );
+    expect(run.settings?.github?.app).toBeUndefined();
+    expect((await see(run)).ok).toBe(true);
+    expect(await run.people.allowed(PERSON.id, PULL)).toEqual({ ok: true });
+  });
+
   it.each([
     ['not found', { status: 404 }],
     ['deleted', { status: 410 }],

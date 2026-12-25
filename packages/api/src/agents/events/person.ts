@@ -108,8 +108,8 @@ export function createPeople(deps: PeopleDeps): People {
     settings: EventSettings | null,
   ): Promise<Sight> {
     const accounts = deps.accounts[provider];
-    const watch = settings && deps.providers.get(provider, settings)?.watch;
-    if (settings == null || accounts == null || watch?.see == null) return refused('unset');
+    const source = settings && deps.providers.get(provider, settings);
+    if (settings == null || accounts == null || source?.see == null) return refused('unset');
     // A second try follows a token the provider refused: it may only have to be refreshed.
     for (let attempt = 0; attempt < 2; attempt++) {
       let account: Awaited<ReturnType<Accounts>>;
@@ -117,7 +117,7 @@ export function createPeople(deps: PeopleDeps): People {
       try {
         account = await accounts(person, settings);
         if (typeof account === 'string') return refused(account);
-        seen = await watch.see(account.token, target);
+        seen = await source.see(account.token, target);
         if (seen.ok) return seen;
         if (seen.error.code === 'credential') await account.reject();
       } catch (error) {

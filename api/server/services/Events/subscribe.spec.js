@@ -19,6 +19,7 @@ describe('subscribe tool wiring', () => {
       for (const method of methods) expect(deps[name][method]).toEqual(expect.any(Function));
     }
     expect(deps.usable).toEqual(expect.any(Function));
+    expect(deps.changed).toEqual(expect.any(Function));
     expect(deps.getConvo).toEqual(expect.any(Function));
   });
 
