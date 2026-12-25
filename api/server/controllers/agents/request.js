@@ -127,6 +127,7 @@ const {
   updateChatTurnState,
   isConcurrencyExempt,
   bindViolationReporter,
+  imageAreaMessageFields,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -330,6 +331,7 @@ function getPreliminaryUserMessage(
   },
   conversationId,
   subagentTriggerProjection,
+  areaFields,
 ) {
   if (typeof messageId !== 'string' || messageId.length === 0) {
     return null;
@@ -349,6 +351,7 @@ function getPreliminaryUserMessage(
     conversationId,
     text,
     ...(referencedQuotes != null && { quotes: referencedQuotes }),
+    ...areaFields,
     // Persist the turn's uploaded files on this AWAITED preliminary write so they land on
     // job.metadata.userMessage BEFORE the run can reach its first interrupt. onStart's
     // later writes are fire-and-forget, so a fast approval could otherwise read the job
@@ -517,6 +520,7 @@ async function saveErrorTurn(
                 req.body,
                 conversationId,
                 readChatTurnState(req).projection,
+                imageAreaMessageFields(req),
               ),
             );
       if (!userMessage) {
@@ -1876,6 +1880,7 @@ async function continueRequest({
               { ...req.body, messageId: preallocatedUserMessageId },
               conversationId,
               readChatTurnState(req).projection,
+              imageAreaMessageFields(req),
             ),
           ),
         );
@@ -2633,6 +2638,7 @@ async function continueRequest({
                 conversationId: userMsg.conversationId,
                 text: userMsg.text,
                 quotes: userMsg.quotes,
+                imageEdit: userMsg.imageEdit,
                 privacyRevision: userMsg.privacyRevision,
                 reasoningOverride: userMsg.reasoningOverride,
                 trigger: userMsg.trigger,

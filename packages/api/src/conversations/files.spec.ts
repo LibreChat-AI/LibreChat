@@ -14,6 +14,14 @@ const upload = { file_id: 'upload-1', filename: 'screenshot.png', type: 'image/p
 const output = { file_id: 'output-1', filename: 'chart.png', toolCallId: 'call-1' } as TAttachment;
 
 describe('withoutMessageFiles', () => {
+  it('drops the area selection with the files it names one of', () => {
+    const imageEdit = { file_id: 'file-1', shapes: [] };
+
+    expect(withoutMessageFiles({ messageId: 'user-1', imageEdit })).toEqual({
+      messageId: 'user-1',
+    });
+  });
+
   it('drops uploads and the token count that covered them, keeping the text', () => {
     const message: Partial<TMessage> = {
       messageId: 'user-1',

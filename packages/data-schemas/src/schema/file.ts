@@ -186,6 +186,8 @@ const file: Schema<IMongoFile> = new Schema(
         type: mcpFileTransferProvenanceSchema,
         default: undefined,
       },
+      /** `file_id` of the image this one is an area edit of. */
+      editedFrom: { type: String },
       runFile: {
         type: runFileProvenanceSchema,
         default: undefined,

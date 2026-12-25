@@ -60,6 +60,7 @@ jest.mock('@librechat/api', () => ({
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
+  rejectImageArea: (_req, _res, next) => next(),
   createPrivateTextIngress: jest.fn(
     () =>
       (...args) =>

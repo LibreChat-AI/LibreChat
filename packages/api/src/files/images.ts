@@ -94,6 +94,8 @@ export interface SaveBase64ImageParams {
   toolName?: string;
   /** The image service's own bytes, when the tool changed them before returning. */
   provider?: ProviderImage;
+  /** `file_id` of the image an area edit was made from. */
+  editedFrom?: string;
 }
 
 export interface SaveBase64ImageDeps<TFile = unknown> extends ImagePersistenceDeps<TFile> {
@@ -280,6 +282,7 @@ export async function saveBase64Image<TFile = unknown>(
     resolution,
     toolName,
     provider,
+    editedFrom,
   }: SaveBase64ImageParams,
   deps: SaveBase64ImageDeps<TFile>,
 ): Promise<TFile> {
@@ -320,6 +323,7 @@ export async function saveBase64Image<TFile = unknown>(
       context,
       filename: key,
       originalName: filename,
+      ...(editedFrom != null && { metadata: { editedFrom } }),
       bytes: image.bytes,
       width: image.width,
       height: image.height,
