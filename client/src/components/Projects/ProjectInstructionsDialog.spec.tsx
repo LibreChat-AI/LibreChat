@@ -127,6 +127,18 @@ describe('ProjectInstructionsDialog', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Changed by the owner.');
   });
 
+  it('drops the draft when the open dialog moves to another project', () => {
+    const dialog = (next: TChatProject) => (
+      <ProjectInstructionsDialog open={true} onOpenChange={jest.fn()} project={next} />
+    );
+    const { rerender } = render(dialog(project));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+
+    rerender(dialog({ ...project, _id: 'project-2', instructions: 'Another tone.' }));
+
+    expect(screen.getByRole('textbox')).toHaveValue('Another tone.');
+  });
+
   it('shows a change made elsewhere when nothing has been typed', () => {
     const dialog = (instructions: string) => (
       <ProjectInstructionsDialog

@@ -60,6 +60,7 @@ export default function ProjectInstructionsDialog({
   const { showToast } = useToastContext();
   const dialogSessionRef = useRef(0);
   const wasOpenRef = useRef(open);
+  const shownRef = useRef(project._id);
   const {
     register,
     handleSubmit,
@@ -74,21 +75,22 @@ export default function ProjectInstructionsDialog({
   const instructions = watch('instructions');
   const isBusy = updateProject.isLoading;
 
-  /* Opening starts from the stored text. While open, a newer copy of the project replaces it
-   * only if nothing was typed. */
+  /* Opening, or moving to another project, starts from the stored text. While open, a newer copy
+   * of the same project replaces it only if nothing was typed. */
   useEffect(() => {
-    const opening = open && !wasOpenRef.current;
+    const opening = open && (!wasOpenRef.current || shownRef.current !== project._id);
     if (opening) {
       dialogSessionRef.current += 1;
     }
     wasOpenRef.current = open;
+    shownRef.current = project._id;
     if (open) {
       reset(
         { instructions: project.instructions ?? '' },
         opening ? undefined : { keepDirtyValues: true },
       );
     }
-  }, [open, project.instructions, reset]);
+  }, [open, project._id, project.instructions, reset]);
 
   const onSubmit = ({ instructions: value }: InstructionsForm) => {
     if (isBusy) {
