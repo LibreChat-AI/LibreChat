@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
+import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
@@ -110,6 +111,8 @@ const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith(
 const CODE_KEY = generateKeyPairSync('ed25519')
   .privateKey.export({ type: 'pkcs8', format: 'pem' })
   .toString();
+/** The web process creates collections and builds indexes. */
+const RESTRICTED = { MONGO_AUTO_INDEX: 'false', MONGO_AUTO_CREATE: 'false' };
 const SIGNING = { AGENT_SIGNING_KEY: secret(32), RAG_JWT_SECRET: secret(32) };
 
 export async function freePort(): Promise<number> {
@@ -219,6 +222,8 @@ export class Server {
   /** With `linked`: stands before `host`. */
   link: Link | undefined;
   mongo = '';
+  /** The database as the process that executes runs may use it. */
+  private limited = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
   /** The environment the server was started with, and the configuration it read. */
@@ -258,6 +263,7 @@ export class Server {
       await this.link.start();
     }
     this.mongo = first ? first.mongo : await this.createDatabase();
+    this.limited = first?.limited ?? '';
 
     const pick = this.setup.port ?? freePort;
     /* Another process can take a picked port before the server binds it. */
@@ -347,11 +353,13 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private launchHost(): Promise<boolean> {
+  private async launchHost(): Promise<boolean> {
+    if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
+    Object.assign(this.hostEnv, this.limited && { ...RESTRICTED, MONGO_URI: this.limited });
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
@@ -400,19 +408,41 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
+    const auth = this.setup.host && {
+      auth: { enable: true, customRootName: 'root', customRootPwd: 'root' },
+    };
     const database = await startDatabase<MongoMemoryServer | MongoMemoryReplSet>(async () => {
       const dbPath = await createFolder();
       return this.setup.replicated
         ? MongoMemoryReplSet.create({
-            replSet: { count: 1, ip: '127.0.0.1' },
+            replSet: { count: 1, ip: '127.0.0.1', ...auth },
             instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
           })
         : MongoMemoryServer.create({
             instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
+            ...auth,
           });
     });
     this.database = database;
-    return database.getUri('golden');
+    const uri = database.getUri('golden');
+    return auth ? as('root', uri) : uri;
+  }
+
+  /** Creates the login of the process that executes runs, with the rights the app lists for it. */
+  private async createLogin(): Promise<void> {
+    const file = path.join(this.home, 'rights.json');
+    /* A checkout from before there was a list runs with the login of the app. */
+    if (this.setup.root && !fs.existsSync(file)) return;
+    const privileges = parse(fs.readFileSync(file, 'utf8'));
+    const client = await MongoClient.connect(this.mongo);
+    try {
+      const admin = client.db('admin');
+      await admin.command({ createRole: 'run', privileges, roles: [] });
+      await admin.command({ createUser: 'run', pwd: 'run', roles: ['run'] });
+    } finally {
+      await client.close();
+    }
+    this.limited = as('run', this.mongo);
   }
 
   /** Everything the server printed. */
@@ -447,17 +477,41 @@ export class Server {
     );
   }
 
+  /** What MongoDB refused the process that executes runs (`refusals.cjs`). */
+  private checkRights(): void {
+    const file = path.join(this.home, 'refused');
+    if (!fs.existsSync(file)) return;
+    const refused = fs.readFileSync(file, 'utf8').trim().split('\n');
+    assert.deepEqual(
+      [...new Set(refused)],
+      [],
+      'a run needs a right that `rights.ts` does not list',
+    );
+  }
+
   async stop(): Promise<void> {
     await Promise.all([this.runner, this.child].map(end));
     await this.link?.stop();
     if (this.database) await stopMongo(this.database);
-    if (this.host) this.checkRequest();
+    if (this.host) {
+      this.checkRequest();
+      this.checkRights();
+    }
     if (process.env.GOLDEN_KEEP === 'true') {
       console.log(`Kept ${this.home}`);
       return;
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+/** The address of the database for one login. */
+function as(login: string, uri: string): string {
+  const url = new URL(uri);
+  url.username = login;
+  url.password = login;
+  url.searchParams.set('authSource', 'admin');
+  return url.href;
 }
 
 async function crash(child: ChildProcess | undefined): Promise<void> {

@@ -451,6 +451,7 @@ const startServer = async () => {
           subscriptions: () => require('./services/Events/subscribe'),
         }),
       },
+      charges: require('./services/Agents/secrets'),
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));

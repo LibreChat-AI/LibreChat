@@ -227,7 +227,7 @@ import {
   premiumTokenValues,
   defaultRate,
 } from './tx';
-import { createTransactionMethods, type TransactionMethods } from './transaction';
+import { createTransactionMethods, type ChargeDeps, type TransactionMethods } from './transaction';
 import { createSpendTokensMethods, type SpendTokensMethods } from './spendTokens';
 import {
   createPromptMethods,
@@ -463,7 +463,7 @@ export type AllMethods = {
   SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
-export interface CreateMethodsDeps extends FixedScheduleWrites, KeyDeps {
+export interface CreateMethodsDeps extends FixedScheduleWrites, KeyDeps, ChargeDeps {
   toolFavorites?: ToolFavoriteMethods;
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
   /** Matches a model name to a canonical key. From @librechat/api. */
@@ -502,10 +502,14 @@ export function createMethods(
   const txMethods = createTxMethods(mongoose, txDeps);
 
   // Tier 3: transaction methods need tx's getMultiplier/getCacheMultiplier
-  const transactionMethods = createTransactionMethods(mongoose, {
-    getMultiplier: txMethods.getMultiplier,
-    getCacheMultiplier: txMethods.getCacheMultiplier,
-  });
+  const transactionMethods = createTransactionMethods(
+    mongoose,
+    {
+      getMultiplier: txMethods.getMultiplier,
+      getCacheMultiplier: txMethods.getCacheMultiplier,
+    },
+    deps,
+  );
 
   // Tier 3: spendTokens methods need transaction methods
   const spendTokensMethods = createSpendTokensMethods(mongoose, {

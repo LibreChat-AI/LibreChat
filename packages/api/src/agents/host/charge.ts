@@ -1,0 +1,251 @@
+import { z } from 'zod';
+import { randomBytes } from 'node:crypto';
+import { removeNullishValues } from 'librechat-data-provider';
+import { logger, tenantStorage } from '@librechat/data-schemas';
+import type {
+  AllMethods,
+  RemoteCharges,
+  RemoteTransaction,
+  BalanceReservationResult,
+} from '@librechat/data-schemas';
+import type { Router } from 'express';
+import type { RunHostSettings } from './settings';
+import type { RunTicket } from './ticket';
+import { getBalanceTerms } from '~/middleware/checkBalance';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunTicket } from './context';
+import { readRunTicket } from './ticket';
+
+/** Where the web process writes what a run costs. */
+export const RUN_CHARGE_PATH = '/api/agents/host/charge';
+
+/** Pauses between tries while the web process cannot be reached, such as during its restart. */
+const RETRY_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000];
+
+const spent = z.number().nonpositive();
+const credits = z.number().nonnegative();
+const id = z.string().min(1).max(100);
+
+/** Only ever spends: a run can record nothing that adds credits. */
+const transactionSchema: z.ZodType<RemoteTransaction> = z.object({
+  _id: z.string().regex(/^[0-9a-f]{24}$/),
+  tokenType: z.enum(['prompt', 'completion']),
+  conversationId: z.string().optional(),
+  messageId: z.string().optional(),
+  model: z.string().optional(),
+  context: z.string().optional(),
+  valueKey: z.string().optional(),
+  keyId: z.string().optional(),
+  rate: z.number().nonnegative().optional(),
+  rawAmount: spent.optional(),
+  tokenValue: spent.optional(),
+  inputTokens: spent.optional(),
+  writeTokens: spent.optional(),
+  write1hTokens: spent.optional(),
+  write12hTokens: spent.optional(),
+  readTokens: spent.optional(),
+});
+
+const chargeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('record'), docs: z.array(transactionSchema).min(1) }),
+  z.object({ kind: z.literal('debit'), debitId: id, credits }),
+  z.object({
+    kind: z.literal('reserve'),
+    /** Empty where a balance is only read: that applies a refill that is due, and holds nothing. */
+    reservationId: z.string().max(100),
+    amount: credits,
+    expiresAt: z.coerce.date(),
+  }),
+  z.object({ kind: z.literal('renew'), reservationId: id, expiresAt: z.coerce.date() }),
+  z.object({
+    kind: z.literal('take'),
+    reservationId: id,
+    nextId: id,
+    expiresAt: z.coerce.date(),
+  }),
+  z.object({ kind: z.literal('release'), reservationId: id, amount: credits }),
+]);
+type Charge = z.infer<typeof chargeSchema>;
+
+const requestSchema = z.object({ ticket: z.string(), user: id, charge: chargeSchema });
+
+const leftSchema = z.object({ left: z.number() });
+const takenSchema = z.object({ taken: z.boolean() });
+const reservedSchema: z.ZodType<{ reservation: BalanceReservationResult | null }> = z.object({
+  reservation: z.object({ reserved: z.boolean(), balance: z.number() }).nullable(),
+});
+
+/** The web process did not confirm a charge. */
+export class RunChargeError extends Error {
+  constructor(readonly status?: number) {
+    super(`The web process did not confirm a charge (${status ?? 'no answer'})`);
+    this.name = 'RunChargeError';
+  }
+}
+
+/**
+ * The run process's side. Every charge carries an id that the web process writes once, so one
+ * whose answer was lost is sent again. After the last try its amounts are in the log.
+ */
+export function createRunCharges(
+  { web, queueTimeoutMs }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs'>,
+  retryMs: readonly number[] = RETRY_MS,
+): RemoteCharges {
+  async function send(body: string): Promise<unknown> {
+    let response: globalThis.Response;
+    try {
+      response = await fetch(new URL(RUN_CHARGE_PATH, web.url), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
+        body,
+        signal: AbortSignal.timeout(queueTimeoutMs),
+      });
+      if (response.ok) return await response.json();
+    } catch {
+      throw new RunChargeError();
+    }
+    throw new RunChargeError(response.status);
+  }
+
+  async function ask(user: string, charge: Charge, pauses = retryMs): Promise<unknown> {
+    const ticket = getRunTicket();
+    if (!ticket) throw new Error('Only a run can be charged from this process');
+    const body = JSON.stringify({ ticket, user, charge });
+    for (let tries = 0; ; tries++) {
+      try {
+        return await send(body);
+      } catch (error) {
+        if (!(error instanceof RunChargeError)) throw error;
+        const { status = 500 } = error;
+        if (status >= 500 && tries < pauses.length) {
+          await new Promise((resolve) => setTimeout(resolve, pauses[tries]));
+          continue;
+        }
+        logger.error('[agent host] A charge was not confirmed', {
+          user,
+          status: error.status,
+          charge,
+        });
+        throw error;
+      }
+    }
+  }
+
+  return {
+    record: async (user, docs) => {
+      const kept = docs.map((doc) => transactionSchema.parse(removeNullishValues(doc)));
+      await ask(user, { kind: 'record', docs: kept });
+    },
+    debit: async (user, amount) =>
+      leftSchema.parse(
+        await ask(user, {
+          kind: 'debit',
+          debitId: randomBytes(12).toString('base64url'),
+          credits: amount,
+        }),
+      ).left,
+    reserve: async ({ user, ...request }) =>
+      reservedSchema.parse(await ask(user, { kind: 'reserve', ...request })).reservation,
+    /** Whoever renews tries again on their own. */
+    renew: async ({ user, ...renewal }) => {
+      await ask(user, { kind: 'renew', ...renewal }, []);
+    },
+    take: async ({ user, ...transfer }) =>
+      takenSchema.parse(await ask(user, { kind: 'take', ...transfer })).taken,
+    release: async ({ user, ...release }) => {
+      await ask(user, { kind: 'release', ...release });
+    },
+  };
+}
+
+/** Where charges are written: here, or by the web process once `use` was called. */
+export interface RunChargeSwitch {
+  use: (charges: RemoteCharges) => void;
+  charges: () => RemoteCharges | undefined;
+}
+
+export function createRunChargeSwitch(): RunChargeSwitch {
+  let remote: RemoteCharges | undefined;
+  return {
+    use: (charges) => {
+      remote = charges;
+    },
+    charges: () => remote,
+  };
+}
+
+export interface RunChargeDependencies {
+  db: Pick<
+    AllMethods,
+    | 'updateBalance'
+    | 'reserveBalance'
+    | 'bulkInsertTransactions'
+    | 'takeBalanceReservation'
+    | 'renewBalanceReservation'
+    | 'releaseBalanceReservation'
+  >;
+}
+
+/**
+ * The web side. Only the run's own user is charged. Start balance and refills come from the
+ * ticket, which this process signed, so a run can spend credits and never add any. A charge can follow the end
+ * of its run and of its user's access, so neither is asked: what was spent is still owed.
+ */
+export function addRunChargeCalls(
+  router: Router,
+  signingSecret: () => string,
+  { db }: RunChargeDependencies,
+): void {
+  async function write({ userId: user, balance }: RunTicket, charge: Charge): Promise<object> {
+    switch (charge.kind) {
+      case 'record':
+        await db.bulkInsertTransactions(charge.docs.map((doc) => ({ ...doc, user })));
+        return {};
+      case 'debit': {
+        const { tokenCredits } = await db.updateBalance({
+          user,
+          balanceConfig: balance,
+          debitId: charge.debitId,
+          incrementValue: -charge.credits,
+        });
+        return { left: tokenCredits };
+      }
+      case 'reserve': {
+        const { kind: _kind, ...request } = charge;
+        const terms = getBalanceTerms(user, balance);
+        return { reservation: await db.reserveBalance({ user, ...request, ...terms }) };
+      }
+      case 'renew':
+        await db.renewBalanceReservation({ user, ...charge });
+        return {};
+      case 'take':
+        return { taken: await db.takeBalanceReservation({ user, ...charge }) };
+      case 'release':
+        await db.releaseBalanceReservation({ user, ...charge });
+        return {};
+    }
+  }
+
+  router.post('/charge', async (req, res) => {
+    const parsed = requestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return void res.status(400).json({ error: { code: 'invalid_run_charge' } });
+    }
+    const { ticket, user, charge } = parsed.data;
+    const run = readRunTicket(ticket, signingSecret());
+    if (run?.userId !== user) {
+      return void res.status(403).json({ error: { code: 'invalid_run_ticket' } });
+    }
+    const { userId, tenantId } = run;
+    try {
+      res.json(await tenantStorage.run({ tenantId, userId }, async () => write(run, charge)));
+    } catch (error) {
+      logger.error('[agent host] A run was not charged', {
+        kind: charge.kind,
+        runId: run.runId,
+        ...getSafeErrorMetadata(error),
+      });
+      res.status(500).json({ error: { code: 'run_not_charged' } });
+    }
+  });
+}

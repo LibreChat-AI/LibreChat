@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { createHash, randomUUID } from 'node:crypto';
+import { BALANCE_REFILL_MODES, REFILL_INTERVAL_UNITS } from 'librechat-data-provider';
+import type { BalanceConfig } from '@librechat/data-schemas';
 import type { BackgroundSignInTokens as OpenIDTokens } from '~/auth/background/service';
 import type { EventRow } from './context';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
@@ -42,6 +44,9 @@ export type RunSignIn =
   | { kind: 'automations' }
   | { kind: 'channels' };
 
+/** How a balance starts and refills, which decides what a charge finds there. */
+export type RunBalanceTerms = Omit<BalanceConfig, 'reservationTtlMs'>;
+
 /** Whose run a request from the run process belongs to, as the web process handed it over. */
 export interface RunTicketClaims {
   runId: string;
@@ -57,6 +62,11 @@ export interface RunTicketClaims {
   queued?: true;
   /** The event run this turn starts or resumes, whose answer the web process posts back. */
   event?: EventRow;
+  /**
+   * The balance settings the run starts with. They are signed here because a run may not say
+   * itself what is granted to its user. Absent where balances are off.
+   */
+  balance?: RunBalanceTerms;
 }
 
 /** A ticket as it was read. `ticketId` tells two hand-overs of one run apart. */
@@ -75,6 +85,17 @@ const tokensSchema: z.ZodType<OpenIDTokens> = z.object({
 const personSchema: z.ZodType<PersonSignIn> = z.object({
   session: z.object({ id: z.string().min(1), lapsesAt: z.number().optional() }).optional(),
   tokens: tokensSchema.optional(),
+});
+
+const balanceSchema: z.ZodType<RunBalanceTerms> = z.object({
+  enabled: z.boolean().optional(),
+  startBalance: z.number().optional(),
+  autoRefillEnabled: z.boolean().optional(),
+  refillIntervalValue: z.number().optional(),
+  refillIntervalUnit: z.enum(REFILL_INTERVAL_UNITS).optional(),
+  refillAmount: z.number().optional(),
+  refillMode: z.enum(BALANCE_REFILL_MODES).optional(),
+  refillAnchor: z.string().optional(),
 });
 
 /** As it is signed: what a person's sign-in says is only for the holder of the signing secret. */
@@ -98,6 +119,7 @@ const claimsSchema = z.object({
   event: z
     .object({ subscription: z.string().min(1), key: z.string().min(1), occurredAt: z.number() })
     .optional(),
+  balance: balanceSchema.optional(),
 });
 
 /** The signing secret can have any form, and the cipher derives its own key from this one. */

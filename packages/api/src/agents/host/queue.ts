@@ -10,6 +10,7 @@ import type { RunAnswerDependencies } from './answer';
 import type { RunSignInDependencies } from './signin';
 import type { RunSecretDependencies } from './secret';
 import type { RunFindDependencies } from './find';
+import type { RunChargeDependencies } from './charge';
 import type { RunHostSettings } from './settings';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
@@ -22,6 +23,7 @@ import { addRunServerCalls } from './servers';
 import { addRunSignInCalls } from './signin';
 import { addRunSecretCalls } from './secret';
 import { addRunAnswerCall } from './answer';
+import { addRunChargeCalls } from './charge';
 import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
 import { addRunFindCall } from './find';
@@ -126,6 +128,8 @@ export interface RunQueueRouterDependencies {
   events?: RunAnswerDependencies & RunFindDependencies;
   /** Executes the calls of the tools for schedules and subscriptions. */
   automations?: RunAutomationDependencies;
+  /** Writes what runs cost. */
+  charges?: RunChargeDependencies;
   tickets?: RunQuestionDependencies['tickets'] & RunSignInDependencies['tickets'];
 }
 
@@ -145,6 +149,7 @@ export function createRunQueueRouter({
   servers,
   events,
   automations,
+  charges,
   tickets = createTicketLedger(),
 }: RunQueueRouterDependencies): Router {
   const refuse = (res: Response, status: number, code: string): void => {
@@ -191,6 +196,7 @@ export function createRunQueueRouter({
     service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
+  if (charges) addRunChargeCalls(router, signingSecret, charges);
   if (signIn) {
     const answer = createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
     addRunSignInCalls(router, answer, { ...signIn, tickets });
