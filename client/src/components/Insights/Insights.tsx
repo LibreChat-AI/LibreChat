@@ -194,10 +194,12 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const renderContent = () => {
     const accessStatus = responseStatus(accessError?.error ?? access.error);
     /** A lookup that failed is not a refusal: it says so and can be retried. A 403 or 404 is. */
-    if (accessError && accessStatus !== 403 && accessStatus !== 404) {
+    const barred = accessStatus === 403 || accessStatus === 404;
+    if (accessError && !barred) {
       return <LoadError title={localize('com_insights_load_error')} failure={accessError} />;
     }
-    if (access.isError || (access.data && scopes.length === 0)) {
+    /* A refresh that failed for any other reason keeps what the last answer allowed. */
+    if ((access.isError && barred) || (access.data && scopes.length === 0)) {
       return (
         <EmptyState
           icon={LockKeyhole}

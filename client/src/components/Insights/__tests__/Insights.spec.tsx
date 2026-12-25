@@ -137,6 +137,18 @@ describe('Insights side panel', () => {
     expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
   });
 
+  it('keeps the figures when a refresh of the access lookup fails', () => {
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      isError: true,
+      error: new Error('Network Error'),
+    }));
+    renderPanel();
+
+    expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_insights_load_error')).not.toBeInTheDocument();
+  });
+
   it('says a refresh failed even when the last figures held no activity', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,
