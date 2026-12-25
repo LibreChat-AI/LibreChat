@@ -438,6 +438,69 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(scrollable.scrollTop).toBe(800);
   });
 
+  describe('while a panel the reader opened grows to its height', () => {
+    /** The press, a line of the reply that lands before it is answered, then the first frame. */
+    function openPanel(pressed: 'its header' | 'something else' | 'nothing') {
+      const view = renderScrolling({ messagesTree: [message] });
+      const scrollable = screen.getByTestId('scrollable');
+      const content = screen.getByTestId('content');
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+      scrollable.scrollTop = 800;
+      const header = document.createElement('button');
+      header.setAttribute('aria-expanded', 'false');
+      content.append(header);
+      if (pressed !== 'nothing') {
+        const target = pressed === 'its header' ? header : content;
+        fireEvent.pointerDown(target);
+        act(() => MockResizeObserver.last()?.trigger());
+        fireEvent.click(target);
+      }
+      header.setAttribute('aria-expanded', 'true');
+      const started = new Event('transitionrun', { bubbles: true });
+      Object.assign(started, { propertyName: 'grid-template-rows' });
+      act(() => void screen.getByTestId('end').dispatchEvent(started));
+      return { scrollable, ...view };
+    }
+
+    function grow(height: number) {
+      Object.defineProperty(screen.getByTestId('scrollable'), 'scrollHeight', {
+        value: height,
+        configurable: true,
+      });
+      act(() => MockResizeObserver.last()?.trigger());
+    }
+
+    it('leaves the reader in place on every frame, and while the reply goes on', () => {
+      const { scrollable, rerender } = openPanel('its header');
+
+      grow(1040);
+      grow(1090);
+      expect(scrollable.scrollTop).toBe(800);
+
+      rerender(
+        <ScrollingInputsContext.Provider value={createContextValue()}>
+          <ScrollingHarness messagesTree={[{ ...message, text: 'more' }]} />
+        </ScrollingInputsContext.Provider>,
+      );
+      expect(scrollable.scrollTop).toBe(800);
+
+      grow(1600);
+      grow(1640);
+      expect(scrollable.scrollTop).toBe(800);
+    });
+
+    it.each(['nothing', 'something else'] as const)(
+      'still follows a reply that folds a panel itself when the reader pressed %s',
+      (pressed) => {
+        const { scrollable } = openPanel(pressed);
+
+        grow(1040);
+        expect(scrollable.scrollTop).toBe(840);
+      },
+    );
+  });
+
   describe('with a finger on the thread', () => {
     /** A thread of 1000px in a 200px pane, standing at its end while a reply is written. */
     function standAtEnd(setAbortScroll = jest.fn()) {

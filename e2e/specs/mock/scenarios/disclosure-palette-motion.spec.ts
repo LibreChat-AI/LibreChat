@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page, Route } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, messagesView, selectMockEndpoint } from '../helpers';
 
 /**
@@ -7,9 +7,9 @@ import { MOCK_ENDPOINTS, NEW_CHAT_PATH, messagesView, selectMockEndpoint } from 
  * - Virtualized palette grid does not layout-animate height, departing upload rows use ease-out,
  *   interrupting a collapse mid-flight keeps secondary upload options expanded, and reduced motion
  *   collapses immediately.
- * - Populated chat disclosures (Thoughts, Tool Calls, Summary, Background Tasks) avoid multi-frame
- *   `grid-template-rows` and `margin-bottom` layout transitions while preserving `transitionend`
- *   unmount and `inert` accessibility semantics.
+ * - The panels of a message (Summary, Thoughts, tool groups) glide open and shut through the
+ *   heights in between, the first time as well, all with one duration and curve, and a closed one
+ *   is `inert` and drops its body, with motion reduced too.
  * - `AutoHeight` transitions only `height` (never `all`) and skips inline height pinning under
  *   `prefers-reduced-motion: reduce`.
  */
@@ -172,25 +172,19 @@ test.describe('composer palette and chat disclosure motion', () => {
     await expect(dialog).toBeHidden();
   });
 
-  test('chat disclosures avoid multi-frame layout transitions while preserving inert and transitionend unmount @scenario:chat-disclosures-reduced-layout-and-unmount', async ({
+  test('the panels of a message glide open and shut alike, and drop their text once closed @scenario:chat-disclosures-reduced-layout-and-unmount', async ({
     page,
   }) => {
     const thoughtMarker = unique('disclosure-thought-marker');
     const summaryMarker = unique('disclosure-summary-marker');
+    const long = (marker: string) => `${marker}\n\n${'One more line of text.\n\n'.repeat(12)}`;
 
     await page.addInitScript(() => {
       window.localStorage.setItem('showThinking', 'false');
     });
     await openFixtureConversation(page, [
-      {
-        type: 'summary',
-        content: [{ type: 'text', text: summaryMarker }],
-        tokenCount: 42,
-      },
-      {
-        type: 'think',
-        think: thoughtMarker,
-      },
+      { type: 'summary', content: [{ type: 'text', text: long(summaryMarker) }], tokenCount: 42 },
+      { type: 'think', think: long(thoughtMarker) },
       {
         type: 'tool_call',
         tool_call: {
@@ -204,79 +198,70 @@ test.describe('composer palette and chat disclosure motion', () => {
         },
       },
     ]);
-
     const view = messagesView(page);
 
-    // 1) Summary: compositor-only opacity transition, no transition-all/margin-bottom, inert when closed
+    /** Presses the toggle and counts the heights its panel is drawn at on the way. */
+    const heightsBetween = async (toggle: Locator, panel: Locator) => {
+      await toggle.scrollIntoViewIfNeeded();
+      await panel.evaluate((element) => {
+        const heights: number[] = [];
+        Object.assign(window, { panelHeights: heights });
+        const until = performance.now() + 700;
+        const sample = () => {
+          heights.push(Math.round(element.getBoundingClientRect().height));
+          if (performance.now() < until) {
+            requestAnimationFrame(sample);
+          }
+        };
+        requestAnimationFrame(sample);
+      });
+      await toggle.click();
+      await page.waitForTimeout(750);
+      return page.evaluate(() => {
+        const heights = (window as unknown as { panelHeights: number[] }).panelHeights;
+        const ends = [heights[0], heights[heights.length - 1]];
+        return new Set(heights.filter((h) => h > Math.min(...ends) && h < Math.max(...ends))).size;
+      });
+    };
+    const motion = (panel: Locator) =>
+      panel.evaluate((element) => {
+        const { transitionProperty, transitionDuration, transitionTimingFunction } =
+          getComputedStyle(element);
+        return { transitionProperty, transitionDuration, transitionTimingFunction };
+      });
+
+    const groupToggle = view.getByRole('button', { name: /Ran Code, Thoughts/ }).first();
+    const groupMotion = await motion(view.getByTestId('tool-call-group-panel').first());
+    expect(groupMotion.transitionProperty).toBe('grid-template-rows, opacity');
+
     const summaryToggle = view.getByRole('button', { name: 'Conversation summarized' }).first();
     const summaryRegionId = await summaryToggle.getAttribute('aria-controls');
-    expect(summaryRegionId).toBeTruthy();
     const summaryRegion = page.locator(`[id="${summaryRegionId}"]`);
-    const summaryStyle = await summaryRegion.evaluate((el) => {
-      const s = getComputedStyle(el);
-      return {
-        transitionProperty: s.transitionProperty,
-        inert: el.hasAttribute('inert'),
-      };
-    });
-    expect(summaryStyle.transitionProperty).toBe('opacity');
-    expect(summaryStyle.inert).toBe(true);
-
-    await summaryToggle.click();
+    expect(await motion(summaryRegion)).toEqual(groupMotion);
+    await expect(summaryRegion).toHaveAttribute('inert', '');
+    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(3);
     await expect(view.getByText(summaryMarker)).toBeVisible();
-    expect(await summaryRegion.evaluate((el) => el.hasAttribute('inert'))).toBe(false);
-    await summaryToggle.click();
-    expect(await summaryRegion.evaluate((el) => el.hasAttribute('inert'))).toBe(true);
-
-    // 2) Activity group uses the tightened 0.2s useExpandCollapse exception, then reveals Thoughts (.part-expand)
-    const groupToggle = view.getByRole('button', { name: /Ran Code, Thoughts/ }).first();
-    const groupPanel = view.getByTestId('tool-call-group-panel').first();
-    const groupStyle = await groupPanel.evaluate((el) => {
-      const s = getComputedStyle(el);
-      return {
-        property: s.transitionProperty,
-        duration: s.transitionDuration,
-      };
-    });
-    expect(groupStyle.property).toBe('grid-template-rows, opacity');
-    const [groupRowsDur, groupOpacityDur] = groupStyle.duration
-      .split(',')
-      .map((v) => parseFloat(v));
-    expect(groupRowsDur).toBeCloseTo(0.2, 2);
-    expect(groupOpacityDur).toBeCloseTo(0.2, 2);
+    await expect(summaryRegion).not.toHaveAttribute('inert', '');
+    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(3);
+    await expect(summaryRegion).toHaveAttribute('inert', '');
 
     await groupToggle.click();
-
-    // 3) Thoughts (.part-expand): 0.01ms grid-template-rows + compositor opacity, unmounts on close
     const thoughtsToggle = view.getByRole('button', { name: 'Thoughts', exact: true }).first();
     await expect(thoughtsToggle).toBeVisible();
-    const expandPanel = view.locator('.part-expand').first();
-    const expandStyle = await expandPanel.evaluate((el) => {
-      const s = getComputedStyle(el);
-      return {
-        property: s.transitionProperty,
-        duration: s.transitionDuration,
-      };
-    });
-    expect(expandStyle.property).toBe('grid-template-rows, opacity');
-    const [rowsDur, opacityDur] = expandStyle.duration.split(',').map((v) => parseFloat(v));
-    expect(rowsDur).toBeGreaterThan(0);
-    expect(rowsDur).toBeLessThan(0.001);
-    expect(opacityDur).toBeCloseTo(0.16, 2);
+    const thoughtsId = await thoughtsToggle.getAttribute('aria-controls');
+    const thoughts = page.locator(`[id="${thoughtsId}"]`);
+    expect(await motion(thoughts)).toEqual(groupMotion);
+    for (let round = 0; round < 2; round++) {
+      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(3);
+      await expect(view.getByText(thoughtMarker)).toBeVisible();
+      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(3);
+      await expect(view.getByText(thoughtMarker)).toHaveCount(0);
+    }
 
-    await thoughtsToggle.click();
-    await expect(thoughtsToggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(view.getByText(thoughtMarker)).toBeVisible();
-
-    await thoughtsToggle.click();
-    await expect(thoughtsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(view.getByText(thoughtMarker)).toHaveCount(0);
-
-    // 4) Reduced motion still unmounts collapsed thought via transitionend
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await thoughtsToggle.click();
+    expect(await heightsBetween(thoughtsToggle, thoughts)).toBe(0);
     await expect(view.getByText(thoughtMarker)).toBeVisible();
-    await thoughtsToggle.click();
+    expect(await heightsBetween(thoughtsToggle, thoughts)).toBe(0);
     await expect(view.getByText(thoughtMarker)).toHaveCount(0);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   });

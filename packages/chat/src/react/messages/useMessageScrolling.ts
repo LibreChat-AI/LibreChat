@@ -79,6 +79,12 @@ const detachThreshold = 24;
  *  slack is for scroll positions that are not whole pixels. */
 const touchThreshold = 1;
 
+/** A panel's `grid-template-rows` transition in milliseconds, and the frames that settle it. */
+const foldDuration = 240;
+
+/** How soon after a click a panel has to start moving to be the one the click opened or closed. */
+const foldDelay = 1000;
+
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   typeof window.matchMedia === 'function' &&
@@ -123,6 +129,8 @@ export default function useMessageScrolling({
   const sentMessageRef = useRef(sentMessageId);
   const shownConversationRef = useRef(conversationId);
   const suppressNextResizeFollowRef = useRef(false);
+  /** Until when the thread's height belongs to a panel the reader has just opened or closed. */
+  const foldingUntilRef = useRef(0);
   /** The finger that last scrolled the thread: where it is, and whether it has moved up through the
    *  thread (down the screen) since it came down. It outlives the touch, whose momentum still
    *  scrolls, and is dropped once a wheel, a key, a mouse or a trip to the end takes over. */
@@ -464,7 +472,8 @@ export default function useMessageScrolling({
         return;
       }
 
-      if (suppressNextResizeFollowRef.current) {
+      const folding = performance.now() < foldingUntilRef.current;
+      if (suppressNextResizeFollowRef.current || folding) {
         suppressNextResizeFollowRef.current = false;
         isNearBottomRef.current = getIsNearBottom();
         /** An interaction rarely settles in one frame: a tool result expands, then its
@@ -560,11 +569,38 @@ export default function useMessageScrolling({
       suppressNextResizeFollowRef.current = true;
     };
 
+    /** A panel takes many frames to reach its height, and each of them is the reader's doing as
+     *  much as the first: following any would carry off the header they have just pressed. It is
+     *  theirs when the click landed on a header and turned it over; any other fold is the
+     *  reply's own, and is followed like the rest. */
+    let pressed: { header: Element; expanded: string | null; at: number } | null = null;
+    const onClick = (event: Event) => {
+      const header = event.target instanceof Element && event.target.closest('[aria-expanded]');
+      pressed = header
+        ? { header, expanded: header.getAttribute('aria-expanded'), at: performance.now() }
+        : null;
+    };
+    const onTransitionRun = (event: TransitionEvent) => {
+      if (event.propertyName !== 'grid-template-rows' || pressed == null) {
+        return;
+      }
+      const now = performance.now();
+      const turned = pressed.header.getAttribute('aria-expanded') !== pressed.expanded;
+      if (turned && now - pressed.at < foldDelay) {
+        foldingUntilRef.current = now + foldDuration;
+        pressed = null;
+      }
+    };
+
     contentEl.addEventListener('pointerdown', suppressNextResizeFollow, true);
     contentEl.addEventListener('keydown', suppressNextResizeFollow, true);
+    contentEl.addEventListener('click', onClick, true);
+    contentEl.addEventListener('transitionrun', onTransitionRun);
     return () => {
       contentEl.removeEventListener('pointerdown', suppressNextResizeFollow, true);
       contentEl.removeEventListener('keydown', suppressNextResizeFollow, true);
+      contentEl.removeEventListener('click', onClick, true);
+      contentEl.removeEventListener('transitionrun', onTransitionRun);
     };
   }, []);
 
@@ -678,7 +714,11 @@ export default function useMessageScrolling({
         isNearBottomRef.current = true;
         isStuckRef.current = true;
         followBottom('smooth');
-      } else if (isRiding() && !isGlidingRef.current) {
+      } else if (
+        isRiding() &&
+        !isGlidingRef.current &&
+        performance.now() >= foldingUntilRef.current
+      ) {
         /** Every delta of the answer reruns this effect, and a plain follow writes
          *  scrollTop outright, which cancels an animation on its first frame. The
          *  glide is left to finish the trip it started. */

@@ -335,10 +335,8 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
             aria-label={label}
             aria-hidden={!isExpanded || undefined}
             {...(isExpanded ? {} : { inert: '' })}
-            className={cn(
-              'grid transition-opacity duration-150 ease-out motion-reduce:transition-none',
-              isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0',
-            )}
+            className="part-expand"
+            data-expanded={isExpanded}
           >
             <div className="relative min-h-0 overflow-hidden">
               <div className="pb-4">
