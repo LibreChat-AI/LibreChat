@@ -815,4 +815,72 @@ test.describe('a refused message and the project in the address', () => {
     await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
     await expect(messagesView(page).getByText(typed)).toBeVisible();
   });
+
+  test('does not follow the person into a new chat they open', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.addInitScript(() => localStorage.setItem('duringRunDefaultAction', '"queue"'));
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `left behind ${projectId}`;
+    const followUp = `for a new chat ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      isSend,
+      async (route) => {
+        await held;
+        await refuse(route);
+      },
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await page.getByRole('textbox', { name: 'Message input' }).fill(followUp);
+    await expect(page.getByTestId('during-run-send-button')).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message input' }).press('Enter');
+    const row = page.getByTestId('queued-message-row').filter({ hasText: followUp });
+    await expect(row).toBeVisible();
+    release();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Start in a new chat' }).click();
+    const body = (await sent).postDataJSON() as { text: string; chatProjectId?: string };
+    expect(body).toMatchObject({ text: followUp });
+    expect(body.chatProjectId).toBeUndefined();
+    await expect(messagesView(page).getByText(typed)).toHaveCount(0);
+  });
+
+  test('opens a project again once access to it is back', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    await compose(page, `refused once ${projectId}`);
+    let away = true;
+    await page.route(
+      (url) => url.pathname === `/api/projects/${projectId}`,
+      (route) =>
+        away
+          ? route.fulfill({ status: 404, json: { error: 'Project not found' } })
+          : route.continue(),
+    );
+    await page.route(
+      isSend,
+      (route) =>
+        route.fulfill({ status: 404, json: { error: 'Conversation context unavailable' } }),
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+
+    away = false;
+    await page
+      .getByRole('button', { name: `New chat in ${name}` })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+    await expect(page).toHaveURL((url) => url.searchParams.get('projectId') === projectId);
+  });
 });

@@ -54,7 +54,8 @@ export const useProjectQuery = (
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
-      refetchOnMount: false,
+      /* A refusal is asked about again: access may have come back since it was cached. */
+      refetchOnMount: (query) => query.state.status === 'error',
       ...config,
       enabled: canUse && Boolean(projectId) && (config?.enabled ?? true),
     },

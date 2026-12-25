@@ -53,9 +53,11 @@ import {
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
 import { hasRetiredSavedSpec, removeConvoFromAllQueries } from '~/utils/convos';
+import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import useChatTitle from '~/hooks/Conversations/useChatTitle';
 import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
+import useResetNewConvo from '~/hooks/useResetNewConvo';
 import useMissingHistory from './useMissingHistory';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
@@ -86,7 +88,7 @@ export default function ChatRoute() {
   const index = 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const { conversationId = '' } = useParams();
-  const { key } = useLocation();
+  const { key, state: locationState } = useLocation();
   const navigationType = useNavigationType();
   const projectIdParam = searchParams.get('projectId');
   const projectsAccess = useProjectsAccess();
@@ -163,7 +165,8 @@ export default function ChatRoute() {
    * `retry: false`, so treating any error as "gone" would unscope a valid project on
    * a single blip.
    */
-  const projectNotFound = projectQuery.isError && isNotFoundError(projectQuery.error);
+  const projectNotFound =
+    projectQuery.isError && !projectQuery.isFetching && isNotFoundError(projectQuery.error);
   /**
    * Trust the scope when the project resolves to itself, and keep showing it through
    * transient errors via React Query's retained data — but never for a project that
@@ -194,6 +197,23 @@ export default function ChatRoute() {
     [queryClient],
   );
 
+  /** Opening `/c/new` asks for a new chat, so a turn kept from earlier does not come with it. It
+   * stays through Back and Forward, the route's own address rewrites, which replace the entry, a
+   * switch of model, preset or agent, and a window opened over the chat. */
+  const resetNewConvo = useResetNewConvo();
+  const opened =
+    conversationId === Constants.NEW_CONVO &&
+    navigationType === NavigationType.Push &&
+    !locationState?.inPlace &&
+    !EDITOR_PARAMS.some((param) => searchParams.has(param));
+  useLayoutEffect(() => {
+    if (opened && !isSubmitting && holdsTurn()) {
+      resetNewConvo();
+    }
+    // Only a new history entry opens a chat; later changes to the same entry do not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
   useEffect(() => {
     if (!projectScopeMissing) {
       return;
@@ -209,9 +229,16 @@ export default function ChatRoute() {
         next.delete('projectId');
         return next;
       },
-      { replace: true },
+      { replace: true, state: locationState },
     );
-  }, [projectScopeMissing, projectIdParam, holdsTurn, setConversation, setSearchParams]);
+  }, [
+    projectScopeMissing,
+    projectIdParam,
+    holdsTurn,
+    setConversation,
+    setSearchParams,
+    locationState,
+  ]);
 
   /** While a turn is on screen the chat holds its project and the address follows it, so a
    * history step or a deleted project never sends it anywhere other than what shows. */
@@ -233,9 +260,10 @@ export default function ChatRoute() {
         }
         return next;
       },
-      { replace: true },
+      { replace: true, state: locationState },
     );
   }, [
+    locationState,
     conversationId,
     conversation?.conversationId,
     conversation?.chatProjectId,

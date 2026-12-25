@@ -312,7 +312,10 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           if (!disableFocus) {
             requestChatFocus();
           }
-          navigate(path);
+          /** A switch of model, preset or agent made on the new chat stays in that chat, so
+           * the chat route must not take the new entry for a request to start over. */
+          const inPlace = window.location.pathname.endsWith(`/c/${Constants.NEW_CONVO}`);
+          navigate(path, { state: { inPlace } });
           return;
         }
 
