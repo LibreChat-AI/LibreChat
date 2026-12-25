@@ -164,7 +164,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   } else if (!isEditMode) {
     state = 'new';
   }
-  const saveDisabled = isEditMode && !isDirty;
+  const saveDisabled = !formHook.filled || (isEditMode && !isDirty);
   const creating = isSubmitting && !isEditMode;
 
   return (

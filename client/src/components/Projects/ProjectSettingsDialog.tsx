@@ -76,6 +76,7 @@ export default function ProjectSettingsDialog({
     handleSubmit,
     reset,
     setFocus,
+    watch,
     formState: { errors },
   } = useForm<ProjectSettingsForm>({
     defaultValues: {
@@ -271,7 +272,7 @@ export default function ProjectSettingsDialog({
             type="submit"
             form={formId}
             variant="submit"
-            disabled={isBusy}
+            disabled={isBusy || watch('name').trim() === ''}
             aria-busy={isBusy || undefined}
             aria-label={saveLabel}
           >

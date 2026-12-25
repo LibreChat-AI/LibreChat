@@ -315,7 +315,7 @@ function SchedulePanelBody({
   const watchedName = watch('name');
   const invalid = isSubmitted && Object.keys(errors).length > 0;
   const pending = isDirty || (authorization.enabled && authorization.unsaved);
-  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
+  const saveDisabled = !f.filled || !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const headerTitle = base?.name || watchedName || localize('com_ui_schedule_new');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);

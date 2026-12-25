@@ -154,12 +154,13 @@ describe('SkillPage', () => {
     expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
   });
 
-  it('creates from an empty page and shows required-field errors on the label line', async () => {
+  it('keeps Create off while fields are empty, and names them when saved by shortcut', async () => {
     mockSkill = undefined;
     mount('new');
     expect(screen.queryByTestId('files')).not.toBeInTheDocument();
-    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
-    const name = screen.getByLabelText(/com_ui_name/);
+    expect(screen.getAllByRole('button', { name: 'com_ui_create' })[0]).toBeDisabled();
+    await userEvent.keyboard('{Control>}s{/Control}');
+    const name = await screen.findByLabelText(/com_ui_name/);
     const labelLine = name.parentElement?.firstElementChild as HTMLElement;
     expect(within(labelLine).getByRole('alert')).toHaveTextContent('com_ui_skill_name_required');
     expect(name).toHaveAttribute('aria-invalid', 'true');

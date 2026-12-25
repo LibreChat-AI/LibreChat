@@ -416,10 +416,11 @@ describe('SchedulePage', () => {
     expect(screen.getByRole('heading', { name: 'com_ui_schedule_frequency' })).toBeInTheDocument();
   });
 
-  it('shows validation on the label line and keeps Save for a new schedule', async () => {
+  it('keeps Create off while fields are empty, and names them when saved by shortcut', async () => {
     const user = userEvent.setup();
     renderPage();
-    await user.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    expect(screen.getAllByRole('button', { name: 'com_ui_create' })[0]).toBeDisabled();
+    await user.keyboard('{Control>}s{/Control}');
     expect(await screen.findAllByText('com_ui_field_required')).not.toHaveLength(0);
     expect(mockMutate).not.toHaveBeenCalled();
   });

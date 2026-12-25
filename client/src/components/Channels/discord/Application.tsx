@@ -21,7 +21,7 @@ export default function Application({
   verified,
   callback,
   principal,
-  onDirty,
+  onReady,
   onSaved,
   onConflict,
 }: {
@@ -31,8 +31,8 @@ export default function Application({
   /** The OAuth redirect URL field, which leads the Add form. */
   callback?: ReactNode;
   principal: string;
-  /** Whether anything differs from the stored app, so the dialog's Save waits for a change. */
-  onDirty: (dirty: boolean) => void;
+  /** Whether something changed and nothing required is missing, so the dialog's Save waits. */
+  onReady: (ready: boolean) => void;
   onSaved: () => Promise<void>;
   onConflict: () => Promise<void>;
 }) {
@@ -43,6 +43,7 @@ export default function Application({
     register,
     handleSubmit,
     setFocus,
+    watch,
     formState: { isDirty },
   } = useForm<Fields>({
     defaultValues: {
@@ -59,7 +60,10 @@ export default function Application({
   useEffect(() => {
     if (verified) setFocus(initial);
   }, [initial, setFocus, verified]);
-  useEffect(() => onDirty(isDirty), [isDirty, onDirty]);
+  const missing =
+    !app && watch(['applicationId', 'botToken', 'clientSecret']).some((v) => !v.trim());
+  const ready = isDirty && !missing;
+  useEffect(() => onReady(ready), [ready, onReady]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],
     mutationFn: async () => {

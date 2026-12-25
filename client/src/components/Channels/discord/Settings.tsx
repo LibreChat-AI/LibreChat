@@ -181,7 +181,7 @@ function Management({
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [ready, setReady] = useState(false);
   const [managing, setManaging] = useState<Opened<string> | null>(null);
   const [form, setForm] = useState<Opened<DiscordApplicationSummary | 'new'> | null>(null);
   const [removing, setRemoving] = useState<Opened<DiscordGuildSummary> | null>(null);
@@ -448,7 +448,7 @@ function Management({
             app={app === 'new' ? undefined : app}
             callback={app === 'new' && callback ? <Callback url={callback} /> : null}
             principal={principal}
-            onDirty={setDirty}
+            onReady={setReady}
             onSaved={async () => {
               await refresh();
               setForm(shut);
@@ -469,7 +469,7 @@ function Management({
               >
                 {localize('com_ui_cancel')}
               </Button>
-              <Button type="submit" form={formId} variant="submit" disabled={saving || !dirty}>
+              <Button type="submit" form={formId} variant="submit" disabled={saving || !ready}>
                 {localize('com_ui_save')}
               </Button>
             </OGDialogFooter>
