@@ -23,6 +23,7 @@ import { PromptGroupsProvider } from '~/Providers/PromptGroupsContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
 import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
+import Marketplace from '~/components/Agents/Marketplace';
 import { useStaleFailure } from '~/hooks/useLoadFailure';
 import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
@@ -53,6 +54,8 @@ const api = {
   actions: jest.fn(),
   tags: jest.fn(),
   principals: jest.fn(),
+  categories: jest.fn(),
+  agents: jest.fn(),
 };
 
 const routes: [RegExp, keyof typeof api][] = [
@@ -72,6 +75,8 @@ const routes: [RegExp, keyof typeof api][] = [
   [/\/api\/agents\/tools$/, 'tools'],
   [/\/api\/agents\/actions$/, 'actions'],
   [/\/api\/tags$/, 'tags'],
+  [/\/api\/agents\/categories$/, 'categories'],
+  [/\/api\/agents$/, 'agents'],
 ];
 
 /** Anything no case here reads is not there. */
@@ -134,6 +139,10 @@ const session: TAuthContext = {
       ...roleDefaults[SystemRoles.USER],
       permissions: {
         ...roleDefaults[SystemRoles.USER].permissions,
+        [PermissionTypes.MARKETPLACE]: {
+          ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MARKETPLACE],
+          [Permissions.USE]: true,
+        },
         [PermissionTypes.PROJECTS]: {
           ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.PROJECTS],
           [Permissions.USE]: false,
@@ -598,5 +607,20 @@ describe('a skills dialog whose skills could not be loaded', () => {
     open(Dialog);
 
     expect(await screen.findByText(en.com_ui_skills_list_load_error)).toBeInTheDocument();
+  });
+});
+
+describe('agent store categories that could not be loaded', () => {
+  it('are not reported as none, and are loaded again on request', async () => {
+    api.categories.mockRejectedValue(httpError(500));
+    api.agents.mockResolvedValue({ object: 'list', data: [], has_more: false, after: null });
+    open(Marketplace);
+    expect(await screen.findByText(en.com_ui_categories_load_error)).toBeInTheDocument();
+
+    api.categories.mockResolvedValue([]);
+    await userEvent.click(screen.getByRole('button', { name: retryName }));
+    await waitFor(() =>
+      expect(screen.queryByText(en.com_ui_categories_load_error)).not.toBeInTheDocument(),
+    );
   });
 });
