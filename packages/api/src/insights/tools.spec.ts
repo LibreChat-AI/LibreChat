@@ -108,6 +108,7 @@ describe('how a tool call ended', () => {
     ['web_search', '=== Web Results, Turn 0 ===', 'fine'],
     ['tool_search', 'Tool search failed: Bad pattern', 'failed'],
     ['lookup', 'Search failed: No key', 'fine'],
+    ['toString', 'Search failed: No key', 'fine'],
   ])('reads the answer of %s: "%s"', async (name, content, cause) => {
     const { usage, stored } = recorder();
     const artifact = { [name]: { organic: [] } };

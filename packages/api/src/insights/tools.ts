@@ -20,17 +20,17 @@ const TIMED_OUT =
   /\btimed out\b|\b(?:due to|request) timeout\b|\btimeout of \d+ ?ms exceeded\b|\b(?:ETIMEDOUT|ECONNABORTED)\b/i;
 const EMPTY_VALUES = new Set(['', '[]', '{}', 'null', '(No response)']);
 /** What our own search tools write when they found nothing. */
-const NOTHING_FOUND: Record<string, RegExp | undefined> = {
-  [Tools.file_search]: /^No results found\b/,
-  [Tools.web_search]: /^\s*$/,
-  [SEARCH_WORKSPACE_TOOL_NAME]: /^No matches found\./,
-  [SdkConstants.TOOL_SEARCH]: /^\{\s*"found": 0,|^No tools (?:matched|available to search)\b/m,
-};
+const NOTHING_FOUND = new Map<string, RegExp>([
+  [Tools.file_search, /^No results found\b/],
+  [Tools.web_search, /^\s*$/],
+  [SEARCH_WORKSPACE_TOOL_NAME, /^No matches found\./],
+  [SdkConstants.TOOL_SEARCH, /^\{\s*"found": 0,|^No tools (?:matched|available to search)\b/m],
+]);
 /** How the SDK's search tools say in an ordinary answer that they failed. */
-const SEARCH_FAILED: Record<string, RegExp | undefined> = {
-  [Tools.web_search]: /^Search failed: /,
-  [SdkConstants.TOOL_SEARCH]: /^Tool search failed: /,
-};
+const SEARCH_FAILED = new Map<string, RegExp>([
+  [Tools.web_search, /^Search failed: /],
+  [SdkConstants.TOOL_SEARCH, /^Tool search failed: /],
+]);
 /** The start of a text holds every sign looked for, so a long one is never scanned whole. */
 const HEAD = 2_000;
 
@@ -88,9 +88,9 @@ function successCause(
     return 'failed';
   }
   const head = typeof content === 'string' ? content.slice(0, HEAD) : undefined;
-  if (head != null && SEARCH_FAILED[name]?.test(head)) return textCause(head);
+  if (head != null && SEARCH_FAILED.get(name)?.test(head)) return textCause(head);
   // A search that found nothing may still describe itself in an artifact.
-  const nothing = head != null && NOTHING_FOUND[name]?.test(head);
+  const nothing = head != null && NOTHING_FOUND.get(name)?.test(head);
   return nothing || (artifact == null && isEmpty(content)) ? 'empty' : undefined;
 }
 
