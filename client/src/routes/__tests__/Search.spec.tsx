@@ -166,7 +166,7 @@ describe('Search route', () => {
     expect(screen.queryByTestId('spinner')).not.toBeInTheDocument();
     expect(screen.getByTestId('virtual-list')).toHaveClass(
       'focus-visible:ring-2',
-      'focus-visible:ring-focus-control',
+      'focus-visible:ring-ring-primary',
     );
     expect(container.firstElementChild).toHaveClass('bg-surface-canvas');
     expect(container.querySelector('.bg-gradient-to-t')).toHaveClass('from-surface-canvas');

@@ -78,7 +78,7 @@ export default function PopoverButtons({
             type="button"
             className={cn(
               button.buttonClass,
-              'border-border-medium focus:ring-focus-control border focus:ring-1',
+              'border-border-medium border',
               'text-text-primary hover:bg-surface-hover ms-1 h-full bg-transparent px-2 py-1 text-xs font-normal',
               buttonClass ?? '',
             )}
