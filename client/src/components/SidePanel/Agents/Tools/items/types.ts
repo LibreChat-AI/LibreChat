@@ -27,6 +27,7 @@ export type BuiltinId =
   | `${AgentCapabilities.agent_builder}`
   | `${AgentCapabilities.artifact_tools}`
   | `${AgentCapabilities.schedule}`
+  | `${AgentCapabilities.subscribe}`
   | `${AgentCapabilities.subagent_graphs}`
   | `${AgentCapabilities.subagents}`
   | 'handoffs';

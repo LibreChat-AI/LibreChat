@@ -3,8 +3,12 @@
  */
 import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { SCHEDULE_AGENT_LABEL, SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  SCHEDULE_AGENT_LABEL,
+  SUBSCRIBE_AGENT_LABEL,
+  SCHEDULE_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalRequestRenderProps, ApprovalReviewCopy } from '../Review';
 import type { ApprovalResumeHost } from '../../../react/approval';
@@ -541,5 +545,67 @@ describe('reviewing a schedule', () => {
     const [, when, where] = await review({ cron: '*/20 9-17 * * *' });
     expect(where).toHaveTextContent('com_ui_approval_schedule_new_chats');
     expect(when).toHaveTextContent('com_ui_approval_schedule_cron */20 9-17 * * *|20 minutes');
+  });
+});
+
+describe('reviewing a subscription', () => {
+  const review = async (args: Record<string, unknown>) => {
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'subscribe',
+            tool_call_id: 'call-1',
+            description: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+            arguments: { item: 'acme/widget#42', ...args },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'subscribe',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel
+            conversationId="conversation-1"
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+            renderRequest={renderRequest}
+          />
+        </ApprovalProvider>
+      </JotaiProvider>,
+    );
+    return within(await screen.findByTestId('approval-subscribe')).getAllByRole('definition');
+  };
+
+  test('says what the chat follows, for how long, and what the agent may do', async () => {
+    const [agent, events, until, where, may] = await review({ instructions: 'Tell me why' });
+    expect(agent).toHaveTextContent('Release helper');
+    expect(events).toHaveTextContent('com_ui_approval_subscribe_events_all');
+    expect(until).toHaveTextContent('com_ui_approval_subscribe_longest');
+    expect(where).toHaveTextContent('com_ui_approval_schedule_here');
+    expect(may).toHaveTextContent('com_ui_approval_subscribe_no_tools');
+    expect(screen.getByText('com_ui_review_subscribe acme/widget#42')).toBeInTheDocument();
+    const body = screen.getByRole('region', { name: 'com_ui_approval_subscribe_instructions' });
+    expect(body).toHaveTextContent('Tell me why');
+  });
+
+  test('names the events it is held to, and says when there are no instructions', async () => {
+    const [, events, until] = await review({
+      events: ['github.pull_request.closed', 'some.other'],
+      days: 3,
+    });
+    expect(events).toHaveTextContent('com_ui_events_origin_closed · some.other');
+    expect(until).toHaveTextContent('com_ui_approval_subscribe_days 3');
+    expect(screen.getByText('com_ui_approval_subscribe_no_instructions')).toBeInTheDocument();
   });
 });

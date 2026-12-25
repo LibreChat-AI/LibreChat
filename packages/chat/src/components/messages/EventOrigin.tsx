@@ -13,7 +13,7 @@ import { getMessageTimestamp } from './time';
  * The label of each event type the catalog lists. Any other type reads as a GitHub event when
  * it is about a pull request, and as an outside event otherwise.
  */
-const LABELS: Readonly<Record<string, string>> = {
+export const EVENT_LABELS: Readonly<Record<string, string>> = {
   'linear.issue.create': 'com_ui_events_origin_issue_created',
   'linear.issue.update': 'com_ui_events_origin_issue_updated',
   'linear.comment.create': 'com_ui_events_origin_comment',
@@ -55,7 +55,7 @@ export default function EventOrigin({
   const event = several
     ? localize('com_ui_events_origin_batch', { count: origin.count })
     : localize(
-        LABELS[origin.type] ??
+        EVENT_LABELS[origin.type] ??
           (origin.pull ? 'com_ui_events_origin_generic' : 'com_ui_events_origin_outside'),
       );
   const { item } = origin;

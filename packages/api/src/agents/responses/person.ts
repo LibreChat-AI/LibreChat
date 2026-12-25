@@ -3,11 +3,19 @@ import { getBackgroundResponseWorkerRecord } from './worker';
 
 export type RunKeyReader = Pick<AllMethods, 'getAgentApiKeyById'>;
 
+/**
+ * Whether an API run answers a message of a channel, by the name the server gives such a run. Any
+ * caller can choose a name like it, so this may only take something from a run.
+ */
+export function hasChannelName(req: object): boolean {
+  return getBackgroundResponseWorkerRecord(req)?.requestKey?.startsWith('channel:') === true;
+}
+
 const answers = new WeakMap<object, Promise<boolean>>();
 
 async function read(req: object, db: RunKeyReader): Promise<boolean> {
   const record = getBackgroundResponseWorkerRecord(req);
-  if (!record?.sourceKeyId || !record.requestKey?.startsWith('channel:')) return false;
+  if (!record?.sourceKeyId || !hasChannelName(req)) return false;
   const key = await db.getAgentApiKeyById(record.sourceKeyId, record.userId);
   return key?.binding?.kind === 'channel_run';
 }

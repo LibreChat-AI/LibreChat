@@ -10,6 +10,7 @@ import { HumanMessage, AIMessage } from '@langchain/core/messages';
 import { CallbackManager } from '@langchain/core/callbacks/manager';
 import { encryptV3, logger, mergeConfigOverrides } from '@librechat/data-schemas';
 import {
+  FIND_SUBSCRIPTIONS,
   EModelEndpoint,
   ReasoningEffort,
   FileSources,
@@ -33,6 +34,7 @@ import type { OpenAIConfiguration, AzureOptions } from '~/types';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { createRun, isAskUserQuestionAdminDisabled } from '~/agents/run';
 import { executionFixture } from '~/agents/authority/execution.helper';
+import { SUBSCRIBE_TOOL_DESCRIPTIONS } from '~/agents/events/names';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSecretRebindingGuard } from '~/app/rebinding';
@@ -346,6 +348,20 @@ describe('watch tools', () => {
       ((agent.graphTools as Array<{ name: string }> | undefined) ?? []).map((tool) => tool.name);
     expect(names(agents[0])).toEqual(['watch', 'unwatch']);
     expect(names(agents[1])).toEqual([]);
+  });
+
+  it('gives none to an agent with the subscribe tools, also where it may only list', async () => {
+    const definition = {
+      name: FIND_SUBSCRIPTIONS,
+      description: SUBSCRIBE_TOOL_DESCRIPTIONS[FIND_SUBSCRIPTIONS],
+    };
+    const [agent] = await callAndCapture({
+      agents: [
+        makeAgent({ id: 'agent_1', toolRegistry: new Map([[FIND_SUBSCRIPTIONS, definition]]) }),
+      ],
+      watch: { agentId: 'agent_1', tools: [{ name: 'watch' }] as never },
+    });
+    expect(agent.graphTools ?? []).toEqual([]);
   });
 });
 

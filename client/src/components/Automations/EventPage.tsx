@@ -24,8 +24,8 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
+import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
@@ -38,6 +38,7 @@ import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
 import { subscriptionTitle } from './items';
+import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
 import EventAccess from './EventAccess';
@@ -205,6 +206,7 @@ function EventPageBody({
   const { grant } = f;
   const grantState = grant.data?.state;
   const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
+  const isAsApproved = current != null && runsAsApproved(current, grantState);
 
   useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
 
@@ -338,7 +340,7 @@ function EventPageBody({
       )}
       {!isNew && current != null && grantWarningKey != null && (
         <div data-page-banner="">
-          <Alert variant="warning">
+          <Alert variant={isAsApproved ? 'info' : 'warning'} role={isAsApproved ? 'note' : 'alert'}>
             <div className="flex items-center justify-between gap-2">
               <span>{localize(grantWarningKey)}</span>
               <Button
@@ -373,6 +375,7 @@ function EventPageBody({
         >
           <div data-page-columns="">
             <div data-page-main="">
+              {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
               <fieldset disabled={readOnly || f.isSaving} className="contents">
                 <Section title={localize('com_ui_automations_trigger')}>
                   <div className="flex flex-col gap-3">
@@ -549,6 +552,7 @@ function EventPageBody({
             id={current.id}
             name={title}
             agentId={current.agentId}
+            followed={current.madeBy === 'agent'}
             triggerRef={deleteButtonRef}
             onOpenChange={setDeleting}
             onDeleted={onLeave}

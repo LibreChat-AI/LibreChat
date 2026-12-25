@@ -755,9 +755,23 @@ export function createSubscriptionHost(deps: {
     return job == null ? undefined : { conversationId: id, jobCreatedAt: new Date(job.createdAt) };
   }
 
-  const eventConfig = async () =>
-    (await deps.enrollment.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events;
+  const agentsConfig = async () =>
+    (await deps.enrollment.getAppConfig({ baseOnly: true }))?.endpoints?.agents;
+  const eventConfig = async () => (await agentsConfig())?.events;
   const settings = async (): Promise<RunSettings> => runSettings(await eventConfig());
+  /**
+   * The runs an hour a subscription may start now. One the `subscribe` tool made is held to the
+   * operator's present limit for that tool as well, whatever it was made with.
+   */
+  const hourly = (subscription: Subscription, config: Awaited<ReturnType<typeof agentsConfig>>) => {
+    const bounds = runSettings(config?.events);
+    const made = subscription.madeBy === 'agent' ? config?.subscribe?.maxPerHour : undefined;
+    return Math.min(
+      subscription.cap?.perHour ?? bounds.perHour,
+      bounds.maxPerHour,
+      made ?? bounds.maxPerHour,
+    );
+  };
   const checkManualGrant: SubscriptionHost['checkManualGrant'] = async (subscription) => {
     const identity = manualIdentity(subscription);
     requireCurrentGrant(identity, subscription.revision, await deps.storage.readRunGrant(identity));
@@ -978,8 +992,7 @@ export function createSubscriptionHost(deps: {
       ...(reply != null && { reply }),
       ...(stopItem != null && { stopItem }),
     };
-    const bounds = await settings();
-    const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
+    const perHour = hourly(subscription, await agentsConfig());
     const reserved = await deps.runs.reserve(ref, row);
     if ('conflict' in reserved) {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
@@ -1029,8 +1042,8 @@ export function createSubscriptionHost(deps: {
     signal?: AbortSignal,
   ): Promise<void> {
     const identity = manualIdentity(subscription);
-    const [generation, config] = await Promise.all([generating(req), eventConfig()]);
-    if (!generation || config?.enabled !== true || config.manualRuns !== true)
+    const [generation, config] = await Promise.all([generating(req), agentsConfig()]);
+    if (!generation || config?.events?.enabled !== true || config.events.manualRuns !== true)
       throw refusal('binding_mismatch', identity);
     signal?.throwIfAborted();
     const reserved = await deps.runs.reserve(ref, {
@@ -1043,8 +1056,7 @@ export function createSubscriptionHost(deps: {
     });
     if ('conflict' in reserved)
       throw refusal(reserved.conflict === 'blocked' ? 'blocked' : 'duplicate', identity);
-    const bounds = runSettings(config);
-    const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
+    const perHour = hourly(subscription, config);
     const usage = await deps.usage.takeManual(
       identity,
       { ...binding, revision: subscription.revision },

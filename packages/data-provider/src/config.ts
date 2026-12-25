@@ -1055,6 +1055,10 @@ export enum AgentCapabilities {
   /** Tools that create, list and cancel schedules from a chat; off unless listed in
    * `endpoints.agents.capabilities`. Limits: `endpoints.agents.schedule`. */
   schedule = 'schedule',
+  /** Tools that have a chat follow things outside it, such as a pull request; off unless listed
+   * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
+   * `endpoints.agents.subscribe`. */
+  subscribe = 'subscribe',
 }
 
 /**
@@ -2588,14 +2592,19 @@ export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 /**
  * What limits an agent that makes automations from a chat. An operator sets them for every
  * agent, and an agent's editor for that agent; of two values the stricter one counts. The
- * limits of schedules themselves (`interface.schedules`) apply on top.
+ * limits of schedules themselves (`interface.schedules`) and of events
+ * (`endpoints.agents.events`) apply on top. Each capability reads the limits that fit it.
  */
 export const automationLimitsSchema = z
   .object({
     /** How many unfinished ones a chat may have. */
     maxPerChat: z.number().int().min(1).max(100).optional(),
-    /** The shortest time between two runs. */
+    /** Schedules: the shortest time between two runs. */
     minIntervalMinutes: z.number().int().min(1).max(525_600).optional(),
+    /** Subscriptions: how many days one lasts at most. */
+    maxDays: z.number().int().min(1).max(90).optional(),
+    /** Subscriptions: how many runs an hour the events of one connection may start. */
+    maxPerHour: z.number().int().min(1).max(1000).optional(),
   })
   .strict();
 export type TAutomationLimits = z.infer<typeof automationLimitsSchema>;
@@ -2607,13 +2616,30 @@ export const SCHEDULES_PER_CHAT = 5;
  * `endpoints.agents.schedule`: settings for the tools behind the `schedule` capability.
  * Creating a schedule asks the person first unless `toolApproval.allow` names the tool.
  */
-export const scheduleToolsConfigSchema = automationLimitsSchema.extend({
-  /** Lets a run that nobody asked for, a schedule's or an event's, create and cancel
-   *  schedules too. Creating also needs `create_schedule` in `toolApproval.allow`, because
-   *  such a run has nobody to ask. Default false. */
-  unattended: z.boolean().optional(),
-});
+export const scheduleToolsConfigSchema = automationLimitsSchema
+  .pick({ maxPerChat: true, minIntervalMinutes: true })
+  .extend({
+    /** Lets a run that nobody asked for, a schedule's or an event's, create and cancel
+     *  schedules too. Creating also needs `create_schedule` in `toolApproval.allow`, because
+     *  such a run has nobody to ask. Default false. */
+    unattended: z.boolean().optional(),
+  });
 export type TScheduleToolsConfig = z.infer<typeof scheduleToolsConfigSchema>;
+
+/**
+ * `endpoints.agents.subscribe`: settings for the tools behind the `subscribe` capability.
+ * Subscribing asks the person first unless `toolApproval.allow` names the tool. What is unset
+ * is as `endpoints.agents.events` has it: `watch` for how many and how long, `runs` for how
+ * often, and neither can be exceeded here.
+ */
+export const subscribeToolsConfigSchema = automationLimitsSchema
+  .pick({ maxPerChat: true, maxDays: true, maxPerHour: true })
+  .extend({
+    /** Lets a run that nobody asked for, a schedule's or an event's, subscribe and unsubscribe
+     *  too. Subscribing also needs `subscribe` in `toolApproval.allow`. Default false. */
+    unattended: z.boolean().optional(),
+  });
+export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
 
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
@@ -3145,6 +3171,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       defaultDeferLoading: z.boolean().optional().default(false),
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
+      subscribe: subscribeToolsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z
@@ -3498,6 +3525,10 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxPerConversation: z.number().int().min(1).max(50).optional(),
               /** Days a watch lasts before it ends on its own. Default 14. */
               ttlDays: z.number().int().min(1).max(90).optional(),
+              /** Seconds the provider's answer that a person may see an item followed with the
+               *  `subscribe` tool is reused before it is asked again; 0 asks before every turn.
+               *  Someone who lost access can get an event until it lapses. Default 60. */
+              accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
             })
             .optional(),
           /** How long events about one pull request are gathered into a single turn. The window

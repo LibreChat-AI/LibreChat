@@ -276,6 +276,8 @@ export default function BuiltinSection({
     );
   } else if (builtinId === 'schedule') {
     body = <AutomationLimits capability={AgentCapabilities.schedule} />;
+  } else if (builtinId === 'subscribe') {
+    body = <AutomationLimits capability={AgentCapabilities.subscribe} />;
   } else if (builtinId === 'context') {
     body = <FileContext agent_id={agentId} files={contextFiles} showHeader={false} />;
   } else if (builtinId === 'memory') {

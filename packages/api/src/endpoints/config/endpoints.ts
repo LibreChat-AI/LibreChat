@@ -22,9 +22,11 @@ import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
+import { areEventsConfigured } from '~/agents/events/configured';
 import { areSchedulesConfigured } from '~/schedules/configured';
 import { getServingConfig } from '~/agents/a2a/server/config';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { followLimits } from '~/agents/events/settings';
 import { listA2AAgents } from '~/agents/a2a/context';
 import { getResponsesApiRouting } from './responses';
 
@@ -158,6 +160,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         linkedInstructions,
         promptCache,
         schedule,
+        subscribe,
+        events,
         skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
       const a2aAgents = listA2AAgents(appConfig.endpoints[EModelEndpoint.agents], req.user?.role);
@@ -217,7 +221,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         capabilities: capabilities?.filter(
           (name) =>
             (name !== ARTIFACT_TOOLS_MARKER || isArtifactToolsConfigured(appConfig)) &&
-            (name !== AgentCapabilities.schedule || areSchedulesConfigured(appConfig)),
+            (name !== AgentCapabilities.schedule || areSchedulesConfigured(appConfig)) &&
+            (name !== AgentCapabilities.subscribe || areEventsConfigured(appConfig)),
         ),
         /** The operator's limits, which an agent's own cannot loosen. */
         ...(schedule && {
@@ -226,6 +231,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
             minIntervalMinutes: schedule.minIntervalMinutes,
           },
         }),
+        ...(areEventsConfigured(appConfig) && { subscribe: followLimits(events, subscribe) }),
         statefulCodeSessions: clientStatefulCodeSessions,
         maxSubagents,
         fileSharing,

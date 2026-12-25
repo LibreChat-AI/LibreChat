@@ -516,6 +516,15 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
     expect(await decide(f.execution, name)).toEqual(refused);
   }
 
+  const events = await executionFixture('invoke', readTool, undefined, {
+    tools: ['subscribe', 'web_search'],
+    allowTools: ['subscribe'],
+  });
+  for (const name of ['find_subscriptions', 'subscribe', 'unsubscribe']) {
+    expect(await decide(events.execution, name)).toEqual({});
+    expect(await decide(schedules.execution, name)).toEqual(refused);
+  }
+
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
     allowTools: ['web_search'],

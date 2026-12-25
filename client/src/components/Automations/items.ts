@@ -8,7 +8,11 @@ import type {
 } from 'librechat-data-provider';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
-import { eventLabels, grantLabels } from '~/components/SidePanel/Agents/Events/labels';
+import {
+  eventLabels,
+  grantLabels,
+  runsAsApproved,
+} from '~/components/SidePanel/Agents/Events/labels';
 import { describeCadence } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
@@ -45,11 +49,12 @@ export interface GroupedAutomations {
   events: AutomationItem[];
 }
 
-/** Derived title for an event subscription from its event types. */
+/** Derived title for an event subscription: what it is for, or its event types. */
 export function subscriptionTitle(
-  subscription: Pick<Subscription, 'events'>,
+  subscription: Pick<Subscription, 'events' | 'madeBy'>,
   localize: LocalizeFunction,
 ): string {
+  if (subscription.madeBy === 'agent') return localize('com_ui_events_followed_title');
   return subscription.events
     .map((type) =>
       type in eventLabels ? localize(eventLabels[type as keyof typeof eventLabels]) : type,
@@ -125,7 +130,7 @@ export function eventItem(
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
   const grantWarningKey =
-    grantState != null && grantState in grantLabels
+    grantState != null && !runsAsApproved(subscription, grantState) && grantState in grantLabels
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
   let attention: AttentionState | undefined;

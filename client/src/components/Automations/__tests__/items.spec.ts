@@ -60,6 +60,27 @@ describe('Automations items', () => {
     ).toBe('com_ui_events_type_github_issue_opened, com_ui_events_type_review');
   });
 
+  it('names a subscription an agent made for what chats follow under it', () => {
+    expect(subscriptionTitle({ events: ['github.issues.closed'], madeBy: 'agent' }, localize)).toBe(
+      'com_ui_events_followed_title',
+    );
+  });
+
+  it('asks for no attention to a follow that runs without tools, as it was approved', () => {
+    const attention = (madeBy: Subscription['madeBy'], state: 'missing' | 'changed') =>
+      eventItem(
+        { ...baseSubscription, ...(madeBy != null && { madeBy }) },
+        connections,
+        ['write', 'any'],
+        (c) => c.provider,
+        localize,
+        state,
+      ).attention;
+    expect(attention('agent', 'missing')).toBeUndefined();
+    expect(attention('agent', 'changed')).toBeDefined();
+    expect(attention(undefined, 'missing')).toBeDefined();
+  });
+
   it('keeps a failed schedule under Needs attention while its next run waits', () => {
     const waiting: TSchedule = {
       ...baseSchedule,

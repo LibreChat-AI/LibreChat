@@ -3,19 +3,11 @@ import { isAxiosError } from 'axios';
 import { Eye, Pause, X } from 'lucide-react';
 import { disabledInkClasses } from '@librechat/client';
 import { Constants, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { WatchPause } from 'librechat-data-provider';
-import type { TranslationKeys } from '~/hooks';
+import { watchPauses } from '~/components/SidePanel/Agents/Events/labels';
 import { useEventWatches, useStopWatch } from '~/data-provider/Events';
 import { setupErrorCode } from '~/components/Events/errors';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { cn } from '~/utils';
-
-/** Why a watch continues nothing for now, as its owner reads it. */
-const pauses: Record<WatchPause, TranslationKeys> = {
-  subscription_off: 'com_ui_events_watch_paused_off',
-  watching_off: 'com_ui_events_watch_paused_watching',
-  unbound: 'com_ui_events_watch_paused_unbound',
-};
 
 /**
  * A 404 is not a failure here: stopping a watch that already ended leaves it gone either way,
@@ -24,7 +16,7 @@ const pauses: Record<WatchPause, TranslationKeys> = {
 const notFound = (error: unknown) => isAxiosError(error) && error.response?.status === 404;
 
 /**
- * The pull requests this conversation follows, each with a control to stop following it.
+ * The pull requests and issues this conversation follows, each with a control to stop following it.
  * Renders nothing until there is one: a conversation that follows nothing looks as before.
  */
 function Watching({
@@ -113,7 +105,7 @@ function Watching({
                 <span className="text-text-primary truncate">{text}</span>
               )}
               {watch.paused != null && (
-                <span className="truncate">{localize(pauses[watch.paused])}</span>
+                <span className="truncate">{localize(watchPauses[watch.paused])}</span>
               )}
               <button
                 type="button"

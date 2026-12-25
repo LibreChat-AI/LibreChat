@@ -3178,6 +3178,9 @@ export function deleteAgentEventSubscription(id: string): Promise<void> {
 export function getAgentEventWatches(conversationId: string): Promise<WatchesResponse> {
   return request.get(endpoints.agentEventWatches(conversationId));
 }
+export function getAgentEventSubscriptionWatches(subscription: string): Promise<WatchesResponse> {
+  return request.get(endpoints.agentEventSubscriptionWatches(subscription));
+}
 export function deleteAgentEventWatch(id: string): Promise<void> {
   return request.delete(endpoints.agentEventWatch(id));
 }

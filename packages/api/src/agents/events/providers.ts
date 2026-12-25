@@ -1,4 +1,8 @@
-import type { AgentEventType, ProviderDescriptor } from 'librechat-data-provider';
+import type {
+  AgentEventType,
+  AgentEventProvider,
+  ProviderDescriptor,
+} from 'librechat-data-provider';
 import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
 import type { WebhookSettings } from './webhook/settings';
 import type { LinearSettings } from './linear/settings';
@@ -87,15 +91,22 @@ export interface Providers<M = ProviderSettings> {
   /**
    * Reads what a person or an agent wrote as an item a conversation can follow, by the first
    * provider that takes it; `null` when none does. `watch` is absent while that provider is
-   * not configured, so the item reads but nothing can be followed.
+   * not configured, so the item reads but nothing can be followed. `by` is
+   * `reference`, what the `watch` tool takes, unless it says `followable`, what `subscribe`
+   * takes.
    */
-  refer(input: string, resolved: Resolved<M>): Referred | null;
+  refer(input: string, resolved: Resolved<M>, by?: Reading): Referred | null;
 }
+
+/** Which of a provider's two readings of an item is used. */
+export type Reading = 'reference' | 'followable';
 
 /** An item a person or an agent named, and the means to follow it when there is one. */
 export interface Referred {
   /** The item the one way it is shown and matched, such as `owner/name#123`. */
   reference: string;
+  /** The provider that read it. */
+  provider: AgentEventProvider;
   watch?: Watching;
 }
 
@@ -127,13 +138,15 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
     name: K,
     input: string,
     resolved: Resolved<M>,
+    by: Reading,
   ): Referred | null {
-    const reference = listed[name].reference?.(input, resolved[name]) ?? null;
+    const provider = listed[name];
+    const reference = provider[by]?.(input, resolved[name]) ?? null;
     if (reference == null) {
       return null;
     }
     const watch = open(name, resolved)?.watch;
-    return { reference, ...(watch && { watch }) };
+    return { reference, provider: provider.name, ...(watch && { watch }) };
   }
 
   const all: Described[] = [];
@@ -154,9 +167,9 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
       }
       return found;
     },
-    refer(input, resolved) {
+    refer(input, resolved, by = 'reference') {
       for (const name of Object.keys(listed)) {
-        const referred = has(listed, name) ? refer(name, input, resolved) : null;
+        const referred = has(listed, name) ? refer(name, input, resolved, by) : null;
         if (referred != null) return referred;
       }
       return null;

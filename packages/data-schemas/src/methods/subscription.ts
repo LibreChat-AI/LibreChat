@@ -73,6 +73,13 @@ export type Subscriptions = {
     max: number,
   ) => Promise<Subscription | 'limit'>;
   /**
+   * The subscription the `subscribe` tool's watches run under for this owner, agent and
+   * connection: the one it made before, whatever the owner did with it since, or `draft`
+   * stored as it. 'limit' when the owner may hold no more subscriptions. The draft's `cap` is
+   * applied to one the owner never edited, and only ever lowers one they did.
+   */
+  adopt: (owner: string, draft: SubscriptionDraft, max: number) => Promise<Subscription | 'limit'>;
+  /**
    * A subscription by id, or `null` when there is none. With an owner, only that owner's.
    */
   get: (id: string, owner?: string) => Promise<Subscription | null>;
@@ -103,7 +110,8 @@ export type Subscriptions = {
    * The enabled subscriptions on a connection that listen for an event type. It reads the
    * connection's own tenant whatever scope the caller is in, because a delivery arrives
    * before any tenant is in scope, and so that a subscription naming another tenant's
-   * connection is never matched to that connection's deliveries.
+   * connection is never matched to that connection's deliveries. One the `subscribe` tool made
+   * is left out while it starts no chats of its own: only its watches can bring it an event.
    */
   match: (
     connection: Pick<Connection, 'id' | 'tenantId'>,
@@ -183,6 +191,7 @@ function view(row: SubscriptionRecord): Subscription {
     ...(row.chatProjectId != null && { chatProjectId: row.chatProjectId }),
     enabled: row.enabled,
     watch: row.watch === true,
+    ...(row.madeBy != null && { madeBy: row.madeBy }),
     revision: row.revision,
     ...(row.suspended != null && {
       suspended: {
@@ -238,6 +247,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       chatProjectId: draft.chatProjectId,
       enabled: draft.enabled,
       watch: draft.watch === true,
+      madeBy: draft.madeBy,
       revision: 0,
     });
     return view(doc.toObject());
@@ -294,6 +304,49 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       }
     }
     return 'limit';
+  }
+
+  async function adopt(
+    owner: string,
+    draft: SubscriptionDraft,
+    max: number,
+  ): Promise<Subscription | 'limit'> {
+    const made = {
+      user: owner,
+      agentId: draft.agentId,
+      connection: draft.connection,
+      madeBy: 'agent' as const,
+    };
+    const held = async (): Promise<Subscription | null> => {
+      const row = await Model.findOne(made).lean<SubscriptionRecord>();
+      if (row == null) return null;
+      const wanted = draft.cap?.perHour;
+      const current = row.cap?.perHour;
+      const stands =
+        row.revision === 0
+          ? wanted === current
+          : wanted == null || (current != null && current <= wanted);
+      if (stands) return view(row);
+      // Not an edit of the owner's, so the revision stays, and with it the events already
+      // queued. An edit made meanwhile wins: the filter then finds nothing to write.
+      const updated = await Model.findOneAndUpdate(
+        { ...made, revision: row.revision },
+        wanted == null ? { $unset: { cap: 1 } } : { $set: { cap: { perHour: wanted } } },
+        { returnDocument: 'after', runValidators: true },
+      ).lean<SubscriptionRecord>();
+      return view(updated ?? row);
+    };
+    const existing = await held();
+    if (existing != null) return existing;
+    try {
+      return await createWithSlot(owner, { ...draft, madeBy: 'agent' }, max);
+    } catch (error) {
+      if ((error as DuplicateKeyError)?.code !== DUPLICATE_KEY) throw error;
+      // Another call made it first.
+      const raced = await held();
+      if (raced == null) throw error;
+      return raced;
+    }
   }
 
   async function get(id: string, owner?: string): Promise<Subscription | null> {
@@ -393,6 +446,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
         connection: connection.id,
         enabled: true,
         events: event,
+        $nor: [{ madeBy: 'agent', 'group.only': true }],
         ...(connection.tenantId
           ? { tenantId: connection.tenantId }
           : tenantPartitionFilter('Subscription match')),
@@ -551,6 +605,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
   return {
     create,
     createWithSlot,
+    adopt,
     get,
     list,
     update,

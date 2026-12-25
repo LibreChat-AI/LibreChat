@@ -332,6 +332,7 @@ export default function Row({
         id={item.id}
         name={item.name}
         agentId={item.agentId}
+        followed={item.subscription?.madeBy === 'agent'}
         triggerRef={deleteItemRef}
         onOpenChange={setDeleting}
         onDeleted={() => {

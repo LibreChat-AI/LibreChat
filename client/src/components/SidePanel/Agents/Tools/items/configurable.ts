@@ -20,6 +20,7 @@ export function hasConfigurableSettings(item: AgentItem): boolean {
         item.id === 'subagent_graphs' ||
         item.id === 'handoffs' ||
         item.id === 'schedule' ||
+        item.id === 'subscribe' ||
         (item.id === 'web_search' && item.userProvidedAuth === true)
       );
     case 'tool':

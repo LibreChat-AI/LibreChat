@@ -1,12 +1,14 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { X, Check, Pencil, MessageSquare } from 'lucide-react';
 import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { Repetition, ScheduleRequest } from '../../core/parts/schedule';
+import type { SubscribeRequest } from '../../core/parts/subscribe';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
 import { readRepetition } from '../../core/parts/schedule';
+import { EVENT_LABELS } from '../messages/EventOrigin';
 import { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
@@ -25,6 +27,7 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   create: 'com_ui_proposed_contents',
   edit: 'com_ui_proposed_replacements',
   schedule: 'com_ui_prompt',
+  subscribe: 'com_ui_approval_subscribe_instructions',
   generic: 'com_ui_proposed_arguments',
 };
 
@@ -43,6 +46,9 @@ function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): s
   }
   if (preview.kind === 'schedule') {
     return localize('com_ui_review_create_schedule', { 0: preview.target ?? '' });
+  }
+  if (preview.kind === 'subscribe') {
+    return localize('com_ui_review_subscribe', { 0: preview.target ?? '' });
   }
   return preview.toolName;
 }
@@ -118,6 +124,41 @@ function scheduleTime(schedule: ScheduleRequest, localize: ApprovalReviewCopy): 
   });
 }
 
+/** What a call says beside its title, each as a term and what it is. */
+function Terms({
+  rows,
+  agent,
+  testId,
+  localize,
+}: {
+  rows: ReadonlyArray<readonly [label: string, value: string]>;
+  agent?: string;
+  testId: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  return (
+    <dl
+      data-testid={testId}
+      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-3 pb-3 text-sm"
+    >
+      {agent != null && (
+        <>
+          <dt className="text-text-secondary">{localize('com_ui_agent')}</dt>
+          <dd className="text-text-primary wrap-anywhere">
+            <bdi>{agent}</bdi>
+          </dd>
+        </>
+      )}
+      {rows.map(([label, value]) => (
+        <Fragment key={label}>
+          <dt className="text-text-secondary">{localize(label)}</dt>
+          <dd className="text-text-primary wrap-anywhere">{value}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
 /** What the person decides on besides the prompt: what runs, when, and where the answer goes. */
 function ScheduleTerms({
   schedule,
@@ -129,23 +170,51 @@ function ScheduleTerms({
   localize: ApprovalReviewCopy;
 }): ReactElement {
   return (
-    <dl
-      data-testid="approval-schedule"
-      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-3 pb-3 text-sm"
-    >
-      {agent != null && (
-        <>
-          <dt className="text-text-secondary">{localize('com_ui_agent')}</dt>
-          <dd className="text-text-primary wrap-anywhere">
-            <bdi>{agent}</bdi>
-          </dd>
-        </>
-      )}
-      <dt className="text-text-secondary">{localize('com_ui_approval_schedule_when')}</dt>
-      <dd className="text-text-primary wrap-anywhere">{scheduleTime(schedule, localize)}</dd>
-      <dt className="text-text-secondary">{localize('com_ui_approval_schedule_where')}</dt>
-      <dd className="text-text-primary">{localize(schedulePlace(schedule))}</dd>
-    </dl>
+    <Terms
+      testId="approval-schedule"
+      agent={agent}
+      localize={localize}
+      rows={[
+        ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
+        ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
+      ]}
+    />
+  );
+}
+
+/** What reaches the chat and for how long, and what the agent may do there without being asked. */
+function SubscribeTerms({
+  subscribe: { events, days },
+  agent,
+  localize,
+}: {
+  subscribe: SubscribeRequest;
+  agent?: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  const types = events?.map((type) =>
+    Object.prototype.hasOwnProperty.call(EVENT_LABELS, type) ? localize(EVENT_LABELS[type]) : type,
+  );
+  return (
+    <Terms
+      testId="approval-subscribe"
+      agent={agent}
+      localize={localize}
+      rows={[
+        [
+          'com_ui_approval_subscribe_events',
+          types == null ? localize('com_ui_approval_subscribe_events_all') : types.join(' · '),
+        ],
+        [
+          'com_ui_approval_subscribe_until',
+          days == null
+            ? localize('com_ui_approval_subscribe_longest')
+            : localize('com_ui_approval_subscribe_days', { count: days }),
+        ],
+        ['com_ui_approval_schedule_where', localize('com_ui_approval_schedule_here')],
+        ['com_ui_approval_subscribe_may', localize('com_ui_approval_subscribe_no_tools')],
+      ]}
+    />
   );
 }
 
@@ -246,7 +315,12 @@ export default function ApprovalCard({
       : preview.target;
   /** Commands, code and JSON read left to right in every locale; a prompt follows its own text. */
   const codeDirection = preview.body ? 'ltr' : undefined;
-  const direction = preview.kind === 'schedule' ? 'auto' : codeDirection;
+  const isPrompt = preview.kind === 'schedule' || preview.kind === 'subscribe';
+  const direction = isPrompt ? 'auto' : codeDirection;
+  const empty =
+    preview.kind === 'subscribe'
+      ? 'com_ui_approval_subscribe_no_instructions'
+      : 'com_ui_no_arguments';
 
   return (
     <section
@@ -283,6 +357,9 @@ export default function ApprovalCard({
       {preview.schedule != null && (
         <ScheduleTerms schedule={preview.schedule} agent={preview.agent} localize={localize} />
       )}
+      {preview.subscribe != null && (
+        <SubscribeTerms subscribe={preview.subscribe} agent={preview.agent} localize={localize} />
+      )}
       {diff != null && target ? (
         <DiffBand
           file={target}
@@ -303,18 +380,18 @@ export default function ApprovalCard({
           </p>
           <pre
             /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
-            {...(preview.kind === 'schedule' && {
+            {...(isPrompt && {
               role: 'region',
               tabIndex: 0,
-              'aria-label': localize(KIND_LABELS.schedule),
+              'aria-label': localize(KIND_LABELS[preview.kind]),
             })}
             dir={direction}
             className={classes(
               'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
-              preview.kind === 'schedule' ? 'font-sans' : 'font-mono',
+              isPrompt ? 'font-sans' : 'font-mono',
             )}
           >
-            {preview.body || localize('com_ui_no_arguments')}
+            {preview.body || localize(empty)}
           </pre>
           {preview.truncated && (
             <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
