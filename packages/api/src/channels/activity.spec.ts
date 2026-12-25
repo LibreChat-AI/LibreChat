@@ -20,7 +20,7 @@ let config: Record<string, unknown>;
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
 });

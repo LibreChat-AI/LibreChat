@@ -70,7 +70,7 @@ describe('storeOpenIdSession with MongoDB', () => {
 
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     methods = createMethods(mongoose);
   });

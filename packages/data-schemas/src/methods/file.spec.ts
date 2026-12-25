@@ -19,7 +19,7 @@ describe('File Methods', () => {
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     const mongoUri = mongoServer.getUri();
-    await mongoose.connect(mongoUri);
+    await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 
     const models = createModels(mongoose);
     modelsToCleanup = Object.keys(models);
@@ -2072,7 +2072,7 @@ describe('File Methods', () => {
     ];
 
     it.each(fencedStates)('rejects a fenced filename claim: %j', async (storageOperations) => {
-      await File.init();
+      await File.createIndexes();
       const input = {
         filename: 'fenced.csv',
         conversationId: 'fenced-conversation',
@@ -2109,7 +2109,7 @@ describe('File Methods', () => {
     it.each(fencedStates)(
       'rejects commits after a storage fence is acquired: %j',
       async (storageOperations) => {
-        await File.init();
+        await File.createIndexes();
         const input = {
           filename: 'late-fence.csv',
           conversationId: 'late-fence-conversation',

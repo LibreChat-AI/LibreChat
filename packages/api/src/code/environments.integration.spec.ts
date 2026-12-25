@@ -58,9 +58,8 @@ describe('code environment registry', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
-    await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
     await createMethods(mongoose).seedDefaultRoles();
   });
 

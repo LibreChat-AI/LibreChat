@@ -110,7 +110,7 @@ beforeAll(async () => {
   claimBackgroundToolResults = methods.claimBackgroundToolResults;
   releaseBackgroundToolResultClaims = methods.releaseBackgroundToolResultClaims;
 
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
   await Message.createIndexes();
 });
 

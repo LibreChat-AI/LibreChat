@@ -22,7 +22,7 @@ const stores: SubagentThreadTaskStore[] = [];
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   methods = createMethods(mongoose);
   await Promise.all(
     ['Message', 'SubagentContent'].map((name) => mongoose.models[name].createIndexes()),

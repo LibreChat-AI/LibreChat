@@ -55,7 +55,7 @@ const missingId = () => new Types.ObjectId().toString();
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   await mongoose.models.PromptGroup.syncIndexes();
