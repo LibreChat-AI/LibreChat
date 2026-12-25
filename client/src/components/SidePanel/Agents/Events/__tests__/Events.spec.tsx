@@ -266,6 +266,17 @@ describe('event subscription editor invariants', () => {
       expect(sent()).toBeUndefined();
     });
 
+    it('say when they could not be loaded, and are listed after a retry', async () => {
+      service.getAgentEventSubscriptionOffer
+        .mockRejectedValueOnce(new Error('unavailable'))
+        .mockResolvedValue(offer(['a_tool']));
+      renderEditor();
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_grant_unavailable');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(await box('a_tool')).toBeChecked();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
     it('show one the agent gained while the untouched form was open unticked', async () => {
       service.getAgentEventSubscriptionOffer
         .mockResolvedValueOnce(offer(['a_tool']))

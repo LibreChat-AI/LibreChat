@@ -1,4 +1,4 @@
-import { Spinner } from '@librechat/client';
+import { Button, Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import GrantTools, { grantToolLabel } from '~/components/MCP/GrantTools';
@@ -9,13 +9,26 @@ const HOUR_MS = 3_600_000;
 /** The tools a new trigger's runs may use, and until when. */
 export function NewEventAccess({ f }: { f: EventFormModel }) {
   const localize = useLocalize();
-  const { data, isFetching } = f.offer;
+  const { data, isError, isFetching, refetch } = f.offer;
   if (data == null && isFetching) return <Spinner />;
   const hours = f.allowing?.maxLifetimeHours;
   return (
     <div className="text-text-secondary flex flex-col gap-2 text-xs">
       {data?.offer != null && f.roots == null && (
         <GrantTools data={data} choosing state={f.tools} busy={isFetching || f.isSaving} />
+      )}
+      {isError && f.roots == null && (
+        <div role="alert" className="flex flex-col items-start gap-2">
+          <p className="text-text-primary text-sm">{localize('com_ui_events_grant_unavailable')}</p>
+          <Button
+            size="compact"
+            variant="outline"
+            disabled={isFetching || f.isSaving}
+            onClick={() => refetch()}
+          >
+            {localize('com_ui_retry')}
+          </Button>
+        </div>
       )}
       <p>
         {hours == null

@@ -6060,6 +6060,7 @@
   "com_ui_events_grant_title": "Tool access",
   "com_ui_events_server_later": "All tools on {{server}}, also later ones",
   "com_ui_events_skills_later": "All skills, also later ones",
+  "com_ui_events_grant_unavailable": "The agent's tools could not be loaded.",
   "com_ui_events_grant_unsupported": "There is nothing to allow: this agent has no tools to offer.",
   "com_ui_events_list_error": "Event subscriptions could not be loaded",
   "com_ui_events_listen": "Start a run when",
