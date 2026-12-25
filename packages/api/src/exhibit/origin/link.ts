@@ -1,6 +1,6 @@
 import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { SlotGrant, SlotTicket, ViewGrant } from './token';
+import type { ServedGrant, SlotGrant, SlotTicket, ViewGrant } from './token';
 import type { ContentAddress, Shown } from './content';
 import { isLegacyCredential } from '../../credentials';
 import { resolveArtifactOrigin } from './address';
@@ -63,6 +63,21 @@ export function createViewLinks(env: OriginEnv): ViewLinks {
     }
     const { token, expiresAt } = tokens.sign(grant);
     return { url: `${origin.value.of(grant.artifactId)}/exhibit/${token}/view`, expiresAt };
+  };
+}
+
+/** The token in an address of artifact content. */
+const TOKEN = /\/exhibit\/([\w.-]+)\//;
+
+/**
+ * What an address was made for, also after it has ended: an open page asks about what it shows,
+ * and an address that is old is not one that was taken back. Nothing is served to it.
+ */
+export function createAddressReader(env: OriginEnv): (url: string) => ServedGrant | undefined {
+  const tokens = configuredTokens(env);
+  return (url) => {
+    const token = TOKEN.exec(url)?.[1];
+    return token === undefined ? undefined : tokens?.verify(token, 0);
   };
 }
 

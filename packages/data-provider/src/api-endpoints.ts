@@ -276,6 +276,9 @@ export const sharedArtifact = (shareId: string, artifactId: string, version: num
 /** What a page shows in one of its places, for a person, a visitor or a reader of a chat. */
 export const sharedArtifactEmbeds = (shareId: string) =>
   `${shareMessages(encodeURIComponent(shareId))}/artifacts/embeds`;
+/** What an open artifact of a shared chat asks about what it shows. */
+export const sharedArtifactCheck = (shareId: string, artifactId: string, version: number) =>
+  `${sharedArtifact(shareId, artifactId, version)}/check`;
 /** Files of a shared chat, opened by what opens the chat: its link, or the project it is shared
  *  with, where `shareId` is the id of the shared chat. */
 export const sharedFile = (shareId: string, fileId: string, projectId?: string) =>
@@ -923,6 +926,7 @@ export const artifactLink = (id: string) => `${artifact(id)}/link`;
 export const publicArtifact = (linkId: string) =>
   `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
 export const publicArtifactEmbeds = (linkId: string) => `${publicArtifact(linkId)}/embeds`;
+export const publicArtifactCheck = (linkId: string) => `${publicArtifact(linkId)}/check`;
 export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
 export const artifactVersion = (id: string, version: TArtifactVersionRef) =>

@@ -11,7 +11,11 @@ import Page from '../Page';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
-  const replaced = { getPublicArtifact: jest.fn(), reportArtifact: jest.fn() };
+  const replaced = {
+    getPublicArtifact: jest.fn(),
+    reportArtifact: jest.fn(),
+    checkPublicArtifact: jest.fn(),
+  };
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
 let mockFrame: FrameProps | undefined;
@@ -136,4 +140,28 @@ it('offers to try again when the server failed', async () => {
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByTestId('frame')).toBeInTheDocument());
+});
+
+it('takes the artifact off the open page when its link ends, and says so', async () => {
+  visit();
+  await screen.findByTestId('frame');
+  const seen = { page: answer().url, places: [] };
+  await mockFrame?.follow?.ask(seen);
+  expect(dataService.checkPublicArtifact).toHaveBeenCalledWith(LINK_ID, seen);
+  act(() => mockFrame?.follow?.onGone());
+  expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('This link does not work any more.');
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+});
+
+it('keeps the open page when what the link shows now cannot be loaded', async () => {
+  visit();
+  await screen.findByTestId('frame');
+  open.mockRejectedValueOnce(failure(404));
+  act(() => mockFrame?.follow?.onReplaced());
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+  expect(screen.getByTestId('frame')).toHaveTextContent('token-1');
+  open.mockResolvedValue(answer('https://artifacts.example/exhibit/token-2/view'));
+  act(() => mockFrame?.follow?.onReplaced());
+  await waitFor(() => expect(screen.getByTestId('frame')).toHaveTextContent('token-2'));
 });

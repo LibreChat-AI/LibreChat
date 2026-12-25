@@ -38,6 +38,7 @@ jest.mock('~/server/utils/files', () => ({}));
 jest.mock('~/server/utils/import/fork', () => ({ forkSharedConversation: jest.fn() }));
 jest.mock('~/server/services/Exhibits', () => ({
   slotHandlers: { forReader: jest.fn() },
+  checkHandlers: { forReader: jest.fn() },
   chatArtifacts: { mayShow: () => false },
   chatArtifactHandlers: { view: jest.fn(), offer: jest.fn(), chosen: jest.fn() },
 }));
@@ -106,6 +107,7 @@ const OWNER_ROUTES = [
 const SELF_GATED_ROUTES = [
   ['get', '/:shareId/artifacts/:artifactId/versions/:version'],
   ['post', '/:shareId/artifacts/embeds'],
+  ['post', '/:shareId/artifacts/:artifactId/versions/:version/check'],
 ];
 
 const expectNothingRead = () => {

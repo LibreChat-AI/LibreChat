@@ -4,6 +4,7 @@ import { useParams } from 'react-router-dom';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { dataService } from 'librechat-data-provider';
 import { Button, PortalProvider, Spinner } from '@librechat/client';
+import type { Follow } from '../follow';
 import { usePublicArtifactQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
@@ -78,6 +79,17 @@ export default function PublicPage() {
     () => ({ open: (ticket: string) => dataService.openPublicEmbed(linkId, ticket) }),
     [linkId],
   );
+  /** The link that ended while its page was open. */
+  const [ended, setEnded] = useState<string | null>(null);
+  const follow = useMemo<Follow>(
+    () => ({
+      ask: (seen) => dataService.checkPublicArtifact(linkId, seen),
+      onGone: () => setEnded(linkId),
+      onReplaced: () => void refetch(),
+    }),
+    [linkId, refetch],
+  );
+  const isEnded = ended === linkId;
 
   if (shown.isLoading) {
     return (
@@ -87,13 +99,16 @@ export default function PublicPage() {
     );
   }
 
-  if (!data) {
-    const isGone = axios.isAxiosError(error) && error.response?.status === 404;
+  if (!data || isEnded) {
+    const isGone = isEnded || (axios.isAxiosError(error) && error.response?.status === 404);
     return (
       <main className="bg-surface-primary text-text-primary flex h-dvh flex-col items-center justify-center gap-4 p-6 text-center">
-        <h1 className="text-lg font-semibold">
-          {localize(isGone ? 'com_ui_exhibit_public_gone' : 'com_ui_exhibit_public_failed')}
-        </h1>
+        {/* Said aloud when it replaces what somebody was looking at. */}
+        <div role={isEnded ? 'alert' : undefined}>
+          <h1 className="text-lg font-semibold">
+            {localize(isGone ? 'com_ui_exhibit_public_gone' : 'com_ui_exhibit_public_failed')}
+          </h1>
+        </div>
         {!isGone && (
           <Button variant="outline" onClick={() => void refetch()}>
             {localize('com_ui_retry')}
@@ -138,6 +153,7 @@ export default function PublicPage() {
             onRenew={renew}
             onFindings={ignore}
             slots={slots}
+            follow={follow}
           />
         </PortalProvider>
         <div ref={setLayer} />

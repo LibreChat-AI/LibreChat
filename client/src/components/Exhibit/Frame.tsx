@@ -4,6 +4,7 @@ import { Button } from '@librechat/client';
 import type { TArtifactFindings } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { FrameLink, HostContext } from './bridge';
+import type { Follow, Places } from './follow';
 import type { SlotWords, Slots } from './embed/slots';
 import type { AnswerCall } from './live/desk';
 import type { NoticeReason } from './Notice';
@@ -13,6 +14,7 @@ import { connectSlots } from './embed/slots';
 import { connectFrame } from './bridge';
 import { whenSeen } from './live/desk';
 import LinkDialog from './LinkDialog';
+import useFollow from './follow';
 import { useAway } from './focus';
 import Loading from './Loading';
 import Notice from './Notice';
@@ -66,6 +68,8 @@ export interface FrameProps {
   slots: Slots;
   /** Loads the page again each time it is another number. */
   round?: number;
+  /** For a page that a link shows: it goes on only for as long as the link does. */
+  follow?: Follow;
 }
 
 /**
@@ -82,6 +86,7 @@ export default function Frame({
   onCall,
   slots,
   round = 0,
+  follow,
 }: FrameProps) {
   const localize = useLocalize();
   const words = useMemo<SlotWords>(
@@ -97,6 +102,7 @@ export default function Frame({
   const frame = useRef<HTMLIFrameElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const link = useRef<FrameLink | null>(null);
+  const places = useRef<Places | null>(null);
   const renewed = useRef(false);
   const quietUntil = useRef(0);
   const renewableAt = useRef(0);
@@ -167,7 +173,7 @@ export default function Frame({
     const { failed, again } = latest.current.words;
     const context = { ...readContext(), places: { failed, again } };
     const { serve } = slots;
-    const places = connectSlots(element, url, context, latest.current.words, {
+    const nested = connectSlots(element, url, context, latest.current.words, {
       ...slots,
       ...(serve && { serve: (member) => answer(serve(member)) }),
       onLink,
@@ -206,22 +212,26 @@ export default function Frame({
       onLink,
       onLinkRefused,
     });
+    places.current = nested;
     link.current = {
       send(next) {
         page.send({ ...next, places: context.places });
-        places.send(next);
+        nested.send(next);
       },
       close() {
         page.close();
-        places.close();
+        nested.close();
       },
     };
     return () => {
       window.clearTimeout(look);
       link.current?.close();
       link.current = null;
+      places.current = null;
     };
   }, [url, attempt, round, isAway, onCall, slots]);
+
+  useFollow(follow, url, places);
 
   useEffect(() => {
     let last = JSON.stringify(readContext());

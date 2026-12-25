@@ -28,12 +28,18 @@ const LINK_ID = /^[A-Za-z0-9_-]{32}$/;
 const PUBLISHER_FIELDS = 'role tenantId idOnTheSource +agentTriggerDeletionStartedAt';
 
 /**
- * How long a server uses an answer again. The first is a promise: what its owner withdraws is gone
- * within 30 seconds. The second makes guessing cheap without keeping a restored artifact closed.
- * Not settings, for the same reasons as on the artifact origin. Two memories, so that made-up ids
- * push out no real answer, and both are full at `maxCount`.
+ * How long a server uses an answer about a link again. What its owner withdraws is gone within 30
+ * seconds, also from a page that is open: that one asks again every 17 seconds at most, which
+ * leaves this much for what a server remembers.
  */
-const ANSWERS = { maxAge: 30_000, maxCount: 1_000 };
+export const ANSWER_MS = 10_000;
+
+/**
+ * The first is part of that promise. The second makes guessing cheap without keeping a restored
+ * artifact closed. Not settings, for the same reasons as on the artifact origin. Two memories, so
+ * that made-up ids push out no real answer, and both are full at `maxCount`.
+ */
+const ANSWERS = { maxAge: ANSWER_MS, maxCount: 1_000 };
 const REFUSALS = { maxAge: 5_000, maxCount: 1_000 };
 
 type PublicLinkSettings = TExhibitsConfig['publicLinks'];

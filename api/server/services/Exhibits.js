@@ -19,6 +19,8 @@ const {
   createHiddenPlaces,
   createSlotLinks,
   createSlotHandlers,
+  createCheckHandlers,
+  createAddressReader,
   createServedVersions,
   createChatArtifacts,
   createSharedLinkRules,
@@ -159,12 +161,21 @@ const versionDeps = {
   openChatArtifact: chatArtifacts.open,
 };
 
+const versions = createServedVersions(versionDeps);
+
 const slotHandlers = createSlotHandlers({
   logger,
+  versions,
   live: liveService,
   openSession: liveHandlers.openSession,
   slots: createSlotLinks(process.env),
-  versions: createServedVersions(versionDeps),
+});
+
+const checkHandlers = createCheckHandlers({
+  logger,
+  versions,
+  openLink: openPublicLink,
+  read: createAddressReader(process.env),
 });
 
 const mountArtifactOrigin = createArtifactMount({
@@ -182,6 +193,7 @@ module.exports = {
   linkHandlers,
   liveHandlers,
   slotHandlers,
+  checkHandlers,
   chatArtifacts,
   chatArtifactHandlers,
   artifactTools,
