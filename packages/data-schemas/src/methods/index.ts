@@ -227,6 +227,7 @@ import {
   premiumTokenValues,
   defaultRate,
 } from './tx';
+import { createRunStorageMethods, type RunStorageMethods } from './runStorage';
 import { createTransactionMethods, type ChargeDeps, type TransactionMethods } from './transaction';
 import { createSpendTokensMethods, type SpendTokensMethods } from './spendTokens';
 import {
@@ -440,6 +441,7 @@ export type AllMethods = {
   ProjectChatMethods &
   TxMethods &
   TransactionMethods &
+  RunStorageMethods &
   SpendTokensMethods &
   PromptMethods &
   SkillMethods &
@@ -742,6 +744,7 @@ export function createMethods(
     /* Tier 3 */
     ...txMethods,
     ...transactionMethods,
+    ...createRunStorageMethods(mongoose),
     ...spendTokensMethods,
     ...promptMethods,
     ...skillMethods,
@@ -897,6 +900,7 @@ export type {
   ProjectChatMethods,
   TxMethods,
   TransactionMethods,
+  RunStorageMethods,
   SpendTokensMethods,
   PromptMethods,
   SkillMethods,

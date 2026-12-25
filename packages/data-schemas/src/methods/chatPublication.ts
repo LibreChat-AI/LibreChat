@@ -1,4 +1,5 @@
 import type { Types } from 'mongoose';
+import type { IndexedModel } from '~/utils/retry';
 import { getTenantId, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
 import { repairResponsePublications } from './responseRepair';
@@ -46,6 +47,14 @@ export interface ChatPublicationMethods {
   repairChatPublications(limit: number): Promise<void>;
   startChatPublicationRecovery(): () => Promise<void>;
 }
+const pendingChats = (mongoose: typeof import('mongoose')) =>
+  mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
+
+export const publicationRepairIndex = (mongoose: typeof import('mongoose')): IndexedModel =>
+  collectionIndex('chatpublicationrepairs.checkAfter', () => pendingChats(mongoose), {
+    checkAfter: 1,
+  });
+
 export function createChatPublicationMethods(
   mongoose: typeof import('mongoose'),
 ): ChatPublicationMethods {
@@ -60,11 +69,9 @@ export function createChatPublicationMethods(
       chatPublishedTickets?: string[];
       chatMembershipRevision?: number;
     }>('conversations');
-  const pending = () => mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
+  const pending = () => pendingChats(mongoose);
   /** The index only speeds up the repair scan, so no reservation or repair is refused for it. */
-  const ensureIndex = createOptionalIndexGate(() =>
-    collectionIndex('chatpublicationrepairs.checkAfter', pending, { checkAfter: 1 }),
-  );
+  const ensureIndex = createOptionalIndexGate(() => publicationRepairIndex(mongoose));
   async function revoke(user: string, publication: ChatPublication, tenantId: string | null) {
     const scope = {
       _id: new mongoose.Types.ObjectId(publication.target),

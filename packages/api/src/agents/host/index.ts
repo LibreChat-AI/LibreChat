@@ -9,6 +9,7 @@ export { createPersonTokens, createTurnSignInReader } from './person';
 export { createEventRowReader } from './answer';
 export { createRunGrantReader } from './grant';
 export { createRunPrivileges } from './rights';
+export { awaitRunStorage, buildRunHostStorage } from './storage';
 export { createRunSecrets } from './secret';
 export { createRunCharges, createRunChargeSwitch } from './charge';
 export { createRunAsker } from './question';

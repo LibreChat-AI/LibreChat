@@ -1,6 +1,9 @@
 /** Wiring of the process that executes agent runs (`endpoints.agents.host`). */
 /* Not the web process's file, which holds secrets this process refuses to start with. */
 process.env.LIBRECHAT_ENV_PATH ||= '.env.agent-host';
+/* The web process creates collections and indexes; this login may not. */
+process.env.MONGO_AUTO_INDEX = 'false';
+process.env.MONGO_AUTO_CREATE = 'false';
 require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH });
 const { reserveWebSecrets, cleanClientVariables } = require('@librechat/api/credentials');
 reserveWebSecrets();
@@ -26,6 +29,7 @@ const {
   registerShutdownTask,
   createRunAsker,
   createRunCharges,
+  awaitRunStorage,
   createRunSecrets,
   createRunQueueClient,
   createRunSignInClient,
@@ -144,6 +148,7 @@ const mount = (app, appConfig) => {
 };
 
 const open = async ({ config, settings, address }) => {
+  await awaitRunStorage(db, config);
   const { agents } = config.endpoints;
   runSignIn.use(createRunSignInClient(settings));
   ask = createRunAsker(settings);
@@ -172,7 +177,10 @@ startRunHost({
   close: closeArtifactChecker,
   readSettings: readHostSettings,
   connectCache: waitForKeyvRedisClient,
-  connectDatabase: connectDb,
+  connectDatabase: async () => {
+    await connectDb();
+    await db.useRunUsers();
+  },
   loadConfig: () => getAppConfig({ baseOnly: true }),
   redis: { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
 });

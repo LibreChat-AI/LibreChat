@@ -1,5 +1,5 @@
-/** The MongoDB actions a run needs. Creating, dropping and listing collections is never one. */
-type Right = 'find' | 'insert' | 'update' | 'remove' | 'createIndex';
+/** The MongoDB actions a run needs. Creating or dropping a collection or an index is never one. */
+type Right = 'find' | 'insert' | 'update' | 'remove' | 'listIndexes';
 
 const READ: readonly Right[] = ['find'];
 const APPEND: readonly Right[] = ['find', 'insert', 'update'];
@@ -14,16 +14,16 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   messages: WRITE,
   conversations: WRITE,
   files: WRITE,
-  chatpublicationrepairs: [...WRITE, 'createIndex'],
+  chatpublicationrepairs: [...WRITE, 'listIndexes'],
   messageDeletionJournal: READ,
   chatprojects: READ,
 
   /* The state of runs. */
-  agent_checkpoints: [...WRITE, 'createIndex'],
-  agent_checkpoint_writes: [...WRITE, 'createIndex'],
+  agent_checkpoints: [...WRITE, 'listIndexes'],
+  agent_checkpoint_writes: [...WRITE, 'listIndexes'],
   agent_checkpoint_stores: APPEND,
-  generationWriteFences: [...APPEND, 'createIndex'],
-  resourcelocks: [...WRITE, 'createIndex'],
+  generationWriteFences: [...APPEND, 'listIndexes'],
+  resourcelocks: [...WRITE, 'listIndexes'],
   resourceLockClocks: APPEND,
   agentkeyruns: APPEND,
   usagecoverages: ['find', 'remove'],
@@ -41,7 +41,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   balances: READ,
 
   /* Who may do what, and what runs are made of. */
-  users: READ,
+  /* Users without their secrets; `users` itself is refused. */
+  run_users: READ,
   roles: READ,
   configs: READ,
   accessroles: READ,
@@ -62,7 +63,7 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   artifactversions: ['find', 'insert'],
   artifactblobs: ['insert'],
   artifactreports: READ,
-  auditlogs: ['find', 'insert', 'createIndex'],
+  auditlogs: ['find', 'insert', 'listIndexes'],
 
   /* TODO: read only. The names of long action domains are kept here, beside the bans. */
   logs: APPEND,
@@ -70,7 +71,7 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   /* Looked at as the process starts. */
   playgroundStaging: READ,
   librechatCredentialMetadata: READ,
-  mcp_authorization_fence_retries: ['find', 'createIndex'],
+  mcp_authorization_fence_retries: ['find', 'listIndexes'],
 };
 
 export interface RunPrivilege {

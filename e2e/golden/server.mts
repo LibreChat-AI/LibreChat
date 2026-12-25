@@ -111,8 +111,6 @@ const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith(
 const CODE_KEY = generateKeyPairSync('ed25519')
   .privateKey.export({ type: 'pkcs8', format: 'pem' })
   .toString();
-/** The web process creates collections and builds indexes. */
-const RESTRICTED = { MONGO_AUTO_INDEX: 'false', MONGO_AUTO_CREATE: 'false' };
 const SIGNING = { AGENT_SIGNING_KEY: secret(32), RAG_JWT_SECRET: secret(32) };
 
 export async function freePort(): Promise<number> {
@@ -359,7 +357,7 @@ export class Server {
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
-    Object.assign(this.hostEnv, this.limited && { ...RESTRICTED, MONGO_URI: this.limited });
+    Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
@@ -477,14 +475,17 @@ export class Server {
     );
   }
 
-  /** What MongoDB refused the process that executes runs (`refusals.cjs`). */
+  /**
+   * What MongoDB refused the process that executes runs (`refusals.cjs`). It asks once whether it
+   * may read `users`, which it may not, and reads its view of them from then on.
+   */
   private checkRights(): void {
     const file = path.join(this.home, 'refused');
     if (!fs.existsSync(file)) return;
     const refused = fs.readFileSync(file, 'utf8').trim().split('\n');
     assert.deepEqual(
       [...new Set(refused)],
-      [],
+      ['count users'],
       'a run needs a right that `rights.ts` does not list',
     );
   }

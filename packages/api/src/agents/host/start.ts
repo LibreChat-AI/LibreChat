@@ -1,5 +1,5 @@
 import express from 'express';
-import { logger } from '@librechat/data-schemas';
+import { logger, checkIndexesOnly } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Application } from 'express';
@@ -113,6 +113,8 @@ export async function startRunHost(deps: RunHostDependencies): Promise<Server> {
   registerShutdownTask('artifact checker', deps.close, { phase: 'pre-drain' });
   /* The leader's work, such as removing expired files, is started by web processes only. */
   abstainFromLeadership();
+  /* Its database login may not build any. */
+  checkIndexesOnly();
   try {
     return await serve(deps);
   } catch (error) {

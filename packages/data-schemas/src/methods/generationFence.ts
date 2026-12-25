@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Types } from 'mongoose';
+import type { IndexedModel } from '~/utils/retry';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createOptionalIndexGate } from '~/utils/gate';
 import { collectionIndex } from '~/utils/retry';
@@ -73,6 +74,17 @@ const writes = new AsyncLocalStorage<Writes>();
 const cacheKey = (scope: Scope, epoch: number, kind: Kind, name: string) =>
   `${laneKey(scope)}|${epoch}|${kind}|${name}`;
 
+const fenceLanes = (mongoose: typeof import('mongoose')) =>
+  mongoose.connection.collection<Lane>(COLLECTION);
+
+export const generationFenceIndex = (mongoose: typeof import('mongoose')): IndexedModel =>
+  collectionIndex(
+    `${COLLECTION}.expiredAt`,
+    () => fenceLanes(mongoose),
+    { expiredAt: 1 },
+    { expireAfterSeconds: 0 },
+  );
+
 /**
  * No transaction: enrollment closes first, then each target is fenced, then admission opens.
  * Every fenced write filters on `{ _id, generationWriteEpoch }` and never upserts, so a row
@@ -82,7 +94,7 @@ const cacheKey = (scope: Scope, epoch: number, kind: Kind, name: string) =>
 export function createGenerationFenceStorage(
   mongoose: typeof import('mongoose'),
 ): GenerationFenceStorage {
-  const lanes = () => mongoose.connection.collection<Lane>(COLLECTION);
+  const lanes = () => fenceLanes(mongoose);
   const rows = (kind: Kind) => mongoose.connection.collection<Target>(kind);
   const onInsert = (kind: Kind, _id: Types.ObjectId, tenantId?: string) => ({
     [identityField(kind)]: placeholder(_id),
@@ -95,14 +107,7 @@ export function createGenerationFenceStorage(
     if (!database) throw new Error('Generation write fence unavailable');
     let ready = expiryGates.get(database);
     if (!ready) {
-      ready = createOptionalIndexGate(() =>
-        collectionIndex(
-          `${COLLECTION}.expiredAt`,
-          lanes,
-          { expiredAt: 1 },
-          { expireAfterSeconds: 0 },
-        ),
-      );
+      ready = createOptionalIndexGate(() => generationFenceIndex(mongoose));
       expiryGates.set(database, ready);
     }
     await ready();
