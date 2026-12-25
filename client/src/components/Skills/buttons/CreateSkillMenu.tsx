@@ -61,6 +61,7 @@ export default function CreateSkillMenu() {
         portal={true}
         focusLoop={true}
         gutter={2}
+        placement="bottom-end"
         menuId="create-skill-menu"
         isOpen={isOpen}
         setIsOpen={setIsOpen}

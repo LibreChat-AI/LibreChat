@@ -11,6 +11,7 @@ import {
   buttonVariants,
   disabledInkClasses,
   usePopoverZIndex,
+  dropdownRowClasses,
 } from '@librechat/client';
 import {
   SearchX,
@@ -68,13 +69,12 @@ import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
 import { cn } from '~/utils';
 
-const itemClassName =
-  'flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2 py-2 text-sm text-text-primary outline-hidden data-[active-item]:bg-surface-hover md:py-1.5';
+const itemClassName = cn(dropdownRowClasses, 'select-none data-[active-item]:bg-surface-hover');
 
 /** A property row: name on the left, its current value on the right, submenu behind it. */
 const rowClassName = cn(itemClassName, 'aria-expanded:bg-surface-hover');
 
-const groupLabelClassName = 'px-2 pb-1 pt-1.5 text-xs font-medium text-text-secondary';
+const groupLabelClassName = 'px-3 pb-1 pt-1.5 text-xs font-medium text-text-secondary md:px-2.5';
 
 /** Keeps every row's label on the same x, checked or not. */
 const CheckSlot = ({ checked }: { checked: boolean }) =>
@@ -101,7 +101,7 @@ const Choice = ({ label, icon, checked, onSelect }: ChoiceProps) => (
     onClick={onSelect}
     className={itemClassName}
   >
-    <span className="text-text-secondary shrink-0" aria-hidden="true">
+    <span className="text-text-secondary me-2 shrink-0" aria-hidden="true">
       {icon}
     </span>
     <span className="truncate">{label}</span>
@@ -129,7 +129,7 @@ const Toggle = ({ label, icon, checked, onSelect, disabled = false }: ToggleProp
     accessibleWhenDisabled={true}
     className={cn(itemClassName, 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50')}
   >
-    <span className="text-text-secondary shrink-0" aria-hidden="true">
+    <span className="text-text-secondary me-2 shrink-0" aria-hidden="true">
       {icon}
     </span>
     <span className="truncate">{label}</span>
@@ -194,7 +194,7 @@ const PropertyRow = ({
         data-testid={testId}
         className={rowClassName}
       >
-        <span className="text-text-secondary shrink-0" aria-hidden="true">
+        <span className="text-text-secondary me-2 shrink-0" aria-hidden="true">
           {icon}
         </span>
         <span className="shrink-0">{label}</span>
@@ -283,7 +283,7 @@ const BookmarkChoices = memo(() => {
             onClick={() => toggleTag(bookmark.tag)}
             className={itemClassName}
           >
-            <span className="text-text-secondary shrink-0" aria-hidden="true">
+            <span className="text-text-secondary me-2 shrink-0" aria-hidden="true">
               {checked ? (
                 <BookmarkFilledIcon className="size-4" />
               ) : (

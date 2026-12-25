@@ -18,6 +18,7 @@ import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useBackgroundTasks from '../BackgroundTasks/useTasks';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { useTaskExpiry } from '../BackgroundTasks/clock';
+import { PanelTransition } from '~/components/ui';
 import { useForegroundRows } from './foreground';
 import useSessionFiles from './useFiles';
 import { useLocalize } from '~/hooks';
@@ -137,6 +138,17 @@ function Session({
       ...(incomplete ? [localize('com_ui_background_tasks_incomplete')] : []),
     ].join('; ') || title;
 
+  const rail = (
+    <SessionRail
+      view={view}
+      files={files}
+      conversationId={conversationId}
+      agentId={agentId}
+      sheet={sheet}
+      onClose={close}
+    />
+  );
+
   return (
     <>
       <TooltipAnchor
@@ -170,14 +182,13 @@ function Session({
       {open &&
         target != null &&
         createPortal(
-          <SessionRail
-            view={view}
-            files={files}
-            conversationId={conversationId}
-            agentId={agentId}
-            sheet={sheet}
-            onClose={close}
-          />,
+          sheet ? (
+            <PanelTransition id="session" from="end" className="fixed inset-0 z-[100]">
+              {rail}
+            </PanelTransition>
+          ) : (
+            rail
+          ),
           target,
         )}
     </>

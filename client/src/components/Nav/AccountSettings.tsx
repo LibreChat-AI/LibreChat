@@ -2,7 +2,13 @@ import { memo, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
-import { GearIcon, Avatar, TooltipAnchor, useMenuEscape } from '@librechat/client';
+import {
+  GearIcon,
+  Avatar,
+  TooltipAnchor,
+  useMenuEscape,
+  dropdownRowClasses,
+} from '@librechat/client';
 import {
   ChevronRight,
   CircleHelp,
@@ -16,9 +22,9 @@ import {
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
+import { cn, openInNewTab, policyUrls } from '~/utils';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { openInNewTab, policyUrls } from '~/utils';
 import { openSettingsAtom } from './Settings';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -48,10 +54,10 @@ function HelpSubmenu({
       <Menu.MenuItem
         hideOnClick={false}
         render={
-          <Menu.MenuButton className="select-item flex w-full cursor-pointer items-center gap-2 text-sm" />
+          <Menu.MenuButton className={cn(dropdownRowClasses, 'aria-expanded:bg-surface-hover')} />
         }
       >
-        <SidebarIcon icon={CircleHelp} className="icon-md" />
+        <SidebarIcon icon={CircleHelp} className="me-2 size-4 shrink-0" />
         <span className="flex-1 text-start">{localize('com_nav_help')}</span>
         <ChevronRight className="text-text-secondary h-4 w-4 rtl:-scale-x-100" aria-hidden="true" />
       </Menu.MenuItem>
@@ -63,16 +69,13 @@ function HelpSubmenu({
         className="popover-ui popover-from-left z-[126] w-[min(15.25rem,90vw)]"
       >
         {hasHelpFaq && (
-          <Menu.MenuItem
-            onClick={() => openInNewTab(helpAndFaqURL)}
-            className="select-item text-sm"
-          >
-            <LifeBuoy className="icon-md" aria-hidden="true" />
+          <Menu.MenuItem onClick={() => openInNewTab(helpAndFaqURL)} className={dropdownRowClasses}>
+            <LifeBuoy className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_nav_help_faq')}
           </Menu.MenuItem>
         )}
-        <Menu.MenuItem onClick={onShowShortcuts} className="select-item text-sm">
-          <SidebarIcon icon={Keyboard} className="icon-md" />
+        <Menu.MenuItem onClick={onShowShortcuts} className={dropdownRowClasses}>
+          <SidebarIcon icon={Keyboard} className="me-2 size-4 shrink-0" />
           {localize('com_shortcut_keyboard_shortcuts')}
         </Menu.MenuItem>
         {showLegalDivider && (hasTos || hasPrivacy) && (
@@ -81,18 +84,18 @@ function HelpSubmenu({
         {hasTos && (
           <Menu.MenuItem
             onClick={() => openInNewTab(termsOfServiceURL)}
-            className="select-item text-sm"
+            className={dropdownRowClasses}
           >
-            <Scale className="icon-md" aria-hidden="true" />
+            <Scale className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_ui_terms_of_service')}
           </Menu.MenuItem>
         )}
         {hasPrivacy && (
           <Menu.MenuItem
             onClick={() => openInNewTab(privacyPolicyURL)}
-            className="select-item text-sm"
+            className={dropdownRowClasses}
           >
-            <SidebarIcon icon={ShieldCheck} className="icon-md" />
+            <SidebarIcon icon={ShieldCheck} className="me-2 size-4 shrink-0" />
             {localize('com_ui_privacy_policy')}
           </Menu.MenuItem>
         )}
@@ -175,7 +178,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             render={
               <Menu.MenuGroupLabel
                 dir={trimmedEmail ? 'ltr' : undefined}
-                className="text-text-secondary ms-3 me-2 min-w-0 cursor-default truncate py-2 text-sm rtl:text-right"
+                className="text-text-secondary min-w-0 cursor-default truncate px-3 py-2 text-sm md:px-2.5 rtl:text-right"
               >
                 {accountEmail}
               </Menu.MenuGroupLabel>
@@ -197,23 +200,23 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
               setFilesDialogTrigger(accountSettingsButtonRef);
               setShowFiles(true);
             }}
-            className="select-item text-sm"
+            className={dropdownRowClasses}
             data-testid="nav-files"
           >
-            <Files className="icon-md" aria-hidden="true" />
+            <Files className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_nav_my_files')}
           </Menu.MenuItem>
           <Menu.MenuItem
             onClick={() => openSettings({ trigger: accountSettingsButtonRef.current })}
-            className="select-item text-sm"
+            className={dropdownRowClasses}
             data-testid="nav-settings"
           >
-            <GearIcon className="icon-md" aria-hidden="true" />
+            <GearIcon className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_nav_settings')}
           </Menu.MenuItem>
           <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
-          <Menu.MenuItem onClick={() => logout()} className="select-item text-sm">
-            <LogOut className="icon-md" aria-hidden="true" />
+          <Menu.MenuItem onClick={() => logout()} className={dropdownRowClasses}>
+            <LogOut className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_nav_log_out')}
           </Menu.MenuItem>
         </Menu.MenuGroup>

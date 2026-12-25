@@ -266,7 +266,7 @@ export default function SessionRail({
       data-testid="session-rail"
       className={cn(
         'text-text-primary flex h-full shrink-0 flex-col',
-        sheet ? cn(DIALOG_FRAME_CLASSES, 'fixed inset-0 z-[100]') : 'bg-surface-sidebar w-full',
+        sheet ? cn(DIALOG_FRAME_CLASSES, 'w-full') : 'bg-surface-sidebar w-full',
       )}
     >
       <div className="flex h-[3.25rem] shrink-0 items-center gap-1 ps-4 pe-2">
