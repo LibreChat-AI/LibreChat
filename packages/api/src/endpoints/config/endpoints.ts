@@ -229,6 +229,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
           schedule: {
             maxPerChat: schedule.maxPerChat,
             minIntervalMinutes: schedule.minIntervalMinutes,
+            maxDays: schedule.maxDays,
           },
         }),
         ...(areEventsConfigured(appConfig) && { subscribe: followLimits(events, subscribe) }),

@@ -6,11 +6,12 @@ const {
   sanitizeUIResourceContent,
   stripMessageUIResourceMarkers,
 } = require('@librechat/data-schemas');
-const { EModelEndpoint, Constants, Tools } = require('librechat-data-provider');
+const { EModelEndpoint, Tools } = require('librechat-data-provider');
 const {
   importDates,
   stripProviderItems,
   withoutServerRecords,
+  extractLibreChatMessages,
   createConversationImporters,
 } = require('@librechat/api');
 const { getEndpointsConfig } = require('~/server/services/Config');
@@ -125,44 +126,7 @@ async function importLibreChatConvo(
       userRole,
     });
 
-    let messagesToImport = jsonData.messagesTree || jsonData.messages;
-
-    if (jsonData.recursive) {
-      /**
-       * Flatten the recursive message tree into a flat array
-       * @param {TMessage[]} messages
-       * @param {string} parentMessageId
-       * @param {TMessage[]} flatMessages
-       */
-      const flattenMessages = (
-        messages,
-        parentMessageId = Constants.NO_PARENT,
-        flatMessages = [],
-      ) => {
-        for (const message of messages) {
-          if (!message.text && !message.content) {
-            continue;
-          }
-
-          const flatMessage = {
-            ...message,
-            parentMessageId: parentMessageId,
-            isUserSubmitted: true,
-            children: undefined, // Remove children from flat structure
-          };
-          flatMessages.push(flatMessage);
-
-          if (message.children && message.children.length > 0) {
-            flattenMessages(message.children, message.messageId, flatMessages);
-          }
-        }
-        return flatMessages;
-      };
-
-      messagesToImport = flattenMessages(messagesToImport);
-    } else if (!messagesToImport) {
-      throw new Error('Invalid LibreChat file format');
-    }
+    const messagesToImport = extractLibreChatMessages(jsonData);
 
     const { createdAt, updatedAt } = importDates(messagesToImport);
     cloneMessagesWithTimestamps(messagesToImport.map(sanitizeImportedMessage), importBatchBuilder);

@@ -19,10 +19,13 @@ describe('readScheduleRequest', () => {
       cron: '0 9 * * *',
       here: false,
     });
+    expect(read({ cron: '0 9 * * *', until: '2099-07-01T09:00' })?.until).toBe('2099-07-01T09:00');
   });
 
   test.each([
     ['a field it does not know', { in_minutes: 5, mcpStrict: true }],
+    ['an end for a single run', { in_minutes: 5, until: '2099-07-01T09:00' }],
+    ['an end that hides text', { cron: '0 9 * * *', until: '2099-07-01\u202e' }],
     ['no time', {}],
     ['two times', { in_minutes: 5, at: '2099-07-01T09:00' }],
     ['a time of another type', { in_minutes: '5' }],
@@ -52,6 +55,15 @@ describe('readRepetition', () => {
       readRepetition({ ...daily, timezone }, zone)?.runs[0].getUTCHours();
     expect(hour('UTC')).toBe(9);
     expect(hour('UTC', 'Asia/Tokyo')).toBe(0);
+  });
+
+  test('stops at the end of the call', () => {
+    const at = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const until = (time: string) => ({ ...daily, cron: '*/20 * * * *', until: `${at} ${time}` });
+    expect(readRepetition(until('12:00'), 'UTC')?.runs).toHaveLength(3);
+    expect(readRepetition({ ...until('12:00'), until: '2020-01-01T00:00' }, 'UTC')?.runs).toEqual(
+      [],
+    );
   });
 
   test('says what an unusual expression amounts to', () => {

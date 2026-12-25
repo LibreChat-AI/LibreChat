@@ -662,6 +662,20 @@ function SchedulePanelBody({
                   )}
                 />
               </div>
+              {cadence.canEnd && (
+                <div className="flex flex-col gap-1">
+                  <Label id="schedule-panel-end-label" variant="secondary">
+                    {localize('com_ui_schedule_ends')}
+                  </Label>
+                  <DateField
+                    f={f}
+                    id="schedule-panel-end"
+                    name="endDate"
+                    labelledBy="schedule-panel-end-label"
+                    describedBy={cadence.endError ? 'schedule-panel-cadence-message' : undefined}
+                  />
+                </div>
+              )}
               {problem != null ? (
                 <p
                   id="schedule-panel-cadence-message"

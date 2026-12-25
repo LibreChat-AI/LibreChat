@@ -1,6 +1,8 @@
 import { SCHEDULE_CRON_MAX_LENGTH, nextRunInstants } from 'librechat-data-provider';
 import type { TRepeatingCadence, TStructuredCadence } from 'librechat-data-provider';
 import {
+  hasEnd,
+  isPastEnd,
   readCadence,
   storeCadence,
   cadenceToCron,
@@ -524,5 +526,31 @@ describe('one-time schedules', () => {
     const daily = cadence({ hour: 9 });
     expect(storeCadence(daily, NEW_YORK)).toBe(daily);
     expect(readCadence(daily, NEW_YORK)).toBe(daily);
+  });
+});
+
+describe('repeating schedules that end', () => {
+  const daily = cadence({ hour: 9 });
+  const params = { cadence: daily, timezone: 'UTC', scheduleId: 'sched-ends' };
+  const at = (time: string) => new Date(`2099-07-${time}Z`);
+
+  it('run up to and including the one at their end, whatever the jitter', () => {
+    const jitter = scheduleJitterMs(params.scheduleId);
+    expect(jitter).toBeGreaterThan(0);
+    const endsAt = at('02T09:00:00');
+    const last = computeNextRunAt({ ...params, endsAt, after: at('01T12:00:00') });
+    expect(last?.getTime()).toBe(endsAt.getTime() + jitter);
+    expect(computeNextRunAt({ ...params, endsAt, after: last! })).toBeNull();
+    expect(isPastEnd({ id: params.scheduleId, endsAt }, last!)).toBe(false);
+    const next = computeNextRunAt({ ...params, after: last! });
+    expect(isPastEnd({ id: params.scheduleId, endsAt }, next!)).toBe(true);
+    expect(isPastEnd({ id: params.scheduleId }, next!)).toBe(false);
+  });
+
+  it('have an end where they run once or name one', () => {
+    const once = storeCadence({ frequency: 'once', at: '2099-07-01T07:00:00.000Z' }, 'UTC');
+    expect(hasEnd({ cadence: daily })).toBe(false);
+    expect(hasEnd({ cadence: daily, endsAt: at('01T00:00:00') })).toBe(true);
+    expect(hasEnd({ cadence: once })).toBe(true);
   });
 });

@@ -241,11 +241,19 @@ describe('schedule places while event runs are going', () => {
     });
   });
 
-  it('puts the occurrence that fell due while an earlier one waited on record as skipped', async () => {
+  it.each([
+    ['puts the occurrence that fell due while an earlier one waited on record as skipped', false],
+    ['leaves out one that would have been past the end of its schedule', true],
+  ])('%s', async (_name, ends) => {
     await due('hourly', { late: 58, hourly: true });
     await database.models.Schedule.updateOne(
       { id: 'hourly' },
-      { $set: { 'cadence.minute': new Date(Date.now() - 4 * MINUTE).getUTCMinutes() } },
+      {
+        $set: {
+          'cadence.minute': new Date(Date.now() - 4 * MINUTE).getUTCMinutes(),
+          ...(ends && { endsAt: new Date(Date.now() - 30 * MINUTE) }),
+        },
+      },
     );
     const engine = server();
     try {
@@ -259,7 +267,7 @@ describe('schedule places while event runs are going', () => {
       .lean<Array<{ status: string; error?: string }>>();
     expect(rows.map(({ status, error }) => [status, error])).toEqual([
       ['started', undefined],
-      ['skipped_overlap', 'previous_waiting'],
+      ...(ends ? [] : [['skipped_overlap', 'previous_waiting']]),
     ]);
   });
 });
