@@ -93,6 +93,60 @@ it.each([
   },
 );
 
+/** Ariakit takes the keys that open a menu from the side it is placed on, so only a list
+ *  placed under its button opens on ArrowDown. */
+it('opens the searchable list downward from its button', async () => {
+  render(
+    <CustomMenu trigger={<button>{labels.trigger}</button>} onSearch={jest.fn()}>
+      <CustomMenuItem>{labels.model}</CustomMenuItem>
+    </CustomMenu>,
+  );
+
+  screen.getByRole('button', { name: 'Choices' }).focus();
+  await userEvent.keyboard('{ArrowDown}');
+
+  expect(await screen.findByRole('option', { name: 'Model' })).toBeInTheDocument();
+});
+
+it.each([
+  { name: 'a searchable submenu', dir: 'ltr', searchable: true, into: 'Right', back: 'Left' },
+  {
+    name: 'a searchable submenu, right to left',
+    dir: 'rtl',
+    searchable: true,
+    into: 'Left',
+    back: 'Right',
+  },
+  { name: 'a plain submenu', dir: 'ltr', searchable: false, into: 'Right', back: 'Left' },
+])(
+  'closes $name with the arrow pointing back to its row',
+  async ({ dir, searchable, into, back }) => {
+    document.documentElement.dir = dir;
+    render(
+      <CustomMenu trigger={<button>{labels.trigger}</button>} onSearch={jest.fn()} listRole="tree">
+        <CustomMenu label="Provider" onSearch={searchable ? jest.fn() : undefined}>
+          <CustomMenuItem>{labels.model}</CustomMenuItem>
+        </CustomMenu>
+      </CustomMenu>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Choices' }));
+    const row = await screen.findByRole('treeitem', { name: 'Provider' });
+
+    await userEvent.keyboard('{ArrowDown}');
+    await userEvent.keyboard(`{Arrow${into}}`);
+    await waitFor(() => expect(row).toHaveAttribute('aria-expanded', 'true'));
+    await userEvent.keyboard(`{Arrow${back}}`);
+
+    await waitFor(() => expect(row).toHaveAttribute('aria-expanded', 'false'));
+    /** Keyboard navigation carries on from the row the submenu belongs to. */
+    await waitFor(() => expect(screen.getAllByRole('combobox')).toHaveLength(1));
+    const search = screen.getByRole('combobox');
+    await waitFor(() => expect(search).toHaveFocus());
+    expect(search).toHaveAttribute('aria-activedescendant', row.id);
+    document.documentElement.dir = '';
+  },
+);
+
 /** An option can neither expand nor open a submenu, so a list whose rows do is a tree. */
 it('exposes rows that open a submenu as expandable tree items', async () => {
   render(
@@ -115,4 +169,27 @@ it('exposes rows that open a submenu as expandable tree items', async () => {
 
   expect(await screen.findByRole('option', { name: 'Model' })).toBeInTheDocument();
   expect(row).toHaveAttribute('aria-expanded', 'true');
+});
+
+/** A real click lets Ariakit's batched store updates run before React renders again, which
+ *  `act` never does, so this one clicks outside it. */
+it('closes the searchable list from its own button', async () => {
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const act = env.IS_REACT_ACT_ENVIRONMENT;
+  render(
+    <CustomMenu trigger={<button type="button">{labels.trigger}</button>} onSearch={jest.fn()}>
+      <CustomMenuItem>{labels.model}</CustomMenuItem>
+    </CustomMenu>,
+  );
+  const trigger = screen.getByRole('button', { name: 'Choices' });
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    trigger.click();
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'true'));
+    await screen.findByRole('option', { name: 'Model' });
+    trigger.click();
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = act;
+  }
 });
