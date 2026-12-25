@@ -117,6 +117,14 @@ describe('a schedule with no run left', () => {
     });
   });
 
+  it('names a stopped last run and is still finished', () => {
+    const lastRun = { status: 'interrupted', stopped: true } as TSchedule['lastRun'];
+    expect(scheduleRowState(schedule({ ...finished, lastRun }), localize)).toEqual({
+      tone: 'finished',
+      label: 'com_ui_automations_result_stopped',
+    });
+  });
+
   it('says that its run was late', () => {
     const lastRun: TSchedule['lastRun'] = {
       status: 'success',

@@ -62,7 +62,10 @@ export function scheduleRowState(
     return { tone: 'paused', label: localize('com_ui_schedule_paused') };
   }
   if (schedule.lastRun?.stopped) {
-    return { tone: 'running', label: localize(resultWords.stopped) };
+    return {
+      tone: schedule.finishedAt != null ? 'finished' : 'running',
+      label: localize(resultWords.stopped),
+    };
   }
   const lastRun = schedule.lastRun ? RUN_TONE[schedule.lastRun.status] : null;
   if (lastRun != null && lastRun.tone !== 'running') {
