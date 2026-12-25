@@ -16,6 +16,7 @@ describe('getRunStepClosedAt', () => {
       runStepClosedAt: 1_750_000_000_000,
     });
     expect(getRunStepCloseMetadata({ closed_at: NaN })).toEqual({});
+    expect(getRunStepCloseMetadata({ cause: 'empty' })).toEqual({ cause: 'empty' });
   });
 
   it('rejects absent, non-date, and clock-skewed stamps', () => {

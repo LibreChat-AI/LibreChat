@@ -1,4 +1,5 @@
 import type { SubagentIdentity, ContentTypes } from './runs';
+import type { ToolCause } from './usage';
 import type { Agents } from './agents';
 import type { TFile } from './files';
 
@@ -164,6 +165,8 @@ export type PartMetadata = {
   runStepDurationMs?: number;
   /** Host-reported close time in epoch milliseconds, when valid. Absent on older content. */
   runStepClosedAt?: number;
+  /** Why the tool call gave no result. Absent when it gave one, and on older content. */
+  cause?: ToolCause;
   /** First observed argument fragment, while this tool call is still being prepared. */
   toolPreparationStartedAt?: number;
   /** SDK handoff to direct invocation or host dispatch, not the MCP round trip. */

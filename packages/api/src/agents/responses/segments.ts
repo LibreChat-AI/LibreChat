@@ -3,6 +3,7 @@ import type { IncompleteDetails, OutputItem, Response, Usage, UsageTotals } from
 import type { EarlyEnding } from '../remote/ending';
 import type { ResponseAggregator } from './service';
 import {
+  composeResponseCauses,
   composeResponseSummary,
   composeResponseReasoning,
   composeResponseSubagents,
@@ -245,6 +246,7 @@ export function combineResponseSegments(
   composeResponseReasoning(previous, current, result);
   composeResponseSummary(previous, current, result);
   composeResponseSubagents(previous, current, result);
+  composeResponseCauses(previous, current, result);
   composeResponseMCP(previous, current, result);
   /** The later part started from the state of the one before it. */
   const contextMeta = current[responseContextMeta] ?? previous[responseContextMeta];

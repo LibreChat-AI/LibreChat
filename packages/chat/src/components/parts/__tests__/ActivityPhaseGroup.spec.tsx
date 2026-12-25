@@ -531,6 +531,22 @@ describe('ActivityPhaseGroup failure fast path', () => {
     return <div data-testid="phase-content" />;
   };
 
+  test('says beside the title how many calls came back empty', () => {
+    const emptyCall = toPart(
+      { name: 'lookup', output: '[]', runStepStatus: 'completed', cause: 'empty' },
+      'e1',
+    );
+    render(
+      <ActivityPhaseGroup labelPart={labelPart} hasContent spanParts={[okCall, emptyCall]}>
+        <div />
+      </ActivityPhaseGroup>,
+    );
+    expect(screen.getByRole('button', { name: `${LABEL}, 1 empty` })).toHaveTextContent(
+      '· 1 empty',
+    );
+    expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
+  });
+
   test('counts only tool calls in the phase, not reasoning, labels or missing stream slots', () => {
     const thought = {
       type: ContentTypes.THINK,
