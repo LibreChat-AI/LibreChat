@@ -4355,7 +4355,7 @@ describe('getScheduledChat', () => {
     expect(await methods.getScheduledChat(user, 'chat-1')).toEqual({});
   });
 
-  it('reads one index, and no runs for a chat no schedule continues', async () => {
+  it('reads by the owner’s index, and no runs for a chat no schedule continues', async () => {
     await plan('chat-2');
     await Promise.all(
       Array.from({ length: 5 }, () => plan('chat-3', { user: new mongoose.Types.ObjectId() })),
@@ -4367,8 +4367,9 @@ describe('getScheduledChat', () => {
     const read = schedules.mock.results[0].value.clone();
     schedules.mockRestore();
     runs.mockRestore();
-    const plans = JSON.stringify(await read.explain('queryPlanner'));
-    expect(plans).toContain('"indexName":"user_1_slot_1"');
-    expect(plans).not.toContain('COLLSCAN');
+    const { queryPlanner } = await read.explain('queryPlanner');
+    const winner = JSON.stringify(queryPlanner.winningPlan);
+    expect(winner).toMatch(/"indexName":"user_1/);
+    expect(winner).not.toContain('COLLSCAN');
   });
 });
