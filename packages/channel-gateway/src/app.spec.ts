@@ -95,6 +95,24 @@ function setup(env: NodeJS.ProcessEnv = {}) {
     app.bindSocketApp(currentBundle.channel.slack.appId);
   return { app, backend, slack, log, config, bundle: currentBundle };
 }
+function askSubmission(channelId: string) {
+  const modal = buildAskShortcutModal(
+    { channelId, messageTs: '1.000001', threadTs: '1.000001' },
+    'LibreChat',
+  );
+  return {
+    type: 'view_submission',
+    team: { id: 'T1' },
+    api_app_id: 'A1',
+    user: { id: 'U1' },
+    view: {
+      id: 'V1',
+      callback_id: modal.callback_id,
+      private_metadata: modal.private_metadata,
+      state: { values: { ask_prompt: { question: { value: 'What happened?' } } } },
+    },
+  };
+}
 async function serve(app: GatewayApp, check: (base: string) => Promise<void>) {
   const server = createServer((request, response) => {
     void app.http(request, response);
@@ -456,6 +474,7 @@ describe('durable Slack ingress', () => {
       expect(admissions(backend)).toHaveLength(1);
       expect(log.warn.mock.calls).toEqual([
         ['slack_private_reply_refused', { reason: 'channel_not_found' }],
+        ['slack_notice_undelivered', { reason: 'channel_not_found' }],
       ]);
     });
   });
@@ -648,27 +667,14 @@ test.each([
     if (target.endsWith('/runs')) return json(refused, 403);
     return json({ ok: true, value: target.endsWith('/ticket') ? ticket : null });
   });
-  slack.mockImplementation(async (url) =>
-    json(
+  slack.mockImplementation(async (url) => {
+    if (String(url).includes('conversations.open'))
+      return json({ ok: true, channel: { id: 'D1' } });
+    return json(
       String(url).includes('chat.post') ? { ok: false, error: 'channel_not_found' } : { ok: true },
-    ),
-  );
-  const modal = buildAskShortcutModal(
-    { channelId: channel, messageTs: '1.000001', threadTs: '1.000001' },
-    'LibreChat',
-  );
-  const submission = {
-    type: 'view_submission',
-    team: { id: 'T1' },
-    api_app_id: 'A1',
-    user: { id: 'U1' },
-    view: {
-      id: 'V1',
-      callback_id: modal.callback_id,
-      private_metadata: modal.private_metadata,
-      state: { values: { ask_prompt: { question: { value: 'What happened?' } } } },
-    },
-  };
+    );
+  });
+  const submission = askSubmission(channel);
   const shown = {
     response_action: 'errors',
     errors: { ask_prompt: expect.stringContaining('direct message') },
@@ -678,6 +684,36 @@ test.each([
   // The window stays open, so its next submit is answered the same way.
   await expect(app.dispatch(submission, true, undefined, bundle)).resolves.toEqual(shown);
 });
+
+test.each(['D9', 'C9'])(
+  'answers an Ask from %s, where the app is not, in the own chat with the app',
+  async (channel) => {
+    const { app, backend, slack, bundle } = setup();
+    backend.mockImplementation(async (url) => {
+      const target = String(url);
+      if (target.includes('/service/slack/')) return json(bundle);
+      if (target.endsWith('/runs'))
+        return json({ error: 'channel_sign_in_required', url: 'https://chat.example/in' }, 403);
+      return json({ ok: true, value: null });
+    });
+    slack.mockImplementation(async (url, init) => {
+      if (String(url).includes('conversations.open'))
+        return json({ ok: true, channel: { id: 'D1' } });
+      const to = new URLSearchParams(String(init?.body)).get('channel');
+      return json(
+        to === 'D1'
+          ? { ok: true, channel: to, ts: '2.000002' }
+          : { ok: false, error: 'channel_not_found' },
+      );
+    });
+    await expect(app.dispatch(askSubmission(channel), true, undefined, bundle)).resolves.toBe(
+      undefined,
+    );
+    const sent = new URLSearchParams(String(slack.mock.calls.at(-1)?.[1]?.body));
+    expect(sent.get('channel')).toBe('D1');
+    expect(sent.get('blocks')).toContain('channel_sign_in_open');
+  },
+);
 
 describe('signed webhook boundary', () => {
   test('a Socket process cannot replace its authenticated app binding in place', () => {

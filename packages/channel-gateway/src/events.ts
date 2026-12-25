@@ -98,7 +98,7 @@ export type SlackWebhookResult =
     };
 export type SlackMessage = {
   kind: 'message';
-  /** `input` is empty for file-only messages (admitted when `files` is non-empty). */
+  /** `input` is empty for file-only messages and for a bare mention of the bot. */
   admission: ChannelRunAdmission;
   /** True when the message had Slack attachments but none with a downloadable Slack-hosted URL. */
   unreadableFiles?: true;
@@ -605,9 +605,11 @@ export function normalizeMessage(
   )
     return null;
   const text = event.text ?? '';
-  const message = (event.type === 'app_mention' ? text.split(`<@${bot}>`).join('') : text).trim();
+  const mention = `<@${bot}>`;
+  const message = text.split(mention).join('').trim();
   const { files, overflowFiles, unreadableFiles } = extractInboundFiles(event.files, slackApiBase);
-  if (!message && !files.length && !unreadableFiles) return null;
+  /** A bare mention is kept with an empty `input`, so that the gateway can ask what is wanted. */
+  if (!message && !files.length && !unreadableFiles && !text.includes(mention)) return null;
   return {
     kind: 'message',
     ...(unreadableFiles > 0 && !files.length ? { unreadableFiles: true as const } : {}),

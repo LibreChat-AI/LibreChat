@@ -363,6 +363,21 @@ describe('ChannelClient service boundary', () => {
     });
   });
 
+  test('keeps the codes of refusals the gateway answers itself', async () => {
+    for (const [status, error] of [
+      [409, 'event_conflict'],
+      [403, 'channel_actor_mismatch'],
+    ] as const) {
+      const transport = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(json({ error }, status));
+      await expect(new ChannelClient(config, transport).claim('worker-1')).rejects.toMatchObject({
+        status,
+        code: error,
+      });
+    }
+  });
+
   test('malformed and oversized bodies fail safely', async () => {
     const chunk = Buffer.alloc(64 * 1024, 'x');
     let remaining = CHANNEL_RUN_MAX_JSON_BYTES + 1;
