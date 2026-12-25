@@ -97,7 +97,11 @@ export default function GroupSidePanel({
           ref={containerRef}
           isLoading={groupsQuery.isLoading && loadError == null}
           skeleton={<PromptGroupSkeleton />}
-          className="text-text-primary flex scrollbar-gutter-stable flex-col gap-2 overflow-x-hidden ps-3 pe-1 pb-3"
+          className={cn(
+            'text-text-primary flex flex-col gap-2 overflow-x-hidden ps-3 pe-1 pb-3',
+            /* The page keeps no room for a scrollbar, so its cards end where the header does. */
+            !workspace && 'scrollbar-gutter-stable',
+          )}
         >
           {loadError != null ? (
             <LoadError title={localize('com_ui_prompts_load_error')} failure={loadError} />

@@ -105,7 +105,6 @@ export default function Chats() {
           <div className="min-w-0 flex-1">
             <FilterInput
               inputId={searchId}
-              size="default"
               label={localize('com_ui_search_chats')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}

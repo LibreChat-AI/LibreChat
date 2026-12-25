@@ -3,6 +3,7 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Button, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { PermissionConfig } from '~/components/ui';
 import { useUpdateMarketplacePermissionsMutation } from '~/data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { AdminSettingsDialog } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
@@ -13,6 +14,7 @@ const permissions: PermissionConfig[] = [
 
 const MarketplaceAdminSettings = () => {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
 
   const mutation = useUpdateMarketplacePermissionsMutation({
@@ -49,7 +51,9 @@ const MarketplaceAdminSettings = () => {
       permissions={permissions}
       menuId="marketplace-role-dropdown"
       mutation={mutation}
-      trigger={trigger}
+      iconOnly
+      /* In a page's header it is the same button as on the other pages. */
+      trigger={workspace ? undefined : trigger}
     />
   );
 };

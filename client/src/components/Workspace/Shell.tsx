@@ -71,7 +71,7 @@ export default function WorkspaceShell({
                     <div
                       ref={setSearch}
                       data-workspace-search=""
-                      className="order-last flex min-w-0 basis-full items-center gap-2 empty:hidden md:order-none md:w-72 md:basis-auto"
+                      className="order-last flex min-w-0 basis-full items-center gap-2 empty:hidden md:order-none md:min-w-72 md:basis-auto"
                     />
                     <div
                       ref={setActions}

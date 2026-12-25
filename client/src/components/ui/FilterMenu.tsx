@@ -15,7 +15,8 @@ export interface FilterGroup {
 
 /**
  * A page's filters behind one button: a group for each, with one choice in it. The button shows
- * how many are set, and only its icon on a phone.
+ * how many are set. On a phone it is a square icon that marks set filters with a dot. Either way it
+ * is as tall as the search field beside it.
  */
 export default function FilterMenu({
   groups,
@@ -86,14 +87,21 @@ export default function FilterMenu({
                 <Button
                   type="button"
                   variant="outline-toggle"
+                  size={wide ? 'sm' : 'icon-button-sm'}
                   aria-pressed={active > 0}
-                  className="shrink-0"
+                  className="relative shrink-0"
                 />
               }
             >
               <ListFilter className="size-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{localize('com_marketplace_filters')}</span>
-              {active > 0 && <span className="tabular-nums">{active}</span>}
+              {wide && <span>{localize('com_marketplace_filters')}</span>}
+              {wide && active > 0 && <span className="tabular-nums">{active}</span>}
+              {!wide && active > 0 && (
+                <span
+                  className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
+                  aria-hidden="true"
+                />
+              )}
             </Ariakit.MenuButton>
           }
         />

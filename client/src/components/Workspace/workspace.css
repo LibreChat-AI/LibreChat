@@ -33,6 +33,8 @@
 [data-workspace-actions] button[aria-label]:has(> svg:only-child) {
   width: 2.25rem;
   height: 2.25rem;
+  /* A labeled button's side padding would leave its icon too little room. */
+  padding-inline: 0;
 }
 
 /* A page that edits one item puts its way back in the search slot. The section's name then
@@ -52,7 +54,9 @@
 [data-workspace-bar]:has([data-workspace-back]) [data-workspace-search] {
   order: 0;
   width: auto;
-  flex: 1 1 auto;
+  /* Asks for a readable part of the name, not for all of it, so on a phone a long name is cut
+     short instead of pushing the way back onto a second row. */
+  flex: 1 1 8rem;
 }
 
 /* An empty or no-match list fills the page area and sits in its middle, the same in every

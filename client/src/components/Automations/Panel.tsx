@@ -841,7 +841,6 @@ function AvailableAutomations({
               <FilterInput
                 inputId="automations-panel-filter"
                 label={localize('com_ui_automations_search')}
-                surface={workspace ? 'presentation' : undefined}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />

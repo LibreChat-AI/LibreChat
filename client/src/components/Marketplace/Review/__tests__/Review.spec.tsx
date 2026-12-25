@@ -8,7 +8,14 @@ import Review from '../index';
 
 const mockConfig = { current: { marketplaceModerator: true } };
 
+/** The page's frame is real; only the chat it hosts for prompt previews is left out. */
+jest.mock('~/components/Workspace/Host', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 jest.mock('~/hooks', () => ({
+  usePageTitle: jest.fn(),
   useLocalize: () => (key: string) => key,
 }));
 jest.mock('~/data-provider', () => ({

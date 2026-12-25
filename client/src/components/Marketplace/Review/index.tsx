@@ -1,7 +1,6 @@
-import { ArrowLeft, ClipboardCheck } from 'lucide-react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { ClipboardCheck } from 'lucide-react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Radio,
   EmptyState,
   Table,
   Button,
@@ -13,13 +12,16 @@ import {
   TableHeader,
 } from '@librechat/client';
 import { useReviewQueueQuery } from '~/data-provider/Marketplace/review';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import WorkspaceShell from '~/components/Workspace/Shell';
+import WorkspaceTabs from '~/components/Workspace/Tabs';
 import PageError, { usePageRetry } from '../PageError';
 import { useGetStartupConfig } from '~/data-provider';
+import Back from '~/components/Workspace/Page/Back';
 import { useLocalize } from '~/hooks';
 import Reported from './Reported';
+import { cn } from '~/utils';
 import Jobs from './Jobs';
 import Item from './Item';
 
@@ -123,12 +125,12 @@ function Queue() {
  */
 export default function Review() {
   const localize = useLocalize();
-  const mobile = useDrawerViewport();
+  const navigate = useNavigate();
   const { data: config, isLoading } = useGetStartupConfig();
   /** Kept in the address, so coming back from a listing returns to the same feed. */
   const [params, setParams] = useSearchParams();
-  const view = params.get('view') === 'reported' ? 'reported' : 'pending';
-  const setView = (next: string) => {
+  const view: 'pending' | 'reported' = params.get('view') === 'reported' ? 'reported' : 'pending';
+  const setView = (next: 'pending' | 'reported') => {
     const search = new URLSearchParams(params);
     if (next === 'reported') {
       search.set('view', next);
@@ -141,44 +143,43 @@ export default function Review() {
   if (!isLoading && config?.marketplaceModerator !== true) {
     return <Navigate to={MARKETPLACE_PATH} replace />;
   }
+  const title = localize('com_marketplace_moderation');
   return (
-    <main className="bg-surface-primary-alt text-text-primary h-full overflow-y-auto">
-      <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6">
-        <Link
-          to={MARKETPLACE_PATH}
-          className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
+    <WorkspaceShell section="marketplace" title={title}>
+      <Back
+        parent={localize('com_ui_marketplace')}
+        backLabel={localize('com_ui_marketplace')}
+        name={title}
+        unsaved={false}
+        onLeave={() => navigate(MARKETPLACE_PATH)}
+        onSaveAndLeave={(leave) => leave()}
+      />
+      {isLoading ? (
+        <div aria-busy="true">
+          <span className="sr-only" role="status">
+            {localize('com_ui_loading')}
+          </span>
+          <Skeleton className="h-9 w-48" />
+        </div>
+      ) : (
+        <WorkspaceTabs
+          label={title}
+          tabs={[
+            { id: 'pending', label: localize('com_marketplace_pending') },
+            { id: 'reported', label: localize('com_marketplace_reported') },
+          ]}
+          selected={view}
+          onSelect={setView}
         >
-          <ArrowLeft className="size-4 rtl:rotate-180" aria-hidden="true" />
-          {localize('com_ui_marketplace')}
-        </Link>
-        <header className="flex items-center gap-3">
-          {mobile && <OpenSidebar className="size-9 shrink-0" />}
-          <h1 className="text-xl font-semibold">{localize('com_marketplace_moderation')}</h1>
-        </header>
-        {isLoading ? (
-          <div aria-busy="true">
-            <span className="sr-only" role="status">
-              {localize('com_ui_loading')}
-            </span>
-            <Skeleton className="h-9 w-48" />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto', fadeInset)}>
+              <Jobs />
+              {view === 'pending' ? <Queue /> : <Reported />}
+            </div>
+            <EdgeFades surface="page" />
           </div>
-        ) : (
-          <>
-            <Radio
-              className="self-start"
-              value={view}
-              onChange={setView}
-              aria-label={localize('com_marketplace_moderation')}
-              options={[
-                { value: 'pending', label: localize('com_marketplace_pending') },
-                { value: 'reported', label: localize('com_marketplace_reported') },
-              ]}
-            />
-            <Jobs />
-            {view === 'pending' ? <Queue /> : <Reported />}
-          </>
-        )}
-      </div>
-    </main>
+        </WorkspaceTabs>
+      )}
+    </WorkspaceShell>
   );
 }
