@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, useLayoutEffect } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
+import { submissionByIndex, isSubmittingFamily } from '@librechat/chat/react';
 import {
   useParams,
   useLocation,
@@ -99,6 +99,7 @@ export default function ChatRoute() {
   const { hasSetConversation, conversation, setConversation } =
     store.useCreateConversationAtom(index);
   const [submission, setSubmission] = useAtom(submissionByIndex(index));
+  const isSubmitting = useAtomValue(isSubmittingFamily(index));
   const started = submission != null && Object.keys(submission).length > 0;
   /** History navigation changes the route without running the sidebar's conversation setter.
    * Only a route change may request reconciliation: a newly submitted conversation can acquire
@@ -212,6 +213,38 @@ export default function ChatRoute() {
     );
   }, [projectScopeMissing, projectIdParam, holdsTurn, setConversation, setSearchParams]);
 
+  /** While a turn is on screen the chat holds its project and the address follows it, so a
+   * history step or a deleted project never sends it anywhere other than what shows. */
+  useEffect(() => {
+    const isDraft =
+      conversationId === Constants.NEW_CONVO &&
+      conversation?.conversationId === Constants.NEW_CONVO;
+    const held = conversation?.chatProjectId ?? null;
+    if (!isDraft || isSubmitting || held === projectIdParam || !holdsTurn()) {
+      return;
+    }
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        if (held == null) {
+          next.delete('projectId');
+        } else {
+          next.set('projectId', held);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+  }, [
+    conversationId,
+    conversation?.conversationId,
+    conversation?.chatProjectId,
+    isSubmitting,
+    projectIdParam,
+    holdsTurn,
+    setSearchParams,
+  ]);
+
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
     enabled:
       isAuthenticated &&
@@ -279,9 +312,7 @@ export default function ChatRoute() {
     const draftProjectMismatch = verifiedChatProjectId
       ? conversation?.chatProjectId !== verifiedChatProjectId
       : conversation?.chatProjectId != null;
-    /* Deleting the project here unscopes the chat before the project query hears of it. */
-    const keepsTurn =
-      (conversation?.chatProjectId ?? projectIdParam) === projectIdParam && holdsTurn();
+    const keepsTurn = holdsTurn();
     const newConvoNeedsInit =
       isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch && !keepsTurn));
     const shouldSetConvo =

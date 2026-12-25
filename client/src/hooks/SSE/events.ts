@@ -1,7 +1,7 @@
 import { useMemo, useState, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { ErrorTypes, QueryKeys } from 'librechat-data-provider';
+import { ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
 import { classifyErrorText, getStreamStartFailureText } from '@librechat/chat';
 import {
   useUsageHandler,
@@ -15,6 +15,7 @@ import type { EventHandlerParams } from '@librechat/chat/react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TResData, TFinalResData } from '~/common';
 import { markStreamStartFailedMetadata } from '~/utils';
+import { isNotFoundError } from '~/utils/errors';
 import { staleEventRuns } from '~/data-provider/Events';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import useLocalize from '~/hooks/useLocalize';
@@ -64,15 +65,26 @@ const refetchRefusedProject = (
   if (!projectId || (errorData as { error?: unknown } | undefined)?.error !== projectRefusal) {
     return false;
   }
-  void queryClient.invalidateQueries([QueryKeys.project, projectId]);
+  /* A missing project stays missing, so only other failures are worth asking again. */
+  queryClient
+    .fetchQuery([QueryKeys.project, projectId], () => dataService.getProjectById(projectId), {
+      staleTime: 0,
+      retry: (failures, error) => !isNotFoundError(error) && failures < 3,
+    })
+    .catch(() => undefined);
   void queryClient.invalidateQueries([QueryKeys.projects]);
   return true;
 };
 
-const getStreamStartFailureData = (errorData?: unknown, termsRefusalText?: string): TResData =>
+const getStreamStartFailureData = (
+  errorData?: unknown,
+  refusalText?: string,
+  /** Files are not why a project refusal happened, so the card offers nothing about them. */
+  projectRefused?: boolean,
+): TResData =>
   ({
-    text: termsRefusalText ?? getStreamStartFailureText(errorData),
-    metadata: markStreamStartFailedMetadata(),
+    text: refusalText ?? getStreamStartFailureText(errorData),
+    metadata: markStreamStartFailedMetadata(projectRefused ? { projectRefused } : undefined),
   }) as unknown as TResData;
 
 /**
@@ -157,16 +169,18 @@ export default function useResumableEvents({
       stepHandler,
       showStartFailure: (failedSubmission, errorData, reason) => {
         let text: string | undefined;
+        let projectRefused = false;
         if (reason === 'recovery_held') {
           text = localize('com_ui_steer_recovery_held');
         } else if (reopenTermsOnRefusal(queryClient, errorData)) {
           text = localize('com_error_terms_not_accepted');
         } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
           text = localize('com_ui_project_not_found');
+          projectRefused = true;
         }
         refetchRefusedAgents(queryClient, failedSubmission, getStreamStartFailureText(errorData));
         errorHandler({
-          data: getStreamStartFailureData(errorData, text),
+          data: getStreamStartFailureData(errorData, text, projectRefused),
           submission: failedSubmission as EventSubmission,
         });
       },
