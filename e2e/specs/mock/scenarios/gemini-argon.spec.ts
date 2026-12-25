@@ -46,10 +46,10 @@ async function reportLlmConfig(page: Page): Promise<LlmConfigReport> {
 async function chooseHighThinkingLevel(page: Page) {
   await openPanel(page, 'parameters', 'Parameters');
   const reasoning = page.getByRole('region', { name: 'Reasoning' });
-  const slider = reasoning.getByRole('slider', { name: 'Thinking Level' });
+  const slider = reasoning.getByRole('slider', { name: 'Thinking level' });
   await slider.focus();
   await slider.press('End');
-  await expect(reasoning.getByRole('textbox', { name: 'Thinking Level' })).toHaveValue('High');
+  await expect(reasoning.getByRole('textbox', { name: 'Thinking level' })).toHaveValue('High');
   await closeMobileDrawer(page);
 }
 

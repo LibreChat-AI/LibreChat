@@ -19,7 +19,7 @@ test.describe.configure({ timeout: 120_000 });
  */
 async function createProject(page: Page, name: string): Promise<string> {
   await page.goto('/projects', { timeout: 10000 });
-  await page.getByRole('button', { name: 'New Project' }).first().click();
+  await page.getByRole('button', { name: 'New project' }).first().click();
 
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
@@ -134,14 +134,14 @@ test('renaming a chat fills its save and cancel under the pointer @scenario:rena
   const row = chatsListRow(page, originalTitle);
   await expect(row).toBeVisible();
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options', exact: true }).click();
+  await row.getByRole('button', { name: 'Conversation menu options', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
 
   /** The row's own locator matches on its title text, which the rename replaces
    *  with an input value, so the open form is addressed from the page: only one
    *  row renames at a time. */
-  const form = page.getByRole('form', { name: 'Rename Conversation', exact: true });
-  const input = form.getByRole('textbox', { name: 'New Conversation Title', exact: true });
+  const form = page.getByRole('form', { name: 'Rename conversation', exact: true });
+  const input = form.getByRole('textbox', { name: 'New conversation title', exact: true });
   const cancelButton = form.getByRole('button', { name: 'Cancel', exact: true });
   const saveButton = form.getByRole('button', { name: 'Save', exact: true });
   await expect(input).toBeFocused();

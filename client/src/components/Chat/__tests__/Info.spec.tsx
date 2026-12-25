@@ -202,7 +202,7 @@ it('keeps metadata accessible with token display disabled', async () => {
 it('distinguishes absent usage from a recorded zero', async () => {
   const { client } = setup({}, [{ ...message, metadata: undefined }]);
   await openInfo();
-  expect(screen.getByText('No usage has been recorded for this conversation.')).toBeVisible();
+  expect(screen.getByText('No usage has been recorded for this conversation')).toBeVisible();
   expect(screen.queryByTestId('usage-cost')).not.toBeInTheDocument();
   act(() =>
     client.setQueryData(

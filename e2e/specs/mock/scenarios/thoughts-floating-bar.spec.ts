@@ -30,7 +30,7 @@ async function openLongThoughts(page: Page, label: string) {
   await expect(header).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 });
   const body = message.locator('p', { hasText: `E2E long reasoning ${label}` });
   await expect(body).toBeVisible();
-  const collapse = message.getByRole('button', { name: 'Collapse Thoughts' });
+  const collapse = message.getByRole('button', { name: 'Collapse thoughts' });
   /** The bar wrapper is the absolutely positioned div that holds the collapse control. */
   const bar = collapse.locator('xpath=ancestor::div[contains(@class,"bottom-3")][1]');
   return { message, header, body, collapse, bar };

@@ -327,7 +327,7 @@ test.describe('agent file ownership', () => {
       const form = await openAgentBuilder(page);
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       const response = await sendMessage(page, `E2E_ASSERT_AGENT_CONTEXT:${contextMarker}`);
       expect(response.ok()).toBeTruthy();

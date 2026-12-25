@@ -116,7 +116,7 @@ it('asks again each time it is opened, because the chat may have stopped sharing
   await userEvent.keyboard('{Escape}');
   open.mockRejectedValue(failure(404));
   await userEvent.click(row());
-  expect(await screen.findByText('No longer available.')).toBeInTheDocument();
+  expect(await screen.findByText('No longer available')).toBeInTheDocument();
   expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 });

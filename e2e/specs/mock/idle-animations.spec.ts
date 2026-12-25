@@ -48,7 +48,7 @@ for (const viewport of [
       await expect(rows).toHaveCount(messages.length);
       for (let index = 1; index < messages.length; index += 2) {
         await expect(
-          rows.nth(index).getByRole('button', { name: 'Run Code', exact: true }).first(),
+          rows.nth(index).getByRole('button', { name: 'Run code', exact: true }).first(),
         ).toBeAttached();
       }
 

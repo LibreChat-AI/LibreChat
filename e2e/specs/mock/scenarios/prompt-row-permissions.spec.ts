@@ -70,7 +70,7 @@ async function rowActions(page: Page, name: string): Promise<string[]> {
   await expect(async () => {
     if (!(await menu.isVisible())) {
       await row.hover();
-      await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+      await row.getByRole('button', { name: 'Conversation menu options' }).click();
     }
     await expect(menu.getByRole('menuitem', { name: 'Preview' })).toBeVisible({ timeout: 2000 });
   }).toPass({ timeout: 15000 });

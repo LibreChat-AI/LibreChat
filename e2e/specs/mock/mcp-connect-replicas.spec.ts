@@ -121,7 +121,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     const form = await openAgentBuilder(page, { navigate: false });
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agentName }).click();
-    await form.getByRole('button', { name: 'Select Agent' }).click();
+    await form.getByRole('button', { name: 'Select agent' }).click();
     expect(await connections()).toBe(1);
     await sendMessageAndWaitForCompletion(page, 'E2E_REPLICA_TOOL: cold B');
     expect(await connections()).toBe(2);

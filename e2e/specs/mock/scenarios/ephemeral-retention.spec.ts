@@ -301,7 +301,7 @@ async function openArchiveAllDialog(page: Page): Promise<Locator> {
   const settings = page.getByRole('dialog', { name: 'Settings' });
   await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
+  const dialog = page.getByRole('dialog', { name: 'Confirm archive' });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -402,7 +402,7 @@ test.describe('ephemeral retention', () => {
       const form = await openAgentBuilder(page);
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
       await closeMobileDrawer(page);
 
       const response = await sendMessage(page, `E2E_TOOL_APPROVAL:retention-${randomUUID()}`);

@@ -379,11 +379,11 @@ function EventPanelBody({
   const derivedTitle =
     f.events.length > 0
       ? subscriptionTitle({ events: f.events }, localize)
-      : localize('com_ui_events_add');
+      : localize('com_ui_automations_new');
   const headerTitle =
     current != null && !isNew ? subscriptionTitle(current, localize) : derivedTitle;
   const heading = localize(isNew ? 'com_ui_events_add' : 'com_ui_events_edit');
-  const agentName = agents?.[f.agentId]?.name || f.agentId;
+  const agentName = agents?.[f.agentId]?.name || localize('com_ui_agent');
 
   const activeSubtitle = () => {
     if (current == null || isNew) {

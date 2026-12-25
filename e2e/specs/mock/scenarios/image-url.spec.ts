@@ -48,7 +48,7 @@ async function withImageAgent(page: Page, run: () => Promise<void>) {
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agent.name }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(agent.name ?? '');
-    await form.getByRole('button', { name: 'Select Agent' }).click();
+    await form.getByRole('button', { name: 'Select agent' }).click();
     await run();
   } finally {
     await cleanupAgent(page, agent.id);

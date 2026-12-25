@@ -161,7 +161,7 @@ test.describe('unified file upload', () => {
     await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
     const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
     await expect(
-      palette.getByRole('button', { name: 'Upload to Provider', exact: true }),
+      palette.getByRole('button', { name: 'Upload to provider', exact: true }),
     ).toBeVisible();
   });
 });

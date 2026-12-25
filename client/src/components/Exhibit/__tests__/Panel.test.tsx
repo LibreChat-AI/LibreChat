@@ -750,7 +750,7 @@ describe('editing the text', () => {
       </Provider>,
     );
   const edit = async (text: string) => {
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
     fireEvent.change(await screen.findByLabelText('Text of index.html'), {
       target: { value: text },
@@ -819,7 +819,7 @@ describe('editing the text', () => {
     await frame(3);
     await edit('<h1>Changed</h1>');
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Show Code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show code' }));
     expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Changed</h1>');
 
     await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
@@ -945,7 +945,7 @@ describe('editing the text', () => {
   it('gives way to another version when nothing was changed', async () => {
     start(3);
     await frame(3);
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
     await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
     await userEvent.click(await screen.findByRole('menuitemradio', { name: /Version 2/ }));
@@ -1260,7 +1260,7 @@ describe('editing the text', () => {
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => time);
     start(3);
     await frame(3);
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
     await screen.findByLabelText('Text of index.html');
     time += 60_000;
@@ -1294,7 +1294,7 @@ describe('editing the text', () => {
 
     startAs('ben');
     await frame(3);
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     expect(await screen.findByLabelText('Content of index.html')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('<h1>Mine</h1>')).not.toBeInTheDocument();
     expect(button('Discard changes')).toBeNull();
@@ -1304,7 +1304,7 @@ describe('editing the text', () => {
     permissions = PermissionBits.VIEW;
     start(3);
     await frame(3);
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     expect(await screen.findByLabelText('Content of index.html')).toBeInTheDocument();
     expect(button('Edit index.html')).toBeNull();
   });

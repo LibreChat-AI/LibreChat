@@ -73,7 +73,7 @@ test('row icons preserve conversation focus after keyboard unpin @scenario:sideb
     await expect(project).toBeVisible();
     await expect(pr).toBeVisible();
     await title.focus();
-    const menu = regular.getByRole('button', { name: 'Conversation Menu Options' });
+    const menu = regular.getByRole('button', { name: 'Conversation menu options' });
     await expect(menu).toBeVisible();
     const projectBox = await project.boundingBox();
     const prBox = await pr.boundingBox();

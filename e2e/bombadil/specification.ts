@@ -213,8 +213,8 @@ const ui = extract((state: State) => {
     parallelColumnCounts,
     composerValue: inputValue(state, '#prompt-textarea'),
     composerFocused: isFocused(state, '#prompt-textarea'),
-    renameValue: inputValue(state, 'input[aria-label="New Conversation Title"]'),
-    renameFocused: isFocused(state, 'input[aria-label="New Conversation Title"]'),
+    renameValue: inputValue(state, 'input[aria-label="New conversation title"]'),
+    renameFocused: isFocused(state, 'input[aria-label="New conversation title"]'),
     emailValue: inputValue(state, '#email'),
     emailFocused: isFocused(state, '#email'),
     passwordValue: inputValue(state, '#password'),
@@ -273,11 +273,11 @@ const ui = extract((state: State) => {
     conversationItems: conversationTargets(state),
     conversationMenu: target(
       state,
-      'button[aria-label="Conversation Menu Options"]',
+      'button[aria-label="Conversation menu options"]',
       'Conversation menu',
     ),
     renameMenuItem: target(state, '[role="menuitem"]', 'Rename conversation', 'Rename'),
-    renameInput: target(state, 'input[aria-label="New Conversation Title"]', 'Conversation title'),
+    renameInput: target(state, 'input[aria-label="New conversation title"]', 'Conversation title'),
     renameSave: target(state, 'button[aria-label="Save"]', 'Save conversation title'),
   };
 });

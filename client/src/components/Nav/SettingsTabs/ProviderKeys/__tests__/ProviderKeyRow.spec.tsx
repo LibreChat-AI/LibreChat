@@ -39,7 +39,7 @@ describe('ProviderKeyRow', () => {
 
     expect(screen.queryByText(/current key/i)).not.toBeInTheDocument();
     expect(screen.queryByText('No key set') != null).toBe(missing);
-    expect(screen.getByRole('button', { name: 'Set API Key' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Set API key' })).toBeInTheDocument();
   });
 
   it('interpolates a finite key expiry without leaving a placeholder', () => {

@@ -509,11 +509,11 @@ describe('live fold parity with the cards it hides', () => {
     );
 
     const header = within(screen.getByTestId('activity-phase-card')).getAllByRole('button')[0];
-    expect(header).toHaveAccessibleName('Ran Create File');
+    expect(header).toHaveAccessibleName('Ran Create file');
     act(() => {
       jest.advanceTimersByTime(500);
     });
-    expect(header).toHaveAccessibleName('Running Create File ×2');
+    expect(header).toHaveAccessibleName('Running Create file ×2');
   });
 
   it('drops the multiplier as soon as the call names its own work', () => {

@@ -136,12 +136,12 @@ export async function enableMemory(page: Page) {
 
 /** Enable the ephemeral Code Interpreter (execute_code) capability from the palette. */
 export async function enableCodeInterpreter(page: Page) {
-  await enableBuiltinTool(page, 'Run Code');
+  await enableBuiltinTool(page, 'Run code');
 }
 
 /** Enable the ephemeral File Search capability from the composer palette. */
 export async function enableFileSearch(page: Page) {
-  await enableBuiltinTool(page, 'File Search');
+  await enableBuiltinTool(page, 'File search');
 }
 
 /** The conversation messages container. */
@@ -557,7 +557,7 @@ export async function uploadViaUnifiedButton(page: Page, file: AttachFile) {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   const sourceRow = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(sourceRow).toBeVisible();
   const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), sourceRow.click()]);
@@ -570,13 +570,13 @@ export async function uploadViaUnifiedButton(page: Page, file: AttachFile) {
 }
 
 const legacyDestinationRows: Record<string, { key: string; label: string }> = {
-  'Upload to Code Environment': {
+  'Upload to code environment': {
     key: 'local:execute_code',
-    label: 'Upload to Code Environment',
+    label: 'Upload to code environment',
   },
-  'Upload for File Search': {
+  'Upload for file search': {
     key: 'local:file_search',
-    label: 'Upload for File Search',
+    label: 'Upload for file search',
   },
 };
 

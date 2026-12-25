@@ -210,7 +210,7 @@ describe('for someone who manages artifacts and was not given this one', () => {
     known.mockResolvedValue({ artifact: { ...shown.artifact, permissions: 0 }, version: null });
     const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
     open();
-    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
     fireEvent.change(await screen.findByLabelText('Text of index.html'), {
       target: { value: '<h1>Mine</h1>' },

@@ -58,7 +58,7 @@ test('settings offer only applicable controls @scenario:settings-cleanup', async
   if (await back.isVisible()) await back.click();
   await dialog.getByRole('tab', { name: 'Speech', exact: true }).click();
   const sensitivity = dialog.getByText('Decibel sensitivity', { exact: true });
-  const playback = dialog.getByText('Audio Playback Rate', { exact: true });
+  const playback = dialog.getByText('Audio playback rate', { exact: true });
   const cache = dialog.getByRole('switch', { name: 'Enable cache TTS', exact: true });
   await expect(sensitivity).toBeHidden();
   await expect(playback).toBeHidden();
@@ -78,7 +78,7 @@ test('settings offer only applicable controls @scenario:settings-cleanup', async
     .click();
   await expect(playback).toBeVisible();
   await expect(cache).toBeVisible();
-  await dialog.getByRole('switch', { name: 'Text to Speech', exact: true }).click();
+  await dialog.getByRole('switch', { name: 'Text to speech', exact: true }).click();
   const apply = dialog.getByRole('button', { name: 'Apply preset', exact: true });
   await expect(apply).toBeEnabled();
   await apply.focus();

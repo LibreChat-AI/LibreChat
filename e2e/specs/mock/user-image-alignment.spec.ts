@@ -33,7 +33,7 @@ test('keeps uploaded user images on the right side of a wider message bubble', a
   const palette = page.getByRole('dialog', { name: 'Attach and tools' });
   const [fileChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    palette.getByRole('button', { name: 'Upload to Provider', exact: true }).click(),
+    palette.getByRole('button', { name: 'Upload to provider', exact: true }).click(),
   ]);
   const upload = page.waitForResponse(
     (response) =>

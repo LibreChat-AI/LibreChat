@@ -185,7 +185,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
       });
       return midExit;
     });
-    await panel.getByRole('button', { name: 'Close Settings', exact: true }).click();
+    await panel.getByRole('button', { name: 'Close settings', exact: true }).click();
     await expect
       .poll(() => exit.evaluate((sample) => sample.scrimTP !== null && sample.wrapperTP !== null), {
         message: 'Settings scrim and panel should both start their leave transition',
@@ -221,7 +221,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     await page.waitForTimeout(240);
 
     // Close and verify focus returns to the Credits trigger once the exit finishes.
-    await panel.getByRole('button', { name: 'Close Settings', exact: true }).click();
+    await panel.getByRole('button', { name: 'Close settings', exact: true }).click();
     await expect(panel).toBeHidden();
     await expect(creditsTrigger).toBeFocused();
 
@@ -230,7 +230,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     await page.waitForTimeout(240);
     const searchInput = panel.getByRole('textbox');
     await searchInput.fill('font');
-    await panel.getByRole('button', { name: 'Close Settings', exact: true }).click();
+    await panel.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.waitForTimeout(45);
     await openSettings(page);
     await page.waitForTimeout(240);
@@ -461,7 +461,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
       );
     });
 
-    await page.getByRole('button', { name: 'Generate QR Code' }).click();
+    await page.getByRole('button', { name: 'Generate QR code' }).click();
     await expect(page.getByTestId('two-factor-phase-qr')).toBeVisible();
     await expect(page.locator('#two-factor-authentication-dialog')).toHaveCount(1);
     await expect(page.getByTestId('two-factor-phase-setup')).toHaveCount(0);
@@ -518,7 +518,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
 
     // 3. BackupCodesItem opens without stagger and fades container once on regenerate.
     await panel.getByRole('button', { name: 'Manage' }).first().click();
-    const backupDialog = page.getByRole('dialog', { name: 'Backup Codes' });
+    const backupDialog = page.getByRole('dialog', { name: 'Backup codes' });
     await expect(backupDialog).toBeVisible();
     const backupList = backupDialog.getByRole('list');
     await expect(backupList).not.toHaveAttribute('data-settings-security-motion');

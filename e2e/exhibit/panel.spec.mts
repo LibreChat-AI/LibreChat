@@ -471,7 +471,7 @@ test('shows the files as text and keeps the artifact as it was', async ({ page: 
   await open(tab, 'files');
   const heading = artifact(tab).getByRole('heading');
   await heading.evaluate((element) => (element.textContent = 'Changed by hand'));
-  await tab.getByRole('button', { name: 'Show Code' }).click();
+  await tab.getByRole('button', { name: 'Show code' }).click();
   await expect(tab.getByLabel('Content of index.html')).toContainText('<!doctype html>');
   await expect(tab.locator('pre .hljs-tag').first()).toBeVisible();
   await expect(tab.locator('section iframe')).toBeHidden();

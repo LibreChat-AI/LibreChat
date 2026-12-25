@@ -39,7 +39,7 @@ function contrast(a: string, b: string): number {
 async function openToolLibrary(page: Page): Promise<Locator> {
   const form = await openAgentBuilder(page);
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Tool Library' });
+  const dialog = page.getByRole('dialog', { name: 'Tool library' });
   await expect(dialog).toBeVisible();
   return dialog;
 }

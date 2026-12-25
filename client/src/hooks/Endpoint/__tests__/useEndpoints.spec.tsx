@@ -29,7 +29,7 @@ it('names the agents group in the interface language and leaves brand names alon
     useEndpoints({ agents, endpointsConfig, startupConfig: undefined }),
   );
   const labels = () => result.current.mappedEndpoints.map((endpoint) => endpoint.label);
-  expect(labels()).toEqual(['My Agents', 'OpenAI']);
+  expect(labels()).toEqual(['My agents', 'OpenAI']);
 
   await act(async () => {
     await i18n.changeLanguage('de');

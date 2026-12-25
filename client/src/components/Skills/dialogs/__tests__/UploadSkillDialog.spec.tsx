@@ -79,7 +79,7 @@ jest.mock('~/hooks', () => ({
     () =>
     (key: string, params?: Record<string, string | number | undefined>): string => {
       const translations: Record<string, string> = {
-        com_ui_skill_upload_title: 'Upload skill',
+        com_ui_skill_upload_title: 'Import skill',
         com_ui_skill_upload_drag: 'Drag and drop or click to upload',
         com_ui_skill_upload_requirements: 'File requirements',
         com_ui_skill_upload_req_md:

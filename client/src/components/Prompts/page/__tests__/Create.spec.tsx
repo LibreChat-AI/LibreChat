@@ -60,7 +60,7 @@ describe('PromptPage in create mode', () => {
     expect(nameField()).toHaveFocus();
     expect(nameField()).toHaveValue('');
     expect(create()).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Back to Prompts' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Back to prompts' })).toBeInTheDocument();
     expect(screen.getByText('Settings')).toBeInTheDocument();
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   });
@@ -122,7 +122,7 @@ describe('PromptPage in create mode', () => {
     await userEvent.type(nameField(), 'Standup');
     await userEvent.type(textField(), 'Summarize');
     await userEvent.click(create());
-    await userEvent.click(screen.getByRole('button', { name: 'Back to Prompts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to prompts' }));
     expect(onLeave).toHaveBeenCalledTimes(1);
     finish({ prompt: { groupId: 'g9' }, group: { _id: 'g9' } });
     /* The mutation outlives the page, so its success handling runs after the leave. */
@@ -140,14 +140,14 @@ describe('PromptPage in create mode', () => {
   it('asks before dropping a draft', async () => {
     const { onLeave } = mount();
     await userEvent.type(nameField(), 'Standup');
-    await userEvent.click(screen.getByRole('button', { name: 'Back to Prompts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to prompts' }));
     expect(onLeave).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Save and leave' })).toBeInTheDocument();
   });
 
   it('leaves straight away while nothing has been typed', async () => {
     const { onLeave } = mount();
-    await userEvent.click(screen.getByRole('button', { name: 'Back to Prompts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to prompts' }));
     expect(onLeave).toHaveBeenCalledTimes(1);
   });
 });

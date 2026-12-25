@@ -50,7 +50,7 @@ test.describe('grouped model parameters', () => {
     await thinking.click();
     await expect(thinking).toHaveAttribute('aria-checked', 'false');
 
-    await expect(reasoning.getByText('Thinking Budget')).toBeVisible();
+    await expect(reasoning.getByText('Thinking budget')).toBeVisible();
   });
 
   test('the preset editor keeps each label beside its control @scenario:preset-dialog-controls-keep-labels-close', async ({
@@ -74,7 +74,7 @@ test.describe('grouped model parameters', () => {
       /* Mock Provider B is a plain custom endpoint, so its preset editor is the OpenAI
        * one, whose left column holds far fewer controls than its right. */
       await openParameters(page, MOCK_ENDPOINTS[1]);
-      await page.getByRole('button', { name: 'Save As Preset' }).click();
+      await page.getByRole('button', { name: 'Save as preset' }).click();
       const saveDialog = page.getByRole('dialog');
       await saveDialog.getByRole('textbox').first().fill(title);
       await saveDialog.getByRole('button', { name: 'Save' }).click();

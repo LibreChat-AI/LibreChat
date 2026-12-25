@@ -206,7 +206,7 @@ export async function openIntegrations(page: Page): Promise<Locator> {
   await page.goto('/c/new');
   await (await accountButton(page)).click();
   await visible(page, 'nav-settings').click();
-  const settings = page.getByRole('dialog', { name: /Settings/ });
+  const settings = page.getByRole('dialog', { name: /Settings/i });
   await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
   await expect(
     settings

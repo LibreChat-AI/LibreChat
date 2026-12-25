@@ -94,7 +94,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     expect(saved.edges).toEqual(parent.edges);
 
     await form.getByRole('button', { name: 'Add tools', exact: true }).click();
-    const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+    const library = page.getByRole('dialog', { name: 'Tool library', exact: true });
     await library
       .getByRole('button', { name: /^Subagents/ })
       .first()

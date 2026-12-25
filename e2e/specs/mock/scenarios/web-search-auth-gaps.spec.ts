@@ -51,13 +51,13 @@ test.describe('Firecrawl without a key in the web search dialog', () => {
 
       await page.getByRole('button', { name: 'Attach and tools' }).click();
       const palette = page.getByRole('dialog', { name: 'Attach and tools' });
-      await palette.getByRole('button', { name: 'Web Search', exact: true }).click();
+      await palette.getByRole('button', { name: 'Web search', exact: true }).click();
 
       const firecrawlUrl = page.getByPlaceholder('Firecrawl API URL (optional)');
       await expect(firecrawlUrl).toBeVisible();
       const dialog = page.getByRole('dialog').filter({ has: firecrawlUrl });
       await expect(
-        dialog.getByPlaceholder('Enter API Key (optional for a self-hosted URL)'),
+        dialog.getByPlaceholder('Enter API key (optional for a self-hosted URL)'),
       ).toBeVisible();
 
       /** Keenable searches without a key, and the harness already reranks with none. */

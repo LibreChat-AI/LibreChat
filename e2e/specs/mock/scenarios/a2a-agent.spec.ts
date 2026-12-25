@@ -110,7 +110,7 @@ async function remoteAgent(script: Script) {
 /** The result of a remote step: text, whatever it looks like. */
 const STEP_RESULT = '<b>REMOTE-RESULT</b> **21** [map](javascript:alert(1))';
 
-/** Returned files that open in the side panel, like the ones that Run Code writes. */
+/** Returned files that open in the side panel, like the ones that Run code writes. */
 const PAGES = {
   'report.html': '<!doctype html><html><body><h1>Remote report</h1></body></html>',
   'Widget.tsx': 'export default function App() { return <h1>Remote widget</h1>; }',
@@ -168,7 +168,7 @@ async function withAgent(page: Page, run: (id: string, token: string) => Promise
     const builder = await openAgentBuilder(page);
     await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agent.name }).click();
-    await builder.getByRole('button', { name: 'Select Agent' }).click();
+    await builder.getByRole('button', { name: 'Select agent' }).click();
     await run(agent.id, token);
   } finally {
     await cleanupAgent(page, agent.id);
@@ -482,7 +482,7 @@ test.describe('in the agent builder', () => {
       const reopened = await openAgent(page, name);
       await expect(runsOn(reopened)).toContainText('Travel desk');
       await expect(reopened.getByText('Books trains')).toBeVisible();
-      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await reopened.getByRole('button', { name: 'Select agent' }).click();
       await sendMessage(page, 'Picked by hand');
       await expect(answer(page, 'Remote turn 1: Picked by hand')).toBeVisible();
     } finally {
@@ -527,7 +527,7 @@ test.describe('in the agent builder', () => {
         sdk_runtime: { id: 'a2a-example' },
         model: MOCK_ENDPOINTS[0].model,
       });
-      await builder.getByRole('button', { name: 'Select Agent' }).click();
+      await builder.getByRole('button', { name: 'Select agent' }).click();
       await sendMessage(page, 'After the switch');
       await expect(answer(page, 'Remote turn 1: After the switch')).toBeVisible();
 
@@ -536,7 +536,7 @@ test.describe('in the agent builder', () => {
       const local = await save(reopened);
       expect(local.sdk_runtime ?? null).toBeNull();
       expect(local.instructions).toBe('Kept instructions');
-      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await reopened.getByRole('button', { name: 'Select agent' }).click();
       await sendMessage(page, 'Back on a model');
       await expect(stopButton(page)).toBeHidden();
       expect(countSent()).toBe(1);
@@ -573,7 +573,7 @@ test.describe('in the agent builder', () => {
         description: 'Edited',
         sdk_runtime: { id: 'a2a-offline' },
       });
-      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await reopened.getByRole('button', { name: 'Select agent' }).click();
       await sendMessage(page, 'Anyone there?');
       await expect(answer(page, 'The remote agent could not be reached')).toBeVisible();
     } finally {
@@ -660,7 +660,7 @@ test.describe('in the agent builder', () => {
             .collection('agents')
             .updateOne({ id }, { $set: { tools: [], subagents: { enabled: false } } }),
         );
-        await builder.getByRole('button', { name: 'Select Agent' }).click();
+        await builder.getByRole('button', { name: 'Select agent' }).click();
         await sendMessage(page, 'Who answers?');
         await expect(
           answer(

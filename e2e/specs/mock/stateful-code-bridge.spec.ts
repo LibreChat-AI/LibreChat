@@ -318,7 +318,7 @@ test.describe('attached stateful code environment', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(name);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       await sendApprovedCommand(page, 'E2E_STATEFUL_CODE:write');
       await sendApprovedCommand(page, 'E2E_STATEFUL_CODE:read');

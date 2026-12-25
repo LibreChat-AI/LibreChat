@@ -51,7 +51,7 @@ test('a long File Search list shows its newest files until asked for all @scenar
     await page.getByRole('option', { name: agent.name ?? '' }).click();
     const configure = form
       .getByRole('listitem')
-      .filter({ hasText: 'File Search' })
+      .filter({ hasText: 'File search' })
       .getByRole('button', { name: 'Configure' });
     await configure.click();
 

@@ -34,7 +34,7 @@ async function attachPhoto(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const source = page
     .getByRole('dialog', { name: 'Attach and tools', exact: true })
-    .getByRole('button', { name: /^(From Local Computer|Upload to Provider)$/ });
+    .getByRole('button', { name: /^(From local computer|Upload to provider)$/ });
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), source.click()]);
   const upload = page.waitForResponse(
     (response) =>
