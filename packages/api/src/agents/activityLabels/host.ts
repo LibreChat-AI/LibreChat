@@ -1,12 +1,13 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint, inputTokensIncludesCache } from 'librechat-data-provider';
+import type { TEndpoint, TSideCallModelParameters } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
-import type { TEndpoint } from 'librechat-data-provider';
 import type { ClientOptions } from '@librechat/agents';
 import type { EndpointDbMethods, OpenAIConfiguration } from '~/types';
 import type { ActivityLabelLLM } from './runtime';
 import type { TurnSource } from '~/agents/scope';
+import { getSideCallParameters, keepSideCallOptions } from '~/agents/sideCall';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
@@ -166,6 +167,7 @@ const LABEL_MAX_OUTPUT_TOKENS = 256;
 export interface ResolvedActivityConfig {
   enabled: boolean;
   model?: string;
+  modelParameters?: TSideCallModelParameters;
   endpoint?: string;
   prompt?: string;
   maxPerRun?: number;
@@ -176,6 +178,7 @@ export interface ResolvedActivityConfig {
 export interface ResolvedActivityPhaseConfig {
   enabled: boolean;
   model?: string;
+  modelParameters?: TSideCallModelParameters;
   endpoint?: string;
   prompt?: string;
   maxPerRun?: number;
@@ -186,6 +189,7 @@ export interface ResolvedActivityPhaseConfig {
 export interface ResolvedReasoningLabelConfig {
   enabled: boolean;
   model?: string;
+  modelParameters?: TSideCallModelParameters;
   endpoint?: string;
   prompt?: string;
   minChars?: number;
@@ -212,6 +216,17 @@ function pickEndpointField<K extends keyof ActivityEndpoint>(
   key: K,
   publicEndpoint?: string,
 ): ActivityEndpoint[K] | undefined {
+  const layers = getEndpointLayers(appConfig, endpoint, customEndpointConfig, publicEndpoint);
+  return layers.find((layer) => layer?.[key] != null)?.[key];
+}
+
+/** The config blocks a label setting is read from, highest first. */
+function getEndpointLayers(
+  appConfig: AppConfig | undefined,
+  endpoint: string,
+  customEndpointConfig: Partial<ActivityEndpoint> | undefined,
+  publicEndpoint?: string,
+): Array<Partial<ActivityEndpoint> | undefined> {
   const endpoints = appConfig?.endpoints as
     | (Record<string, ActivityEndpoint | undefined> & { all?: ActivityEndpoint })
     | undefined;
@@ -230,7 +245,19 @@ function pickEndpointField<K extends keyof ActivityEndpoint>(
   const named = (endpoints?.[endpoint] ?? customEndpointConfig) as
     | Partial<ActivityEndpoint>
     | undefined;
-  return all?.[key] ?? publicBlock?.[key] ?? named?.[key];
+  return [all, publicBlock, named];
+}
+
+/**
+ * The `titleModelParameters` that belong to the `titleModel` a label falls back to: from the layer
+ * that names the model or a higher one, never from a lower layer written for another model.
+ */
+function pickTitleModelParameters(
+  layers: Array<Partial<ActivityEndpoint> | undefined>,
+): TSideCallModelParameters | undefined {
+  const modelIndex = layers.findIndex((layer) => layer?.titleModel != null);
+  return layers.slice(0, modelIndex + 1).find((layer) => layer?.titleModelParameters != null)
+    ?.titleModelParameters;
 }
 
 export function resolveActivityConfig(
@@ -244,6 +271,7 @@ export function resolveActivityConfig(
   return {
     enabled: pick('activityLabel') === true,
     model: pick('activityModel'),
+    modelParameters: pick('activityModelParameters'),
     endpoint: pick('activityEndpoint'),
     prompt: pick('activityPrompt'),
     maxPerRun: pick('activityMaxPerRun'),
@@ -260,9 +288,13 @@ export function resolveActivityPhaseConfig(
 ): ResolvedActivityPhaseConfig {
   const pick = <K extends keyof ActivityEndpoint>(key: K): ActivityEndpoint[K] | undefined =>
     pickEndpointField(appConfig, endpoint, customEndpointConfig, key, publicEndpoint);
+  const ownsModel = pick('activityPhaseModel') != null || pick('activityPhaseEndpoint') != null;
   return {
     enabled: pick('activityPhaseLabel') === true,
     model: pick('activityPhaseModel') ?? pick('activityModel'),
+    modelParameters:
+      pick('activityPhaseModelParameters') ??
+      (ownsModel ? undefined : pick('activityModelParameters')),
     endpoint: pick('activityPhaseEndpoint') ?? pick('activityEndpoint'),
     prompt: pick('activityPhasePrompt'),
     maxPerRun: pick('activityPhaseMaxPerRun'),
@@ -278,9 +310,13 @@ export function resolveReasoningLabelConfig(
 ): ResolvedReasoningLabelConfig {
   const pick = <K extends keyof ActivityEndpoint>(key: K): ActivityEndpoint[K] | undefined =>
     pickEndpointField(appConfig, endpoint, customEndpointConfig, key, publicEndpoint);
+  const ownsModel = pick('reasoningLabelModel') != null || pick('reasoningLabelEndpoint') != null;
   return {
     enabled: pick('reasoningLabel') === true,
     model: pick('reasoningLabelModel') ?? pick('activityModel'),
+    modelParameters:
+      pick('reasoningLabelModelParameters') ??
+      (ownsModel ? undefined : pick('activityModelParameters')),
     endpoint: pick('reasoningLabelEndpoint') ?? pick('activityEndpoint'),
     prompt: pick('reasoningLabelPrompt'),
     minChars: pick('reasoningLabelMinChars'),
@@ -353,6 +389,14 @@ export async function resolveActivityLabelModel({
     'titleModel',
     publicEndpoint,
   );
+  const titleModelParameters = pickTitleModelParameters(
+    getEndpointLayers(
+      appConfig,
+      agentEndpoint,
+      providerConfig.customEndpointConfig,
+      publicEndpoint,
+    ),
+  );
   let endpoint = agentEndpoint;
   if (activity.endpoint != null && activity.endpoint !== agentEndpoint) {
     try {
@@ -394,19 +438,26 @@ export async function resolveActivityLabelModel({
    *  model with different behavior and cost. The title fallback applies only
    *  when `activityModel` is absent. */
   let model: string | undefined;
+  let parameters = activity.modelParameters;
   if (activity.model === Constants.CURRENT_MODEL) {
     model = runModel;
   } else if (activity.model != null) {
     model = activity.model;
   } else if (titleModel != null && titleModel !== Constants.CURRENT_MODEL) {
     model = titleModel;
+    parameters ??= titleModelParameters;
   } else {
     model = runModel;
   }
+  const sideCall = { model, source: providerConfig, parameters };
   const options = await providerConfig.getOptions({
     req,
     endpoint,
-    model_parameters: { model, ...getAgentRegion(agent, endpoint) },
+    model_parameters: {
+      ...getSideCallParameters(sideCall),
+      model,
+      ...getAgentRegion(agent, endpoint),
+    },
     db,
   });
   const llmConfig = options.llmConfig as MaybeAzureConfig | undefined;
@@ -422,6 +473,7 @@ export async function resolveActivityLabelModel({
   ) {
     provider = Providers.AZURE;
   }
+  const kept = keepSideCallOptions({ ...sideCall, provider, llmConfig });
   /** Sanitized copy, exactly like the title path: the label often runs a
    *  DIFFERENT (cheaper) model than the primary generation, so
    *  primary-generation options must not ride along. `omitTitleOptions`
@@ -429,7 +481,8 @@ export async function resolveActivityLabelModel({
    *  request fail outright on the substitute model — or spend extended
    *  thinking on a 4–9 word header and blow the settlement window. The
    *  `modelKwargs` output caps go for the same reason (copied, not mutated:
-   *  `llmConfig` is shared with the memoized provider resolution). */
+   *  `llmConfig` is shared with the memoized provider resolution). Only what
+   *  the configured model settings ask for (`kept`) survives. */
   const rawOptions = { ...(llmConfig ?? {}) } as MaybeAzureConfig & {
     maxTokens?: number;
     modelKwargs?: Record<string, unknown>;
@@ -441,8 +494,10 @@ export async function resolveActivityLabelModel({
   delete rawOptions.maxTokens;
   if (rawOptions.modelKwargs != null) {
     const modelKwargs = { ...rawOptions.modelKwargs };
-    delete modelKwargs.max_completion_tokens;
-    delete modelKwargs.max_output_tokens;
+    if (!kept.keepsLength) {
+      delete modelKwargs.max_completion_tokens;
+      delete modelKwargs.max_output_tokens;
+    }
     rawOptions.modelKwargs = modelKwargs;
   }
   /** The filter drops the Anthropic `clientOptions` carrier, so restore it
@@ -465,6 +520,7 @@ export async function resolveActivityLabelModel({
   if (anthropicCarrier != null && clientOptions.clientOptions == null) {
     clientOptions.clientOptions = anthropicCarrier;
   }
+  Object.assign(clientOptions, kept.options);
   /** Replace the stripped primary caps with a SMALL one — see
    *  {@link LABEL_MAX_OUTPUT_TOKENS} — routed with the SAME model/API
    *  conversion as the OpenAI builder (endpoints/openai/llm.ts): GPT-5+
@@ -472,10 +528,14 @@ export async function resolveActivityLabelModel({
    *  (responses-API aware); o-series reasoning models get NO cap at all,
    *  matching the title path, since they reject `max_tokens` and have no
    *  stable kwargs cap across API surfaces (the 200-char persistence bound
-   *  still applies); Google-family wrappers read `maxOutputTokens`. */
+   *  still applies); Google-family wrappers read `maxOutputTokens`. A
+   *  configured length replaces the cap, and so does configured thinking,
+   *  whose budget has to fit under the length. */
   const isGpt5Plus = model != null && /\bgpt-[5-9](?:\.\d+)?\b/i.test(model);
   const isOSeries = model != null && /\bo[1-9](?:[-.]|\b)/i.test(model);
-  if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
+  if (kept.keepsLength) {
+    /* The built length is already in place. */
+  } else if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
     (clientOptions as { maxOutputTokens?: number }).maxOutputTokens = LABEL_MAX_OUTPUT_TOKENS;
   } else if (isGpt5Plus) {
     const paramName =
