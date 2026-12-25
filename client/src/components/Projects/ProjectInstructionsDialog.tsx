@@ -60,23 +60,33 @@ export default function ProjectInstructionsDialog({
   const { showToast } = useToastContext();
   const dialogSessionRef = useRef(0);
   const wasOpenRef = useRef(open);
-  const keepDraftRef = useRef(false);
-  const { register, handleSubmit, reset, watch, setFocus } = useForm<InstructionsForm>({
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    setFocus,
+    /* Read so the form tracks which fields were typed in, which `keepDirtyValues` relies on. */
+    formState: { dirtyFields: _dirtyFields },
+  } = useForm<InstructionsForm>({
     defaultValues: { instructions: project.instructions ?? '' },
   });
   const instructions = watch('instructions');
   const isBusy = updateProject.isLoading;
 
+  /* Opening starts from the stored text. While open, a newer copy of the project replaces it
+   * only if nothing was typed. */
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    const opening = open && !wasOpenRef.current;
+    if (opening) {
       dialogSessionRef.current += 1;
     }
     wasOpenRef.current = open;
-    if (!open) {
-      keepDraftRef.current = false;
-    }
-    if (open && !keepDraftRef.current) {
-      reset({ instructions: project.instructions ?? '' });
+    if (open) {
+      reset(
+        { instructions: project.instructions ?? '' },
+        opening ? undefined : { keepDirtyValues: true },
+      );
     }
   }, [open, project.instructions, reset]);
 
@@ -99,8 +109,6 @@ export default function ProjectInstructionsDialog({
           }
         },
         onError: (error) => {
-          /** A refused save leaves the typed text, whatever the project turns out to hold now. */
-          keepDraftRef.current = true;
           if (isProjectConflict(error)) {
             void queryClient.invalidateQueries({
               queryKey: [QueryKeys.project, project._id],

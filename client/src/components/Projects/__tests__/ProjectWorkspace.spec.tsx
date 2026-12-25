@@ -187,6 +187,15 @@ describe('ProjectWorkspace', () => {
       expect(screen.queryByRole('heading', { name: 'Architecture' })).not.toBeInTheDocument();
     });
 
+    it('asks for the chat lists again, where released chats now belong', async () => {
+      const client = await open();
+      const key = [QueryKeys.allConversations, { projectId: 'unassigned' }];
+      client.setQueryData(key, { pages: [], pageParams: [] });
+      handleProjectRequest = () => Promise.reject(failure(404));
+      await refuse(client, 404);
+      await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+    });
+
     it('drops the editing controls of someone made a viewer', async () => {
       handleProjectRequest = async () => ({ ...sampleProject, permissions: 3 });
       const client = await open();

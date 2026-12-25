@@ -108,6 +108,38 @@ const project = {
 describe('ProjectInstructionsDialog', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  it('keeps a typed draft when the project is read again, and starts over when reopened', () => {
+    const dialog = (open: boolean, instructions: string) => (
+      <ProjectInstructionsDialog
+        open={open}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions }}
+      />
+    );
+    const { rerender } = render(dialog(true, 'Use a concise tone.'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+
+    rerender(dialog(true, 'Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Not saved yet');
+
+    rerender(dialog(false, 'Changed by the owner.'));
+    rerender(dialog(true, 'Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Changed by the owner.');
+  });
+
+  it('shows a change made elsewhere when nothing has been typed', () => {
+    const dialog = (instructions: string) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions }}
+      />
+    );
+    const { rerender } = render(dialog('Use a concise tone.'));
+    rerender(dialog('Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Changed by the owner.');
+  });
+
   it('keeps the edited draft after a failed save and closes only after success', async () => {
     function Editor() {
       const [open, setOpen] = useState(true);

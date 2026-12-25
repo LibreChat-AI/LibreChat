@@ -157,12 +157,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   /** A project that was here and now answers not found: deleted, or no longer shared. */
   const isLost = projectRetry.failed && getProjectErrorStatus(projectError) === 404;
   useEffect(() => {
-    if (!isLost) {
-      return;
+    if (isLost) {
+      followLost(projectId);
     }
-    followLost(projectId);
-    queryClient.invalidateQueries([QueryKeys.projects]);
-  }, [isLost, projectId, followLost, queryClient]);
+  }, [isLost, projectId, followLost]);
   /** An edit dialog stays over the page until it is closed, so typed text can still be copied,
    *  also when the person is no longer an editor. */
   const editorOf = useRef<string>();
