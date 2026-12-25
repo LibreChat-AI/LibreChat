@@ -1,12 +1,17 @@
-import { A2A_TASK_PREFIX } from '@librechat/data-schemas';
+import { logger, A2A_TASK_PREFIX } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   checkpointerSchema,
   channelPreviewConfigSchema,
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
+import type {
+  Agents,
+  TMessage,
+  TAgentsEndpoint,
+  ChannelRunFailureCode,
+} from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents, TMessage, TAgentsEndpoint } from 'librechat-data-provider';
 import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
@@ -254,13 +259,16 @@ export async function retireWorkerResponse(
     throw new Error('Background response retirement is pending');
 }
 
+/** How the request key of a run that answers a channel message begins. */
+const CHANNEL_PREFIX = 'channel:';
+
 /** How often a run writes its answer so far, or nothing when nobody follows it. */
 function previewInterval(
   requestKey: string,
   agents: Partial<TAgentsEndpoint> | undefined,
 ): number | undefined {
   if (requestKey.startsWith(A2A_TASK_PREFIX)) return agents?.remoteApi?.a2a?.streamIntervalMs;
-  if (!requestKey.startsWith('channel:')) return undefined;
+  if (!requestKey.startsWith(CHANNEL_PREFIX)) return undefined;
   const settings = channelPreviewConfigSchema.safeParse(agents?.channels?.preview ?? {});
   return settings.success && settings.data.mode !== 'off' ? settings.data.intervalMs : undefined;
 }
@@ -273,6 +281,7 @@ export function createResponseExecutionRuntime(
     generateResponseId?: () => string;
     /** What a background response's owner is told about a run that failed. */
     describeFailure: (error: unknown) => string;
+    failureReason?: (error: unknown) => ChannelRunFailureCode | undefined;
     jobs?: Pick<
       GenerationJobManagerClass,
       'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
@@ -576,6 +585,18 @@ export function createResponseExecutionRuntime(
                 message: 'The Agent could not complete this request.',
               },
             };
+
+          const { requestKey } = admission.record;
+          if (final.status === 'failed' && requestKey.startsWith(CHANNEL_PREFIX)) {
+            const reason = continuation.failureReason?.(error);
+            const runId = requestKey.slice(CHANNEL_PREFIX.length);
+            logger.warn('[Channels] A run failed', {
+              runId,
+              ref: runId.slice(-8),
+              reason: reason ?? 'unknown',
+            });
+            if (reason) final = { ...final, reason };
+          }
 
           admission.record = await completion!.stageAndFinish(current, {
             ...identity,

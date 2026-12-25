@@ -1,0 +1,82 @@
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import type {
+  ChannelRunFailureCode,
+  ScheduleMCPOutcome,
+  ScheduleMCPStatus,
+} from 'librechat-data-provider';
+import {
+  isStepLimitError,
+  AgentRunBalanceError,
+  AgentModelPolicyError,
+  getLangChainErrorCode,
+  getModelStreamFailure,
+} from '../errors';
+import { preflightCode, MCPRefusal } from '../authority/readiness';
+import { getContentFilterError } from '~/middleware/contentFilter';
+import { getSafeErrorMetadata } from '~/utils/errors';
+
+const TOOL_FAILURES: Record<Exclude<ScheduleMCPStatus, 'ready'>, ChannelRunFailureCode> = {
+  mcp_reauth_required: 'tool_sign_in',
+  mcp_configuration_missing: 'tool_missing',
+  mcp_permission_denied: 'tool_denied',
+  mcp_unavailable: 'tool_unavailable',
+};
+
+/** The reason the worst of the MCP servers a run went without, or would have, stands for. */
+export function getToolFailure(outcomes: ScheduleMCPOutcome[]): ChannelRunFailureCode {
+  return TOOL_FAILURES[preflightCode(outcomes)];
+}
+
+/** The errors LibreChat throws as `{"type": ...}` that a person can act on. */
+const TYPED_FAILURES: ReadonlyMap<string, ChannelRunFailureCode> = new Map<
+  string,
+  ChannelRunFailureCode
+>([
+  [ErrorTypes.NO_USER_KEY, 'user_key'],
+  [ErrorTypes.EXPIRED_USER_KEY, 'user_key'],
+  [ErrorTypes.INVALID_USER_KEY, 'user_key'],
+  [ErrorTypes.INPUT_LENGTH, 'input_too_long'],
+  [ErrorTypes.MODEL_NOT_FOUND, 'model_unavailable'],
+  [ViolationTypes.TOKEN_BALANCE, 'insufficient_quota'],
+]);
+
+function typedFailure(error: unknown): ChannelRunFailureCode | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { message } = error;
+  const bare = TYPED_FAILURES.get(message);
+  if (bare || !message.startsWith('{')) return bare;
+  try {
+    const parsed: { type?: unknown } | null = JSON.parse(message);
+    return typeof parsed?.type === 'string' ? TYPED_FAILURES.get(parsed.type) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function providerFailure(upstream: object): ChannelRunFailureCode | undefined {
+  const { status } = getSafeErrorMetadata(upstream);
+  if (status === 401 || status === 403) return 'model_sign_in';
+  if (status === 404 || getLangChainErrorCode(upstream) === 'MODEL_NOT_FOUND')
+    return 'model_unavailable';
+  if (status === 413 || (upstream as { code?: unknown }).code === 'context_length_exceeded')
+    return 'input_too_long';
+  if (status === 429 || (status != null && status >= 500)) return 'model_busy';
+  return getModelStreamFailure(upstream) ? 'model_busy' : undefined;
+}
+
+/**
+ * The one place that decides why a run failed, from the error itself. LibreChat's own refusals
+ * come first; the model provider's answer, `upstream`, decides the rest. Nothing means unknown.
+ */
+export function getRunFailureReason(
+  error: unknown,
+  upstream?: object | null,
+): ChannelRunFailureCode | undefined {
+  if (error instanceof MCPRefusal) return getToolFailure(error.outcomes);
+  if (error instanceof AgentRunBalanceError) return 'insufficient_quota';
+  if (error instanceof AgentModelPolicyError) return 'model_unavailable';
+  if (getContentFilterError(error)) return 'content_blocked';
+  if (isStepLimitError(error)) return 'step_limit';
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timed_out';
+  return typedFailure(error) ?? (upstream ? providerFailure(upstream) : undefined);
+}

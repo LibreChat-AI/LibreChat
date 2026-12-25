@@ -48,6 +48,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
+import { MCP_NOT_READY_MESSAGE, AgentRunBalanceError } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
@@ -57,7 +58,6 @@ import { stoppedOutput, stoppedResponse } from './segments';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
-import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { bufferSubagentUpdate } from '../aggregation';
@@ -259,6 +259,7 @@ async function fixture(
       });
       const runtime = createResponseExecutionRuntime(req, res, {
         describeFailure: (error) => failure.describe(error, []),
+        failureReason: (error) => failure.reason(error),
         getMessage: db.getMessage,
         jobs: GenerationJobManager,
       });
@@ -2174,6 +2175,23 @@ describe('a stopped run keeps its output', () => {
 
     expect((await f.readUntil(created.body.id, 'failed')).body.output).toEqual([]);
     expect(await rows()).toEqual([]);
+  });
+
+  it.each([
+    ['a channel run', 'channel:0123456789abcdef', 'insufficient_quota'],
+    ['another caller’s run', 'caller-key', undefined],
+  ])('stores why %s failed only where a channel words it', async (_case, key, reason) => {
+    const f = await fixture();
+    f.setGenerate(async () => {
+      throw new AgentRunBalanceError();
+    });
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .set('Idempotency-Key', key)
+      .send({ model: 'agent', input: 'Fail', background: true, store: true });
+
+    expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBe(reason);
   });
 
   const beforePause: OutputItem[] = [

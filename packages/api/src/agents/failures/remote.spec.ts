@@ -6,6 +6,7 @@ import {
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createRemoteRunFailure, getSafeErrorCode } from './remote';
+import { PreflightError } from '../authority/readiness';
 
 const ID = 'chatcmpl-1';
 const GENERAL = `An error occurred while processing the request. (Response id: ${ID})`;
@@ -54,6 +55,38 @@ describe('getSafeErrorCode', () => {
 });
 
 describe('createRemoteRunFailure', () => {
+  it.each([
+    ['a sign-in the provider refused', 401, 'model_sign_in'],
+    ['a model the provider does not have', 404, 'model_unavailable'],
+    ['a provider that limits requests', 429, 'model_busy'],
+    ['an overloaded provider', 529, 'model_busy'],
+    ['a request too large for the model', 413, 'input_too_long'],
+    ['a refusal it has no reason for', 418, undefined],
+  ])('gives %s a fixed reason without any of its text', (_case, status, reason) => {
+    const { failure, fail } = setup();
+    const error = fail(refusal(`rejected key sk-fake0123456789abcdefghijklmnop`, status));
+    expect(failure.reason(error)).toBe(reason);
+  });
+
+  it.each([
+    ['a missing user key', new Error(JSON.stringify({ type: 'no_user_key' })), 'user_key'],
+    ['an empty balance', new AgentRunBalanceError(), 'insufficient_quota'],
+    ['a model the role may not use', new AgentModelPolicyError(), 'model_unavailable'],
+    [
+      'a tool server that is gone',
+      new PreflightError([{ server: 'files', status: 'mcp_configuration_missing' }]),
+      'tool_missing',
+    ],
+    [
+      'a tool server that needs a sign-in',
+      new PreflightError([{ server: 'files', status: 'mcp_reauth_required' }]),
+      'tool_sign_in',
+    ],
+    ['anything else', new Error('socket fell over'), undefined],
+  ])('gives %s its reason', (_case, error, reason) => {
+    expect(setup().failure.reason(error)).toBe(reason);
+  });
+
   describe('message for the caller', () => {
     it('gives the reason the provider refused the request for', () => {
       const { failure, fail } = setup();
