@@ -1,5 +1,18 @@
 # Upgrading LibreChat
 
+## Slack channels and the `users:read` scope
+
+After v0.9.0-rc1, a Slack channel with its own bot token answers only once Slack
+has confirmed which app the token belongs to, which needs the bot scope
+`users:read`. Apps set up without it are affected, such as those from a manifest
+that LibreChat generated before v0.9.0-rc1. Shared workspace apps are not.
+
+An affected channel stops answering and shows **Needs attention** in the agent's
+channel list. Add the scope in Slack, before or after the upgrade, and install
+the app again: Slack grants a new scope only then. See
+[Manage a manual connection](https://www.librechat.ai/docs/features/agent_channels/slack/manual_setup#manage-a-manual-connection).
+LibreChat keeps asking Slack, so the channel does not have to be activated again.
+
 ## Amazon DocumentDB and secondary reads
 
 As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing

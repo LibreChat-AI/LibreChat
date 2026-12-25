@@ -40,6 +40,8 @@ export interface ChannelIdentityRecord {
   scope?: ChannelIdentityScope;
   /** Originating AgentChannel ID for workspace-scoped link callbacks and routing. */
   originChannelId?: string;
+  /** Slack vouched for the app of the originating channel. Decides once that channel is deleted. */
+  originAppVerified?: boolean;
   /** Originating Slack channel/DM ID for deep-linking back to Slack. */
   originExternalChannelId?: string;
   state: 'pending' | 'accepted' | 'active' | 'revoked';
@@ -128,6 +130,7 @@ export function createChannelIdentityModel(
       revision: { type: String, required: true },
       scope: { type: String, enum: ['workspace'] },
       originChannelId: String,
+      originAppVerified: Boolean,
       originExternalChannelId: String,
       state: { type: String, enum: ['pending', 'accepted', 'active', 'revoked'], required: true },
       ticketHash: { type: String, required: true, select: false },
