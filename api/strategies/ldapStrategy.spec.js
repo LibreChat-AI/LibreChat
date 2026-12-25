@@ -15,6 +15,7 @@ jest.mock('@librechat/api', () => ({
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
   createLdapVerify: jest.requireActual('@librechat/api').createLdapVerify,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
+  addLdapUpgrade: jest.fn(),
   isEnabled: jest.fn(() => false),
   isEmailDomainAllowed: jest.fn(() => true),
   getBalanceConfig: jest.fn(() => ({ enabled: false })),
@@ -45,7 +46,12 @@ jest.mock('passport-ldapauth', () => {
 });
 
 const { ErrorTypes } = require('librechat-data-provider');
-const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
+const {
+  isEnabled,
+  addLdapUpgrade,
+  isEmailDomainAllowed,
+  resolveAppConfigForUser,
+} = require('@librechat/api');
 const {
   findUser,
   updateProviderUser: updateUser,
@@ -95,6 +101,22 @@ describe('ldapStrategy', () => {
     jest.isolateModules(() => {
       require('./ldapStrategy');
     });
+  });
+
+  it('waits for the encrypted connection when StartTLS is on', () => {
+    process.env.LDAP_STARTTLS = 'true';
+    isEnabled.mockImplementation((value) => value === 'true');
+    let strategy;
+    let library;
+    jest.isolateModules(() => {
+      strategy = require('./ldapStrategy');
+      library = require('ldapauth-fork');
+    });
+    isEnabled.mockImplementation(() => false);
+
+    expect(addLdapUpgrade).toHaveBeenCalledWith(library);
+    expect(strategy.options.server.upgrade).toBe(true);
+    expect(strategy.options.server).not.toHaveProperty('starttls');
   });
 
   it('uses the first email when LDAP returns multiple emails (array)', async () => {

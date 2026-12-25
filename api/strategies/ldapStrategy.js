@@ -1,10 +1,12 @@
 const fs = require('fs');
+const { createRequire } = require('module');
 const LdapStrategy = require('passport-ldapauth');
 const { logger, getTenantId } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   findLdapUser,
+  addLdapUpgrade,
   createLdapVerify,
   getBalanceConfig,
   provisionLdapUser,
@@ -70,6 +72,11 @@ if (LDAP_EMAIL) {
 const rejectUnauthorized = isEnabled(LDAP_TLS_REJECT_UNAUTHORIZED);
 const startTLS = isEnabled(LDAP_STARTTLS);
 
+if (startTLS) {
+  /** The copy `passport-ldapauth` itself loads. */
+  addLdapUpgrade(createRequire(require.resolve('passport-ldapauth'))('ldapauth-fork'));
+}
+
 const ldapOptions = {
   server: {
     url: LDAP_URL,
@@ -91,7 +98,7 @@ const ldapOptions = {
         })(),
       },
     }),
-    ...(startTLS && { starttls: true }),
+    ...(startTLS && { upgrade: true }),
   },
   usernameField: 'email',
   passwordField: 'password',
