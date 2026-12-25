@@ -3,6 +3,8 @@ import {
   LIST_SCHEDULES,
   CREATE_SCHEDULE,
   CANCEL_SCHEDULE,
+  scheduleReason,
+  AgentCapabilities,
   SCHEDULE_AGENT_LABEL,
   SUBSCRIBE,
   UNSUBSCRIBE,
@@ -164,8 +166,9 @@ describe('subscribe beside schedule', () => {
   });
 
   it('words its own question', () => {
-    const review = createAutomationReview([SUBSCRIBE], () => 'Release helper');
-    const ask = (toolName: string) => review?.({ toolName } as never, new AbortController().signal);
+    const review = createAutomationReview([SUBSCRIBE], () => ({ name: 'Release helper' }));
+    const ask = (toolName: string) =>
+      review?.({ toolName, toolInput: {} } as never, new AbortController().signal);
     expect(ask(SUBSCRIBE)).toMatchObject({
       decision: 'ask',
       reason: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
@@ -195,8 +198,8 @@ describe('removeRunTools', () => {
 describe('createAutomationReview', () => {
   const ask = (toolName: string, executingAgentId?: string) =>
     createAutomationReview([CREATE_SCHEDULE], (id) =>
-      id === 'agent_1' ? 'Release helper' : undefined,
-    )?.({ toolName, executingAgentId } as never, new AbortController().signal);
+      id === 'agent_1' ? { name: 'Release helper' } : undefined,
+    )?.({ toolName, executingAgentId, toolInput: {} } as never, new AbortController().signal);
 
   it('names the agent that will run, and offers no edited call', () => {
     expect(ask(CREATE_SCHEDULE, 'agent_1')).toEqual({
@@ -209,6 +212,26 @@ describe('createAutomationReview', () => {
     });
   });
 
+  it.each([
+    ['the limit of the server', { maxDays: 90 }, undefined, 90],
+    ['the stricter limit of the agent', { maxDays: 90 }, { maxDays: 7 }, 7],
+    ['nothing without a limit', undefined, undefined, undefined],
+  ])('names the end that the server adds: %s', (_name, schedule, limits, days) => {
+    const review = createAutomationReview(
+      [CREATE_SCHEDULE],
+      () => ({ name: 'Helper', tool_options: { [AgentCapabilities.schedule]: { limits } } }),
+      { schedule },
+    );
+    const reason = (toolInput: Record<string, unknown>) =>
+      review?.({ toolName: CREATE_SCHEDULE, toolInput } as never, new AbortController().signal);
+    const cron = '0 9 * * *';
+    expect(reason({ cron })).toMatchObject({ reason: scheduleReason('Helper', days) });
+    /** These say themselves when they are over. */
+    for (const input of [{ cron, until: '2099-07-01T09:00' }, { in_minutes: 5 }]) {
+      expect(reason(input)).toMatchObject({ reason: scheduleReason('Helper') });
+    }
+  });
+
   it('asks about every call, and no layer after it offers an edited one', async () => {
     const policy = { enabled: true, mode: 'bypass' as const, ask: [CREATE_SCHEDULE] };
     const wiring = buildHITLRunWiring(
@@ -217,7 +240,7 @@ describe('createAutomationReview', () => {
       [],
       [],
       undefined,
-      createAutomationReview([CREATE_SCHEDULE], () => 'Release helper'),
+      createAutomationReview([CREATE_SCHEDULE], () => ({ name: 'Release helper' })),
     );
     const decide = (toolInput: Record<string, unknown>) =>
       executeHooks({

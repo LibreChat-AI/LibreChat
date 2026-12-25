@@ -16,6 +16,25 @@ export const CANCEL_SCHEDULE = 'cancel_schedule';
 /** Starts the description of a `create_schedule` approval, before the name of the agent. The
  *  agent reads it too, as the answer to a call that the person refused. */
 export const SCHEDULE_AGENT_LABEL = 'Created only with approval. Agent: ';
+const SCHEDULE_REASON = /^Created only with approval\. (?:Ends within (\d+) days?\. )?Agent: /;
+
+/** The description of a `create_schedule` approval. `days` is for a repeating schedule that names
+ *  no end where the server ends it, which its arguments do not say. */
+export function scheduleReason(agent: string, days?: number): string {
+  if (days == null) return `${SCHEDULE_AGENT_LABEL}${agent}`;
+  const end = `Ends within ${days} ${days === 1 ? 'day' : 'days'}. `;
+  return `${SCHEDULE_AGENT_LABEL.replace('Agent: ', `${end}Agent: `)}${agent}`;
+}
+
+/** Reads what `scheduleReason` wrote, or nothing for any other text. */
+export function readScheduleReason(
+  text: string | undefined,
+): { agent: string; days?: number } | undefined {
+  const match = text == null ? null : SCHEDULE_REASON.exec(text);
+  if (text == null || match == null) return undefined;
+  const agent = text.slice(match[0].length);
+  return match[1] == null ? { agent } : { agent, days: Number(match[1]) };
+}
 
 /** Cadences the dialog builds from structured pickers (hour, minute, weekday). */
 export const scheduleStructuredFrequencies = ['hourly', 'daily', 'weekdays', 'weekly'] as const;
@@ -175,6 +194,11 @@ const schedulePayload = z.object({
    */
   mcpStrict: z.boolean().optional(),
   /**
+   * The last moment a repeating schedule may run; `null` clears it. It is finished once no run
+   * is left before then. Ignored for a schedule that runs once.
+   */
+  endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /**
    * Client-generated key making creation idempotent across retries. Creation commits
    * the row and arms it in two writes, so a failure between them leaves the client
    * unable to tell whether anything persisted; retrying blind can produce two recurring
@@ -281,7 +305,9 @@ export type TSchedule = {
   /** Runs only while every MCP server its agent uses is ready. Unset, it runs without one that is not. */
   mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
-  /** Set once a one-time schedule ran or was missed. */
+  /** The last moment a repeating schedule may run. */
+  endsAt?: string;
+  /** Set once no run is left: a one-time schedule ran or was missed, or the end was reached. */
   finishedAt?: string;
   /** Where the schedule was made, when an agent made it from a chat. */
   origin?: TScheduleOrigin;
@@ -380,6 +406,8 @@ export type TScheduleLimits = {
   /** The server runs one-time schedules. An older one refuses them, so the dialog does not
    *  offer them. */
   once?: boolean;
+  /** The server knows `endsAt`. An older one drops it unseen, so the dialog does not offer it. */
+  ends?: boolean;
 };
 
 /**

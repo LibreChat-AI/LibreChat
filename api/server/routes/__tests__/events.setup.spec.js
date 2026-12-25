@@ -79,7 +79,7 @@ const as = (user, method, path) => request(app)[method](path).set('x-test-user',
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   db = require('~/models');
   await db.seedSystemGrants();
   const grant = (principalId, capability, tenantId) =>

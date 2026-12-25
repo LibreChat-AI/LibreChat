@@ -84,6 +84,8 @@ export interface ISchedule {
   /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
   mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
+  /** The last moment a repeating schedule may run. */
+  endsAt?: Date;
   /** Set once no run is left, which also gives the schedule's place back. */
   finishedAt?: Date;
   /** The chat an agent made the schedule from, and the place it takes among that chat's

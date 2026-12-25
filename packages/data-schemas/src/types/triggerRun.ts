@@ -164,6 +164,8 @@ export type TriggerRunOutcome = Replay &
     /** Erases the conversation the row reserved, in the same write: it was never created. */
     clearConversationId?: boolean;
     durationMs?: number;
+    /** Settle only while the row is still `started`, never overwriting a paused or ended run. */
+    onlyStarted?: boolean;
   };
 
 /** What the row of a run takes when the run pauses for its owner. */

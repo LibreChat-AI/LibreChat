@@ -24,7 +24,7 @@ const channel: AgentChannelRecord = {
   status: 'active',
   credentialMode: 'per_user',
   revision: 'rev-1',
-  slack: { teamId: 'T1', appId: 'A1', botUserId: 'BOT1' },
+  slack: { teamId: 'T1', appId: 'A1', botUserId: 'BOT1', appIdVerified: true },
 };
 
 const actor = { teamId: 'T1', appId: 'A1', externalUserId: 'U1' };

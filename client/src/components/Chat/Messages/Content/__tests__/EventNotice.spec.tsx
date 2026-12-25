@@ -17,7 +17,7 @@ jest.mock('../useEventsOffered', () => ({ __esModule: true, default: () => true 
 jest.mock('~/Providers/ChatContext', () => {
   const { createContext, useContext } = jest.requireActual<typeof import('react')>('react');
   const ChatContext = createContext<object | null>({
-    ask: mockAsk,
+    ask: (...args: unknown[]) => mockAsk(...args),
     isSubmitting: false,
     get latestMessageId() {
       return mockLatest;

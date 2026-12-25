@@ -46,7 +46,7 @@ beforeAll(async () => {
   File = mongoose.models.File as mongoose.Model<IMongoFile>;
   methods = createChatProjectMethods(mongoose);
 
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 });
 
 afterAll(async () => {

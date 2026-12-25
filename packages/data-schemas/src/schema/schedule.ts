@@ -160,6 +160,9 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'missed',
       ],
     },
+    endsAt: {
+      type: Date,
+    },
     finishedAt: {
       type: Date,
     },
@@ -382,11 +385,12 @@ scheduleSchema.index(
   },
 );
 
-// The sweep that finishes one-time schedules, and the one that removes them later.
+// The sweep that finishes schedules with no run left, and the one that removes them later.
 scheduleSchema.index(
   { 'cadence.at': 1 },
   { partialFilterExpression: { 'cadence.at': { $exists: true } } },
 );
+scheduleSchema.index({ endsAt: 1 }, { partialFilterExpression: { endsAt: { $exists: true } } });
 scheduleSchema.index(
   { finishedAt: 1 },
   { partialFilterExpression: { finishedAt: { $exists: true } } },

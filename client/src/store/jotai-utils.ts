@@ -1,6 +1,7 @@
 import { atom } from 'jotai';
-import { atomWithStorage } from 'jotai/utils';
+import { atomWithStorage, createJSONStorage } from 'jotai/utils';
 import type { SyncStorage } from 'jotai/vanilla/utils/atomWithStorage';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 
 /**
  * Create a simple atom with localStorage persistence
@@ -73,6 +74,9 @@ export function createTabIsolatedStorage<Value>(
       if (typeof window === 'undefined') {
         return;
       }
+      if (storage === 'localStorage' && !canWriteAccountStorage()) {
+        return;
+      }
       try {
         window[storage].setItem(key, JSON.stringify(newValue));
       } catch {
@@ -83,6 +87,9 @@ export function createTabIsolatedStorage<Value>(
       if (typeof window === 'undefined') {
         return;
       }
+      if (storage === 'localStorage' && !canWriteAccountStorage()) {
+        return;
+      }
       try {
         window[storage].removeItem(key);
       } catch {
@@ -90,6 +97,29 @@ export function createTabIsolatedStorage<Value>(
       }
     },
     // subscribe intentionally omitted — prevents cross-tab sync via storage events
+  };
+}
+
+/**
+ * Create a localStorage SyncStorage adapter with cross-tab sync that refuses writes/deletes
+ * once another account has claimed shared browser storage in another tab.
+ */
+export function createAccountLocalStorage<Value>(): SyncStorage<Value> {
+  const base = createJSONStorage<Value>(() => localStorage);
+  return {
+    ...base,
+    setItem(key: string, newValue: Value): void {
+      if (!canWriteAccountStorage()) {
+        return;
+      }
+      base.setItem(key, newValue);
+    },
+    removeItem(key: string): void {
+      if (!canWriteAccountStorage()) {
+        return;
+      }
+      base.removeItem(key);
+    },
   };
 }
 

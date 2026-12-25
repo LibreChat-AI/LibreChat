@@ -158,6 +158,13 @@ describe('classifyTurnFailure', () => {
       status: 'error',
       error: 'provider exploded',
     });
+    const networkFailure = Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:443'), {
+      code: 'ECONNREFUSED',
+    });
+    expect(classifyTurnFailure(networkFailure)).toEqual({
+      status: 'error',
+      error: 'connect ECONNREFUSED 10.0.0.1:443',
+    });
     expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
   });
 

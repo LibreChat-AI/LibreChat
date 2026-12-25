@@ -41,13 +41,34 @@ export interface ChannelLinkConfirmResult extends ChannelLink {
   replayedAttachments?: boolean;
 }
 
+export interface ChannelResolveOptions {
+  /** Extends the link, for something its person just did in Slack. */
+  slide?: boolean;
+  /** Also accepts a channel whose app Slack has not named yet. Only to decide whether a refused run
+   * may wait for that answer, never to let one act. */
+  unanswered?: boolean;
+}
+
 export interface ChannelIdentityDependencies {
   storage: ChannelIdentityStorage;
   /** Must check current active channel, supported mode, agent, team and exact revision. */
-  channelIsCurrent: (identity: ChannelExternalIdentity) => Promise<boolean>;
+  channelIsCurrent: (identity: ChannelExternalIdentity, unanswered?: boolean) => Promise<boolean>;
+  /**
+   * Whether the channel that issued a workspace link is one whose app Slack vouches for. The channel
+   * itself decides; `verified`, kept on the link, only counts once that channel is deleted.
+   */
+  isTrustedLinkOrigin?: (
+    identity: ChannelExternalIdentity,
+    verified?: boolean,
+    unanswered?: boolean,
+  ) => Promise<boolean>;
   /** Current principal existence, tenant membership, agent USE permission and deployment eligibility.
    * Shared owner-only mode additionally requires userId === channel.createdBy. */
-  canUse: (identity: ChannelExternalIdentity, userId: string) => Promise<boolean>;
+  canUse: (
+    identity: ChannelExternalIdentity,
+    userId: string,
+    unanswered?: boolean,
+  ) => Promise<boolean>;
   /** Workspace-level eligibility check (tenant, active user, role, 2FA, config) without a single channel. */
   isWorkspaceUserEligible?: (tenantId: string, userId: string) => Promise<boolean>;
   /** Whether the Slack team and app still have at least one active channel for this user. */
@@ -163,15 +184,25 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
   async function permittedForIdentity(
     actor: ChannelExternalIdentity,
     userId: string,
+    unanswered?: boolean,
   ): Promise<boolean> {
     const [current, allowed] = await Promise.all([
-      deps.channelIsCurrent(actor),
-      deps.canUse(actor, userId),
+      deps.channelIsCurrent(actor, unanswered),
+      deps.canUse(actor, userId, unanswered),
     ]);
     return current && allowed;
   }
   async function permitted(record: ChannelIdentityRecord, userId: string): Promise<boolean> {
     return permittedForIdentity(originIdentity(record), userId);
+  }
+  async function hasTrustedOrigin(
+    record: ChannelIdentityRecord,
+    unanswered?: boolean,
+  ): Promise<boolean> {
+    return (
+      deps.isTrustedLinkOrigin == null ||
+      (await deps.isTrustedLinkOrigin(originIdentity(record), record.originAppVerified, unanswered))
+    );
   }
   async function workspaceAvailable(
     record: ChannelIdentityRecord,
@@ -180,7 +211,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     if (record.scope !== 'workspace') return permitted(record, userId);
     const appId = record.identity.appId;
     if (!appId) return false;
-    const [eligible, teamActive] = await Promise.all([
+    const [eligible, teamActive, trustedOrigin] = await Promise.all([
       deps.isWorkspaceUserEligible
         ? deps.isWorkspaceUserEligible(record.tenantId, userId)
         : permitted(record, userId),
@@ -192,8 +223,9 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
             appId,
             userId,
           ),
+      hasTrustedOrigin(record),
     ]);
-    return eligible && teamActive;
+    return eligible && teamActive && trustedOrigin;
   }
   async function currentView(
     record: ChannelIdentityRecord,
@@ -356,6 +388,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     ): Promise<void> {
       const record = await deps.storage.readChannelLink(identity.tenantId, linkId);
       if (!record || record.ticketHash !== attempt || !matchesActor(record, identity)) return;
+      if (
+        originIdentity(record).channelId !== identity.channelId &&
+        !(await deps.channelIsCurrent(identity))
+      )
+        return;
       await updateReply(record);
     },
     async registerReply(
@@ -379,6 +416,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         !matchesActor(record, identity) ||
         !['pending', 'accepted'].includes(record.state) ||
         record.ticketExpiresAtMs <= now() ||
+        (originIdentity(record).channelId !== identity.channelId &&
+          !(await deps.channelIsCurrent(identity))) ||
         !(await deps.channelIsCurrent(originIdentity(record)))
       )
         return failure('changed');
@@ -414,6 +453,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       if (!deps.publicBaseUrl) return failure('unavailable');
       if (!identity.appId) return failure('forbidden');
       if (!(await deps.channelIsCurrent(identity))) return failure('changed');
+      const originAppVerified = await deps.isTrustedLinkOrigin?.(identity);
+      if (originAppVerified === false) return failure('forbidden');
       const currentTime = now();
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
@@ -497,6 +538,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         identity: workspaceIdentity,
         scope: 'workspace',
         originChannelId: identity.channelId,
+        ...(originAppVerified === true && { originAppVerified }),
         ...(originExternalChannelId ? { originExternalChannelId } : {}),
         linkId: existingWorkspace?.linkId ?? nonce(),
         revision: nonce(),
@@ -586,6 +628,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         return failure('changed');
       const currentTime = now();
       if (record.ticketExpiresAtMs <= currentTime) return failure('expired');
+      if (
+        originIdentity(record).channelId !== identity.channelId &&
+        !(await deps.channelIsCurrent(identity))
+      )
+        return failure('forbidden');
       if (!(await permitted(record, record.userId))) return failure('forbidden');
       const actorHandle = sanitizeSlackActorHandle(options?.actorHandle) ?? record.actorHandle;
       const active: ChannelIdentityRecord = {
@@ -721,7 +768,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     async resolve(
       identity: ChannelExternalIdentity,
       expectedRevision?: string,
-      options?: { slide?: boolean },
+      options?: ChannelResolveOptions,
     ): Promise<ChannelIdentityResult<ChannelLink>> {
       if (!identity.appId) return failure('forbidden');
       const currentTime = now();
@@ -744,7 +791,13 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       if (record.state !== 'active' || !record.userId) return failure('confirmation_required');
       if (expectedRevision && record.revision !== expectedRevision) return failure('changed');
       if (record.expiresAtMs <= currentTime) return failure('expired');
-      if (!(await permittedForIdentity(identity, record.userId))) return failure('forbidden');
+      const elsewhere =
+        record.scope === 'workspace' && record.originChannelId !== identity.channelId;
+      const [allowed, trusted] = await Promise.all([
+        permittedForIdentity(identity, record.userId, options?.unanswered),
+        !elsewhere || hasTrustedOrigin(record, options?.unanswered),
+      ]);
+      if (!allowed || !trusted) return failure('forbidden');
       // Only direct user-initiated Slack activity slides expiration; background checks stay read-only.
       const slid =
         options?.slide === true

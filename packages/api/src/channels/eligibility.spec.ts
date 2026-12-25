@@ -83,7 +83,7 @@ beforeEach(async () => {
       status: 'active',
       credentialMode: 'per_user',
       revision: 'channel-revision',
-      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
+      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     });
   });
   authority = createChannelAuthority({

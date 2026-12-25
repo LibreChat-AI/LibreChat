@@ -26,6 +26,7 @@ import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ScheduleWriteDeps, Refusal } from './write';
 import type { ServerRequest } from '~/types';
 import {
+  readEnd,
   requestUser,
   TIME_PASSED,
   limitReached,
@@ -33,7 +34,7 @@ import {
   FILES_NOT_KEPT,
   createScheduleWriter,
 } from './write';
-import { onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
+import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { preflightCode } from '~/agents/authority/preflight';
 import { RunGrantError } from '~/agents/authority/service';
@@ -90,6 +91,7 @@ export type WireSchedule = Pick<
   | 'enabled'
   | 'mcpStrict'
   | 'disabledReason'
+  | 'endsAt'
   | 'finishedAt'
   | 'nextRunAt'
   | 'runCount'
@@ -208,6 +210,7 @@ export function toWireSchedule(
     enabled: schedule.enabled,
     ...(schedule.mcpStrict === true && { mcpStrict: true }),
     disabledReason: schedule.disabledReason,
+    ...(schedule.endsAt != null && { endsAt: schedule.endsAt }),
     ...(schedule.finishedAt != null && { finishedAt: schedule.finishedAt }),
     ...(schedule.origin != null && {
       origin: { conversationId: schedule.origin.conversationId },
@@ -359,6 +362,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         // This server fills a prompt's placeholders when it runs, so the dialog may offer them.
         placeholders: true,
         once: true,
+        ends: true,
         codeWorkspaces: limits.mcpConsent?.enabled === true,
       },
     });
@@ -504,6 +508,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // disabled row be retimed under the floor and rejected later at enable.
     const timingChanged = parsed.data.cadence != null || parsed.data.timezone != null;
     const at = onceAt(cadence);
+    const endsAt =
+      parsed.data.endsAt === undefined && at == null
+        ? existing.endsAt
+        : readEnd(cadence, parsed.data.endsAt);
+    const endChanged = endsAt?.getTime() !== existing.endsAt?.getTime();
     // Measured on the EFFECTIVE pair, so a bare {enabled:true} still cannot re-enable
     // a schedule that now runs too often, and a pure rename of a disabled row below a
     // raised floor is still left alone: it changes no timing and the API accepts it.
@@ -641,10 +650,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // `chatProjectId` is resolved, not copied: an operator pin rewrites it even when
     // this PATCH never mentioned the field, so the row converges on the policy
     // instead of drifting until the owner happens to touch the picker.
-    const { cadence: _cadence, chatProjectId: _project, ...plain } = editedFields;
+    const { cadence: _cadence, endsAt: _endsAt, chatProjectId: _project, ...plain } = editedFields;
     const update: Partial<ISchedule> = {
       ...plain,
       ...(timingChanged && { cadence }),
+      ...(endChanged && endsAt != null && { endsAt }),
     };
     // Editing a schedule its owner never authorized ends its exemption: from here on its
     // MCP tools need a grant. Pausing or resuming it is not an edit.
@@ -663,13 +673,16 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (chatProjectId != null) {
       update.chatProjectId = chatProjectId;
     }
-    if (enabled && (cadenceChanged || needsArming)) {
-      const nextRunAt = computeNextRunAt({ cadence, timezone, scheduleId: existing.id });
-      // A rename while its one run is still going leaves nothing to arm, which is right.
-      const running =
-        existing.enabled && at != null && at.getTime() === onceAt(existing.cadence)?.getTime();
+    if (enabled && (cadenceChanged || endChanged || needsArming)) {
+      const nextRunAt = computeNextRunAt({ cadence, timezone, endsAt, scheduleId: existing.id });
+      // A rename while its last run is still going leaves nothing to arm, which is right.
+      const sameEnd =
+        at != null
+          ? at.getTime() === onceAt(existing.cadence)?.getTime()
+          : endsAt != null && !endChanged && !timingChanged;
+      const running = existing.enabled && sameEnd;
       if (nextRunAt == null && !running) {
-        if (at != null) sendRefusal(res, TIME_PASSED);
+        if (hasEnd({ cadence, endsAt })) sendRefusal(res, TIME_PASSED);
         else res.status(400).json({ error: 'Schedule has no computable next run' });
         return;
       }
@@ -681,9 +694,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       update.failureCount = 0;
       update.balanceSkipCount = 0;
     }
+    const clearsEnd = endChanged && endsAt == null;
     const unset =
-      reEnabled || clearsProject || regrant
+      reEnabled || clearsProject || clearsEnd || regrant
         ? {
+            ...(clearsEnd && { endsAt: 1 as const }),
             ...(revived && { finishedAt: 1 as const }),
             ...(reEnabled && { disabledReason: 1 as const }),
             ...(clearsProject && { chatProjectId: 1 as const }),

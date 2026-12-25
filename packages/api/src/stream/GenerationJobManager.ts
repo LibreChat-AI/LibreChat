@@ -9472,6 +9472,44 @@ class GenerationJobManagerClass {
         );
         if (owner) owner.retryDrain = undefined;
         return marked;
+      } catch (error) {
+        if (owner && !isPrivateScheduleStream(streamId)) {
+          if (this._isRedis && !terminalPersistencePending && isRedisOutage(error)) {
+            owner.retryDrain ??= async () => {
+              try {
+                const current = await this.jobStore.getJob(streamId);
+                if (
+                  current?.createdAt === expectedCreatedAt &&
+                  current.providerExecutionId === providerExecutionId &&
+                  current.status === 'running'
+                ) {
+                  if (
+                    current.preserveForScheduleReconcile === true &&
+                    current.scheduleOutcome == null
+                  ) {
+                    await this.updateMetadata(
+                      streamId,
+                      {
+                        scheduleOutcome: 'interrupted',
+                        scheduleOutcomeError: 'Generation interrupted',
+                      },
+                      expectedCreatedAt,
+                    );
+                  }
+                  await this.completeJob(streamId, 'Generation interrupted', expectedCreatedAt, {
+                    expectedProviderExecutionId: providerExecutionId,
+                  });
+                }
+                return await drain();
+              } finally {
+                owner.drain = undefined;
+              }
+            };
+          } else {
+            owner.retryDrain = undefined;
+          }
+        }
+        throw error;
       } finally {
         confirm?.(marked);
         if (owner) owner.drain = undefined;

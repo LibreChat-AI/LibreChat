@@ -1,10 +1,15 @@
-import { RESET } from 'jotai/utils';
 import { atom, useAtom } from 'jotai';
+import { RESET, atomWithStorage } from 'jotai/utils';
 import { CODE_APPROVAL_MODES, LocalStorageKeys } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
-import { createStorageAtom } from '~/store/jotai-utils';
+import { createAccountLocalStorage } from '~/store/jotai-utils';
 
-const preference = createStorageAtom<string | null>(LocalStorageKeys.LAST_CODE_APPROVAL_MODE, null);
+const preference = atomWithStorage<string | null>(
+  LocalStorageKeys.LAST_CODE_APPROVAL_MODE,
+  null,
+  createAccountLocalStorage<string | null>(),
+  { getOnInit: true },
+);
 
 /** The atom reads storage once at load, so clearing the stored key alone leaves the old pick live. */
 export const resetCodeApprovalPreferenceAtom = atom(null, (_get, set) => {

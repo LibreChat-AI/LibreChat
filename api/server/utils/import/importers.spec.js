@@ -1514,6 +1514,57 @@ describe('importLibreChatConvo', () => {
     expect(convo.model).toBe('gpt-4o');
   });
 
+  it('imports a 5000-message recursive LibreChat tree iteratively with intact parents and dates', async () => {
+    let node = {
+      messageId: 'm-4999',
+      parentMessageId: 'm-4998',
+      sender: 'GPT',
+      text: 'Turn 4999',
+      isCreatedByUser: false,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 4999)).toISOString(),
+      children: [],
+    };
+    for (let i = 4998; i >= 0; i--) {
+      node = {
+        messageId: `m-${i}`,
+        parentMessageId: i === 0 ? Constants.NO_PARENT : `m-${i - 1}`,
+        sender: i % 2 === 0 ? 'User' : 'GPT',
+        text: `Turn ${i}`,
+        isCreatedByUser: i % 2 === 0,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        children: [node],
+      };
+    }
+
+    const jsonData = {
+      conversationId: 'deep-5000-convo',
+      endpoint: EModelEndpoint.openAI,
+      title: 'Deep 5000 Chat',
+      recursive: true,
+      messages: [node],
+    };
+
+    const requestUserId = 'user-123';
+    const importBatchBuilder = new ImportBatchBuilder(requestUserId);
+    const importer = getImporter(jsonData);
+    await importer(jsonData, requestUserId, () => importBatchBuilder);
+
+    const saved = importBatchBuilder.messages;
+    expect(saved).toHaveLength(5000);
+    expect(saved[0].parentMessageId).toBe(Constants.NO_PARENT);
+    expect(saved[0].text).toBe('Turn 0');
+    for (let i = 1; i < saved.length; i++) {
+      expect(saved[i].parentMessageId).toBe(saved[i - 1].messageId);
+      expect(saved[i].text).toBe(`Turn ${i}`);
+    }
+    expect(importBatchBuilder.conversations[0].createdAt).toEqual(
+      new Date(Date.UTC(2026, 0, 1, 0, 0, 0)),
+    );
+    expect(importBatchBuilder.conversations[0].updatedAt).toEqual(
+      new Date(Date.UTC(2026, 0, 1, 0, 0, 4999)),
+    );
+  });
+
   describe('finishConversation', () => {
     it('should retain properties from the original conversation as well as update with new settings', () => {
       const requestUserId = 'user-123';

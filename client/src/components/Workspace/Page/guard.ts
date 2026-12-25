@@ -1,4 +1,5 @@
 import { createElement, useCallback, useContext, useEffect, useRef } from 'react';
+import { request } from 'librechat-data-provider';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import type { BlockerFunction } from 'react-router-dom';
@@ -70,6 +71,9 @@ export function useUnloadGuard(active: boolean) {
       return;
     }
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (request.isAuthRedirectInProgress?.()) {
+        return;
+      }
       event.preventDefault();
     };
     window.addEventListener('beforeunload', onBeforeUnload);

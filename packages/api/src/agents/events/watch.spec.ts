@@ -113,7 +113,7 @@ function deps(overrides: Partial<WatchToolDeps> = {}): WatchToolDeps {
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
 }, DB_SETUP_TIMEOUT_MS);
 

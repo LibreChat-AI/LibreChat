@@ -1,5 +1,5 @@
 import { lateMs, isCronCadence, isOnceCadence } from 'librechat-data-provider';
-import type { TScheduleCadence, TScheduleRunEntry } from 'librechat-data-provider';
+import type { TSchedule, TScheduleCadence, TScheduleRunEntry } from 'librechat-data-provider';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
 
@@ -100,6 +100,26 @@ export const describeCadence = (
     return localize('com_ui_schedule_runs_weekly', { days, time });
   }
   return localize('com_ui_schedule_runs_daily', { time });
+};
+
+/** What a stored schedule does, with its last day where it has one. */
+export const describeSchedule = (
+  { cadence, timezone, endsAt }: Pick<TSchedule, 'cadence' | 'timezone' | 'endsAt'>,
+  localize: LocalizeFunction,
+  locale?: string,
+  hour12?: boolean,
+  weekStartsOn?: WeekStartDay,
+): string => {
+  const text = describeCadence(cadence, localize, locale, hour12, weekStartsOn, timezone);
+  return endsAt == null
+    ? text
+    : localize('com_ui_schedule_until', {
+        cadence: text,
+        date: new Date(endsAt).toLocaleDateString(locale, {
+          dateStyle: 'medium',
+          timeZone: timezone,
+        }),
+      });
 };
 
 /** One previewed occurrence, in the schedule's own zone. */

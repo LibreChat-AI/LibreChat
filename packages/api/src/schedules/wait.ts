@@ -45,6 +45,7 @@ export function recheckAt(
         cadence: schedule.cadence,
         timezone: schedule.timezone,
         scheduleId: schedule.id,
+        endsAt: schedule.endsAt,
         after: scheduledFor,
       });
   const until = next == null ? latest : Math.min(latest, next.getTime() - RECHECK_MS);

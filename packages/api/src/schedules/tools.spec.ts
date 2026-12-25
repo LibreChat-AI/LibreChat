@@ -17,6 +17,8 @@ import type { ScheduleWriteDeps } from './write';
 import type { ScheduleToolDeps } from './tools';
 import type { ScheduleLimits } from './types';
 import type { ServerRequest } from '~/types';
+import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
+import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { createScheduleToolResolver, registerScheduleTools } from './tools';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { applyTurnMemoryPolicy } from '~/agents/chat/policy';
@@ -24,6 +26,10 @@ import { asTurn } from '~/agents/chat/turn.helper';
 import { DEFAULT_SCHEDULE_LIMITS } from './types';
 import { createScheduleWriter } from './write';
 
+jest.mock('~/agents/responses/worker', () => ({
+  ...jest.requireActual('~/agents/responses/worker'),
+  getBackgroundResponseWorkerRecord: jest.fn(),
+}));
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn(), info: jest.fn() },
@@ -233,6 +239,9 @@ describe('create_schedule', () => {
     [{ at: '2099-07-01T09:00' }, 'too_far_ahead'],
     [{ in_minutes: ONCE_MAX_DAYS * 1440 + 5 }, 'too_far_ahead'],
     [{ cron: 'every day' }, 'invalid_cron'],
+    [{ in_minutes: 5, until: '2099-07-01T09:00' }, 'until_without_cron'],
+    [{ cron: '0 9 * * *', until: 'next week' }, 'invalid_time'],
+    [{ cron: '0 9 * * *', until: '2020-01-01T09:00' }, 'time_passed'],
     [{ in_minutes: 5, timezone: 'Mars/Base' }, 'invalid_timezone'],
     [{ in_minutes: 5, name: ' ' }, 'invalid_arguments'],
   ])('refuses %j and stores nothing', async (args, code) => {
@@ -262,6 +271,66 @@ describe('create_schedule', () => {
     expect(error).toMatchObject({ code: 'fixed_schedule_disabled' });
     expect(error?.message).toContain('new_chat');
     expect(await stored()).toHaveLength(0);
+  });
+
+  it("ends a repeating one at a local time in the person's zone", async () => {
+    const { create, stored } = await open();
+    const { created } = await create({ cron: '0 9 * * *', until: `${summer}T09:00` });
+    expect(created).toMatchObject({ until: `${summer} 09:00 Europe/Berlin` });
+    expect((await stored())[0].endsAt?.toISOString()).toBe(`${summer}T07:00:00.000Z`);
+  });
+
+  describe('in a channel, where results cannot go', () => {
+    const recordOf = jest.mocked(getBackgroundResponseWorkerRecord);
+    const slack = () =>
+      recordOf.mockReturnValue({ requestKey: 'channel:run-1' } as ReturnType<
+        typeof getBackgroundResponseWorkerRecord
+      >);
+    const discord = asTurn({
+      triggered: true,
+      body: {
+        agentTrigger: {
+          event: {
+            id: 'ask-1',
+            type: DISCORD_ASK_EVENT,
+            occurredAt: 1,
+            source: { type: DISCORD_EVENT_SOURCE, id: 'app-1' },
+          },
+        },
+      },
+    });
+    const shared = { body: { memory: 'none', timezone: 'Europe/Berlin' } };
+    const allowed = {
+      schedule: { unattended: true },
+      toolApproval: { allow: [CREATE_SCHEDULE] },
+      limits: { fixed: true },
+    };
+    afterEach(() => recordOf.mockReset());
+
+    it.each([
+      ['a private Slack chat', slack, {}],
+      ['a shared Slack channel', slack, shared],
+      ['a private Discord chat', () => undefined, discord],
+      ['a shared Discord channel', () => undefined, { ...discord, ...shared }],
+    ])('refuses this chat and says where a new one is, in %s', async (_place, arrange, request) => {
+      arrange();
+      const { create, stored } = await open({ ...allowed, request });
+      const { error } = await create({ in_minutes: 5, where: 'this_chat' });
+      expect(error).toEqual({
+        code: 'channel_chat',
+        message: expect.stringContaining('new_chat'),
+      });
+      expect(await stored()).toHaveLength(0);
+      const made = await create({ in_minutes: 5 }, { toolCallId: 'same' });
+      expect(made).toMatchObject({ created: { where: 'a new chat' } });
+      expect(made.note).toContain('in LibreChat');
+      expect((await create({ in_minutes: 5 }, { toolCallId: 'same' })).note).toBe(made.note);
+    });
+
+    it('says nothing of it anywhere else', async () => {
+      const { create } = await open();
+      expect(await create({ in_minutes: 5 })).not.toHaveProperty('note');
+    });
   });
 
   it("says that the agent's tools wait for the person's permission", async () => {
@@ -332,6 +401,31 @@ describe('limits', () => {
   ])('takes the stricter value, here of %s', async (_who, schedule, agentLimits, args, code) => {
     const { create } = await open({ schedule, agentLimits });
     expect((await create(args)).error?.code).toBe(code);
+  });
+
+  it('lets nothing run later than the days allowed, and ends a repeating one by then', async () => {
+    const { create, stored } = await open({
+      schedule: { maxDays: 30 },
+      agentLimits: { maxDays: 7 },
+    });
+    const late = new Date(Date.now() + 8 * 1440 * MINUTE).toISOString();
+    for (const args of [
+      { in_minutes: 8 * 1440 },
+      { at: late },
+      { cron: '0 9 * * *', until: late },
+    ]) {
+      const { error } = await create(args);
+      expect(error).toMatchObject({ code: 'too_far_ahead' });
+      expect(error?.message).toContain('7 days');
+    }
+    /** Its first run would be too late. */
+    const month = new Date(Date.now() + 40 * 1440 * MINUTE).getUTCMonth() + 1;
+    const yearly = await create({ cron: `0 9 28 ${month} *` });
+    expect(yearly.error?.code).toBe('too_far_ahead');
+    const { created } = await create({ cron: '0 9 * * *' });
+    expect(created?.until).toBeDefined();
+    const [{ endsAt }] = await stored();
+    expect(Math.abs(Number(endsAt) - Date.now() - 7 * 1440 * MINUTE)).toBeLessThan(MINUTE);
   });
 
   it("applies the person's own limits as the form does", async () => {

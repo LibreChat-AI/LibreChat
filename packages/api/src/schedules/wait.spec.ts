@@ -86,3 +86,8 @@ it('tells servers that are down from ones their owner has to fix', () => {
   expect(onlyUnreachable([down, signIn])).toBe(false);
   expect(onlyUnreachable([])).toBe(false);
 });
+
+it('waits in full before the last run of a schedule that ends', () => {
+  const last = schedule({ cadence: { frequency: 'cron', expression: '*/3 * * * *' }, endsAt: due });
+  expect(recheckAt(last, [down], due, at(0), limits)?.until).toEqual(at(5));
+});

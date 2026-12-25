@@ -34,7 +34,7 @@ beforeAll(async () => {
     getUserPrincipals: async () => [],
     findAccessibleResources: async () => [],
   });
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
 });
 
 afterAll(async () => {

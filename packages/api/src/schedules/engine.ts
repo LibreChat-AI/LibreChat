@@ -4,8 +4,8 @@ import type { IScheduleRun, ISchedule, PendingMissedRun } from '@librechat/data-
 import type { RunMissedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import type { Waiting } from '~/agents/limits/turn';
+import { hasEnd, onceAt, isPastEnd, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
-import { onceAt, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { withDetachedTelemetry } from '~/protection/detached';
@@ -540,6 +540,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         cadence: schedule.cadence,
         timezone: schedule.timezone,
         scheduleId: schedule.id,
+        endsAt: schedule.endsAt,
         after,
       });
       if (next == null || next.getTime() > until) break;
@@ -618,12 +619,14 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       }
       // Next year's run, armed by a replica that reads one run as a yearly cadence. Such a
       // replica also adds its jitter to this year's, which is still the run that was meant.
+      // The same goes for a run past the end of a repeating schedule.
       const over =
-        once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS;
+        isPastEnd(schedule, scheduledFor) ||
+        (once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS);
       // An occurrence past its latest start (the engine was down or paused, or no place freed
       // in time) is given up without firing, so a restart doesn't launch stale chats.
       if (over || lateMs > windowMs) {
-        /** Moves on, and puts on record what is given up; next year's run was never meant. */
+        /** Moves on, and puts on record what is given up; a run past the end was never meant. */
         const giveUp = async (next: Date | null): Promise<void> => {
           const missed = over
             ? undefined
@@ -640,7 +643,18 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               logger.warn(`[schedules] missed run not yet recorded for ${schedule.id}:`, error),
             );
         };
-        if (once != null) {
+        const next = computeNextRunAt({
+          cadence: schedule.cadence,
+          timezone: schedule.timezone,
+          scheduleId: schedule.id,
+          endsAt: schedule.endsAt,
+          // The first one that may still start, so a newer occurrence that fell due meanwhile
+          // keeps its turn, and never one before the occurrence given up here. By the claim's own
+          // clock (see dbNow above): a clock-behind worker would otherwise compute another
+          // occurrence that is too late and reclaim the row.
+          after: new Date(Math.max(scheduledFor.getTime(), dbNow - windowMs)),
+        });
+        if (once != null || (next == null && hasEnd(schedule))) {
           await giveUp(null);
           await deps.methods
             .finishSchedule(schedule.id, endReason(schedule))
@@ -648,15 +662,6 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           logger.info(`[schedules] ${schedule.id} ended with no run left`);
           return 'ended';
         }
-        const next = computeNextRunAt({
-          cadence: schedule.cadence,
-          timezone: schedule.timezone,
-          scheduleId: schedule.id,
-          // The first one that may still start, so a newer occurrence that fell due meanwhile
-          // keeps its turn. By the claim's own clock (see dbNow above): a clock-behind worker
-          // would otherwise compute another occurrence that is too late and reclaim the row.
-          after: new Date(dbNow - windowMs),
-        });
         if (next == null) {
           // Uncomputable cadence is NOT transient, so this occurrence can never run.
           // The advance below would clear nextRunAt AND the lease; doing that after a
@@ -719,12 +724,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           cadence: schedule.cadence,
           timezone: schedule.timezone,
           scheduleId: schedule.id,
+          endsAt: schedule.endsAt,
           // The claim's clock (see the misfire branch) so a skewed worker doesn't
           // reschedule to an already-due occurrence and reclaim the same row.
           after: new Date(dbNow),
         });
-        // A one-time schedule keeps this occurrence due, as any other retry does.
-        if (next == null && once == null) {
+        // A schedule's last run stays due, as any other retry does.
+        if (next == null && !hasEnd(schedule)) {
           const disabled = await deps.methods
             .disableSchedule(schedule.id, 'invalid_schedule', schedule.claimToken)
             .then(() => true)
@@ -741,7 +747,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   const admissions = new Set<Promise<void>>();
 
   /**
-   * Finishes one-time schedules with no run left, and removes the ones that finished long ago.
+   * Finishes schedules that have no run left, and removes the ones that finished long ago.
    * A run's own outcome finishes its schedule at once; this covers a crash, an occurrence that
    * was let go without a run, and one an older replica settled.
    */
@@ -751,7 +757,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         const next = computeNextRunAt({ ...schedule, scheduleId: schedule.id });
         const at = onceAt(schedule.cadence);
         if (schedule.nextRunAt == null && next != null) {
-          // Inserted and never armed: its moment is still ahead, so it only needs arming.
+          // Inserted and never armed: a run is still ahead, so it only needs arming.
           await deps.methods.armSchedule(schedule.id, next);
           continue;
         }

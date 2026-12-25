@@ -6,7 +6,7 @@ import { resultWords } from '~/components/Automations/results';
 import { useGetAgentByIdQuery } from '~/data-provider';
 import { useAgentsMapContext } from '~/Providers';
 import { getMessageTimestamp } from '~/utils';
-import { describeCadence } from './cadence';
+import { describeSchedule } from './cadence';
 
 /** What a schedule reads as to its owner: who runs it, how often and when next. One
  *  derivation, so a list row and the page that opens from it cannot disagree. */
@@ -22,14 +22,7 @@ export default function useScheduleView(schedule: TSchedule) {
   });
   const agentName = mappedAgent?.name || fetchedAgent?.name || schedule.agent_id;
 
-  const cadenceText = describeCadence(
-    schedule.cadence,
-    localize,
-    i18n.language,
-    hour12,
-    weekStartsOn,
-    schedule.timezone,
-  );
+  const cadenceText = describeSchedule(schedule, localize, i18n.language, hour12, weekStartsOn);
 
   const nextRun = useMemo(() => {
     if (!schedule.enabled || schedule.nextRunAt == null) {

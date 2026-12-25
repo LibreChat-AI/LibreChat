@@ -350,6 +350,8 @@ export interface RecordAgentTriggerRunInput {
    */
   conversationId?: string;
   generationCreatedAt?: number;
+  /** Settle only while the run is still `running`, matching this generation when recorded. */
+  onlyStarted?: boolean;
   /**
    * The resumes the reporting turn follows, 0 for the first. A pause is written only while
    * the run is on that turn: one reported late, after its run was resumed, is not.
@@ -2992,15 +2994,17 @@ export function createAgentTriggerDeliveryMethods(
     const reason = open ? undefined : input.reason;
     const mcp = input.mcp != null && input.mcp.length > 0 ? input.mcp : undefined;
     const clearMCP = input.mcp != null && mcp == null;
-    // A pause stands only on the turn that paused: a later resume moved the run past it.
+    // A pause or lost-job report stands only on the turn that issued it: a later resume moved the run past it.
     let fence: Record<string, unknown> = {};
-    if (input.status === 'paused' && input.turn != null)
+    if ((input.status === 'paused' || input.onlyStarted) && input.turn != null)
       fence = { 'run.turn': input.turn > 0 ? input.turn : { $in: [null, 0] } };
+    if (input.onlyStarted && input.generationCreatedAt != null)
+      fence = { ...fence, 'run.generationCreatedAt': input.generationCreatedAt };
     const advance = async (): Promise<boolean> => {
       const written = await Delivery().updateOne(
         {
           deliveryKey: input.deliveryKey,
-          'run.status': { $in: ['running', 'paused'] },
+          'run.status': input.onlyStarted ? 'running' : { $in: ['running', 'paused'] },
           ...fence,
         },
         {
@@ -3020,7 +3024,7 @@ export function createAgentTriggerDeliveryMethods(
       return written.matchedCount > 0;
     };
     if (await advance()) return true;
-    if (input.conversationId) {
+    if (!input.onlyStarted && input.conversationId) {
       // Reported before its admission was recorded: the report starts the run's record.
       const first: AgentTriggerRunState = {
         status: input.status,

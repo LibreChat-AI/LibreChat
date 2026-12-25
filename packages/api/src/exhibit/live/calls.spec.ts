@@ -273,7 +273,7 @@ async function start(): Promise<void> {
 beforeAll(async () => {
   logger.silent = true;
   mongo = await MongoMemoryServer.create();
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   base = await AppService({ config: {} });

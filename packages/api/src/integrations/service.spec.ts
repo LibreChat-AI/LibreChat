@@ -42,7 +42,7 @@ let accounts: IntegrationAccounts;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = {
     ...(createMethods(mongoose) as unknown as PullRequestOAuthStore),

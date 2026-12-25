@@ -2309,3 +2309,84 @@ describe('a run that waits for a server', () => {
     expect(bad.save).not.toHaveBeenCalled();
   });
 });
+
+describe('updateSchedule on when a schedule ends', () => {
+  const day = (days: number) => new Date(Date.now() + days * 86_400_000);
+  const row = {
+    id: 'sched-1',
+    enabled: true,
+    agent_id: 'agent-1',
+    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    timezone: 'UTC',
+    nextRunAt: day(1),
+    configRevision: 1,
+  };
+  const edit = async (stored: object, body: object) => {
+    const deps = makeCreateDeps({
+      isUserDeleting: jest.fn(async () => false),
+      canViewAgent: jest.fn(async () => true),
+      preflightMCP: jest.fn(async () => []),
+    } as Partial<SchedulesHandlersDeps>);
+    const update = jest.fn(async (..._args: unknown[]) => ({ ...row, ...stored }));
+    const revive = jest.fn(async (..._args: unknown[]) => ({ ...row, ...stored }));
+    Object.assign(deps.methods, { updateScheduleById: update, updateScheduleWithSlot: revive });
+    (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({ ...row, ...stored });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).updateSchedule(
+      {
+        params: { id: 'sched-1' },
+        body,
+        user: { id: 'user-1', tenantId: 't1', role: 'USER' },
+      } as unknown as ServerRequest,
+      res,
+    );
+    const [, , set, unset] = update.mock.calls[0] ?? revive.mock.calls[0] ?? [];
+    return { captured, set, unset, revived: revive.mock.calls.length > 0 };
+  };
+
+  it('sets an end and arms the next run before it', async () => {
+    const { set } = await edit({}, { endsAt: day(3).toISOString() });
+    expect(set).toMatchObject({ endsAt: expect.any(Date), nextRunAt: expect.any(Date) });
+  });
+
+  it('clears the end with null, and keeps it where an edit does not name it', async () => {
+    const cleared = await edit({ endsAt: day(3) }, { endsAt: null });
+    expect(cleared.unset).toEqual({ endsAt: 1 });
+    expect(cleared.set).not.toHaveProperty('endsAt');
+    const kept = await edit({ endsAt: day(3) }, { name: 'Renamed' });
+    expect(kept.set).not.toHaveProperty('endsAt');
+    expect(kept.unset).toBeUndefined();
+  });
+
+  it('drops the end of one that runs once from now on', async () => {
+    const cadence = { frequency: 'once', at: day(2).toISOString() };
+    const body = { cadence, endsAt: day(4).toISOString() };
+    const { set, unset } = await edit({ endsAt: day(3) }, body);
+    expect(set).not.toHaveProperty('endsAt');
+    expect(unset).toEqual({ endsAt: 1 });
+  });
+
+  it('refuses an end that leaves no run', async () => {
+    const { captured, set } = await edit({}, { endsAt: day(-1).toISOString() });
+    expect(captured).toMatchObject({ status: 400, body: { code: 'time_passed' } });
+    expect(set).toBeUndefined();
+  });
+
+  it('lets one be renamed while its last run is still going', async () => {
+    const stored = { endsAt: day(-1), nextRunAt: undefined };
+    expect((await edit(stored, { name: 'Renamed' })).captured.status ?? 200).toBe(200);
+    expect((await edit(stored, { timezone: 'Asia/Tokyo' })).captured.status).toBe(400);
+  });
+
+  it('turns a finished one on again only with a later end or none', async () => {
+    const finished = {
+      endsAt: day(-1),
+      enabled: false,
+      nextRunAt: undefined,
+      finishedAt: day(-1),
+    };
+    expect((await edit(finished, { enabled: true })).captured.status).toBe(400);
+    const again = await edit(finished, { enabled: true, endsAt: day(3).toISOString() });
+    expect(again).toMatchObject({ revived: true, unset: { finishedAt: 1 } });
+  });
+});
