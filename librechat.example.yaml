@@ -1354,7 +1354,9 @@ endpoints:
   #   activityEndpoint: openAI
   #   activityModel: gpt-4.1-nano
   #   # Model settings for labels; same names as titleModelParameters. Without a length setting
-  #   # a label is limited to 256 tokens, unless `thinking` is on.
+  #   # a label is limited to 256 tokens, unless `thinking` is on. A block set lower than the
+  #   # place that picks the label's model or endpoint is ignored. This also holds for the
+  #   # reasoning label and phase summary blocks.
   #   # activityModelParameters:
   #   #   reasoning_effort: none
   #   # activityPrompt: 'Write a short activity label...'
