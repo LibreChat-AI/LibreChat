@@ -4,6 +4,7 @@ import { Constants } from 'librechat-data-provider';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
   AgentTriggerDeliveryMethods,
+  AgentTriggerLaneTail,
   Watches,
   Subscriptions,
   Connections,
@@ -42,13 +43,16 @@ import {
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
 } from '~/agents/triggers/envelope';
+import { START_EXPIRED, STARTS_GIVEN_UP } from '~/agents/triggers/wait';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { eventSettings, watchSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { laneKey } from '~/agents/triggers/delivery';
 import { ProviderError } from './provider';
 import { describe } from './providers';
+import { startLane } from './route';
 import { eventItem } from './item';
 
 export { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL, WATCH_TOOLS } from './controls';
@@ -226,7 +230,37 @@ export interface WatchContinueResolverDeps {
     getConvo: (user: string, id: string, options: { omitMessages: true }) => Promise<object | null>;
     getEpoch: (id: string) => Promise<number>;
   };
+  /** The delivery queued last in a lane: where the start of a group's conversation stands. */
+  getLast?: AgentTriggerDeliveryMethods['getLastAgentTriggerLaneDelivery'];
   now?: () => number;
+}
+
+/** A turn that would continue a conversation whose start was given up is given up with it. */
+function startExpired(): AgentTriggerExecutionError {
+  return new AgentTriggerExecutionError('The conversation was not started in time.', {
+    mode: 'continue',
+    certainty: 'definite',
+    retryable: false,
+    code: START_EXPIRED,
+    status: 404,
+  });
+}
+
+/** How often a turn looks again whether the start it comes after got its place. */
+const START_PARKED_RECHECK_SECONDS = '30';
+
+/** A turn whose conversation is still to be started waits without spending an attempt. */
+function startPending(start?: AgentTriggerLaneTail | null): AgentTriggerExecutionError {
+  return new AgentTriggerExecutionError('The conversation has not been started yet.', {
+    mode: 'continue',
+    certainty: 'definite',
+    retryable: true,
+    deferWithoutAttempt: true,
+    code: 'WATCH_CONVERSATION_PENDING',
+    status: 409,
+    ...(start?.startBy != null && { startBy: start.startBy }),
+    ...(start?.parked && { retryAfter: START_PARKED_RECHECK_SECONDS }),
+  });
 }
 
 function refused(message: string, retryable: boolean, code: string): AgentTriggerExecutionError {
@@ -375,6 +409,28 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
     } catch {
       throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
     }
+    /** Where the start of this conversation stands, for one a group's first event starts. */
+    const startState = async () => {
+      try {
+        const lane = startLane(user, envelope.target.conversationId);
+        return await deps.getLast?.(laneKey(envelope.principal, lane));
+      } catch {
+        throw refused('Watch start state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+      }
+    };
+    /** Failed for good, though it may still have to be put on record. */
+    const failed = (start: Awaited<ReturnType<typeof startState>>) =>
+      start?.status === 'dead' || start?.lastError?.retryable === false;
+    const gaveUp = (start: Awaited<ReturnType<typeof startState>>) =>
+      failed(start) && STARTS_GIVEN_UP.has(start?.lastError?.code ?? '');
+    /** Queued, or waiting for a free place, however long that takes. */
+    const underway = (start: Awaited<ReturnType<typeof startState>>) =>
+      start != null && start.status !== 'succeeded' && !failed(start);
+    if (watch == null) {
+      const start = await startState();
+      if (gaveUp(start)) throw startExpired();
+      if (underway(start)) throw startPending(start);
+    }
     if (
       watch == null ||
       watch.user !== user ||
@@ -448,16 +504,11 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
         }
       }
       // A group's conversation whose first turn has not answered yet: it may still be retried.
-      const age = (deps.now ?? Date.now)() - Date.parse(watch.createdAt);
-      if (age < CLAIM_PENDING_MS) {
-        throw new AgentTriggerExecutionError('The conversation has not been started yet.', {
-          mode: 'continue',
-          certainty: 'definite',
-          retryable: true,
-          deferWithoutAttempt: true,
-          code: 'WATCH_CONVERSATION_PENDING',
-          status: 409,
-        });
+      const start = await startState();
+      const settledAt = start?.settledAt?.getTime() ?? Date.parse(watch.createdAt);
+      const age = (deps.now ?? Date.now)() - settledAt;
+      if (!gaveUp(start) && (underway(start) || age < CLAIM_PENDING_MS)) {
+        throw startPending(underway(start) ? start : null);
       }
       // Its first turn never started it: the claim is given up, so the next event starts one.
       try {
@@ -465,6 +516,7 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
       } catch {
         throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
       }
+      if (gaveUp(start)) throw startExpired();
     }
     if (latest == null) {
       throw refused('The watching conversation has no reply to continue.', false, 'WATCH_GONE');

@@ -41,6 +41,14 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { KeyAuthority } from '../responses/authority';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
+import type { WaitSettings } from './wait';
+import {
+  waits,
+  MAX_WAITING_DEFAULT,
+  AgentTriggerQueueFullError,
+  START_WITHIN_MINUTES_DEFAULT,
+  MAX_WAITING_PER_USER_DEFAULT,
+} from './wait';
 import {
   SETTLE_RETRY_CAP_MS,
   createAgentTriggerDeliveryEngine,
@@ -60,10 +68,11 @@ import { selfOriginFromAddress } from '../../app/origin';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { WAITING_RETRY_CAP_MS } from './backoff';
+import { isEnabled } from '~/utils/common';
 
 /**
- * How long an event that cannot be put on record holds up what is queued behind it. After that it
- * is dead without a row, and an admin may requeue it.
+ * How long an event that cannot be put on record is tried again. After that it is dead without a
+ * row, and an admin may requeue it. Not a setting: nothing is lost whatever its value.
  */
 const RECORD_FOR_MS = SETTLE_RETRY_CAP_MS;
 
@@ -87,6 +96,11 @@ const DEFAULT_USER_DRAIN_POLL_MS = 100;
 const DEFAULT_PURGE_RECOVERY_INTERVAL_MS = 30_000;
 const DEFAULT_PURGE_RECOVERY_MAX_IDLE_INTERVAL_MS = 2 * 60_000;
 const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
+/** How often a place that freed unseen, as on another server, is looked for while events wait. */
+const LINE_PASS_INTERVAL_MS = 10_000;
+/** The same with nothing known to wait; an event put aside here returns to the interval above. */
+const LINE_PASS_MAX_IDLE_INTERVAL_MS = 60_000;
+const LINE_PASS_OWNERS = 50;
 
 export interface AgentTriggerServiceOptions {
   completionResultBatchSize?: number;
@@ -94,6 +108,8 @@ export interface AgentTriggerServiceOptions {
   completionReceiptBatching?: boolean;
   address?: BoundAddress | string | null;
   deadLetterRetentionDays?: number;
+  /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
+  eventRuns?: WaitSettings;
   /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. It replaces the
    *  delivery claim and maintenance caps below, and `queuedTurnMaxIntervalMs` where the host
    *  starts the queued-turn loop. */
@@ -148,6 +164,8 @@ export interface AgentTriggerServiceDeps {
   settleSourceBeforeDeadLetter?: AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter'];
   /** Puts an event on record that will never get a run. Repeatable; a failure is tried again. */
   settleGivenUp?: (envelope: unknown, failure: AgentTriggerDeliveryFailure) => Promise<void>;
+  /** Told whose run gave its place back, once the place is free. */
+  subscribePlaceFreed?: (listener: (userId: string) => void) => () => void;
   /** Whether an API key still holds. An event is checked against its key when its run starts. */
   authorizeKey?: (
     owner: { userId: string; tenantId?: string },
@@ -246,6 +264,8 @@ export interface AgentTriggerDeliveryPersistence {
   renewAgentTriggerDeliveryProducerLease: AgentTriggerDeliveryMethods['renewAgentTriggerDeliveryProducerLease'];
   persistAgentBackgroundToolResult?: AgentTriggerDeliveryMethods['persistAgentBackgroundToolResult'];
   expediteAgentTriggerDeliveries?: AgentTriggerDeliveryMethods['expediteAgentTriggerDeliveries'];
+  countWaitingAgentTriggerDeliveries?: AgentTriggerDeliveryMethods['countWaitingAgentTriggerDeliveries'];
+  wakeParkedAgentTriggerDeliveries?: AgentTriggerDeliveryMethods['wakeParkedAgentTriggerDeliveries'];
   getAgentBackgroundToolResultClaim?: AgentTriggerDeliveryMethods['getAgentBackgroundToolResultClaim'];
   releaseAgentBackgroundToolResultClaims?: AgentTriggerDeliveryMethods['releaseAgentBackgroundToolResultClaims'];
   retryAgentTriggerDelivery: AgentTriggerDeliveryStore['retry'];
@@ -488,6 +508,12 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
   let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
+  let maxWaiting = MAX_WAITING_DEFAULT;
+  let maxWaitingPerUser = MAX_WAITING_PER_USER_DEFAULT;
+  let startWithinMs = START_WITHIN_MINUTES_DEFAULT * 60_000;
+  let lineLoop: ReturnType<typeof createIdleRecoveryLoop> | undefined;
+  /** The owner the last line pass stopped at; absent when it reached the end. */
+  let lineCursor: string | undefined;
   let completionWaitMaxIntervalMs = WAITING_RETRY_CAP_MS;
   let deliveryEngine: AgentTriggerDeliveryEngine | undefined;
   let initializePromise: Promise<void> | undefined;
@@ -827,14 +853,95 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     'trigger',
   );
 
+  const hasRoom = async ({ envelope, user }: PreparedAgentTriggerDelivery): Promise<boolean> => {
+    // Without a limit on running answers nothing waits for a place; the queue only works through.
+    if (!isEnabled(process.env.LIMIT_CONCURRENT_MESSAGES)) return true;
+    const waiting = await deps.methods?.countWaitingAgentTriggerDeliveries?.({
+      user,
+      sourceId: envelope.event.source.id,
+      limit: Math.max(maxWaiting, maxWaitingPerUser),
+    });
+    return waiting == null || (waiting.source < maxWaiting && waiting.user < maxWaitingPerUser);
+  };
+
+  /** A write to the queue that wakes the maintenance when it failed half way. */
+  const maintained = <T>(write: () => Promise<T>): Promise<T> =>
+    withMaintenanceRecovery(write, () => purgeRecoveryLoop?.wake());
+
+  /** The last admission of each owner whose events are being queued here. */
+  const admissions = new Map<string, Promise<unknown>>();
+
+  /** Runs one owner's admissions one after the other, so each counts the ones before it. */
+  const inTurn = async <T>(user: string, admit: () => Promise<T>): Promise<T> => {
+    const turn = (admissions.get(user) ?? Promise.resolve()).then(admit, admit);
+    admissions.set(user, turn);
+    try {
+      return await turn;
+    } finally {
+      if (admissions.get(user) === turn) admissions.delete(user);
+    }
+  };
+
+  /**
+   * Queues a run that may wait, unless as many wait already as may. An event that a waiting run
+   * still gathers adds no run, and one queued before is answered as it was then. Other servers
+   * admit on their own count, so the limit can be passed by one event for each of them.
+   */
+  const enqueueWaiting = (
+    delivery: PreparedAgentTriggerDelivery,
+  ): ReturnType<AgentTriggerDeliveryPersistence['enqueueAgentTriggerDelivery']> =>
+    inTurn(delivery.user, async () => {
+      const methods = requireMethods();
+      if (await hasRoom(delivery)) {
+        return maintained(() => methods.enqueueAgentTriggerDelivery(delivery));
+      }
+      const { joinAgentTriggerBatch } = methods;
+      if (delivery.coalesceKey != null && joinAgentTriggerBatch != null) {
+        const joined = await maintained(() => joinAgentTriggerBatch(delivery));
+        if (joined.joined) return joined;
+      }
+      if ((await methods.getAgentTriggerDelivery(delivery.deliveryKey)) == null) {
+        throw new AgentTriggerQueueFullError();
+      }
+      return maintained(() => methods.enqueueAgentTriggerDelivery(delivery));
+    });
+
+  /** Wakes the next waiting run: one owner's when a run of theirs ended, or a round of owners. */
+  const wakeWaiting = async (user?: string): Promise<boolean> => {
+    const wakeParked = deps.methods?.wakeParkedAgentTriggerDeliveries;
+    if (wakeParked == null || !deliveryReady || stopping) {
+      return true;
+    }
+    const from = user == null ? lineCursor : undefined;
+    const pass = await runAsSystem(() =>
+      wakeParked({
+        now: new Date(),
+        limit: LINE_PASS_OWNERS,
+        ...(user != null && { user }),
+        ...(from != null && { after: from }),
+      }),
+    );
+    if (user == null) {
+      lineCursor = pass.after;
+    }
+    if (pass.woken > 0) {
+      deliveryEngine?.wake();
+    }
+    /** A round that began mid-way says nothing about the owners before it. */
+    return pass.owners === 0 && from == null;
+  };
+
   let unsubscribeGenerationSettled: (() => void) | undefined;
+  let unsubscribePlaceFreed: (() => void) | undefined;
 
   const stop = async (): Promise<void> => {
     stopping = true;
     deliveryReady = false;
     unsubscribeGenerationSettled?.();
     unsubscribeGenerationSettled = undefined;
-    await purgeRecoveryLoop?.stop();
+    unsubscribePlaceFreed?.();
+    unsubscribePlaceFreed = undefined;
+    await Promise.all([purgeRecoveryLoop?.stop(), lineLoop?.stop()]);
     await initializePromise?.catch(() => undefined);
     await deliveryEngine?.stop();
     await purgeRecoveryPromise?.catch(() => undefined);
@@ -854,6 +961,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+      startWithinMs =
+        (options.eventRuns?.startWithinMinutes ?? START_WITHIN_MINUTES_DEFAULT) * 60_000;
+      maxWaiting = options.eventRuns?.maxWaiting ?? MAX_WAITING_DEFAULT;
+      maxWaitingPerUser = options.eventRuns?.maxWaitingPerUser ?? MAX_WAITING_PER_USER_DEFAULT;
       completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
@@ -913,9 +1024,11 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
             ),
             dispatch: dispatchForActivePrincipal,
             settleSourceBeforeDeadLetter: settleSource,
+            onParked: () => lineLoop?.hint(new Date(Date.now() + LINE_PASS_INTERVAL_MS)),
           },
           {
             ...deps.deliveryOptions,
+            startWithinMs,
             ...(options.deadLetterRetentionDays != null && {
               deadLetterRetentionMs: options.deadLetterRetentionDays * 24 * 60 * 60_000,
             }),
@@ -929,9 +1042,31 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
          * Queued turns move with them: wake-ups defer to a pending queued turn,
          * which must not wait out its own readiness backoff behind them. */
         unsubscribeGenerationSettled ??= deps.subscribeGenerationSettled?.(
-          ({ userId, conversationId }) =>
-            expediteCompletions({ user: userId, conversationId }, SETTLED_CONVERSATION_SOURCES),
+          ({ userId, conversationId }) => {
+            expediteCompletions({ user: userId, conversationId }, SETTLED_CONVERSATION_SOURCES);
+          },
         );
+        unsubscribePlaceFreed ??= deps.subscribePlaceFreed?.(
+          withDetachedTelemetry((userId: string) => {
+            void wakeWaiting(userId).catch((error) =>
+              logger.warn('[agent-triggers] failed to wake a waiting run:', error),
+            );
+          }, 'trigger'),
+        );
+        lineLoop = createIdleRecoveryLoop({
+          intervalMs: LINE_PASS_INTERVAL_MS,
+          maxIdleIntervalMs: resolveIdleCeilingMs({
+            intervalMs: LINE_PASS_INTERVAL_MS,
+            defaultMs: LINE_PASS_MAX_IDLE_INTERVAL_MS,
+            ceilingMs: options.idleCeilingMs,
+          }),
+          jitterMs: 1_000,
+          scan: withDetachedTelemetry(() => wakeWaiting(), 'trigger'),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.warn('[agent-triggers] failed to look for waiting runs:', error);
+          }, 'trigger'),
+        });
+        void lineLoop.start();
         startPurgeRecovery();
         logger.info('[agent-triggers] durable delivery engine started');
       }).finally(() => {
@@ -951,13 +1086,16 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       const durableDelivery: PreparedAgentTriggerDelivery = {
         ...prepared,
         ...(awaitTerminalHandling && { awaitTerminalHandling: true }),
+        ...(prepared.requiredWorkerCapability == null &&
+          waits(prepared.envelope) && {
+            wait: { by: new Date(prepared.availableAt.getTime() + startWithinMs), requeues: 0 },
+          }),
       };
       await requireActivePrincipal(String(prepared.user));
       const queued = await runAsSystem(async () =>
-        withMaintenanceRecovery(
-          () => methods.enqueueAgentTriggerDelivery(durableDelivery),
-          () => purgeRecoveryLoop?.wake(),
-        ),
+        durableDelivery.wait != null
+          ? enqueueWaiting(durableDelivery)
+          : maintained(() => methods.enqueueAgentTriggerDelivery(durableDelivery)),
       );
       try {
         await requireActivePrincipal(String(prepared.user));
@@ -997,12 +1135,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       const join = methods.joinAgentTriggerBatch;
       const prepared = prepareAgentTriggerDelivery(envelope, options);
       await requireActivePrincipal(String(prepared.user));
-      const result = await runAsSystem(async () =>
-        withMaintenanceRecovery(
-          () => join(prepared),
-          () => purgeRecoveryLoop?.wake(),
-        ),
-      );
+      const result = await runAsSystem(async () => maintained(() => join(prepared)));
       return result.joined
         ? { joined: true, replayed: result.replayed, deliveryKey: result.delivery.deliveryKey }
         : { joined: false };

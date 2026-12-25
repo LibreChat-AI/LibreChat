@@ -746,6 +746,7 @@ const startServer = async () => {
           appConfig?.endpoints?.agents?.backgroundTasks?.completionReceiptBatching,
         deadLetterRetentionDays: appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
         idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+        eventRuns: appConfig?.endpoints?.agents?.events?.runs,
         queuedTurnUnconfirmedAfterMinutes:
           appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
         idleCeilingMs,

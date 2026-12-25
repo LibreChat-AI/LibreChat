@@ -49,7 +49,9 @@ interface RoutedEventSettlement {
 
 export type EventLogSettlement =
   | RoutedEventSettlement
-  | { key: string; outcome: 'skipped'; delivery: string };
+  | { key: string; outcome: 'skipped'; delivery: string }
+  /** Turned away after it was routed: nothing was queued for it. */
+  | { key: string; outcome: 'skipped'; reason: string };
 
 /** One entry as an owner's read is handed it. */
 export type EventLogEntry = Omit<EventLogRecord, 'user' | 'tenantId' | 'expiresAt'> & {
@@ -227,16 +229,28 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
       await tenantSafeBulkWrite(
         Model,
         settlements.map((settlement) => {
-          const { key, outcome, delivery } = settlement;
+          const { key, outcome } = settlement;
           if (outcome === 'skipped') {
+            // A manual run skipped after it was queued, or an event turned away before it was.
             return {
-              updateOne: {
-                filter: { key, delivery, type: MANUAL_SUBSCRIPTION_EVENT, outcome: 'queued' },
-                update: { $set: { outcome } },
-              },
+              updateOne:
+                'delivery' in settlement
+                  ? {
+                      filter: {
+                        key,
+                        delivery: settlement.delivery,
+                        type: MANUAL_SUBSCRIPTION_EVENT,
+                        outcome: 'queued',
+                      },
+                      update: { $set: { outcome } },
+                    }
+                  : {
+                      filter: { key, outcome: 'pending' },
+                      update: { $set: { outcome, reason: settlement.reason } },
+                    },
             };
           }
-          const { reason, mode } = settlement;
+          const { delivery, reason, mode } = settlement;
           return {
             updateOne: {
               // Queued takes over from whatever a racing or earlier settlement wrote; anything

@@ -1651,6 +1651,9 @@ endpoints:
   #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
   #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
   #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     #   startWithinMinutes: 60 # how long an event's run waits for a free place before it is missed; 0 tries once (0 to 720)
+  #     #   maxWaiting: 50   # runs that may wait to start per subscription or API key; more events are skipped (1 to 10000)
+  #     #   maxWaitingPerUser: 200 # the same per person, over all their subscriptions and keys (1 to 100000)
   #     # Conditions a subscription may set on the events it acts on.
   #     # conditions:
   #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)

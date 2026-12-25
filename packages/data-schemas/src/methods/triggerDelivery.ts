@@ -16,6 +16,8 @@ import type {
   AgentTriggerDeliveryRecord,
   AgentTriggerDeliveryStatusRecord,
   AgentTriggerOrderingBlock,
+  AgentTriggerLaneTail,
+  AgentTriggerWait,
   IAgentTriggerDelivery,
   IAgentTriggerDeliveryDocument,
   IAgentTriggerLaneSequence,
@@ -61,6 +63,10 @@ const MAX_DEAD_LETTER_LIMIT = 200;
 const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
 const MAX_PURGE_RECOVERY_LIMIT = 200;
 const HISTORY_LIMIT = 64;
+/** How many waiting rows are read at a time to find the next one that can start. */
+const WAKE_BATCH = 50;
+/** How long a run that was woken has to take the place before another is woken without one freed. */
+const WAKE_TRY_MS = 5_000;
 /** A requeued batch found one of its receipts already removed by the dead-letter deadline. */
 const BATCH_RECEIPTS_EXPIRED = 'BATCH_RECEIPTS_EXPIRED';
 /** How long past its deadline the TTL monitor can leave a row: its sweep runs once a minute. */
@@ -241,6 +247,8 @@ export interface EnqueueAgentTriggerDeliveryInput {
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
+  /** How long its run may wait to start; absent, for as long as its attempts last. */
+  wait?: AgentTriggerWait;
 }
 
 export type AgentTriggerProducerLeaseStatus =
@@ -510,7 +518,7 @@ export interface AgentTriggerDeliveryMethods {
     delivery: Pick<AgentTriggerDeliveryRecord, 'id' | 'batchMemberIds'>,
   ) => Promise<AgentTriggerDeliveryRecord[]>;
   releaseAgentTriggerDelivery: (
-    input: AgentTriggerDeliveryFence & { availableAt: Date },
+    input: AgentTriggerDeliveryFence & { availableAt: Date; wait?: AgentTriggerWait },
   ) => Promise<boolean>;
   beginAgentTriggerDeliveryAttempt: (
     input: AgentTriggerDeliveryFence & { now: Date },
@@ -521,8 +529,32 @@ export interface AgentTriggerDeliveryMethods {
       attempt: number;
       availableAt: Date;
       completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
     },
   ) => Promise<boolean | 'expedited'>;
+  /**
+   * How many deliveries wait to start a run, for the owner and for one source of theirs. A
+   * delivery gathered into another's turn is not one of them. Counted no further than `limit`.
+   */
+  countWaitingAgentTriggerDeliveries: (input: {
+    user: string | Types.ObjectId;
+    sourceId: string;
+    limit: number;
+  }) => Promise<{ user: number; source: number }>;
+  /** The delivery queued last in a lane, whatever became of it, or `null`. */
+  getLastAgentTriggerLaneDelivery: (orderingKey: string) => Promise<AgentTriggerLaneTail | null>;
+  /**
+   * Wakes deliveries put aside until a place frees: for each owner the one longest in line
+   * whose lane is free. `user` asks for one owner; otherwise up to `limit` owners after the
+   * `after` cursor. Answers how many
+   * it woke, how many owners it found waiting, and the cursor to go on from, absent at the end.
+   */
+  wakeParkedAgentTriggerDeliveries: (input: {
+    now: Date;
+    limit: number;
+    user?: string | Types.ObjectId;
+    after?: string;
+  }) => Promise<{ woken: number; owners: number; after?: string }>;
   completeAgentTriggerDelivery: (
     input: AgentTriggerDeliveryFence & {
       attempt: number;
@@ -679,6 +711,7 @@ export interface AgentTriggerDeliveryMethods {
       attempt: number;
       error: AgentTriggerDeliveryFailure;
       availableAt: Date;
+      wait?: AgentTriggerWait;
     },
   ) => Promise<boolean>;
   deadLetterAgentTriggerDelivery: (
@@ -864,6 +897,23 @@ function toDeadLetter(row: DeadLetterRow): AgentTriggerDeadLetter {
   };
 }
 
+/** What a delivery's wait says for its present requeue generation; an earlier one's is void. */
+function currentWait(
+  delivery: Pick<IAgentTriggerDelivery, 'wait' | 'requeueCount'>,
+): AgentTriggerWait | undefined {
+  return delivery.wait?.requeues === (delivery.requeueCount ?? 0) ? delivery.wait : undefined;
+}
+
+/** Whether a delivery is put aside until a place frees, and not given another time since. */
+function isParked(
+  delivery: Pick<IAgentTriggerDelivery, 'status' | 'availableAt' | 'wait' | 'requeueCount'>,
+): boolean {
+  return (
+    delivery.status === 'pending' &&
+    currentWait(delivery)?.parkedUntil?.getTime() === delivery.availableAt.getTime()
+  );
+}
+
 function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
   if (delivery._id == null || delivery.createdAt == null) {
     throw new Error('Persisted agent trigger delivery is missing its identity or creation time');
@@ -875,6 +925,7 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     delivery.requiredWorkerCapability != null && delivery.status !== 'succeeded'
       ? delivery.capabilityStatus
       : undefined;
+  const wait = currentWait(delivery);
   const projectedStatus =
     shieldedCapability == null ? delivery.status : capabilityStatusProjection[shieldedCapability];
   return {
@@ -915,6 +966,7 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     ...(delivery.requeueCount != null && {
       requeueCount: delivery.requeueCount,
     }),
+    ...(wait != null && { wait }),
     ...(delivery.updatedAt != null && { updatedAt: delivery.updatedAt }),
     ...(delivery.envelopeBytes != null && {
       envelopeBytes: delivery.envelopeBytes,
@@ -2135,6 +2187,7 @@ export function createAgentTriggerDeliveryMethods(
               $unset: {
                 settledAt: 1,
                 expiresAt: 1,
+                'wait.parkedUntil': 1,
                 ...(hasCapabilityLifecycle
                   ? {}
                   : { capabilityLeaseBy: 1, capabilityLeaseUntil: 1, capabilityClaimToken: 1 }),
@@ -2163,6 +2216,8 @@ export function createAgentTriggerDeliveryMethods(
       .findOne({
         orderingKey: delivery.orderingKey,
         laneSequence: { $lt: delivery.laneSequence },
+        /** One that failed for good has no turn to keep, however long it is still to be settled. */
+        'lastError.retryable': { $ne: false },
         $or: [
           {
             requiredWorkerCapability: { $exists: false },
@@ -2185,7 +2240,7 @@ export function createAgentTriggerDeliveryMethods(
       })
       .sort({ laneSequence: 1 })
       .select(
-        'availableAt claimAvailableAt leaseUntil capabilityLeaseUntil status capabilityStatus handling.status',
+        'availableAt claimAvailableAt leaseUntil capabilityLeaseUntil status capabilityStatus handling.status requeueCount wait',
       )
       .lean<
         Pick<
@@ -2197,6 +2252,8 @@ export function createAgentTriggerDeliveryMethods(
           | 'status'
           | 'capabilityStatus'
           | 'handling'
+          | 'requeueCount'
+          | 'wait'
         >
       >();
     if (earlier == null) {
@@ -2204,6 +2261,7 @@ export function createAgentTriggerDeliveryMethods(
     }
     const shieldedCapability = earlier.capabilityStatus != null;
     const leaseUntil = shieldedCapability ? earlier.capabilityLeaseUntil : earlier.leaseUntil;
+    const wait = earlier.status === 'succeeded' ? undefined : currentWait(earlier);
     return {
       availableAt: shieldedCapability
         ? (earlier.claimAvailableAt ?? earlier.availableAt)
@@ -2213,6 +2271,8 @@ export function createAgentTriggerDeliveryMethods(
         earlier.handling?.status === 'started' && {
           reason: 'active_handling' as const,
         }),
+      ...(wait != null && { startBy: wait.by }),
+      ...(isParked(earlier) && { parked: true as const }),
     };
   }
 
@@ -2526,6 +2586,7 @@ export function createAgentTriggerDeliveryMethods(
       availableAt: Date;
       attempt?: number;
       completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
     },
   ): Promise<boolean | 'expedited'> {
     const attemptFence = input.attempt == null ? {} : { attempts: input.attempt };
@@ -2551,7 +2612,8 @@ export function createAgentTriggerDeliveryMethods(
               status: profile.status,
               ...('capabilityStatus' in profile && { capabilityStatus: profile.capabilityStatus }),
               availableAt,
-              claimAvailableAt: availableAt,
+              /** A delivery that waits for a place keeps the turn it first came with. */
+              ...(input.wait == null ? { claimAvailableAt: availableAt } : { wait: input.wait }),
             },
             ...(input.completionSettleUntil != null && {
               $min: { completionSettleUntil: input.completionSettleUntil },
@@ -2575,8 +2637,170 @@ export function createAgentTriggerDeliveryMethods(
     return false;
   }
 
+  async function countWaitingAgentTriggerDeliveries({
+    user,
+    sourceId,
+    limit,
+  }: Parameters<AgentTriggerDeliveryMethods['countWaitingAgentTriggerDeliveries']>[0]): Promise<{
+    user: number;
+    source: number;
+  }> {
+    const waiting = {
+      user,
+      status: { $in: ['staging' as const, 'pending' as const, 'leased' as const] },
+      'wait.by': { $exists: true },
+      'lastError.retryable': { $ne: false },
+    };
+    const [all, source] = await Promise.all([
+      Delivery().countDocuments(waiting, { limit }),
+      Delivery().countDocuments({ ...waiting, 'envelope.event.source.id': sourceId }, { limit }),
+    ]);
+    return { user: all, source };
+  }
+
+  async function getLastAgentTriggerLaneDelivery(
+    orderingKey: string,
+  ): Promise<AgentTriggerLaneTail | null> {
+    const last = await Delivery()
+      .findOne({ orderingKey, batchRootId: { $exists: false } })
+      .sort({ laneSequence: -1 })
+      .select('-_id status settledAt lastError availableAt requeueCount wait')
+      .lean<
+        Pick<
+          IAgentTriggerDelivery,
+          'status' | 'settledAt' | 'lastError' | 'availableAt' | 'requeueCount' | 'wait'
+        >
+      >();
+    if (last == null) return null;
+    const { status, settledAt, lastError } = last;
+    const wait = currentWait(last);
+    return {
+      status,
+      ...(settledAt != null && { settledAt }),
+      ...(lastError != null && { lastError }),
+      ...(wait != null && { startBy: wait.by }),
+      ...(isParked(last) && { parked: true as const }),
+    };
+  }
+
+  const parkedAt = (now: Date): QueryFilter<IAgentTriggerDelivery> => ({
+    status: 'pending',
+    'wait.parkedUntil': { $gt: now },
+  });
+
+  async function wakeParkedAgentTriggerDeliveries({
+    now,
+    limit,
+    user,
+    after,
+  }: Parameters<AgentTriggerDeliveryMethods['wakeParkedAgentTriggerDeliveries']>[0]): Promise<{
+    woken: number;
+    owners: number;
+    after?: string;
+  }> {
+    const parked = parkedAt(now);
+    let cursor = after;
+    let woken = 0;
+    let owners = 0;
+    if (user != null) {
+      return { woken: (await wakeFirstParked(user, now, true)) ? 1 : 0, owners: 1 };
+    }
+    while (owners < limit) {
+      const next = await Delivery()
+        .findOne({
+          ...parked,
+          ...(cursor != null && { user: { $gt: new mongoose.Types.ObjectId(cursor) } }),
+        })
+        .sort({ user: 1, claimAvailableAt: 1, _id: 1 })
+        .select('user')
+        .lean<Pick<IAgentTriggerDelivery, 'user'>>();
+      if (next == null) {
+        return { woken, owners };
+      }
+      owners += 1;
+      cursor = String(next.user);
+      if (await wakeFirstParked(next.user, now, false)) {
+        woken += 1;
+      }
+    }
+    return { woken, owners, after: cursor };
+  }
+
+  /**
+   * Moves the owner's longest waiting delivery whose lane is free, and only `availableAt`. Rows
+   * are read as they are needed, so a long line costs no more than the part that cannot start.
+   * One place wakes one run: whoever comes second to a row wakes no other. Without a place that
+   * `freed` just now, a run woken moments ago is let try first; only its time is looked at, so a
+   * server that goes away with it holds nobody up for longer.
+   */
+  async function wakeFirstParked(
+    user: string | Types.ObjectId,
+    now: Date,
+    freed: boolean,
+  ): Promise<boolean> {
+    const rows = Delivery()
+      .find({ ...parkedAt(now), user })
+      .sort({ claimAvailableAt: 1, _id: 1 })
+      .select('orderingKey laneSequence availableAt status requeueCount wait')
+      .lean<
+        Array<
+          Pick<
+            IAgentTriggerDelivery,
+            | '_id'
+            | 'orderingKey'
+            | 'laneSequence'
+            | 'availableAt'
+            | 'status'
+            | 'requeueCount'
+            | 'wait'
+          >
+        >
+      >()
+      .cursor({ batchSize: WAKE_BATCH });
+    /** Lanes held by a run that is going or due by itself: nothing parked in them can start. */
+    const held = new Set<string>();
+    try {
+      for await (const row of rows) {
+        /** A server that does not know the field may have given the row another time since. */
+        if (held.has(row.orderingKey) || !isParked(row)) continue;
+        const earlier = await findEarlierAgentTriggerDelivery(row);
+        if (earlier != null) {
+          if (!earlier.parked) held.add(row.orderingKey);
+          continue;
+        }
+        if (!freed && (await isTrying(user, now))) return false;
+        const parkedUntil = row.wait?.parkedUntil;
+        const moved = await Delivery().updateOne(
+          {
+            _id: row._id,
+            status: 'pending',
+            availableAt: parkedUntil,
+            'wait.parkedUntil': parkedUntil,
+          },
+          { $set: { availableAt: now }, $unset: { 'wait.parkedUntil': 1 } },
+        );
+        return moved.modifiedCount === 1;
+      }
+    } finally {
+      await rows.close();
+    }
+    return false;
+  }
+
+  /** Whether a run of the owner's that was refused a place was just woken to try again. */
+  async function isTrying(user: string | Types.ObjectId, now: Date): Promise<boolean> {
+    const trying = await Delivery().exists({
+      user,
+      status: { $in: ['pending', 'leased'] },
+      availableAt: { $gt: new Date(now.getTime() - WAKE_TRY_MS), $lte: now },
+      'wait.refusedAt': { $exists: true },
+      'wait.parkedUntil': { $exists: false },
+    });
+    return trying != null;
+  }
+
   async function releaseAgentTriggerDelivery(
-    input: AgentTriggerDeliveryFence & { availableAt: Date },
+    input: AgentTriggerDeliveryFence & { availableAt: Date; wait?: AgentTriggerWait },
   ): Promise<boolean> {
     return (await releaseWaitingDelivery(input)) !== false;
   }
@@ -2611,6 +2835,7 @@ export function createAgentTriggerDeliveryMethods(
       attempt: number;
       availableAt: Date;
       completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
     },
   ): Promise<boolean | 'expedited'> {
     if (!Number.isSafeInteger(input.attempt) || input.attempt <= 0) {
@@ -2661,6 +2886,7 @@ export function createAgentTriggerDeliveryMethods(
             capabilityLeaseUntil: 1,
             capabilityClaimToken: 1,
             lastError: 1,
+            wait: 1,
             ...(awaitsTerminalHandling && { expiresAt: 1 }),
           },
           $push: {
@@ -5050,6 +5276,7 @@ export function createAgentTriggerDeliveryMethods(
       attempt: number;
       error: AgentTriggerDeliveryFailure;
       availableAt: Date;
+      wait?: AgentTriggerWait;
     },
   ): Promise<boolean> {
     return retryDelivery(input);
@@ -5072,7 +5299,7 @@ export function createAgentTriggerDeliveryMethods(
         ...recoveredAttempt,
         status,
         availableAt: input.availableAt,
-        claimAvailableAt: input.availableAt,
+        ...(input.wait == null ? { claimAvailableAt: input.availableAt } : { wait: input.wait }),
         lastError: error,
       },
       $unset: {
@@ -5180,6 +5407,7 @@ export function createAgentTriggerDeliveryMethods(
         leaseUntil: 1,
         claimToken: 1,
         ...((input.expiresAt == null || deferExpiry) && { expiresAt: 1 }),
+        wait: 1,
       },
       $push: {
         history: {
@@ -5976,6 +6204,9 @@ export function createAgentTriggerDeliveryMethods(
     findEarlierAgentTriggerDelivery,
     getAgentTriggerDeliveryBatch,
     releaseAgentTriggerDelivery,
+    wakeParkedAgentTriggerDeliveries,
+    countWaitingAgentTriggerDeliveries,
+    getLastAgentTriggerLaneDelivery,
     beginAgentTriggerDeliveryAttempt,
     deferAgentTriggerDeliveryAttempt,
     completeAgentTriggerDelivery,

@@ -19,7 +19,8 @@ const failureSchema = new Schema(
 
 const historySchema = new Schema(
   {
-    attempt: { type: Number, required: true, min: 1 },
+    /** 0 for a delivery that was given up before any attempt. */
+    attempt: { type: Number, required: true, min: 0 },
     outcome: { type: String, enum: ['succeeded', 'retry', 'dead'], required: true },
     at: { type: Date, required: true },
     workerId: { type: String, required: true },
@@ -134,6 +135,17 @@ const actorDetachedActionSchema = new Schema(
     settledAt: { type: Date },
     result: { type: String, maxlength: 32_768 },
     error: { type: String, maxlength: 2_048 },
+  },
+  { _id: false },
+);
+
+const waitSchema = new Schema(
+  {
+    by: { type: Date, required: true },
+    requeues: { type: Number, required: true, min: 0 },
+    refusedAt: { type: Date },
+    clear: { type: Number, min: 0 },
+    parkedUntil: { type: Date },
   },
   { _id: false },
 );
@@ -266,6 +278,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     /** Deadline of a dead batch root, armed into expiresAt once its members are settled. */
     deadLetterExpiresAt: { type: Date },
     requeueCount: { type: Number, default: 0, min: 0 },
+    wait: { type: waitSchema },
     stagingRecoveryAt: { type: Date },
     laneCleanupPendingAt: { type: Date },
     wakeRequestedAt: { type: Date },
@@ -315,6 +328,15 @@ triggerDeliverySchema.index(
 triggerDeliverySchema.index(
   { orderingKey: 1, coalesceKey: 1, status: 1, coalesceUntil: 1 },
   { sparse: true },
+);
+/** Deliveries put aside until a place frees, by owner and turn. Partial on those alone: the
+ *  field goes when a delivery is woken, claimed or settled. */
+triggerDeliverySchema.index(
+  { user: 1, claimAvailableAt: 1, _id: 1 },
+  {
+    name: 'trigger_delivery_parked',
+    partialFilterExpression: { 'wait.parkedUntil': { $exists: true } },
+  },
 );
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
 /** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads
