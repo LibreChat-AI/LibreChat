@@ -32,6 +32,7 @@ const {
   createRunCharges,
   awaitRunStorage,
   createRunSecrets,
+  createProgramRunner,
   createRunQueueClient,
   createRunViolationReport,
   createRunSignInClient,
@@ -67,6 +68,8 @@ const { readHostSettings, runSignIn } = require('./services/Agents/host');
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
 
+const findUser = async (id) => withSourceIdentity(await db.findUser({ _id: id }));
+
 /** Asks the web process, once the settings that say where it is were read. */
 let ask;
 
@@ -101,7 +104,7 @@ const mount = (app, appConfig) => {
   const tracking = createProductTrackingMiddleware(appConfig.config?.telemetry);
   const intake = createRunIntake({
     admitWorker: admitBackgroundResponse,
-    findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
+    findUser,
     turns: { signIn: runSignIn.client },
     secrets: () => ask && createRunSecrets(ask),
     report: () => ask && createRunViolationReport(ask),
@@ -172,8 +175,14 @@ const open = async ({ config, settings, address }) => {
   await getAgentCheckpointer(agents.checkpointer);
 };
 
+const programs = (settings, { mcpConfig }) => {
+  const servers = initializeMCPs.withPluginServers(mcpConfig ?? {});
+  return createProgramRunner(settings, { servers: () => servers, findUser });
+};
+
 startRunHost({
   open,
+  programs,
   mount,
   prepare,
   env: process.env,

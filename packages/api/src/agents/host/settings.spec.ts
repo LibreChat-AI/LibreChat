@@ -13,6 +13,8 @@ const host = {
   queueTimeoutMs: 5000,
   tokenTimeoutMs: 6000,
   ticketGraceMs: 7000,
+  programPingMs: 15000,
+  programIdleMs: 45000,
 };
 
 const env = { AGENT_SIGNING_KEY: 'signing-key-'.repeat(4), JWT_SECRET: 'login-key-'.repeat(4) };
@@ -39,6 +41,8 @@ describe('readRunHostSettings', () => {
       queueTimeoutMs: 5000,
       tokenTimeoutMs: 6000,
       ticketGraceMs: 7000,
+      programPingMs: 15000,
+      programIdleMs: 45000,
     });
   });
 
@@ -50,6 +54,11 @@ describe('readRunHostSettings', () => {
     );
     writeFileSync(tokenFile, '\n');
     expect(() => read({ host }, true)).toThrow('holds no token');
+  });
+
+  it('refuses to end the connection of a program before the next sign of it is due', () => {
+    writeFileSync(tokenFile, next);
+    expect(() => read({ host: { ...host, programIdleMs: 20000 } }, true)).toThrow('programIdleMs');
   });
 
   it('refuses a token that the other process would not accept', () => {

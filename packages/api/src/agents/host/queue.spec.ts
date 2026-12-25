@@ -87,6 +87,8 @@ describe('work a run queues from another process', () => {
       queueTimeoutMs: 5000,
       tokenTimeoutMs: 5000,
       ticketGraceMs: 1000,
+      programPingMs: 15000,
+      programIdleMs: 45000,
     };
     await client.wake({ deliveryKeys: ['key-1'] });
     expect(expediteCompletionWakeups).toHaveBeenCalledTimes(1);

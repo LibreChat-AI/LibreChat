@@ -53,6 +53,7 @@
   "limits/resume-empty-balance": 3,
   "limits/resume-low-balance": 3,
   "limits/resume-two-at-once": 6,
+  "program/chat": 3,
   "setup/full-chat": 3,
   "setup/handoff-without-its-server-chat": 3,
   "subagents/child-of-a-child-chat": 3,

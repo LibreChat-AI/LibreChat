@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { TokenMethods, TenantContext } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -21,6 +23,7 @@ import type {
 import type { RunServerQuestion, RunServers, RunTokenQuestion } from '~/agents/host/context';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { FlowStateManager } from '~/flow/manager';
+import type { ProgramStarter } from './program';
 import type { FlowState } from '~/flow/types';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -67,6 +70,7 @@ import {
 } from '~/schedules/bearer';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { isStdioOptions, readProgramValues } from './program';
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { getRunSecrets } from '~/agents/host/context';
@@ -116,6 +120,15 @@ export class MCPConnectionFactory {
   protected readonly serverConfig: t.MCPOptions;
   /** Unresolved definition used for lifecycle fencing across request-specific substitutions. */
   protected readonly serverDefinition: t.MCPOptions;
+  /** Set at start in a web process whose programs run in the agent host. */
+  private static programs?: ProgramStarter;
+
+  /** Has the programs of all MCP servers started this way from now on, instead of in this process. */
+  static runProgramsWith(programs: ProgramStarter): void {
+    MCPConnectionFactory.programs = programs;
+  }
+
+  protected readonly startProgram?: (server: StdioServerParameters) => Transport;
   protected readonly logPrefix: string;
   protected readonly useOAuth: boolean;
   protected readonly useSSRFProtection: boolean;
@@ -496,6 +509,7 @@ export class MCPConnectionFactory {
         ...(this.cycles && { cycles: this.cycles }),
         ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
         ...(this.operationLimits && { operationLimits: this.operationLimits }),
+        ...(this.startProgram && { startProgram: this.startProgram }),
         ...(this.directBearerRecoveryEnabled && { directBearerRecoveryEnabled: true }),
       });
 
@@ -700,6 +714,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
     });
 
     unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
@@ -747,6 +762,27 @@ export class MCPConnectionFactory {
     return null;
   }
 
+  /** Unset where the program runs in this process, and for a server that is no program. */
+  private static placeProgram(
+    { serverName, serverConfig, serverDefinition }: t.BasicConnectionOptions,
+    filled: t.MCPOptions,
+    context?: t.UserConnectionContext,
+  ): ((server: StdioServerParameters) => Transport) | undefined {
+    const { programs } = MCPConnectionFactory;
+    const declared = serverDefinition ?? serverConfig;
+    if (!programs || !isStdioOptions(filled)) return;
+    if (!isStdioOptions(declared) || !isStdioOptions(serverConfig)) return;
+    const user = context?.user;
+    const values = readProgramValues({
+      user,
+      declared,
+      prepared: serverConfig,
+      body: context?.requestBody,
+      customUserVars: context?.customUserVars,
+    });
+    return (server) => programs({ serverName, user, server, values });
+  }
+
   protected constructor(
     basic: t.BasicConnectionOptions,
     options?: t.OAuthConnectionOptions | t.UserConnectionContext,
@@ -763,6 +799,7 @@ export class MCPConnectionFactory {
           customUserVars: options?.customUserVars,
         });
     this.serverName = basic.serverName;
+    this.startProgram = MCPConnectionFactory.placeProgram(basic, this.serverConfig, options);
     assertCredentialHosts({
       serverName: this.serverName,
       definition: this.serverDefinition,
@@ -937,6 +974,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
       ...(this.directBearerRecoveryEnabled && {
         directBearerRecoveryEnabled: true,
       }),

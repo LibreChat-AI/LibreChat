@@ -28,6 +28,8 @@ const settings = {
   queueTimeoutMs: 2_000,
   tokenTimeoutMs: 1_000,
   ticketGraceMs: 0,
+  programPingMs: 15_000,
+  programIdleMs: 45_000,
 };
 
 let mongo: MongoMemoryServer;
