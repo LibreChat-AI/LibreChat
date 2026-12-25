@@ -10,8 +10,7 @@ const A_PRIVATE_MARKER = 'A-private-conversation-marker';
 async function registerSecondaryUser(page: Page, user: User) {
   await page.goto('/', { timeout: 10000 });
   await page.waitForURL(/\/login/, { timeout: 10000 });
-  await register(page, user);
-  await page.waitForURL(/\/c\/new/, { timeout: 10000 });
+  await register(page, user, /\/c\/new/);
 }
 
 /** Register the secondary user in a throwaway context, then log in within `page`. */

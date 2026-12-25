@@ -12,7 +12,7 @@ dotenv.config();
 const timeout = Number(process.env.E2E_AUTH_TIMEOUT ?? 15000);
 const chromiumChannel = process.env.E2E_CHROMIUM_CHANNEL || undefined;
 
-export async function submitRegistration(page: Page, user: User) {
+export async function submitRegistration(page: Page, user: User, landing?: string | RegExp) {
   await page.getByLabel('Full name').click();
   await page.getByLabel('Full name').fill(user.name);
   await page.getByLabel('Email').click();
@@ -22,12 +22,13 @@ export async function submitRegistration(page: Page, user: User) {
   await page.getByTestId('password').fill(user.password);
   await page.getByTestId('confirm_password').click();
   await page.getByTestId('confirm_password').fill(user.password);
-  await sendRegistration(page, timeout);
+  await sendRegistration(page, timeout, landing);
 }
 
-export async function register(page: Page, user: User) {
+/** Signs up from the login page, and waits until the app has been at `landing` afterwards. */
+export async function register(page: Page, user: User, landing: string | RegExp) {
   await page.getByRole('link', { name: 'Sign up' }).click();
-  await submitRegistration(page, user);
+  await submitRegistration(page, user, landing);
 }
 
 export async function login(page: Page, user: User) {
@@ -80,8 +81,7 @@ async function authenticate(config: FullConfig, user: User) {
     console.log('🤖: ✔️  localStorage: set Nav as Visible', storageState);
 
     await page.goto(baseURL, { timeout });
-    await register(page, user);
-    await page.waitForURL(conversationURL, { timeout });
+    await register(page, user, conversationURL);
     console.log('🤖: ✔️  user successfully registered');
 
     await page.goto(loginURL, { timeout });
