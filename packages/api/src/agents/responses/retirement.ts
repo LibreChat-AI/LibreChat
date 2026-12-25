@@ -205,6 +205,14 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         // Best-effort remote cancellation must never hold up or fail retirement.
       }
     };
+    const cancelStopped = (
+      endedRecord: StoredResponseRecord,
+      source: StoredResponseRecord = endedRecord,
+    ) => {
+      if (endedRecord.status === 'cancelled' || endedRecord.status === 'failed') {
+        cancelPaused(source);
+      }
+    };
     const outcome = ({ cancellationRequestedAt }: StoredResponseRecord) =>
       refusal && cancellationRequestedAt == null
         ? { status: 'failed' as const, error: refusal.error }
@@ -258,16 +266,22 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     if (decided?.resume) await deps.releaseDecision?.(decided);
     const retired = await finishRetired(owner, responseId);
     if (retired) {
-      if (retired === 'stopped') cancelPaused(record);
+      if (retired === 'stopped') cancelPaused(record ?? refusal?.record);
       return retired;
     }
     if (!record) throw new Error('Response retirement identity unavailable');
     if (terminal(record)) {
       await recover(record);
+      cancelStopped(record);
       return 'stopped';
     }
     if (record.pendingTerminal) {
-      return terminal(await recover(record)) ? 'stopped' : 'pending';
+      const recovered = await recover(record);
+      if (terminal(recovered)) {
+        cancelStopped(recovered, record);
+        return 'stopped';
+      }
+      return 'pending';
     }
     // A late worker enrolled this run, or a later one, after all: that run settles the response.
     if (refusal && refusal.record.generationCreatedAt !== record.generationCreatedAt)
@@ -296,6 +310,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       }
       if (terminal(record)) {
         await recover(record);
+        cancelStopped(record);
         return 'stopped';
       }
       // The next try decides anew from the response as it is now.
@@ -458,13 +473,13 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     let settled = await deps.storage.read(owner, responseId);
     if (settled && terminal(settled)) {
       await recover(settled);
-      if (settled.status === 'cancelled' || settled.status === 'failed') cancelPaused(record);
+      cancelStopped(settled, record);
       return 'stopped';
     }
     if (settled?.pendingTerminal || settled?.preparedTerminal) {
       const recovered = await recover(settled);
       if (terminal(recovered)) {
-        if (recovered.status === 'cancelled' || recovered.status === 'failed') cancelPaused(record);
+        cancelStopped(recovered, record);
         return 'stopped';
       }
       return 'pending';
@@ -475,7 +490,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     settled = await deps.storage.read(owner, responseId);
     if (settled?.pendingTerminal || settled?.preparedTerminal) settled = await recover(settled);
     if (settled && terminal(settled)) {
-      if (settled.status === 'cancelled' || settled.status === 'failed') cancelPaused(record);
+      cancelStopped(settled, record);
       return 'stopped';
     }
     return 'pending';
