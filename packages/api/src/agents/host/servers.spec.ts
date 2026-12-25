@@ -14,12 +14,12 @@ import {
   InMemoryTokenStore,
   createOAuthMCPServer,
 } from '~/mcp/__tests__/helpers/oauthTestServer';
-import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
 import { markSecret, openServer } from '~/mcp/sealed';
 import { digestToken, mintRunTicket } from './ticket';
 import { FlowStateManager } from '~/flow/manager';
+import { loadCurrentUserVars } from '~/mcp/auth';
 import { createRunQueueRouter } from './queue';
 import { MCPTokenStorage } from '~/mcp/oauth';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -60,6 +60,11 @@ const store = new InMemoryTokenStore();
 const findPluginAuthsByKeys = jest.fn();
 const resolveServers = jest.fn<Promise<Record<string, t.ParsedServerConfig>>, [string, IUser]>();
 const recover = jest.fn();
+const resolveAllowlists = jest.fn(async (_who: { userId: string; role?: string }) => ({
+  useSSRFProtection: false,
+  allowedDomains: [new URL(mcp.url).origin],
+  allowedAddresses: [new URL(mcp.url).host],
+}));
 const changing = jest.fn();
 const ended = new Map<string, number>();
 let flows: FlowStateManager<MCPOAuthTokens | null>;
@@ -110,6 +115,7 @@ beforeAll(async () => {
       },
       servers: {
         recover,
+        resolveAllowlists,
         getFlows: () => flows,
         getManager: () => manager,
         getGraphToken: jest.fn(),
@@ -134,13 +140,6 @@ beforeAll(async () => {
 afterAll(() => new Promise((resolve) => http.close(resolve)));
 
 beforeEach(async () => {
-  jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
-    resolveAllowlists: async () => ({
-      useSSRFProtection: false,
-      allowedDomains: [new URL(mcp.url).origin],
-      allowedAddresses: [new URL(mcp.url).host],
-    }),
-  } as unknown as MCPServersRegistry);
   ended.clear();
   findUser.mockReset().mockResolvedValue(account);
   changing.mockReset().mockResolvedValue(async () => 'published-1');
@@ -360,6 +359,26 @@ describe('what a run may ask for', () => {
     await expect(run(() => secrets.servers.values(['weather']))).rejects.toMatchObject({
       code: 'invalid_token_request',
     });
+  });
+
+  it('is asked for at once before a tool call, without a look at the store', async () => {
+    const saved = [{ pluginKey: 'mcp_notes', authField: 'TOKEN', value: 'v3:mine' }];
+    findPluginAuthsByKeys.mockResolvedValue(saved);
+    const stored = jest.fn();
+    const serverConfig = { ...config, customUserVars: { TOKEN: { title: 'T', description: '' } } };
+    const read = () =>
+      loadCurrentUserVars({
+        serverConfig,
+        userId: 'user-1',
+        serverName: NAME,
+        findPluginAuthsByKeys: stored,
+      });
+    await expect(run(read)).resolves.toEqual({ TOKEN: 'mine' });
+    expect(stored).not.toHaveBeenCalled();
+    findPluginAuthsByKeys.mockResolvedValue([]);
+    await expect(run(read)).rejects.toThrow('which are not set');
+    findPluginAuthsByKeys.mockRejectedValue(new Error('down'));
+    await expect(run(read)).rejects.toThrow('could not be read');
   });
 
   it('has a server inspected again, and says nothing of it', async () => {

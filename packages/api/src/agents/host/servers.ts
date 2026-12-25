@@ -4,6 +4,7 @@ import { Constants } from 'librechat-data-provider';
 import type { AllMethods, IUser, TokenMethods } from '@librechat/data-schemas';
 import type { Router } from 'express';
 import type { StoredSignInOptions, UserConnectionManager } from '~/mcp/UserConnectionManager';
+import type { MCPPrincipal, ParsedServerConfig } from '~/mcp/types';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { RunServers, RunServerQuestion } from './context';
 import type { StoredSignIn } from '~/mcp/MCPConnectionFactory';
@@ -11,7 +12,6 @@ import type { GraphTokenResolver } from '~/utils/graph';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
 import type { FlowStateManager } from '~/flow/manager';
 import type { RunSignInDependencies } from './signin';
-import type { ParsedServerConfig } from '~/mcp/types';
 import type { TicketLedger } from './ledger';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
@@ -106,6 +106,9 @@ export interface RunServerDependencies extends Pick<RunSignInDependencies, 'read
   /** Inspects a server again that did not answer the last time. */
   recover: (name: string, server: ParsedServerConfig, userId: string) => Promise<unknown>;
   getManager: () => Pick<UserConnectionManager, 'openStoredSignIn'>;
+  resolveAllowlists: (
+    who: Pick<MCPPrincipal, 'userId' | 'role'>,
+  ) => Promise<StoredSignInOptions['allowlists']>;
   getFlows: () => FlowStateManager<MCPOAuthTokens | null>;
   getGraphToken: GraphTokenResolver;
   onCredentialsChanging: StoredSignInOptions['onOAuthCredentialsChanging'];
@@ -142,12 +145,15 @@ export function addRunServerCalls(
     if (!server) throw new RunRefusal('server_not_allowed', runId);
     if (getMCPServerGeneration(server) !== generation)
       throw new RunRefusal('server_changed', runId);
-    const [user, values] = await Promise.all([
+    const { role } = admitted.user;
+    const [allowlists, user, values] = await Promise.all([
+      deps.resolveAllowlists({ userId, role }),
       withSession(admitted, server, caller),
       getUserMCPAuthMap({ userId, servers: [name], findPluginAuthsByKeys, throwOnError: true }),
     ]);
     return deps.getManager().openStoredSignIn({
       user,
+      allowlists,
       tokenMethods,
       serverName: name,
       requestBody: body,

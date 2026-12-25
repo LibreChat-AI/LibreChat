@@ -1,8 +1,5 @@
-const { logger, getTenantId } = require('@librechat/data-schemas');
-const {
-  prepareMCPAuthorizationMutation,
-  createOAuthReconnectionTracker,
-} = require('@librechat/api');
+const { logger } = require('@librechat/data-schemas');
+const { createMCPCredentialsChanging, createOAuthReconnectionTracker } = require('@librechat/api');
 const { CacheKeys } = require('librechat-data-provider');
 const { createOAuthReconnectionManager, getFlowStateManager, getMCPManager } = require('~/config');
 const { findToken, updateToken, createToken, deleteTokens } = require('~/models');
@@ -14,18 +11,13 @@ const {
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 
 /** Fences the tool lists of a server while a person's stored sign-in there changes. */
-async function changeCredentials(scope) {
-  const appConfig = await getAppConfig({ tenantId: getTenantId(), userId: scope.userId });
-  return prepareMCPAuthorizationMutation(scope, {
-    invalidateRecoveryGeneration: invalidateCachedTools,
-    persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-    clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-    clearLocalRecovery: (userId, serverName) =>
-      getMCPManager()?.clearCatalogRecoveryState?.(userId, serverName),
-    retryDelaysMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryMs,
-    attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
-  });
-}
+const changeCredentials = createMCPCredentialsChanging({
+  getAppConfig,
+  getManager: getMCPManager,
+  invalidateRecoveryGeneration: invalidateCachedTools,
+  persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+  clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+});
 
 /**
  * Initialize OAuth reconnect manager

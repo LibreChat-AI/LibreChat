@@ -18,5 +18,6 @@ module.exports = {
   getGraphToken: getGraphApiToken,
   onCredentialsChanging: changeCredentials,
   getFlows: () => getFlowStateManager(getLogStores(CacheKeys.FLOWS)),
+  resolveAllowlists: (who) => getMCPServersRegistry().resolveAllowlists(who),
   recover: (...server) => getMCPServersRegistry().recoverServerConfig(...server),
 };

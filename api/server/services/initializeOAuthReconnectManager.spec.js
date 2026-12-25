@@ -1,15 +1,13 @@
 const mockCreateOAuthReconnectionManager = jest.fn();
 const mockGetAppConfig = jest.fn();
-const mockPrepareMCPAuthorizationMutation = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { info: jest.fn(), error: jest.fn() },
-  getTenantId: jest.fn(() => 'tenant-a'),
 }));
 
 jest.mock('@librechat/api', () => ({
   createOAuthReconnectionTracker: (config) => ({ type: 'tracker', config }),
-  prepareMCPAuthorizationMutation: (...args) => mockPrepareMCPAuthorizationMutation(...args),
+  createMCPCredentialsChanging: (deps) => Object.assign(jest.fn(), { deps }),
 }));
 
 jest.mock('librechat-data-provider', () => ({
@@ -47,32 +45,31 @@ describe('initializeOAuthReconnectManager', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockCreateOAuthReconnectionManager.mockResolvedValue(undefined);
-    mockGetAppConfig.mockResolvedValue({
-      mcpSettings: {
-        catalogRecovery: {
-          authorizationFenceRetryMs: [0, 25],
-          authorizationFenceTimeoutMs: 750,
-        },
-      },
-    });
-    mockPrepareMCPAuthorizationMutation.mockResolvedValue(jest.fn());
+    mockGetAppConfig.mockResolvedValue({});
   });
 
-  it('resolves the effective user policy when a reconnect refresh prepares its write', async () => {
+  it('hands the reconnects the callback that reads the settings of their person', async () => {
     await initializeOAuthReconnectManager();
 
     /* Startup reads only the base config for the tracker; the per-user policy stays lazy. */
     expect(mockGetAppConfig).toHaveBeenCalledTimes(1);
     expect(mockGetAppConfig).toHaveBeenCalledWith({ baseOnly: true });
-    expect(mockCreateOAuthReconnectionManager.mock.calls[0][2]).toMatchObject({ type: 'tracker' });
-    const prepareRefresh = mockCreateOAuthReconnectionManager.mock.calls[0][4];
-    const scope = { userId: 'user-1', serverName: 'github' };
-    await prepareRefresh(scope);
+    const [, , tracker, , changing] = mockCreateOAuthReconnectionManager.mock.calls[0];
+    expect(tracker).toMatchObject({ type: 'tracker' });
+    expect(changing).toBe(initializeOAuthReconnectManager.changeCredentials);
 
-    expect(mockGetAppConfig).toHaveBeenCalledWith({ tenantId: 'tenant-a', userId: 'user-1' });
-    expect(mockPrepareMCPAuthorizationMutation).toHaveBeenCalledWith(
-      scope,
-      expect.objectContaining({ retryDelaysMs: [0, 25], attemptTimeoutMs: 750 }),
+    const { getAppConfig } = changing.deps;
+    await getAppConfig({ tenantId: 'tenant-a', userId: 'user-1' });
+    expect(mockGetAppConfig).toHaveBeenLastCalledWith({ tenantId: 'tenant-a', userId: 'user-1' });
+    const { clearMCPAuthorizationFenceRetry, persistMCPAuthorizationFenceRetry } = jest.requireMock(
+      '~/server/services/MCPAuthorizationFenceRetry',
     );
+    expect(changing.deps).toMatchObject({
+      getManager: jest.requireMock('~/config').getMCPManager,
+      clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+      persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+      invalidateRecoveryGeneration: jest.requireMock('~/server/services/Config')
+        .invalidateCachedTools,
+    });
   });
 });

@@ -82,6 +82,11 @@ export type StoredSignInOptions = Pick<
   Required<Pick<t.OAuthConnectionOptions, 'user' | 'onOAuthCredentialsChanging'>> & {
     serverName: string;
     serverConfig: t.ParsedServerConfig;
+    /** Where the servers of this person may be. */
+    allowlists: Pick<
+      t.BasicConnectionOptions,
+      'allowedDomains' | 'allowedAddresses' | 'useSSRFProtection'
+    >;
   };
 
 type ResolvedUserMCPConnectionOptions = Omit<
@@ -1453,6 +1458,7 @@ export abstract class UserConnectionManager {
   public async openStoredSignIn({
     user,
     serverName,
+    allowlists,
     serverConfig,
     requestBody,
     customUserVars,
@@ -1460,11 +1466,7 @@ export abstract class UserConnectionManager {
     onOAuthCredentialsChanging,
     ...stores
   }: StoredSignInOptions): Promise<StoredSignIn> {
-    const { allowedDomains, allowedAddresses, useSSRFProtection } =
-      await MCPServersRegistry.getInstance().resolveAllowlists({
-        userId: user.id,
-        role: user.role,
-      });
+    const { allowedDomains, allowedAddresses, useSSRFProtection } = allowlists;
     /** Nothing of a sign-in is sent with the server's own headers, which may need more to resolve. */
     const resolved = await this.assertResolvedRuntimeConfigAllowed({
       config: {

@@ -155,6 +155,32 @@ describe('the settings of a run that was handed over', () => {
     await expect(run(() => readKey(service))).resolves.toBe('new');
   });
 
+  it('are used once they arrive, by a reader of the same cached settings', async () => {
+    const files = {
+      type: 'streamable-http',
+      url: 'https://files.example.com/mcp',
+      apiKey: { source: 'admin', authorization_type: 'bearer', key: replaced },
+    };
+    const deps = createDeps();
+    const [layer] = keyed(old);
+    deps.getApplicableConfigs.mockResolvedValue([
+      { ...layer, overrides: { mcpServers: { files } } },
+    ]);
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    const read = async () => {
+      const server = (await service.getAppConfig(user)).mcpConfig?.files;
+      return server && 'apiKey' in server ? server.apiKey?.key : undefined;
+    };
+    ask.mockRejectedValue(new Error('unavailable'));
+    await expect(run(read)).resolves.toBe('');
+    await expect(run(read)).resolves.toBe('');
+    const reads = deps.getApplicableConfigs.mock.calls.length;
+    ask.mockResolvedValue({ [replaced]: 'new' });
+    await expect(run(read)).resolves.toBe('new');
+    expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(reads);
+  });
+
   it('are not asked for while the run knows every key, nor in one process', async () => {
     const deps = createDeps();
     deps.getApplicableConfigs.mockResolvedValue(keyed(old));

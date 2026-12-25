@@ -8,6 +8,7 @@ import type { GenericTool } from '@librechat/agents';
 import type { RequestHandler } from 'express';
 import type { ParsedServerConfig } from './types';
 import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
+import { getRunSecrets } from '~/agents/host/context';
 import { getPluginAuthMap } from '~/agents/auth';
 
 /** Reads one server's customUserVars from a `getUserMCPAuthMap` result */
@@ -47,12 +48,15 @@ export async function loadCurrentUserVars({
 }): Promise<Record<string, string>> {
   let saved: Record<string, string> | undefined;
   try {
-    const auths = await getUserMCPAuthMap({
-      userId,
-      servers: [serverName],
-      findPluginAuthsByKeys,
-      throwOnError: true,
-    });
+    /** A server with variables of its own has values as a rule, so no look at the store first. */
+    const auths =
+      (await getRunSecrets()?.servers.values([`${Constants.mcp_prefix}${serverName}`])) ??
+      (await getUserMCPAuthMap({
+        userId,
+        servers: [serverName],
+        findPluginAuthsByKeys,
+        throwOnError: true,
+      }));
     saved = getServerCustomUserVars(auths, serverName);
   } catch {
     throw new McpError(

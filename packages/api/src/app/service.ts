@@ -823,6 +823,8 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     try {
       const settings = await getRunSecrets()?.settings();
       settings?.forEach((secret, stored) => grant.settings.set(stored, secret));
+      /** What was decrypted before may lack a credential that is known only now. */
+      runConfigs.delete(grant);
     } catch (error) {
       logger.warn("[getAppConfig] A run's settings were not opened", getSafeErrorMetadata(error));
       return false;
