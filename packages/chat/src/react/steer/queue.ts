@@ -35,6 +35,8 @@ export const queuedMessagesByConvoId: Family<QueuedMessage[]> = atomFamily(
 /** First-turn rows awaiting the reply that names their conversation. */
 const firstQueues = atom<ReadonlyMap<string, QueuedMessage[]>>(new Map());
 
+const releaseHeldRow = ({ heldFirstTurn: _held, ...row }: QueuedMessage): QueuedMessage => row;
+
 export function detachFirstQueue(
   store: QueueStore,
   request: string,
@@ -42,11 +44,11 @@ export function detachFirstQueue(
 ): boolean {
   const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
   const queue = store.get(composer);
-  const rows = queue.filter((row) => !row.refusedFirstTurn);
+  const rows = queue.filter((row) => row.heldFirstTurn == null);
   if (!rows.length) return false;
   store.set(
     composer,
-    queue.filter((row) => row.refusedFirstTurn),
+    queue.filter((row) => row.heldFirstTurn != null),
   );
   if (conversationId) {
     store.set(queuedMessagesByConvoId(conversationId), (current) =>
@@ -60,24 +62,66 @@ export function detachFirstQueue(
   return true;
 }
 
+/** Rows held for a request that turns out to have started a chat belong to that chat. */
+function moveHeldRows(store: QueueStore, request: string, conversationId: string): void {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const queue = store.get(composer);
+  const rows = queue.filter((row) => row.heldFirstTurn?.request === request);
+  if (!rows.length) return;
+  store.set(
+    composer,
+    queue.filter((row) => row.heldFirstTurn?.request !== request),
+  );
+  store.set(queuedMessagesByConvoId(conversationId), (current) =>
+    mergeQueuedMessages(rows.map(releaseHeldRow), current),
+  );
+}
+
+/**
+ * Ends the wait of a first turn's rows: into the chat its request started, or with no chat to
+ * name, back to the new composer for the user to send. Returns whether rows were waiting.
+ */
 export function settleFirstQueue(
   store: QueueStore,
   request: string,
   conversationId: string | null,
+  replyId = '',
 ): boolean {
   const pending = store.get(firstQueues);
   const rows = pending.get(request);
-  if (!rows) return false;
+  if (!rows) {
+    if (conversationId != null) moveHeldRows(store, request, conversationId);
+    return false;
+  }
   const remaining = new Map(pending);
   remaining.delete(request);
   store.set(firstQueues, remaining);
   const target = queuedMessagesByConvoId(conversationId ?? Constants.NEW_CONVO);
   const recovered =
     conversationId == null
-      ? rows.map((row) => ({ ...row, needsExplicitSend: true, refusedFirstTurn: true as const }))
+      ? rows.map((row) => ({
+          ...row,
+          needsExplicitSend: true,
+          heldFirstTurn: { request, replyId },
+        }))
       : rows;
   store.set(target, (current) => mergeQueuedMessages(recovered, current));
   return true;
+}
+
+/** A first send from the screen that still shows a failed turn retries it: the rows held for
+ * that turn join the retry, so they follow the chat it creates. */
+export function adoptFirstQueue(store: QueueStore, messages: TMessage[] | undefined): void {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const queue = store.get(composer);
+  const shown = new Set(messages?.map((message) => message.messageId));
+  const isShown = (row: QueuedMessage) =>
+    row.heldFirstTurn != null && shown.has(row.heldFirstTurn.replyId);
+  if (!queue.some(isShown)) return;
+  store.set(
+    composer,
+    queue.map((row) => (isShown(row) ? releaseHeldRow(row) : row)),
+  );
 }
 
 /** Monotonic client knowledge of terminal server queue receipts. Admission

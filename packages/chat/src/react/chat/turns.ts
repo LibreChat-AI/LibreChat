@@ -35,6 +35,7 @@ import { mergeReplies } from '../../core/turns/replies';
 import { resolveSubmittedReasoning } from './reasoning';
 import { activeUsageResponseIdFamily } from '../usage';
 import { isSubmittingFamily } from '../submission';
+import { adoptFirstQueue } from '../steer/queue';
 import { isHistoryRevalidating } from './guards';
 
 /**
@@ -352,6 +353,9 @@ export function useTurns(
      *  send never has to unwind the guard, and `ask` runs to completion synchronously, which is
      *  the whole window it has to cover. */
     askInFlightRef.current = true;
+    if (turn.newChatPath != null) {
+      adoptFirstQueue(store, cachedMessages);
+    }
     setSubmissionStart(Date.now());
     store.set(launchedConversationFamily(index), submission.conversation);
     setSubmission(submission);
