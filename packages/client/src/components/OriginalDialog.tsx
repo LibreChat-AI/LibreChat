@@ -127,6 +127,10 @@ export const useNestedPopoverStyle = (): React.CSSProperties | undefined => {
  *  popovers carry `data-open` instead of `data-state`. */
 const radixLayers = '[role="dialog"][data-state], [role="alertdialog"][data-state]';
 
+/** An expanded trigger that declares a popup. A button that only unfolds a list or a section is
+ *  expanded too, but what it shows is part of the dialog. */
+const openPopupTrigger = '[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"])';
+
 /**
  * Whether Escape belongs to something inside the dialog rather than the dialog
  * itself: a trigger whose popover is open, focus inside the popup an open trigger
@@ -135,16 +139,13 @@ const radixLayers = '[role="dialog"][data-state], [role="alertdialog"][data-stat
  */
 const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   const activeElement = ownerDocument.activeElement;
-  if (activeElement?.getAttribute('aria-expanded') === 'true') {
+  if (activeElement?.matches(openPopupTrigger)) {
     return true;
   }
   /** A popup with a plain field in it, such as a multi-select's filter, is neither a listbox
-   *  nor a combobox; its open trigger names it. Only a trigger that declares a popup counts: an
-   *  expanded disclosure (a collapsible section) is part of the dialog. A Radix trigger names its
-   *  dialog the same way, and that layer closes on Escape itself. */
-  const triggers = ownerDocument.querySelectorAll(
-    '[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"])[aria-controls]',
-  );
+   *  nor a combobox; its open trigger names it. A Radix trigger names its dialog the same way,
+   *  and that layer closes on Escape itself. */
+  const triggers = ownerDocument.querySelectorAll(`${openPopupTrigger}[aria-controls]`);
   for (const trigger of triggers) {
     const ids = trigger.getAttribute('aria-controls')?.split(/\s+/) ?? [];
     for (const id of ids) {
