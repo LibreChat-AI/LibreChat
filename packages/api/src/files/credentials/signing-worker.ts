@@ -157,17 +157,18 @@ async function addIngredient(
 async function addLineage(builder: WasmBuilder, job: SignJob, lineage: Lineage): Promise<void> {
   const parent = job.parent ?? { data: job.original, type: job.originalType };
   const whole = lineage === 'original';
+  /* Added before the parent: after one named without its bytes, the module adds a second. */
+  if (job.parent) {
+    const component = { title: 'Original image', relationship: 'componentOf' as const };
+    const data = whole || lineage === 'service' ? job.original : undefined;
+    await addIngredient(builder, component, job.originalType, data);
+  }
   await addIngredient(
     builder,
     { title: job.parent ? 'Source image' : 'Original image', relationship: 'parentOf' },
     parent.type,
     whole || lineage === 'source' ? parent.data : undefined,
   );
-  /* Only with its bytes: beside a parent named without them, the module adds a second parent. */
-  if (job.parent && job.original && (whole || lineage === 'service')) {
-    const component = { title: 'Original image', relationship: 'componentOf' as const };
-    await addIngredient(builder, component, job.originalType, job.original);
-  }
 }
 
 /** The bytes a lineage embeds, which bound how much the record can grow. */

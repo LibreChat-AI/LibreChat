@@ -210,7 +210,12 @@ describe('Content Credentials on generated images', () => {
 
   it.each([
     ['carries the records of both', 50, 3, ['parentOf', 'componentOf']],
-    ['names only the source, over the size limit,', 0.001, 1, ['parentOf']],
+    [
+      'names both without their records, over the size limit,',
+      0.001,
+      1,
+      ['parentOf', 'componentOf'],
+    ],
   ])('%s for an area edit', async (_name, maxSizeMB, records, ingredients) => {
     const source = (await prepare(original, 'flux', settings({}, false))).buffer;
     const service = await sharp(original).negate().png().toBuffer();
