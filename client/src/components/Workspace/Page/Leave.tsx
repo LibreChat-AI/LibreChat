@@ -3,6 +3,7 @@ import {
   OGDialog,
   OGDialogClose,
   OGDialogTitle,
+  OGDialogFooter,
   OGDialogHeader,
   OGDialogContent,
   OGDialogDescription,
@@ -39,22 +40,33 @@ export default function Leave({
             {description ?? localize('com_agents_editor_leave_desc')}
           </OGDialogDescription>
         </OGDialogHeader>
-        <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center">
-          <Button type="button" variant="destructive-soft" onClick={onDiscard}>
-            {localize('com_agents_editor_leave_discard')}
-          </Button>
-          <OGDialogClose asChild>
-            <Button type="button" variant="outline" className="sm:ms-auto">
-              {/* With nothing left to save there is nothing left to edit either. */}
-              {localize(canSave ? 'com_agents_editor_leave_keep' : 'com_ui_cancel')}
+        {canSave ? (
+          <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center">
+            <Button type="button" variant="destructive-soft" onClick={onDiscard}>
+              {localize('com_agents_editor_leave_discard')}
             </Button>
-          </OGDialogClose>
-          {canSave && (
+            <OGDialogClose asChild>
+              <Button type="button" variant="outline" className="sm:ms-auto">
+                {localize('com_agents_editor_leave_keep')}
+              </Button>
+            </OGDialogClose>
             <Button type="button" variant="submit" onClick={onSave}>
               {localize('com_agents_editor_leave_save')}
             </Button>
-          )}
-        </div>
+          </div>
+        ) : (
+          /* With nothing left to save there is nothing left to edit either: a plain confirmation. */
+          <OGDialogFooter>
+            <OGDialogClose asChild>
+              <Button type="button" variant="outline">
+                {localize('com_ui_cancel')}
+              </Button>
+            </OGDialogClose>
+            <Button type="button" variant="destructive" onClick={onDiscard}>
+              {localize('com_agents_editor_leave_discard')}
+            </Button>
+          </OGDialogFooter>
+        )}
       </OGDialogContent>
     </OGDialog>
   );

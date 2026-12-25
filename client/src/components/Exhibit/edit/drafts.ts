@@ -15,8 +15,8 @@ export const changedOf = (draft: Draft | undefined): string[] =>
 export function useDraft(artifactId: string) {
   const [drafts, setDrafts] = useAtom(draftsAtom);
   /**
-   * Another tab can change whose session this is without ending it. A session restored on load
-   * names the account `_id` until the account has been asked for.
+   * Text is kept per account, so another account that signs in in this tab cannot read it. A
+   * session restored on load names the account `_id` until the account has been asked for.
    */
   const user: { id?: string; _id?: string } | undefined = useContext(AuthContext)?.user;
   const account = user?.id ?? user?._id;

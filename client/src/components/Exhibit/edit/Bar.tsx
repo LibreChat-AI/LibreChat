@@ -291,7 +291,15 @@ export default function Bar({
           />
         )}
 
-        <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
+        {/* Without the note field nothing else keeps the buttons at the end. */}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={ended ? 'ms-auto' : undefined}
+          onClick={edit.drop}
+          disabled={isSaving}
+        >
           {localize(
             changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
           )}
