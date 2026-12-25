@@ -1,12 +1,14 @@
 import React from 'react';
+import axios from 'axios';
 import { Provider } from 'jotai';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { Button, ToastProvider } from '@librechat/client';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
+import type { NavLink } from '~/common';
 import ArchivedChatsTable from '~/components/Nav/SettingsTabs/General/ArchivedChatsTable';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import MCPBuilderPanel from '~/components/SidePanel/MCPBuilder/MCPBuilderPanel';
@@ -15,8 +17,11 @@ import SharedLinks from '~/components/Nav/SettingsTabs/Data/SharedLinks';
 import GroupSidePanel from '~/components/Prompts/sidebar/GroupSidePanel';
 import MCPServerPage from '~/components/SidePanel/MCPBuilder/Page/Page';
 import { PromptGroupsProvider } from '~/Providers/PromptGroupsContext';
+import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
+import SidePanelNav from '~/components/SidePanel/Nav';
 import ShareView from '~/components/Share/ShareView';
 
 jest.mock('librechat-data-provider', () => {
@@ -36,22 +41,10 @@ jest.mock('librechat-data-provider', () => {
       listSharedLinks: jest.fn(),
       getSkill: jest.fn(),
       getPromptGroup: jest.fn(),
-      getSharedMessages: jest.fn(),
       getSharedStartupConfig: jest.fn(),
       getAvailableTools: jest.fn(),
       getActions: jest.fn(),
     },
-  };
-});
-
-/* The package's own hooks reach their data service directly, past the mock above. */
-jest.mock('librechat-data-provider/react-query', () => {
-  const { useQuery } = jest.requireActual('@tanstack/react-query');
-  const { dataService: service } = jest.requireMock('librechat-data-provider');
-  return {
-    ...jest.requireActual('librechat-data-provider/react-query'),
-    useGetSharedMessages: (shareId: string) =>
-      useQuery(['shared', shareId], () => service.getSharedMessages(shareId)),
   };
 });
 
@@ -292,7 +285,9 @@ describe.each(pages)('the $name page', ({ Page, item, failed, gone }) => {
 });
 
 describe('a shared chat that could not be fetched', () => {
-  const request = () => jest.mocked(dataService.getSharedMessages);
+  /* The page's own hook runs; only the request it sends is answered here. */
+  const request = () => jest.spyOn(axios, 'get');
+  afterEach(() => jest.restoreAllMocks());
 
   it.each([
     [500, 'com_ui_shared_link_load_error', 'com_ui_shared_link_not_found'],
@@ -303,6 +298,73 @@ describe('a shared chat that could not be fetched', () => {
 
     expect(await screen.findByText(shown)).toBeInTheDocument();
     expect(screen.queryByText(hidden)).not.toBeInTheDocument();
+  });
+});
+
+describe('a list whose next page failed', () => {
+  it('asks again for that page, not only for the pages it has', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    let down = true;
+    const fetch = jest.fn(({ pageParam = 1 }: { pageParam?: number }) =>
+      pageParam === 2 && down
+        ? new Promise<number>((_, reject) => (fail = reject))
+        : Promise.resolve(pageParam),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+    });
+    const { result } = renderHook(
+      () => {
+        const query = useInfiniteQuery(['list'], fetch, {
+          getNextPageParam: (page) => (page < 2 ? page + 1 : undefined),
+        });
+        /* Read while rendering, as the lists' own scrolling does. */
+        return { query, paging: query.isFetchingNextPage, failure: useStaleFailure(query) };
+      },
+      {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.query.data?.pages).toEqual([1]));
+
+    act(() => {
+      void result.current.query.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.paging).toBe(true));
+    act(() => fail(httpError(500)));
+    await waitFor(() => expect(result.current.failure).not.toBeNull());
+
+    down = false;
+    act(() => result.current.failure?.retry());
+
+    await waitFor(() => expect(result.current.query.data?.pages).toEqual([1, 2]));
+    expect(result.current.failure).toBeNull();
+  });
+});
+
+describe('a failed list in a sidebar panel that is folded away', () => {
+  const links: NavLink[] = [
+    { id: 'skills', title: 'com_ui_skills', icon: () => null, Component: SkillsSidePanel },
+  ];
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('counts down to its next attempt only while on screen (%s)', async (expanded, countdowns) => {
+    jest.mocked(dataService.listSkills).mockRejectedValue(httpError(500));
+    open(() => (
+      <ActivePanelProvider>
+        <SidePanelNav links={links} expanded={expanded} />
+      </ActivePanelProvider>
+    ));
+
+    expect(await screen.findByRole('alert', { hidden: true })).toHaveTextContent(
+      'com_ui_skills_list_load_error',
+    );
+    expect(screen.queryAllByText('com_agents_error_retry_countdown')).toHaveLength(countdowns);
   });
 });
 

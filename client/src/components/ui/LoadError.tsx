@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
+import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 import ErrorCard from './ErrorCard';
@@ -14,8 +15,6 @@ interface LoadErrorProps {
   failure: LoadFailure;
   /** One line with a Retry, for a list that still has rows to show. */
   beside?: boolean;
-  /** False while the list is out of sight, so it does not keep asking. */
-  active?: boolean;
   className?: string;
 }
 
@@ -24,16 +23,12 @@ interface LoadErrorProps {
  * rows it still has. It stays mounted while it retries, and hands the focus to its host when the
  * content takes its place.
  */
-export default function LoadError({
-  title,
-  failure,
-  beside = false,
-  active = true,
-  className,
-}: LoadErrorProps) {
+export default function LoadError({ title, failure, beside = false, className }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
   const localize = useLocalize();
   const ref = useRef<HTMLDivElement>(null);
+  /** A panel out of sight does not keep asking. */
+  const shown = usePanelShown();
 
   useLayoutEffect(() => {
     const node = ref.current;
@@ -95,7 +90,7 @@ export default function LoadError({
           title={title}
           onRetry={retry}
           isRetrying={isRetrying}
-          autoRetry={active && isTransientError(error)}
+          autoRetry={shown && isTransientError(error)}
           className={className}
           labels={{
             retry: localize('com_ui_retry'),

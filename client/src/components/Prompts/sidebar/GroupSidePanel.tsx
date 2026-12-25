@@ -100,11 +100,7 @@ export default function GroupSidePanel({
           className="text-text-primary flex scrollbar-gutter-stable flex-col gap-2 overflow-x-hidden ps-3 pe-1 pb-3"
         >
           {loadError != null ? (
-            <LoadError
-              title={localize('com_ui_prompts_load_error')}
-              failure={loadError}
-              active={panelVisible}
-            />
+            <LoadError title={localize('com_ui_prompts_load_error')} failure={loadError} />
           ) : (
             <List groups={promptGroups} isChatRoute={isChatRoute} />
           )}

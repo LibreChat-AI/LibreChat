@@ -87,11 +87,7 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
         className="px-3 pb-3"
       >
         {failed ? (
-          <LoadError
-            title={localize('com_ui_skills_list_load_error')}
-            failure={loadError}
-            active={workspace || sidebarExpanded}
-          />
+          <LoadError title={localize('com_ui_skills_list_load_error')} failure={loadError} />
         ) : (
           <SkillListPanel
             skills={skills}

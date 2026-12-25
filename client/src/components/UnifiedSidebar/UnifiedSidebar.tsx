@@ -508,7 +508,7 @@ function UnifiedSidebar({
                 })}
               </div>
             ) : (
-              <SidePanelNav links={links} />
+              <SidePanelNav links={links} expanded={expanded} />
             )}
           </nav>
           <MobileShortcutTargets

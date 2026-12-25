@@ -188,11 +188,7 @@ export default function MCPBuilderPanel() {
         className="px-3 pb-3"
       >
         {loadError ? (
-          <LoadError
-            title={localize('com_ui_mcp_servers_load_error')}
-            failure={loadError}
-            active={panelVisible}
-          />
+          <LoadError title={localize('com_ui_mcp_servers_load_error')} failure={loadError} />
         ) : (
           <MCPServerList
             servers={filteredServers}
