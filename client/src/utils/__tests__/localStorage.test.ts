@@ -1,6 +1,15 @@
-import { LocalStorageKeys } from 'librechat-data-provider';
-import { clearAllConversationStorage, clearLocalStorage } from '../localStorage';
+import { LocalStorageKeys, request } from 'librechat-data-provider';
+import {
+  claimLocalStorage,
+  clearLocalStorage,
+  canWriteAccountStorage,
+  clearAllConversationStorage,
+  isLocalStorageOwnedByAnotherUser,
+} from '../localStorage';
+import { getDraft, getFilesDraft, setDraft, setFilesDraft } from '../drafts';
 import { PRODUCT_SESSION_END_EVENT } from '../productSession';
+import { updateLastSelectedModel } from '../endpoints';
+import { storeEndpointSettings } from '../convos';
 
 describe('clearAllConversationStorage', () => {
   beforeEach(() => {
@@ -97,5 +106,49 @@ describe('clearLocalStorage', () => {
 
     expect(sessionStorage.getItem('lc-product-session:["user-1","tenant-1"]:tab-1')).toBeNull();
     expect(sessionStorage.getItem('unrelated-key')).toBe('keep-me');
+  });
+});
+
+describe('cross-account storage write guard', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    localStorage.clear();
+    request.clearAuthSessionIdentity();
+  });
+
+  afterEach(() => {
+    request.clearAuthSessionIdentity();
+    localStorage.clear();
+    jest.useRealTimers();
+  });
+
+  it('refuses draft and last-conversation writes once another account claims storage', () => {
+    claimLocalStorage('alice-id');
+    request.setAuthSessionIdentity({ id: 'alice-id' });
+    expect(canWriteAccountStorage()).toBe(true);
+
+    // Another tab signs in as Bob and claims storage, then writes Bob's draft and model.
+    claimLocalStorage('bob-id');
+    request.setAuthSessionIdentity({ id: 'bob-id' });
+    setDraft({ id: 'new', value: 'bob draft' });
+    setFilesDraft('new', { fileIds: ['bob-file'], pendingPastes: {} });
+    updateLastSelectedModel({ endpoint: 'openAI', model: 'gpt-bob' });
+
+    // Switch back to Tab 1's identity (still Alice before refresh).
+    request.setAuthSessionIdentity({ id: 'alice-id' });
+    expect(isLocalStorageOwnedByAnotherUser('alice-id')).toBe(true);
+    expect(canWriteAccountStorage()).toBe(false);
+
+    // Departing Alice tab attempts to autosave text, files, and model settings.
+    setDraft({ id: 'new', value: 'alice late draft' });
+    setFilesDraft('new', { fileIds: ['alice-file'], pendingPastes: {} });
+    updateLastSelectedModel({ endpoint: 'openAI', model: 'gpt-alice' });
+    storeEndpointSettings({ endpoint: 'openAI', model: 'gpt-alice' } as never);
+
+    expect(getDraft('new')).toBe('bob draft');
+    expect(getFilesDraft('new').fileIds).toEqual(['bob-file']);
+    expect(JSON.parse(localStorage.getItem(LocalStorageKeys.LAST_MODEL) ?? '{}')).toEqual({
+      openAI: 'gpt-bob',
+    });
   });
 });

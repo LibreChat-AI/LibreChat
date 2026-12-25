@@ -1,4 +1,4 @@
-import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
+import { LocalStorageKeys, isRetiredEndpoint, request } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
@@ -145,6 +145,19 @@ export function isLocalStorageOwnedByAnotherUser(userId?: string | null): boolea
   } catch {
     return false;
   }
+}
+
+/**
+ * Returns whether this tab is allowed to write account-scoped browser storage.
+ * Once another account claims shared storage in another tab, this tab stops writing drafts
+ * and last-conversation settings so departing edits cannot overwrite the active account.
+ */
+export function canWriteAccountStorage(): boolean {
+  const tabUserId = request.getAuthSessionIdentity?.()?.userId;
+  if (!tabUserId) {
+    return true;
+  }
+  return !isLocalStorageOwnedByAnotherUser(tabUserId);
 }
 
 export function clearAllConversationStorage() {

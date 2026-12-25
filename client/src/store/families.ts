@@ -20,6 +20,7 @@ import {
 } from '~/utils';
 import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useSetConvoContext } from '~/Providers/SetConvoContext';
+import { canWriteAccountStorage } from '~/utils/localStorage';
 
 const conversationByIndex = atomFamily<TConversation | null, string | number>({
   key: 'conversationByIndex',
@@ -33,6 +34,9 @@ const conversationByIndex = atomFamily<TConversation | null, string | number>({
           newValue,
           oldValue,
         });
+        if (!canWriteAccountStorage()) {
+          return;
+        }
         if (newValue?.agent_id != null && !isEphemeralAgentId(newValue.agent_id)) {
           localStorage.setItem(`${LocalStorageKeys.AGENT_ID_PREFIX}${index}`, newValue.agent_id);
         }

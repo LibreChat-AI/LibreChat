@@ -18,12 +18,12 @@ import {
   clearPendingReasoningOverrides,
 } from '@librechat/chat/react';
 import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
+import { clearLocalStorage, clearComposerDraftStorage } from '~/utils/localStorage';
 import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import { showFilesDialogAtom, filesDialogTriggerAtom } from '~/store/filesDialog';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { cancelAllUploads } from '~/hooks/Files/useFileHandling';
 import { draftsAtom } from '~/components/Exhibit/edit/store';
-import { clearLocalStorage } from '~/utils/localStorage';
 import { activeRunFamily } from '~/hooks/SSE/atoms';
 import { resetMCPStateAtom } from '~/store/mcp';
 import store from '~/store';
@@ -31,6 +31,8 @@ import store from '~/store';
 export type ClearStatesOptions = {
   /** Skip clearing shared browser storage when another account already owns it. */
   preserveStorage?: boolean;
+  /** Keep saved account-level model/tool/conversation choices while still clearing drafts. */
+  preserveAccountSettings?: boolean;
 };
 
 export default function useClearStates() {
@@ -42,6 +44,7 @@ export default function useClearStates() {
     ({ reset, snapshot }) =>
       async (skipFirst?: boolean, options?: ClearStatesOptions) => {
         const preserveStorage = options?.preserveStorage === true;
+        const preserveAccountSettings = options?.preserveAccountSettings === true;
 
         /* Synchronous cleanup runs before any await so callers that immediately replace or reload
            the document still clear streams, queues, uploads, drafts, and storage first. */
@@ -63,7 +66,11 @@ export default function useClearStates() {
           clearPendingReasoningOverrides(jotaiStore);
           clearPendingComposerContext(jotaiStore);
           if (!preserveStorage) {
-            clearLocalStorage(false);
+            if (preserveAccountSettings) {
+              clearComposerDraftStorage();
+            } else {
+              clearLocalStorage(false);
+            }
           }
         }
 

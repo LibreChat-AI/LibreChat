@@ -942,7 +942,7 @@ describe('AuthContextProvider — optional authentication', () => {
       { onError: (error: unknown) => void },
     ];
     act(() => {
-      refreshOptions.onError(new Error('No session'));
+      refreshOptions.onError({ response: { status: 401 } });
     });
 
     expect(mockNavigate).not.toHaveBeenCalled();
@@ -1456,6 +1456,7 @@ describe('AuthContextProvider: stored choices belong to one account', () => {
    * answer names the account by `_id` only. */
   const refreshAs = async (_id: string) => {
     mockRefreshMutate.mockClear();
+    request.clearAuthSessionIdentity();
     const view = renderProviderLive();
     const [, options] = mockRefreshMutate.mock.calls[0] as [
       unknown,
@@ -2750,6 +2751,8 @@ describe('AuthContextProvider — session-unavailable reset', () => {
 describe('AuthContextProvider — stale auth generation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    request.clearAuthSessionIdentity();
+    clearLogoutPending();
     mockApiBaseUrl.mockReturnValue('');
     capturedAuthContext = undefined;
   });
@@ -2810,6 +2813,8 @@ describe('AuthContextProvider — stale auth generation', () => {
 describe('AuthContextProvider: unified session clearing and account switch handling', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    request.clearAuthSessionIdentity();
+    clearLogoutPending();
     mockApiBaseUrl.mockReturnValue('');
     capturedAuthContext = undefined;
   });
@@ -2956,5 +2961,87 @@ describe('AuthContextProvider: unified session clearing and account switch handl
     });
 
     expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBeNull();
+  });
+
+  it('preserves saved account choices while clearing drafts on a signed-out load and same-account re-auth', () => {
+    localStorage.setItem('librechat-storage-owner', 'alice-id');
+    localStorage.setItem(LocalStorageKeys.LAST_MODEL, JSON.stringify({ openAI: 'gpt-4o' }));
+    localStorage.setItem(
+      `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
+      JSON.stringify({ endpoint: 'openAI', model: 'gpt-4o' }),
+    );
+    localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}new`, JSON.stringify('stale draft'));
+
+    renderProviderLive();
+
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+    act(() => {
+      refreshOptions.onError({ response: { status: 401 } });
+    });
+
+    // Drafts are cleared, while saved choices stay available for the returning account.
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBeNull();
+    expect(localStorage.getItem(LocalStorageKeys.LAST_MODEL)).toBe(
+      JSON.stringify({ openAI: 'gpt-4o' }),
+    );
+    expect(localStorage.getItem(`${LocalStorageKeys.LAST_CONVO_SETUP}_0`)).toBe(
+      JSON.stringify({ endpoint: 'openAI', model: 'gpt-4o' }),
+    );
+
+    // Same account signing back in via completeAuthentication keeps its saved choices.
+    act(() => {
+      capturedAuthContext?.completeAuthentication('alice-token-2', {
+        id: 'alice-id',
+        role: 'USER',
+      } as TUser);
+    });
+    expect(localStorage.getItem(LocalStorageKeys.LAST_MODEL)).toBe(
+      JSON.stringify({ openAI: 'gpt-4o' }),
+    );
+
+    // Different account signing in via completeAuthentication clears the previous owner's choices.
+    act(() => {
+      capturedAuthContext?.completeAuthentication('bob-token', {
+        id: 'bob-id',
+        role: 'USER',
+      } as TUser);
+    });
+    expect(localStorage.getItem(LocalStorageKeys.LAST_MODEL)).toBeNull();
+    expect(localStorage.getItem(`${LocalStorageKeys.LAST_CONVO_SETUP}_0`)).toBeNull();
+  });
+
+  it('rejects a silent refresh on mount when another account answers for an already-known tab identity', () => {
+    request.setAuthSessionIdentity({ id: 'alice-id' });
+    const mismatchEvents: Array<CustomEvent<{ userId: string }>> = [];
+    const listener = (event: Event) => {
+      event.preventDefault();
+      mismatchEvents.push(event as CustomEvent<{ userId: string }>);
+    };
+    window.addEventListener('authSessionMismatch', listener);
+
+    try {
+      renderProviderLive();
+
+      const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+        unknown,
+        { onSuccess: (data: unknown) => void },
+      ];
+      act(() => {
+        refreshOptions.onSuccess({
+          token: 'bob-token',
+          user: { id: 'bob-id', role: 'USER' },
+        });
+      });
+
+      expect(mismatchEvents).toHaveLength(1);
+      expect(mismatchEvents[0].detail.userId).toBe('bob-id');
+      expect(capturedAuthContext?.isAuthenticated).toBe(false);
+    } finally {
+      window.removeEventListener('authSessionMismatch', listener);
+      request.clearAuthSessionIdentity();
+    }
   });
 });

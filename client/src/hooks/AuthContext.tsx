@@ -342,7 +342,10 @@ const AuthContextProvider = ({
     (authenticatedToken: string, authenticatedUser: t.TUser) => {
       setUserContext.cancel();
       const nextUserId = authenticatedUser.id ?? (authenticatedUser as { _id?: string })._id;
-      clearSessionState({ nextUserId });
+      clearSessionState({
+        nextUserId,
+        preserveAccountSettings: !isLocalStorageOwnedByAnotherUser(nextUserId),
+      });
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       /** The enrollment credential has done its job; do not leave it live in the tab. */
@@ -484,6 +487,9 @@ const AuthContextProvider = ({
           return;
         }
         if (token) {
+          if (request.rejectIfSessionIdentityMismatch(data, token)) {
+            return;
+          }
           claimStorage(user);
           request.setAuthSessionIdentity(user, token);
           const baseUrl = apiBaseUrl();
@@ -504,7 +510,10 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSession({ keepQueriesEnabled: authConfig?.optional === true });
+        endSession({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -537,7 +546,10 @@ const AuthContextProvider = ({
           return;
         }
         console.log('refreshToken mutation error:', error);
-        endSession({ keepQueriesEnabled: authConfig?.optional === true });
+        endSession({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -565,7 +577,10 @@ const AuthContextProvider = ({
         setUnavailable(true);
         setIsAuthReady(true);
       } else {
-        endSession({ keepQueriesEnabled: authConfig?.optional === true });
+        endSession({
+          keepQueriesEnabled: authConfig?.optional === true,
+          preserveAccountSettings: true,
+        });
         doSetError((userQuery.error as Error).message);
         setIsAuthReady(true);
         if (authConfig?.optional !== true) {

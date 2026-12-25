@@ -28,6 +28,8 @@ const isSessionScopedQuery = (query: Query): boolean =>
 export type ClearSessionOptions = {
   /** Keeps shared browser storage when another account already claimed it in another tab. */
   preserveStorage?: boolean;
+  /** Keeps saved account-level choices on signed-out loads or same-account re-auth while still clearing drafts. */
+  preserveAccountSettings?: boolean;
   /** Switches owner-keyed caches when completing a direct sign-in for a known account. */
   nextUserId?: string;
   /** Keeps public configuration and share queries enabled when settling anonymously on an optional-auth route. */
@@ -48,6 +50,7 @@ export function useClearSessionState() {
   return useCallback(
     (options?: ClearSessionOptions) => {
       const preserveStorage = options?.preserveStorage === true;
+      const preserveAccountSettings = options?.preserveAccountSettings === true;
       const nextUserId = options?.nextUserId;
       const keepQueriesEnabled = options?.keepQueriesEnabled === true;
 
@@ -71,7 +74,7 @@ export function useClearSessionState() {
       const queryFilter = keepQueriesEnabled ? { predicate: isSessionScopedQuery } : undefined;
       void queryClient.cancelQueries(queryFilter);
       queryClient.removeQueries(queryFilter);
-      void clearStates(false, { preserveStorage });
+      void clearStates(false, { preserveStorage, preserveAccountSettings });
     },
     [clearStates, queryClient, resetDefaultPreset, setQueriesEnabled],
   );

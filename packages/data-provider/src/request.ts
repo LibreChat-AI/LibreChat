@@ -358,6 +358,17 @@ const setAuthSessionIdentity = (user?: AuthSessionUser | null, token?: string): 
   state.lastRedirectStartedAt = 0;
 };
 
+const getAuthSessionIdentity = (): { userId: string; tenantId: string | null } | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const identity = getAuthRecoveryState().sessionIdentity;
+  if (!identity) {
+    return null;
+  }
+  return { userId: identity.userId, tenantId: identity.tenantId };
+};
+
 const clearAuthSessionIdentity = (): void => {
   if (typeof window === 'undefined') {
     return;
@@ -962,7 +973,9 @@ export default {
   isAuthSessionUnavailableError,
   getAuthGeneration,
   advanceAuthGeneration,
+  getAuthSessionIdentity,
   setAuthSessionIdentity,
   clearAuthSessionIdentity,
   rejectIfSessionIdentityMismatch,
+  isAuthRedirectInProgress,
 };
