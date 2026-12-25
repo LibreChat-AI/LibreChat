@@ -1428,5 +1428,8 @@ export type AgentFile = {
 };
 
 /** Display identity shared by saved agents and model-spec transcript targets. */
-export type AgentDisplay = Pick<Agent, 'id' | 'name' | 'provider' | 'model' | 'avatar'>;
+export type AgentDisplay = Pick<
+  Agent,
+  'id' | 'name' | 'provider' | 'model' | 'avatar' | 'runtime' | 'sdk_runtime'
+>;
 export type ModelSpecHandoffTarget = AgentDisplay;
