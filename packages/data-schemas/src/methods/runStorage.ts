@@ -2,7 +2,6 @@ import type { MongoCheckpointRepositoryOptions } from '~/checkpoints/mongo';
 import type { IndexedModel } from '~/utils/retry';
 import { buildUserView, isUserViewMissing, useUserView, USER_VIEW } from '~/models/userView';
 import { createIndexesWithRetry, findMissingIndexes } from '~/utils/retry';
-import { authorizationFenceIndex } from './mcpAuthorizationFenceRetry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
 import { generationFenceIndex } from './generationFence';
@@ -47,7 +46,6 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
       deletionJournalIndex(mongoose),
       ...ticketIndexes(mongoose),
       generationFenceIndex(mongoose),
-      authorizationFenceIndex(mongoose),
       ...(checkpoints ? listCheckpointIndexes(db, checkpoints) : []),
     ];
   }

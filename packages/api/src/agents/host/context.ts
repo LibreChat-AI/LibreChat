@@ -101,6 +101,8 @@ export interface RunServers {
   inspect: (server?: string) => Promise<void>;
   /** The person's tokens for a server, or nothing where they have to sign in. */
   tokens: (question: RunTokenQuestion, signal?: AbortSignal) => Promise<MCPOAuthTokens | null>;
+  /** Notes that the server refused the tokens of `rejected`, so that they are not offered again. */
+  reject: (question: RunServerQuestion & { rejected: string }) => Promise<void>;
   /** Opens a sign-in. Nothing where the person has just finished one. */
   signIn: (question: RunServerQuestion, signal?: AbortSignal) => Promise<string | null>;
 }

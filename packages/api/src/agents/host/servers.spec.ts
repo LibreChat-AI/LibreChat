@@ -195,26 +195,27 @@ async function signIn({ expired = false } = {}) {
   });
 }
 
-/** A connection of the run process, which has no way to read a stored token. */
+/** The run process has no way to read a stored token. */
+const unreachable = async () => {
+  throw new Error('the run process read a stored token');
+};
+const inRun = (): t.OAuthConnectionOptions => ({
+  useOAuth: true,
+  user: account,
+  flowManager: flows,
+  tokenMethods: {
+    findToken: unreachable,
+    createToken: unreachable,
+    updateToken: unreachable,
+    deleteTokens: unreachable,
+    replaceTokenIfCurrent: unreachable,
+  },
+});
+
 async function connect(extra: Partial<t.OAuthConnectionOptions> = {}) {
-  const unreachable = async () => {
-    throw new Error('the run process read a stored token');
-  };
   const connection = await MCPConnectionFactory.create(
     { serverName: NAME, serverConfig: config },
-    {
-      useOAuth: true,
-      user: account,
-      flowManager: flows,
-      tokenMethods: {
-        findToken: unreachable,
-        createToken: unreachable,
-        updateToken: unreachable,
-        deleteTokens: unreachable,
-        replaceTokenIfCurrent: unreachable,
-      },
-      ...extra,
-    },
+    { ...inRun(), ...extra },
   );
   const tools = await connection.fetchTools();
   await connection.disconnect();
@@ -242,6 +243,19 @@ describe('a person signed in at a server', () => {
     expect(served.every((tools) => tools.includes('echo'))).toBe(true);
     expect(renewals()).toHaveLength(1);
     expect(changing).toHaveBeenCalled();
+  });
+
+  it('has it noted by the web process when the server refuses the stored token', async () => {
+    const stored = await signIn();
+    mcp.issuedTokens.clear();
+    const server = { serverName: NAME, serverConfig: config };
+    const found = await run(() => MCPConnectionFactory.discoverTools(server, inRun()));
+    expect(found).toMatchObject({ tools: null, oauthRequired: true });
+    const client = await store.findToken({ userId: 'user-1', type: 'mcp_oauth_client' });
+    const { metadata } = client as unknown as { metadata: Map<string, unknown> };
+    expect(new Map(Object.entries(metadata)).get('rejected_credential_set_id')).toBe(
+      stored.credential_set_id,
+    );
   });
 
   it('is offered the page to sign in when nothing is stored', async () => {

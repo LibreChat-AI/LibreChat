@@ -77,7 +77,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   mcpservers: READ,
   mcpnames: READ,
   pluginauths: READ,
-  tokens: WRITE,
+  /* Tells whether an approval was given under the sign-in that is stored now. */
+  tokens: READ,
   prompts: READ,
   promptgroups: CHANGE,
   memoryentries: WRITE,
@@ -103,7 +104,6 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   /* Looked at as the process starts. */
   playgroundStaging: READ,
   librechatCredentialMetadata: READ,
-  mcp_authorization_fence_retries: [...WRITE, 'listIndexes'],
   __transaction_test__: READ,
 };
 

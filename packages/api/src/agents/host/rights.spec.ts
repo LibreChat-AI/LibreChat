@@ -333,12 +333,27 @@ describe('with the rights of the run process', () => {
     expect(await keys.admitRunGrant({ ...use, identity: key })).toBe(false);
   });
 
-  it('a sign-in at an MCP server is stored, renewed and removed', async () => {
-    const token = { userId: user, type: 'mcp_oauth', identifier: 'mcp:plain', token: 'sealed' };
-    await run.createToken({ ...token, expiresIn: 60 });
-    await run.updateToken({ userId: user, identifier: 'mcp:plain' }, { token: 'renewed' });
-    await run.deleteTokens({ userId: user, identifier: 'mcp:plain' });
-    expect(await rows('tokens').countDocuments()).toBe(0);
+  it('an approval is remembered for the sign-in that it was given under', async () => {
+    const token = { userId: user, type: 'mcp_oauth', identifier: 'mcp:signed', token: 'sealed' };
+    const signIn = (id: string) => ({ credential_set_id: id, authorization_id: id });
+    await all.createToken({ ...token, expiresIn: 60, metadata: signIn('first') });
+    const grant = {
+      agentId: 'agent',
+      binding: 'signed',
+      toolName: 'echo_mcp_signed',
+      instanceName: 'echo_mcp_signed',
+      serverName: 'signed',
+      scope: 'always' as const,
+    };
+    await run.rememberToolApprovalGrants(scope, [{ ...grant, oauthEpoch: 'first' }]);
+    const [remembered] = await run.getToolApprovalGrants(scope, [grant]);
+    expect(remembered).toMatchObject({ approved: true, oauthEpoch: 'first' });
+    await all.updateToken(
+      { userId: user, identifier: 'mcp:signed' },
+      { metadata: signIn('second') },
+    );
+    const [later] = await run.getToolApprovalGrants(scope, [grant]);
+    expect(later).toMatchObject({ approved: false, oauthEpoch: 'second' });
   });
 
   it('changes of roles are followed', async () => {
@@ -352,6 +367,18 @@ describe('with the rights of the run process', () => {
 });
 
 describe('a command without a right', () => {
+  it('is any change of a stored sign-in', async () => {
+    const token = { userId: user, type: 'mcp_oauth', identifier: 'mcp:other', token: 'sealed' };
+    const row = { userId: user, identifier: 'mcp:other' };
+    await all.createToken({ ...token, expiresIn: 60 });
+    await expect(run.createToken({ ...token, expiresIn: 60 })).rejects.toThrow('not authorized');
+    await expect(run.updateToken(row, { token: 'mine' })).rejects.toThrow('not authorized');
+    await expect(run.deleteTokens(row)).rejects.toThrow('not authorized');
+    expect(await rows('tokens').findOne({ identifier: 'mcp:other' })).toMatchObject({
+      token: 'sealed',
+    });
+  });
+
   it('is logged once, by name only', async () => {
     const secret = 'someone@example.com';
     const find = () => mongoose.connection.collection('users').findOne({ email: secret });

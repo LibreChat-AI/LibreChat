@@ -1,5 +1,4 @@
 import type { Collection } from 'mongodb';
-import type { IndexedModel } from '~/utils/retry';
 import { createOptionalIndexGate } from '~/utils/gate';
 import { runAsSystem } from '~/config/tenantContext';
 import { collectionIndex } from '~/utils/retry';
@@ -42,25 +41,20 @@ function retryId(
   return JSON.stringify([tenantId ?? '', String(scope.userId), scope.serverName, version]);
 }
 
-const fenceRetries = (
-  mongoose: typeof import('mongoose'),
-): Collection<MCPAuthorizationFenceRetryRecord> =>
-  mongoose.connection.collection<MCPAuthorizationFenceRetryRecord>(COLLECTION_NAME);
-
-export const authorizationFenceIndex = (mongoose: typeof import('mongoose')): IndexedModel =>
-  collectionIndex(
-    `${COLLECTION_NAME}.${UPDATED_AT_INDEX}`,
-    () => fenceRetries(mongoose),
-    { updatedAt: 1 },
-    { name: UPDATED_AT_INDEX },
-  );
-
 /** Owns the raw collection and guarded index lifecycle used by durable MCP fence replay. */
 export function createMCPAuthorizationFenceRetryStorage(mongoose: typeof import('mongoose')) {
-  const collection = () => fenceRetries(mongoose);
+  const collection = (): Collection<MCPAuthorizationFenceRetryRecord> =>
+    mongoose.connection.collection<MCPAuthorizationFenceRetryRecord>(COLLECTION_NAME);
 
   /** The index only orders the replay, so a pass reads its records with or without it. */
-  const ensureIndex = createOptionalIndexGate(() => authorizationFenceIndex(mongoose));
+  const ensureIndex = createOptionalIndexGate(() =>
+    collectionIndex(
+      `${COLLECTION_NAME}.${UPDATED_AT_INDEX}`,
+      collection,
+      { updatedAt: 1 },
+      { name: UPDATED_AT_INDEX },
+    ),
+  );
 
   return {
     async upsert({ scope, tenantId, version, now }: RetryUpsertInput): Promise<void> {
