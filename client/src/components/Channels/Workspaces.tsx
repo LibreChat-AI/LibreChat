@@ -263,6 +263,10 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   if (first && !first.configured && workspaces.length === 0) return null;
+  /* A member with no workspace has nothing to set up here; an open dialog is left to say so. */
+  if (!open && first && !first.canManage && workspaces.length === 0 && !status.hasNextPage) {
+    return null;
+  }
   const busy = connection !== null || connect.isLoading || cancel.isLoading;
   const count = new Set(
     workspaces
@@ -360,7 +364,7 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
                   {localize('com_ui_cancel')}
                 </Button>
                 {connection === 'closed' && (
-                  <Button onClick={() => setConnection('pending')}>
+                  <Button variant="submit" onClick={() => setConnection('pending')}>
                     {localize('com_ui_slack_keep_waiting')}
                   </Button>
                 )}

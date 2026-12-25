@@ -341,25 +341,26 @@ test('a workspace with no agent offers neither a test DM nor Add channel', async
   expect(screen.queryByRole('button', { name: 'com_ui_slack_add_channel' })).toBeNull();
 });
 
-test.each([
-  ['an admin', 'admin', true, 'com_ui_slack_empty_hint'],
-  ['a member', 'member', false, 'com_ui_slack_workspaces_admin'],
-])(
-  'with no workspace, %s reads why and only a manager can add one',
-  async (_, id, manages, hint) => {
-    mockUser = { id, tenantId: 'org-a' };
-    response = { configured: true, canManage: manages, workspaces: [] };
-    await page(false);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
-    expect(await screen.findByText('com_ui_slack_empty')).toBeInTheDocument();
-    expect(screen.getByText(hint)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_slack_add_workspace' }) != null).toBe(
-      manages,
-    );
-  },
-);
+test('with no workspace, an admin reads why and can add one', async () => {
+  mockUser = { id: 'admin', tenantId: 'org-a' };
+  response = { configured: true, canManage: true, workspaces: [] };
+  await page(false);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  expect(await screen.findByText('com_ui_slack_empty')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_slack_empty_hint')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' })).toBeEnabled();
+});
+
+test('a member with no workspace gets no row that leads nowhere', async () => {
+  mockUser = { id: 'member', tenantId: 'org-a' };
+  response = { configured: true, canManage: false, workspaces: [] };
+  await page(false);
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ })).toBeNull(),
+  );
+});
 
 test('Add workspace connects a registered app and refreshes only for its own flow', async () => {
   response.workspaces = [];

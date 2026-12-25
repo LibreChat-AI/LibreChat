@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { MessageSquare, User, Users } from 'lucide-react';
-import { Alert, ChoiceCards, Label } from '@librechat/client';
+import { ChoiceCards, Label } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   dataService,
@@ -12,6 +12,7 @@ import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider
 import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import useNotify from '~/components/Channels/useNotify';
 import { useLocalize } from '~/hooks';
 
 const choices: Record<
@@ -86,15 +87,18 @@ export function ThreadContextSetting({
   tenantId?: string;
   disabled: boolean;
 }) {
-  const localize = useLocalize();
   const queryClient = useQueryClient();
+  const notify = useNotify();
   const { agentId, channelId, threadContext = 'everyone' } = channel;
   const save = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId, channelId, 'thread'],
     mutationFn: (next: ChannelThreadContext) =>
       dataService.setAgentChannelThreadContext(agentId, channelId, next),
-    onSuccess: () =>
-      queryClient.invalidateQueries([QueryKeys.agentChannels, userId, tenantId, agentId]),
+    onSuccess: () => {
+      notify.success('com_ui_channels_thread_context_saved');
+      return queryClient.invalidateQueries([QueryKeys.agentChannels, userId, tenantId, agentId]);
+    },
+    onError: (error) => notify.error(channelErrorLabel(error)),
   });
   return (
     <div className="space-y-2">
@@ -104,7 +108,6 @@ export function ThreadContextSetting({
         onChange={(next) => !save.isLoading && next !== threadContext && save.mutate(next)}
         disabled={disabled}
       />
-      {save.isError && <Alert variant="error">{localize(channelErrorLabel(save.error))}</Alert>}
     </div>
   );
 }

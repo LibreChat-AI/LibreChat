@@ -21,10 +21,12 @@ import {
   Spinner,
   Tag,
   TooltipAnchor,
+  labelVariants,
 } from '@librechat/client';
 import type { AgentChannel, SlackWorkspaceRouteTarget } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import useNotify from '~/components/Channels/useNotify';
 import { ThreadContextSetting } from './ThreadContext';
 import { useLocalize, useDebounce } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
@@ -101,6 +103,7 @@ export default function WorkspaceChannel({
   onClose: () => void;
 }) {
   const localize = useLocalize();
+  const notify = useNotify();
   const queryClient = useQueryClient();
   const id = useId();
   const mounted = useRef(true);
@@ -216,7 +219,19 @@ export default function WorkspaceChannel({
         expectedRevision: target.data.revision,
       });
     },
+    onError: (error) =>
+      notify.error(channelErrorLabel(error, 'com_ui_channels_workspace_route_error')),
     onSuccess: (_result, action) => {
+      notify.success(
+        (
+          {
+            assign: 'com_ui_channels_assigned',
+            remove: 'com_ui_channels_assignment_removed',
+            disable: 'com_ui_channels_connection_disabled',
+            delete: 'com_ui_channels_connection_deleted',
+          } as const
+        )[action.kind],
+      );
       if (mounted.current) {
         if (action.kind === 'remove') actionRef.current = addRef.current;
         setConfirm(null);
@@ -265,12 +280,17 @@ export default function WorkspaceChannel({
     target.isFetching ||
     Boolean(blocked) ||
     Boolean(replacesOther && !target.data?.revision);
+  let confirmationQuestion: TranslationKeys = 'com_ui_channels_workspace_delete_title';
   let confirmationTitle: TranslationKeys = 'com_ui_channels_workspace_delete_connection';
   let confirmationHelp: TranslationKeys = 'com_ui_channels_workspace_delete_confirm';
   if (confirm?.kind === 'remove') {
+    confirmationQuestion = 'com_ui_channels_remove_assignment_title';
     confirmationTitle = 'com_ui_channels_workspace_remove_assignment';
     confirmationHelp = 'com_ui_channels_workspace_remove_confirm';
   } else if (confirm?.kind === 'assign') {
+    confirmationQuestion = specific
+      ? 'com_ui_channels_workspace_replace_channel_title'
+      : 'com_ui_channels_workspace_replace_default_title';
     confirmationTitle = replaceAssignmentLabel;
     confirmationHelp = specific
       ? 'com_ui_channels_workspace_replace_channel_help'
@@ -300,11 +320,6 @@ export default function WorkspaceChannel({
         {ownsChannel && available && workspace.data?.workspace.canManageBot !== true && (
           <Alert variant="info">{localize('com_ui_channels_bot_access_required')}</Alert>
         )}
-        {mutation.isError && (
-          <Alert variant="error">
-            {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
-          </Alert>
-        )}
         {!editing && ownsChannel && available && (
           <section
             className="space-y-2"
@@ -316,7 +331,7 @@ export default function WorkspaceChannel({
             }
           >
             {entries.length > 0 && (
-              <h4 id={`${id}-routes`} className="font-medium">
+              <h4 id={`${id}-routes`} className={labelVariants({ variant: 'field' })}>
                 {localize('com_ui_channels_workspace_routes')}
               </h4>
             )}
@@ -517,7 +532,7 @@ export default function WorkspaceChannel({
           <>
             <Button
               type="button"
-              variant="destructive"
+              variant="outline"
               className="me-auto"
               disabled={deleteDisabled}
               onClick={(event) => {
@@ -555,15 +570,15 @@ export default function WorkspaceChannel({
           }}
         >
           <AlertDialogHeader>
-            <AlertDialogTitle>
+            <AlertDialogTitle className="[overflow-wrap:anywhere]">
               {confirm?.kind === 'assign' && target.data?.assignedAgentName
                 ? localize('com_ui_channels_workspace_replace_named', {
                     0: target.data.assignedAgentName,
                   })
-                : localize(confirmationTitle)}
+                : localize(confirmationQuestion)}
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
-              <div className="space-y-1 text-sm">
+              <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
                 {workspace.data?.workspace.teamName && (
                   <p className="text-text-primary font-medium">
                     {workspace.data.workspace.teamName}
@@ -576,11 +591,6 @@ export default function WorkspaceChannel({
           {confirm?.kind === 'assign' && target.data?.revision !== confirm.replacementRevision && (
             <Alert variant="warning">
               {localize('com_ui_channels_workspace_replacement_changed')}
-            </Alert>
-          )}
-          {mutation.isError && (
-            <Alert variant="error">
-              {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
             </Alert>
           )}
           <AlertDialogFooter>

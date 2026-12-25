@@ -1,7 +1,7 @@
 import { AxiosError } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Binding from './Binding';
 
@@ -222,7 +222,11 @@ it('lists managed bindings and requires confirmation before removing an existing
   await waitFor(() => expect(removeButton).toBeEnabled());
   await user.click(removeButton);
   expect(remove).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', { name: 'com_ui_confirm' }));
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_discord_unbind_title' });
+  expect(confirm).toHaveAccessibleDescription(
+    /com_ui_discord_destination_names:Engineering\/support/,
+  );
+  await user.click(within(confirm).getByRole('button', { name: 'com_ui_discord_unbind' }));
   await waitFor(() =>
     expect(remove).toHaveBeenCalledWith('agent-1', {
       installationId: guild.installationId,

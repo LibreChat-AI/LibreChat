@@ -17,6 +17,7 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { onInstallOutcome } from './settled';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
+import AddButton from '../AddButton';
 import Loading from '../Loading';
 
 /** The server's ask to sign in again before it starts an installation. */
@@ -54,8 +55,6 @@ export default function Connect({
     guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
   );
   const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
-  const variant = guild ? 'outline' : 'section-add';
-  const size = guild ? 'sm' : undefined;
   const input = { applicationId, ...(guild ? { installationId: guild.installationId } : {}) };
   const connect = useMutation({
     mutationKey: [MutationKeys.discordGuildInstall],
@@ -112,22 +111,18 @@ export default function Connect({
   }, [open, applicationId, reset, onRefresh, notify]);
   const body = (
     <>
-      {!guild && <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />}
+      {!guild && <Plus className="size-4" aria-hidden="true" />}
       {label}
     </>
   );
+  /* A server's Reconnect is a row button; adding one is the quiet add button of every list. */
+  const Trigger = guild ? Button : AddButton;
+  const look = guild ? ({ size: 'sm', variant: 'outline' } as const) : {};
   if (disabled) {
     return (
-      <Button
-        type="button"
-        disabled
-        size={size}
-        variant={variant}
-        className="shrink-0"
-        aria-label={name}
-      >
+      <Trigger type="button" disabled {...look} aria-label={name}>
         {body}
-      </Button>
+      </Trigger>
     );
   }
   const reauthenticate = reauthentication(connect.error);
@@ -162,9 +157,9 @@ export default function Connect({
   return (
     <OGDialog open={open} onOpenChange={change}>
       <OGDialogTrigger asChild>
-        <Button type="button" size={size} variant={variant} className="shrink-0" aria-label={name}>
+        <Trigger type="button" {...look} aria-label={name}>
           {body}
-        </Button>
+        </Trigger>
       </OGDialogTrigger>
       <OGDialogTemplate
         className="max-w-md"
@@ -175,6 +170,11 @@ export default function Connect({
         main={
           <div className="flex flex-col gap-2">
             {connect.isLoading && <Loading label="com_ui_discord_opening" />}
+            {connect.data && (
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_discord_connect_waiting')}
+              </p>
+            )}
             {reauthenticate && (
               <p role="status" className="text-text-secondary text-sm">
                 {localize('com_ui_discord_install_reauth')}

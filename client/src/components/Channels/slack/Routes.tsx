@@ -184,8 +184,9 @@ export default function Routes({
             </li>
           ))}
           {adding && (
-            <li className="flex items-start gap-3">
-              <div className="min-w-0 flex-1">
+            /* Under each other on a phone, so the search placeholder is not cut. */
+            <li className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
+              <div className="min-w-0 sm:flex-1">
                 {picked ? (
                   <div className="flex h-10 items-center gap-3">
                     <ChannelIcon route={picked} />
@@ -232,7 +233,7 @@ export default function Routes({
               </div>
               <Dropdown
                 variant="field"
-                className="w-36 shrink-0 sm:w-44"
+                className="w-full shrink-0 sm:w-44"
                 triggerClassName="w-full"
                 value=""
                 options={options(undefined, false)}

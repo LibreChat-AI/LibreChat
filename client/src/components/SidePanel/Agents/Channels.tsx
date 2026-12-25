@@ -29,6 +29,7 @@ import WorkspaceChannel, { WorkspaceName } from './WorkspaceChannel';
 import { useOpenEventConnections } from '~/components/Events/state';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import useNotify from '~/components/Channels/useNotify';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { ChannelHeaderIcon } from './ChannelDetails';
@@ -135,6 +136,7 @@ function Channel({
   isAdmin: boolean;
 }) {
   const localize = useLocalize();
+  const notify = useNotify();
   const queryClient = useQueryClient();
   const id = useId();
   const [panel, setPanel] = useState<'setup' | 'mode' | null>(
@@ -198,7 +200,8 @@ function Channel({
   const mutation = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId, channel.channelId],
     /** Credentials are cleared after every attempt, so a failed activation returns to entering them. */
-    onError: (_error, action) => {
+    onError: (error, action) => {
+      notify.error(channelErrorLabel(error));
       if (action === 'activate') setStep(2);
     },
     // Cached callbacks retain only a revocable holder, never render snapshots of secrets.
@@ -238,6 +241,16 @@ function Channel({
       }
     },
     onSuccess: async (_data, action) => {
+      notify.success(
+        (
+          {
+            activate: 'com_ui_channels_connection_activated',
+            disable: 'com_ui_channels_connection_disabled',
+            mode: 'com_ui_channels_mode_saved',
+            delete: 'com_ui_channels_connection_deleted',
+          } as const
+        )[action],
+      );
       // Disabling to change the identity stays in this dialog and lands on the cards.
       const changeMode = action === 'disable' && confirmAction === 'mode';
       if (active.current) {
@@ -295,9 +308,6 @@ function Channel({
     <>
       {/* The padding keeps a card's focus ring inside the area that scrolls. */}
       <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1">
-        {mutation.isError && (
-          <Alert variant="error">{localize(channelErrorLabel(mutation.error))}</Alert>
-        )}
         {needsAttention(channel) && (
           <Alert variant="warning" role="status">
             {localize(
@@ -441,7 +451,7 @@ function Channel({
         {!modeView && (!setup || (step === 1 && channel.status !== 'active')) && (
           <Button
             type="button"
-            variant="destructive"
+            variant="outline"
             className="me-auto"
             disabled={mutation.isLoading || channel.status === 'deleting'}
             onClick={(event) => {
@@ -501,11 +511,6 @@ function Channel({
         }}
         onConfirm={() => mutation.mutate(confirmAction === 'delete' ? 'delete' : 'disable')}
         loading={mutation.isLoading}
-        error={
-          mutation.isError && (mutation.variables === 'disable' || mutation.variables === 'delete')
-            ? localize(channelErrorLabel(mutation.error))
-            : undefined
-        }
         triggerRef={confirmTriggerRef}
         title={copy.title}
         description={copy.description}
@@ -537,6 +542,7 @@ function OwnedChannels({
   discord = false,
 }: ChannelsProps) {
   const localize = useLocalize();
+  const notify = useNotify();
   /** Full-page presentation; named apart from the Slack workspace state below. */
   const page = usePagePresentation();
   const queryClient = useQueryClient();
@@ -650,7 +656,9 @@ function OwnedChannels({
       }
       return dataService.createAgentChannel(agentId, credentialMode, threadContext);
     },
+    onError: (error) => notify.error(channelErrorLabel(error)),
     onSuccess: async (channel) => {
+      notify.success('com_ui_channels_connection_created');
       queryClient.setQueryData<AgentChannel[]>(
         [QueryKeys.agentChannels, userId, tenantId, agentId],
         (current) => [
@@ -811,7 +819,7 @@ function OwnedChannels({
         <OGDialogContent
           ref={setContentRef}
           tabIndex={-1}
-          className="w-11/12 max-w-2xl overflow-visible"
+          className="w-11/12 max-w-2xl grid-cols-1 overflow-visible"
           showCloseButton={dialog !== 'add'}
           focusOutline="hidden"
           aria-describedby={undefined}
@@ -827,7 +835,7 @@ function OwnedChannels({
             restoreFocusRef.current = true;
           }}
         >
-          <div className="flex max-h-[80dvh] flex-col gap-4">
+          <div className="flex max-h-[80dvh] min-w-0 flex-col gap-4">
             <div className={cn('flex items-center gap-3', dialog !== 'add' && 'pe-10')}>
               {dialog !== 'add' && selected && (
                 <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
@@ -886,9 +894,13 @@ function OwnedChannels({
                         {availableWorkspaces.length === 0 ? (
                           <Alert variant="info">
                             {localize('com_ui_channels_workspace_connect_first')}{' '}
-                            <Button type="button" variant="alert-action" onClick={openSettings}>
-                              {localize('com_ui_channels_open_slack_settings')}
-                            </Button>
+                            {/* A member with no workspace gets no Slack row there, so nothing to open. */}
+                            {(workspaces.data?.pages[0]?.canManage !== false ||
+                              allWorkspaces.length > 0) && (
+                              <Button type="button" variant="alert-action" onClick={openSettings}>
+                                {localize('com_ui_channels_open_slack_settings')}
+                              </Button>
+                            )}
                           </Alert>
                         ) : (
                           <ControlCombobox
@@ -956,9 +968,6 @@ function OwnedChannels({
                         onChange={setThreadContext}
                         disabled={create.isLoading}
                       />
-                    )}
-                    {create.isError && (
-                      <Alert variant="error">{localize(channelErrorLabel(create.error))}</Alert>
                     )}
                   </div>
                   <OGDialogFooter>

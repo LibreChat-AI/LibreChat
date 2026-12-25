@@ -1,5 +1,4 @@
 import { useId, useRef, useState } from 'react';
-import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,10 +6,12 @@ import {
   Alert,
   Button,
   ControlCombobox,
+  DiscordIcon,
   InfoHoverCard,
   Input,
   Label,
   OGDialogFooter,
+  labelVariants,
 } from '@librechat/client';
 import type { DiscordBindingChange } from 'librechat-data-provider';
 import { failureCode, failureMessage } from './failure';
@@ -18,7 +19,9 @@ import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import Refresh, { useRefresh } from './Refresh';
 import useNotify from '../useNotify';
+import Confirm from '../Confirm';
 import Reveal from './Reveal';
+import { cn } from '~/utils';
 
 export default function Binding({
   agentId,
@@ -34,11 +37,18 @@ export default function Binding({
   const localize = useLocalize();
   const id = useId();
   const actionRef = useRef<HTMLButtonElement>(null);
+  const channelRef = useRef<HTMLInputElement>(null);
   const client = useQueryClient();
   const notify = useNotify();
   const [choice, select] = useState('');
   const [input, setInput] = useState('');
-  const [confirm, setConfirm] = useState<string>();
+  /** What the open confirmation asks about, as it was when it opened. */
+  const [confirm, setConfirm] = useState<{
+    revision: string;
+    remove: boolean;
+    subject: string;
+    change: DiscordBindingChange;
+  } | null>(null);
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
@@ -82,7 +92,7 @@ export default function Binding({
     setPrevious(installationId);
     if (!choice || staleChoice) {
       setInput('');
-      setConfirm(undefined);
+      setConfirm(null);
     }
   }
   const selected =
@@ -121,7 +131,7 @@ export default function Binding({
           : failureMessage(failureCode(error), 'com_ui_discord_changed'),
       ),
     onSettled: async () => {
-      setConfirm(undefined);
+      setConfirm(null);
       await Promise.all([
         client.invalidateQueries([QueryKeys.discordBinding, principal]),
         client.invalidateQueries([QueryKeys.discordAgentBindings, principal, agentId]),
@@ -143,6 +153,8 @@ export default function Binding({
   else if (state?.occupied) statusText = localize('com_ui_discord_occupied');
   else if (inspection?.canAssign) statusText = localize('com_ui_discord_free');
   let message = '';
+  /* A checked channel reads like a status elsewhere: a dot, then the words. */
+  let tone = '';
   if (input && !channel) message = localize('com_ui_discord_invalid_channel');
   else if (
     existing.isLoading ||
@@ -150,34 +162,51 @@ export default function Binding({
     (status.isFetching && !!channel && channel === stable)
   )
     message = localize('com_ui_loading');
-  else if (state) message = statusText;
-  if (confirm && state && confirm !== state.revision) setConfirm(undefined);
+  else if (state) {
+    message = statusText;
+    const fine = state.assignedToThisAgent || (!state.occupied && inspection?.canAssign);
+    tone = fine ? 'bg-status-success' : 'bg-status-warning';
+  }
+  if (confirm && state && confirm.revision !== state.revision) setConfirm(null);
   let actionText = localize(
     state?.assignedToThisAgent ? 'com_ui_discord_unbind' : 'com_ui_discord_assign',
   );
-  if (confirm && confirm === state?.revision) actionText = localize('com_ui_confirm');
-  if (state?.occupied && !state.assignedToThisAgent && !confirm)
+  if (state?.occupied && !state.assignedToThisAgent)
     actionText = localize('com_ui_discord_replace_assignment');
-  /* Assigning is the dialog's main action; removing turns red once it asks to be confirmed. */
-  let actionVariant: 'submit' | 'destructive' | 'outline' = 'submit';
-  if (state?.assignedToThisAgent) actionVariant = confirm ? 'destructive' : 'outline';
+  /* A channel someone holds is asked about first; a free one is assigned at once. */
   const commit = () => {
     if (!state || !inspection || !channel || (!state.assignedToThisAgent && !inspection.canAssign))
       return;
-    if (state.occupied && state.revision && confirm !== state.revision) {
-      setConfirm(state.revision);
+    const remove = state.assignedToThisAgent;
+    const change = {
+      installationId,
+      externalChannelId: channel,
+      applicationRevision: inspection.applicationRevision,
+      installationRevision: inspection.installationRevision,
+      expectedRevision: state.revision,
+    };
+    if (!state.occupied || !state.revision) {
+      write.mutate({ remove, change });
       return;
     }
-    write.mutate({
-      remove: state.assignedToThisAgent,
-      change: {
-        installationId,
-        externalChannelId: channel,
-        applicationRevision: inspection.applicationRevision,
-        installationRevision: inspection.installationRevision,
-        expectedRevision: state.revision,
-      },
+    const row = bindings.find(
+      (binding) =>
+        binding.installationId === installationId && binding.externalChannelId === channel,
+    );
+    setConfirm({
+      revision: state.revision,
+      remove,
+      change,
+      subject: localize('com_ui_discord_destination_names', {
+        0: selected?.name ?? '',
+        1: row?.channelName || channel,
+      }),
     });
+  };
+  /** The action is disabled while the channel is read again, so the field takes focus then. */
+  const restore = () => {
+    const action = actionRef.current;
+    (action && !action.disabled ? action : channelRef.current)?.focus();
   };
   const retryBindings = useRefresh(existing);
   const retryGuilds = useRefresh(guilds);
@@ -187,7 +216,9 @@ export default function Binding({
     <section className="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto p-1">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
-          <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
+          <h3 className={labelVariants({ variant: 'field' })}>
+            {localize('com_ui_discord_existing')}
+          </h3>
           {bindings.length > 0 ? (
             <ul>
               {bindings.map((row) => (
@@ -205,7 +236,7 @@ export default function Binding({
                       });
                       select(row.installationId);
                       setInput(row.externalChannelId);
-                      setConfirm(undefined);
+                      setConfirm(null);
                       write.reset();
                     }}
                   >
@@ -218,7 +249,7 @@ export default function Binding({
               ))}
             </ul>
           ) : (
-            <EmptyState icon={MessageSquare} title={localize('com_ui_discord_existing_empty')} />
+            <EmptyState icon={DiscordIcon} title={localize('com_ui_discord_existing_empty')} />
           )}
           {existing.hasNextPage && (
             <Button
@@ -276,8 +307,6 @@ export default function Binding({
             {localize('com_ui_discord_server')}
           </Label>
           <ControlCombobox
-            containerClassName="w-fit max-w-full"
-            matchTriggerWidth={false}
             selectId={id + '-guild'}
             ariaLabel={localize('com_ui_discord_server')}
             searchPlaceholder={localize('com_ui_search')}
@@ -287,7 +316,7 @@ export default function Binding({
               setPicked(null);
               select(value);
               setInput('');
-              setConfirm(undefined);
+              setConfirm(null);
               write.reset();
             }}
             items={active.map((g) => ({
@@ -318,6 +347,7 @@ export default function Binding({
             <InfoHoverCard text={localize('com_ui_discord_copy_channel')} />
           </div>
           <Input
+            ref={channelRef}
             id={id + '-channel'}
             aria-describedby={id + (input && !channel ? '-status' : '-help')}
             aria-invalid={Boolean(input && !channel)}
@@ -326,7 +356,7 @@ export default function Binding({
             onChange={(event) => {
               if (!choice) select(installationId);
               setInput(event.target.value);
-              setConfirm(undefined);
+              setConfirm(null);
               write.reset();
             }}
           />
@@ -350,47 +380,53 @@ export default function Binding({
           </Reveal>
         </>
       )}
-      <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>
+      <p
+        id={id + '-status'}
+        role="status"
+        className={message ? 'text-text-secondary flex items-center gap-2 text-sm' : 'sr-only'}
+      >
+        {tone && <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', tone)} />}
         {message}
       </p>
-      {confirm && channel && (
-        <p role="status">
-          {localize('com_ui_discord_confirm_assignment', { 0: selected?.name ?? '', 1: channel })}
-        </p>
-      )}
     </section>
   );
   return (
     <>
       {body}
-      {(confirm || actionable) && (
+      {actionable && (
         <OGDialogFooter>
-          {confirm && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={write.isLoading}
-              onClick={() => {
-                setConfirm(undefined);
-                actionRef.current?.focus();
-              }}
-            >
-              {localize('com_ui_cancel')}
-            </Button>
-          )}
-          {actionable && (
-            <Button
-              type="button"
-              variant={actionVariant}
-              disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
-              ref={actionRef}
-              onClick={commit}
-            >
-              {actionText}
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant={state?.assignedToThisAgent ? 'outline' : 'submit'}
+            disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
+            ref={actionRef}
+            onClick={commit}
+          >
+            {actionText}
+          </Button>
         </OGDialogFooter>
       )}
+      <Confirm
+        open={confirm !== null}
+        title={localize(
+          confirm?.remove ? 'com_ui_discord_unbind_title' : 'com_ui_discord_replace_title',
+        )}
+        subject={confirm?.subject}
+        description={localize(
+          confirm?.remove ? 'com_ui_discord_unbind_explain' : 'com_ui_discord_replace_explain',
+        )}
+        action={localize(
+          confirm?.remove ? 'com_ui_discord_unbind' : 'com_ui_discord_replace_assignment',
+        )}
+        variant={confirm?.remove ? 'destructive' : 'submit'}
+        loading={write.isLoading}
+        disabled={!ready || confirm === null}
+        onConfirm={() => {
+          if (confirm) write.mutate({ remove: confirm.remove, change: confirm.change });
+        }}
+        onClose={() => setConfirm(null)}
+        onRestore={restore}
+      />
     </>
   );
 }

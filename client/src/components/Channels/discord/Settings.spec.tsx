@@ -469,14 +469,14 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   await user.click(
     screen.getByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
   );
-  expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveAccessibleDescription(
-    'com_ui_discord_disconnect_explain',
-  );
-  await user.click(screen.getByRole('button', { name: 'com_ui_confirm' }));
+  expect(
+    screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' }),
+  ).toHaveAccessibleDescription(/Engineering.*com_ui_discord_disconnect_explain/);
+  await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect_server' }));
   await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
   await waitFor(() => expect(finish).toBeDefined());
   expect(
-    screen.getByRole('dialog', { name: 'com_ui_discord_disconnect_named Engineering' }),
+    screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' }),
   ).toBeVisible();
   finish();
   await waitFor(() =>
@@ -506,10 +506,10 @@ it('rechecks the selected server after a failed refresh before allowing disconne
   await waitFor(() => expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveFocus());
   lookup.mockRejectedValueOnce(new Error('unavailable'));
   await client.invalidateQueries();
-  const confirm = screen.getByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Engineering',
+  const confirm = screen.getByRole('alertdialog', {
+    name: 'com_ui_discord_disconnect_title',
   });
-  const action = within(confirm).getByRole('button', { name: 'com_ui_confirm' });
+  const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect_server' });
   await waitFor(() => expect(action).toBeDisabled());
   lookup.mockResolvedValueOnce({ guilds: [{ ...guild, revision: 'r2', state: 'disconnected' }] });
   await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_retry' }));
@@ -706,14 +706,14 @@ it('removes an app from its own view only after its confirmation', async () => {
     await screen.findByRole('button', { name: 'com_ui_discord_remove_named Support' }),
   );
   expect(dataService.removeDiscordApplication).not.toHaveBeenCalled();
-  const confirm = await screen.findByRole('dialog', {
-    name: 'com_ui_discord_remove_named Support',
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'com_ui_discord_remove_title',
   });
   jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
     applications: [],
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
   });
-  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_confirm' }));
+  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_discord_remove_app' }));
   expect(dataService.removeDiscordApplication).toHaveBeenCalledWith('123', 'old');
   expect(await screen.findByText('com_ui_discord_empty')).toBeVisible();
   expect(screen.queryByRole('dialog', { name: 'Support' })).toBeNull();
@@ -739,15 +739,19 @@ it('disconnects a server only after its confirmation and says when it failed', a
     await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
   );
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
-  const engineering = screen.getByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Engineering',
+  const engineering = screen.getByRole('alertdialog', {
+    name: 'com_ui_discord_disconnect_title',
   });
-  await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_confirm' }));
+  await userEvent.click(
+    within(engineering).getByRole('button', { name: 'com_ui_discord_disconnect_server' }),
+  );
   await waitFor(() =>
     expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_disconnect_error')),
   );
   // The confirmation stays with its button ready for another try.
-  expect(within(engineering).getByRole('button', { name: 'com_ui_confirm' })).toBeEnabled();
+  expect(
+    within(engineering).getByRole('button', { name: 'com_ui_discord_disconnect_server' }),
+  ).toBeEnabled();
 });
 
 it.each([

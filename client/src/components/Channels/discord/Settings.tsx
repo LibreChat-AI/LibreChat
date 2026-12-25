@@ -1,6 +1,6 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
-import { MessageSquare, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -10,6 +10,7 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
+  Chip,
   Alert,
   Button,
   InfoHoverCard,
@@ -18,6 +19,10 @@ import {
   OGDialogFooter,
   Label,
   labelVariants,
+  DiscordIcon,
+  OGDialogTitle,
+  OGDialogHeader,
+  OGDialogContent,
 } from '@librechat/client';
 import type {
   DiscordGuildSummary,
@@ -35,14 +40,18 @@ import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
 import Application from './Application';
+import { Body, Footer } from '../Frame';
 import useNotify from '../useNotify';
 import AddButton from '../AddButton';
 import Commands from './Commands';
+import Confirm from '../Confirm';
 import Loading from '../Loading';
 import Hint from '../links/Hint';
 import Connect from './Connect';
 import Reveal from './Reveal';
 import Empty from '../Empty';
+import Mark from '../Mark';
+import { cn } from '~/utils';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
@@ -72,7 +81,7 @@ function focusTitle(dialog: HTMLElement | null) {
   return true;
 }
 
-/** Focuses the dialog's `data-autofocus` control (a form's field, a confirmation's Cancel), else
+/** Focuses the dialog's `data-autofocus` control (a form's field), else
  *  its title. */
 function focusFirst(dialog: HTMLElement | null) {
   const target = dialog?.querySelector<HTMLElement>('[data-autofocus]');
@@ -86,7 +95,8 @@ function Layer({
   open,
   title,
   busy,
-  confirm = false,
+  form = false,
+  footer,
   dialogRef,
   failure,
   onClose,
@@ -96,8 +106,10 @@ function Layer({
   open: boolean;
   title: string;
   busy: boolean;
-  /** A confirmation answers with Cancel or Confirm only, so it has no X. */
-  confirm?: boolean;
+  /** A form closes with its own Cancel, so it has no X. */
+  form?: boolean;
+  /** Actions that stay under the content instead of scrolling with it. */
+  footer?: ReactNode;
   dialogRef?: RefObject<HTMLDivElement>;
   /** An inventory failure with its Retry, shown in place of the content, which stays mounted. */
   failure?: ReactNode;
@@ -124,13 +136,12 @@ function Layer({
     >
       <OGDialogTemplate
         ref={ref}
-        className={confirm ? 'max-w-md' : 'max-w-xl'}
+        className="max-w-xl grid-cols-1"
         title={title}
-        showCloseButton={!busy && !confirm}
+        showCloseButton={!busy && !form}
         showCancelButton={false}
-        headerClassName="text-start [overflow-wrap:anywhere]"
-        mainClassName="max-h-[65dvh] overflow-y-auto"
-        // Actions end the content, so they stay one row at every width.
+        headerClassName={cn('min-w-0 text-start [overflow-wrap:anywhere]', !form && 'me-8')}
+        // Each view brings its own actions, so they stay one row at every width.
         footerClassName="hidden"
         onOpenAutoFocus={(event) => {
           if (focusFirst(ref.current)) event.preventDefault();
@@ -145,10 +156,13 @@ function Layer({
         // A stray click must not drop a typed token or a pending confirmation.
         onInteractOutside={(event) => event.preventDefault()}
         main={
-          <>
-            {failure}
-            <div className={failed ? 'hidden' : 'contents'}>{children}</div>
-          </>
+          <div className="flex max-h-[65dvh] min-h-0 flex-col gap-6">
+            <Body>
+              {failure}
+              <div className={failed ? 'hidden' : 'contents'}>{children}</div>
+            </Body>
+            {footer && !failed && <Footer>{footer}</Footer>}
+          </div>
         }
       />
     </OGDialog>
@@ -178,8 +192,6 @@ function Management({
   const manage = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const bot = useRef<HTMLDivElement>(null);
-  const confirmationId = useId();
-  const deletionId = useId();
   const formId = useId();
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
@@ -447,30 +459,12 @@ function Management({
             : localize('com_ui_discord_named_credentials', { 0: app.name || app.applicationId })
         }
         busy={busy}
+        form
         failure={top === 'form' && failure}
         onClose={() => setForm(shut)}
         onRestore={() => restore(opener)}
-      >
-        <div className="flex flex-col gap-6">
-          <Application
-            id={formId}
-            key={app === 'new' ? 'new' : app.revision}
-            verified={query.isSuccess}
-            app={app === 'new' ? undefined : app}
-            callback={app === 'new' && callback ? <Callback url={callback} /> : null}
-            principal={principal}
-            onReady={setReady}
-            onSaved={async () => {
-              await refresh();
-              setForm(shut);
-            }}
-            onConflict={async () => {
-              changed();
-              await refresh();
-              home();
-            }}
-          />
-          {query.isSuccess && (
+        footer={
+          query.isSuccess && (
             <OGDialogFooter className="items-center">
               <Button
                 type="button"
@@ -484,8 +478,27 @@ function Management({
                 {localize('com_ui_save')}
               </Button>
             </OGDialogFooter>
-          )}
-        </div>
+          )
+        }
+      >
+        <Application
+          id={formId}
+          key={app === 'new' ? 'new' : app.revision}
+          verified={query.isSuccess}
+          app={app === 'new' ? undefined : app}
+          callback={app === 'new' && callback ? <Callback url={callback} /> : null}
+          principal={principal}
+          onReady={setReady}
+          onSaved={async () => {
+            await refresh();
+            setForm(shut);
+          }}
+          onConflict={async () => {
+            changed();
+            await refresh();
+            home();
+          }}
+        />
       </Layer>
     );
   }
@@ -497,51 +510,26 @@ function Management({
     const valid =
       guilds.isSuccess && current?.revision === guild.revision && current.state === 'active';
     confirmation = (
-      <Layer
+      <Confirm
         open={removing.open}
-        title={localize('com_ui_discord_disconnect_named', { 0: guild.name })}
-        busy={busy}
-        confirm
-        failure={top === 'confirm' && failure}
+        title={localize('com_ui_discord_disconnect_title')}
+        subject={guild.name}
+        description={localize('com_ui_discord_disconnect_explain')}
+        action={localize('com_ui_discord_disconnect_server')}
+        loading={disconnect.isLoading}
+        disabled={!valid || guilds.isFetching}
+        onConfirm={() => {
+          if (valid && !guilds.isFetching) disconnect.mutate(current);
+        }}
         onClose={() => setRemoving(shut)}
         onRestore={() => restore('discord-server-' + guild.installationId)}
+        failure={top === 'confirm' && failure}
       >
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-4">
-            <p id={confirmationId} className="text-text-secondary text-sm text-pretty">
-              {localize('com_ui_discord_disconnect_explain')}
-            </p>
-            {guildError(4)}
-            {removing.open && !valid && guilds.isSuccess && !disconnect.isLoading && (
-              <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
-            )}
-          </div>
-          {/* Cancel leads and the solid red Confirm ends the row, as in the owner's drawing. */}
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <Button
-              data-autofocus
-              aria-describedby={confirmationId}
-              type="button"
-              variant="outline"
-              disabled={disconnect.isLoading}
-              onClick={() => setRemoving(shut)}
-            >
-              {localize('com_ui_cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              aria-describedby={confirmationId}
-              disabled={!valid || guilds.isFetching || disconnect.isLoading}
-              onClick={() => {
-                if (valid && !guilds.isFetching) disconnect.mutate(current);
-              }}
-            >
-              {localize('com_ui_confirm')}
-            </Button>
-          </div>
-        </div>
-      </Layer>
+        {guildError(4)}
+        {removing.open && !valid && guilds.isSuccess && !disconnect.isLoading && (
+          <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
+        )}
+      </Confirm>
     );
   }
   let deletion: ReactNode = null;
@@ -551,46 +539,21 @@ function Management({
     const current = applications.find((item) => item.applicationId === app.applicationId);
     const valid = query.isSuccess && current?.revision === app.revision;
     deletion = (
-      <Layer
+      <Confirm
         open={deleting.open}
-        title={localize('com_ui_discord_remove_named', { 0: name })}
-        busy={busy}
-        confirm
-        failure={top === 'confirm' && failure}
+        title={localize('com_ui_discord_remove_title')}
+        subject={name}
+        description={localize('com_ui_discord_remove_explain')}
+        action={localize('com_ui_discord_remove_app')}
+        loading={removal.isLoading}
+        disabled={!valid || query.isFetching}
+        onConfirm={() => {
+          if (valid && !query.isFetching) removal.mutate(current);
+        }}
         onClose={() => setDeleting(shut)}
         onRestore={() => restore('discord-remove-' + app.applicationId)}
-      >
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-4">
-            <p id={deletionId} className="text-text-secondary text-sm text-pretty">
-              {localize('com_ui_discord_remove_explain')}
-            </p>
-          </div>
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <Button
-              data-autofocus
-              aria-describedby={deletionId}
-              type="button"
-              variant="outline"
-              disabled={removal.isLoading}
-              onClick={() => setDeleting(shut)}
-            >
-              {localize('com_ui_cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              aria-describedby={deletionId}
-              disabled={!valid || query.isFetching || removal.isLoading}
-              onClick={() => {
-                if (valid && !query.isFetching) removal.mutate(current);
-              }}
-            >
-              {localize('com_ui_confirm')}
-            </Button>
-          </div>
-        </div>
-      </Layer>
+        failure={top === 'confirm' && failure}
+      />
     );
   }
   /** Each dialog nests inside the one that opened it, so it closes back to it. */
@@ -611,6 +574,24 @@ function Management({
         failure={top === 'bot' && failure}
         onClose={() => setManaging(shut)}
         onRestore={() => restore('discord-manage-' + managed.applicationId)}
+        footer={
+          <div className="flex justify-end">
+            <Button
+              id={'discord-remove-' + managed.applicationId}
+              type="button"
+              variant="destructive"
+              disabled={registering}
+              aria-label={localize('com_ui_discord_remove_named', { 0: name })}
+              onClick={() => {
+                // A failure belongs to the app it happened on, not the next one opened.
+                removal.reset();
+                setDeleting({ value: managed, open: true });
+              }}
+            >
+              {localize('com_ui_discord_remove_app')}
+            </Button>
+          </div>
+        }
       >
         <div className="flex flex-col gap-6">
           {invalid && (
@@ -637,7 +618,7 @@ function Management({
               <Commands app={managed} principal={principal} />
               <div className="flex items-center gap-3">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <h3 className="text-text-primary text-sm font-medium">
+                  <h3 className={labelVariants({ variant: 'section' })}>
                     {localize('com_ui_discord_credentials_heading')}
                   </h3>
                 </div>
@@ -660,7 +641,7 @@ function Management({
             {/* The Agent Builder's row head: the label and its info, then Add at the far end. */}
             <div className="flex items-center gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <h3 id="discord-servers-heading" className="text-text-primary text-sm font-medium">
+                <h3 id="discord-servers-heading" className={labelVariants({ variant: 'section' })}>
                   {localize('com_ui_discord_servers_heading')}
                 </h3>
                 {enabled && (
@@ -677,6 +658,11 @@ function Management({
             </div>
             {guildError(3)}
             {guilds.isLoading && <Loading />}
+            {guilds.isSuccess && !guilds.hasNextPage && own.length === 0 && (
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_discord_servers_empty')}
+              </p>
+            )}
             <ul
               aria-label={localize('com_ui_discord_servers_of', { 0: name })}
               className="flex flex-col gap-3 empty:hidden"
@@ -697,22 +683,6 @@ function Management({
               </Button>
             )}
           </section>
-          <div className="flex justify-end">
-            <Button
-              id={'discord-remove-' + managed.applicationId}
-              type="button"
-              variant="destructive"
-              disabled={registering}
-              aria-label={localize('com_ui_discord_remove_named', { 0: name })}
-              onClick={() => {
-                // A failure belongs to the app it happened on, not the next one opened.
-                removal.reset();
-                setDeleting({ value: managed, open: true });
-              }}
-            >
-              {localize('com_ui_discord_remove_app')}
-            </Button>
-          </div>
         </div>
         {form?.value !== 'new' && credentials}
         {removing?.value && fromBot && confirmation}
@@ -749,7 +719,7 @@ function Management({
       <div className="flex flex-col gap-6">
         {empty && (
           <Empty
-            icon={MessageSquare}
+            icon={DiscordIcon}
             title={localize('com_ui_discord_empty')}
             description={localize(
               enabled ? 'com_ui_discord_step_app_help' : 'com_ui_discord_app_paused',
@@ -760,6 +730,9 @@ function Management({
         {/* The list, and under it the add button where the rows keep theirs. */}
         {!empty && (
           <div className="flex flex-col gap-1">
+            <h3 className={labelVariants({ variant: 'section' })}>
+              {localize('com_ui_discord_apps')}
+            </h3>
             <ul
               aria-label={localize('com_ui_discord_applications')}
               className="flex flex-col gap-4"
@@ -841,16 +814,11 @@ function Management({
           </Button>
         </SettingsRow>
         <OGDialog open={phase === 'open'} onOpenChange={close}>
-          <OGDialogTemplate
+          <OGDialogContent
             ref={list}
-            className="max-w-xl"
-            title={localize('com_ui_discord_name')}
+            className="w-11/12 max-w-xl grid-cols-1"
             showCloseButton={!busy}
-            showCancelButton={false}
-            headerClassName="text-start [overflow-wrap:anywhere]"
-            mainClassName="max-h-[65dvh] overflow-y-auto"
-            // Add Discord app ends the content, so it stays one row at every width.
-            footerClassName="hidden"
+            onClick={(event) => event.stopPropagation()}
             onOpenAutoFocus={(event) => {
               if (focusTitle(list.current)) event.preventDefault();
             }}
@@ -865,16 +833,23 @@ function Management({
             onInteractOutside={(event) => {
               if (busy) event.preventDefault();
             }}
-            main={
-              <>
+          >
+            <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
+              <Mark icon={DiscordIcon} />
+              <OGDialogTitle className="min-w-0 truncate">
+                {localize('com_ui_discord_name')}
+              </OGDialogTitle>
+            </OGDialogHeader>
+            <div className="flex max-h-[70dvh] min-h-0 flex-col gap-6">
+              <Body>
                 {top === 'list' && failure}
                 {content}
                 {botDialog}
                 {form?.value === 'new' && credentials}
                 {removing && !fromBot && confirmation}
-              </>
-            }
-          />
+              </Body>
+            </div>
+          </OGDialogContent>
         </OGDialog>
       </section>
     </>
@@ -903,13 +878,16 @@ function Server({
         name={guild.name}
         src={serverImage(guild)}
         status={{
-          tone: active ? 'success' : 'neutral',
+          tone: active ? 'success' : 'warning',
           label: localize(active ? 'com_ui_discord_server_connected' : 'com_ui_discord_server_off'),
         }}
       />
-      <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
-        {guild.name}
-      </p>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-text-primary min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+          {guild.name}
+        </p>
+        {!active && <Chip tone="warning">{localize('com_ui_discord_server_off')}</Chip>}
+      </div>
       {active ? (
         <Button
           id={'discord-server-' + guild.installationId}

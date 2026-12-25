@@ -117,7 +117,7 @@ export default function Application({
       {app ? (
         // The ID names the app being updated, so it is a read-only value to copy, not a field.
         <div className="flex flex-col gap-1.5">
-          <p id={id + '-app'} className={labelVariants({ variant: 'section' })}>
+          <p id={id + '-app'} className={labelVariants({ variant: 'field' })}>
             {localize('com_ui_discord_app_id')}
           </p>
           <SharedLinkCopyButton

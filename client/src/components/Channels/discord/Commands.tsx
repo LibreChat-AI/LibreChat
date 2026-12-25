@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Alert, Button } from '@librechat/client';
+import { Alert, Button, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
@@ -71,7 +71,7 @@ export default function Commands({
       <Button
         type="button"
         size="sm"
-        variant="submit"
+        variant={result.state === 'missing' ? 'outline' : 'submit'}
         className="shrink-0"
         disabled={register.isLoading || status.isFetching}
         onClick={() => register.mutate()}
@@ -109,7 +109,7 @@ export default function Commands({
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h3
             id={'discord-commands-heading-' + app.applicationId}
-            className="text-text-primary text-sm font-medium"
+            className={labelVariants({ variant: 'section' })}
           >
             {localize('com_ui_discord_commands')}
           </h3>

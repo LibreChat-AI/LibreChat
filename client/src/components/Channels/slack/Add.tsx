@@ -181,17 +181,12 @@ export default function Add({
                 );
               return (
                 <li key={app.appId} aria-label={name} className="flex items-center gap-3 py-2">
-                  <span
-                    aria-hidden="true"
-                    className="border-border-light bg-surface-primary text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg border [&_svg]:size-4"
-                  >
-                    <SlackIcon />
-                  </span>
                   {title}
                   <Button
                     type="button"
                     size="sm"
-                    variant="default"
+                    variant="outline"
+                    className="shrink-0"
                     disabled={disabled}
                     aria-label={localize('com_ui_slack_connect_named', { 0: name })}
                     onClick={() => {
@@ -200,6 +195,7 @@ export default function Add({
                     }}
                   >
                     {localize('com_ui_slack_workspaces_connect')}
+                    <ExternalLink className="size-4" aria-hidden="true" />
                   </Button>
                 </li>
               );
@@ -240,7 +236,7 @@ export default function Add({
         }}
       >
         <OGDialogContent
-          className="w-11/12 max-w-lg"
+          className="w-11/12 max-w-lg grid-cols-1"
           showCloseButton={false}
           /* A save closes it from code, and the empty state's button has become the list's. */
           onCloseAutoFocus={(event) => {
@@ -280,7 +276,7 @@ export default function Add({
               <div className="flex max-h-[60dvh] scrollbar-gutter-stable flex-col gap-3 overflow-y-auto">
                 {manifest !== '' && (
                   <div className="flex flex-col items-start gap-2">
-                    <Button asChild variant="default">
+                    <Button asChild variant="outline">
                       <a href={slackCreateUrl(manifest)} target="_blank" rel="noopener noreferrer">
                         {localize('com_ui_channels_create_in_slack')}
                         <ExternalLink className="size-4" aria-hidden="true" />

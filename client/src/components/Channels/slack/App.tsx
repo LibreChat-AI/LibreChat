@@ -4,28 +4,16 @@ import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  Input,
-  Label,
-  Button,
-  Spinner,
-  SecretInput,
-  AlertDialog,
-  labelVariants,
-  AlertDialogTitle,
-  AlertDialogHeader,
-  AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-} from '@librechat/client';
+import { Input, Label, Button, Spinner, SecretInput, labelVariants } from '@librechat/client';
 import type { ConfigureSlackApp, SlackAppRegistration } from 'librechat-data-provider';
 import { ManifestView } from '~/components/SidePanel/Agents/ChannelSetup';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
 import { IdError, validId } from './ids';
+import { Body, Footer } from '../Frame';
 import useNotify from '../useNotify';
+import Confirm from '../Confirm';
 import Loading from '../Loading';
 
 /** The edits, with the app revision they started from so a concurrent change is refused. */
@@ -203,13 +191,21 @@ export default function App({
     },
   });
 
-  if (!app && !failed && (apps.isInitialLoading || hasNextPage)) return <Loading />;
+  if (!app && !failed && (apps.isInitialLoading || hasNextPage)) {
+    return (
+      <Body>
+        <Loading />
+      </Body>
+    );
+  }
   if (!app) {
     return (
-      <ErrorCard
-        message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
-        action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
-      />
+      <Body>
+        <ErrorCard
+          message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
+          action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
+        />
+      </Body>
     );
   }
   const values = form ?? {
@@ -233,103 +229,113 @@ export default function App({
   const suffix = `/${encodeURIComponent(user?.tenantId || '_')}/${encodeURIComponent(app.appId)}`;
 
   return (
-    <div className="flex flex-col gap-6">
-      {setup && (
-        <section className="flex flex-col gap-3">
-          <h3 className={labelVariants({ variant: 'section' })}>
-            {localize('com_ui_slack_apps_urls')}
-          </h3>
-          <Url label={localize('com_ui_slack_apps_redirect')} value={setup.redirectUri} />
-          <Url label={localize('com_ui_slack_apps_events')} value={setup.eventsBaseUrl + suffix} />
-          <Url
-            label={localize('com_ui_slack_apps_interactions')}
-            value={setup.interactionsBaseUrl + suffix}
-          />
-          {setup.commandsBaseUrl && (
-            <Url
-              key={setup.commandsBaseUrl}
-              label={localize('com_ui_slack_apps_commands')}
-              value={setup.commandsBaseUrl.replace(/\/+$/, '') + suffix}
-            />
+    <>
+      <Body>
+        <div className="flex flex-col gap-6">
+          {setup && (
+            <section className="flex flex-col gap-3">
+              <h3 className={labelVariants({ variant: 'section' })}>
+                {localize('com_ui_slack_apps_urls')}
+              </h3>
+              <Url label={localize('com_ui_slack_apps_redirect')} value={setup.redirectUri} />
+              <Url
+                label={localize('com_ui_slack_apps_events')}
+                value={setup.eventsBaseUrl + suffix}
+              />
+              <Url
+                label={localize('com_ui_slack_apps_interactions')}
+                value={setup.interactionsBaseUrl + suffix}
+              />
+              {setup.commandsBaseUrl && (
+                <Url
+                  key={setup.commandsBaseUrl}
+                  label={localize('com_ui_slack_apps_commands')}
+                  value={setup.commandsBaseUrl.replace(/\/+$/, '') + suffix}
+                />
+              )}
+            </section>
           )}
-        </section>
-      )}
-      {manifest !== '' && <Manifest key={manifest} text={manifest} />}
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!dirty || needsSecret || disabled) return;
-          if (!validId('clientId', values.clientId)) {
-            setChecked(true);
-            document.getElementById(`${id}-clientId`)?.focus();
-            return;
-          }
-          submission.current = {
-            appId: app.appId,
-            clientId: values.clientId,
-            name: values.name.trim(),
-            ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}),
-            ...(values.signingSecret ? { signingSecret: values.signingSecret } : {}),
-            expectedRevision: values.revision,
-          };
-          save.mutate();
-        }}
-      >
-        <h3 className={labelVariants({ variant: 'section' })}>
-          {localize('com_ui_slack_apps_credentials')}
-        </h3>
-        <NameField
-          id={`${id}-name`}
-          value={values.name}
-          disabled={disabled}
-          onChange={(name) => setForm({ ...values, name })}
-        />
-        <div className="flex flex-col gap-1">
-          <Label variant="field" htmlFor={`${id}-clientId`}>
-            {localize('com_ui_slack_apps_client_id')}
-          </Label>
-          <Input
-            id={`${id}-clientId`}
-            required
-            autoComplete="off"
-            maxLength={512}
-            value={values.clientId}
-            disabled={disabled}
-            onChange={(event) => setForm({ ...values, clientId: event.target.value.trim() })}
-            aria-invalid={wrong || undefined}
-            aria-describedby={wrong ? `${id}-clientId-error` : undefined}
-          />
-          {wrong && <IdError id={`${id}-clientId-error`} field="clientId" />}
-        </div>
-        {(
-          [
-            ['clientSecret', 'com_ui_slack_apps_client_secret'],
-            ['signingSecret', 'com_ui_slack_apps_signing_secret'],
-          ] as const
-        ).map(([field, label]) => (
-          <div key={field} className="flex flex-col gap-1">
-            <Label variant="field" htmlFor={`${id}-${field}`}>
-              {localize(label)}
-            </Label>
-            <SecretInput
-              id={`${id}-${field}`}
-              autoComplete="new-password"
-              maxLength={512}
-              placeholder="••••••••"
-              required={field === 'clientSecret' && needsSecret}
-              value={values[field]}
+          {manifest !== '' && <Manifest key={manifest} text={manifest} />}
+          <form
+            id={`${id}-form`}
+            className="flex flex-col gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!dirty || needsSecret || disabled) return;
+              if (!validId('clientId', values.clientId)) {
+                setChecked(true);
+                document.getElementById(`${id}-clientId`)?.focus();
+                return;
+              }
+              submission.current = {
+                appId: app.appId,
+                clientId: values.clientId,
+                name: values.name.trim(),
+                ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}),
+                ...(values.signingSecret ? { signingSecret: values.signingSecret } : {}),
+                expectedRevision: values.revision,
+              };
+              save.mutate();
+            }}
+          >
+            <h3 className={labelVariants({ variant: 'section' })}>
+              {localize('com_ui_slack_apps_credentials')}
+            </h3>
+            <NameField
+              id={`${id}-name`}
+              value={values.name}
               disabled={disabled}
-              aria-describedby={`${id}-keep`}
-              data-lpignore="true"
-              data-1p-ignore="true"
-              onChange={(event) => setForm({ ...values, [field]: event.target.value.trim() })}
+              onChange={(name) => setForm({ ...values, name })}
             />
-          </div>
-        ))}
-        <p id={`${id}-keep`} className="text-text-secondary text-xs">
-          {localize('com_ui_slack_apps_secret_keep')}
-        </p>
+            <div className="flex flex-col gap-1">
+              <Label variant="field" htmlFor={`${id}-clientId`}>
+                {localize('com_ui_slack_apps_client_id')}
+              </Label>
+              <Input
+                id={`${id}-clientId`}
+                required
+                autoComplete="off"
+                maxLength={512}
+                value={values.clientId}
+                disabled={disabled}
+                onChange={(event) => setForm({ ...values, clientId: event.target.value.trim() })}
+                aria-invalid={wrong || undefined}
+                aria-describedby={wrong ? `${id}-clientId-error` : undefined}
+              />
+              {wrong && <IdError id={`${id}-clientId-error`} field="clientId" />}
+            </div>
+            {(
+              [
+                ['clientSecret', 'com_ui_slack_apps_client_secret'],
+                ['signingSecret', 'com_ui_slack_apps_signing_secret'],
+              ] as const
+            ).map(([field, label]) => (
+              <div key={field} className="flex flex-col gap-1">
+                <Label variant="field" htmlFor={`${id}-${field}`}>
+                  {localize(label)}
+                </Label>
+                <SecretInput
+                  id={`${id}-${field}`}
+                  autoComplete="new-password"
+                  maxLength={512}
+                  placeholder="••••••••"
+                  required={field === 'clientSecret' && needsSecret}
+                  value={values[field]}
+                  disabled={disabled}
+                  aria-describedby={`${id}-keep`}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  onChange={(event) => setForm({ ...values, [field]: event.target.value.trim() })}
+                />
+              </div>
+            ))}
+            <p id={`${id}-keep`} className="text-text-secondary text-xs">
+              {localize('com_ui_slack_apps_secret_keep')}
+            </p>
+          </form>
+        </div>
+      </Body>
+      <Footer>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button asChild variant="inline-link" className="w-fit">
             <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">
@@ -352,6 +358,7 @@ export default function App({
             </Button>
             <Button
               type="submit"
+              form={`${id}-form`}
               variant="submit"
               disabled={disabled || !dirty || needsSecret}
               aria-busy={save.isLoading}
@@ -361,54 +368,21 @@ export default function App({
             </Button>
           </div>
         </div>
-      </form>
-      <AlertDialog
+      </Footer>
+      <Confirm
         open={confirm !== null}
-        onOpenChange={(next) => {
-          if (!next && !remove.isLoading) setConfirm(null);
+        title={localize('com_ui_slack_apps_remove_title')}
+        subject={confirm?.name || confirm?.appId}
+        description={localize('com_ui_slack_apps_confirm_remove')}
+        action={localize('com_ui_slack_apps_remove')}
+        loading={remove.isLoading}
+        disabled={busy || confirm === null}
+        onConfirm={() => {
+          if (confirm) remove.mutate(confirm);
         }}
-      >
-        <AlertDialogContent
-          className="w-11/12 max-w-md"
-          onCloseAutoFocus={(event) => {
-            if (removeRef.current?.isConnected) {
-              event.preventDefault();
-              removeRef.current.focus();
-            }
-          }}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>{localize('com_ui_slack_apps_remove_title')}</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-1 text-sm">
-                <p className="text-text-primary font-medium">{confirm?.name || confirm?.appId}</p>
-                <p className="text-text-secondary">
-                  {localize('com_ui_slack_apps_confirm_remove')}
-                </p>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel asChild className="mt-0">
-              <Button type="button" variant="outline" disabled={remove.isLoading}>
-                {localize('com_ui_cancel')}
-              </Button>
-            </AlertDialogCancel>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={busy || remove.isLoading || confirm === null}
-              aria-busy={remove.isLoading}
-              onClick={() => {
-                if (confirm) remove.mutate(confirm);
-              }}
-            >
-              {remove.isLoading && <Spinner className="size-4" aria-hidden="true" />}
-              {localize('com_ui_slack_apps_remove')}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+        onClose={() => setConfirm(null)}
+        onRestore={() => removeRef.current?.focus()}
+      />
+    </>
   );
 }
