@@ -284,6 +284,14 @@ export type TSchedule = {
   updatedAt: string;
 };
 
+/** What schedules plan for one chat that they continue; empty when none does. */
+export type TScheduledChat = {
+  /** When the next run is planned. In the past while that run waits for its start. */
+  nextRunAt?: string;
+  /** Set while a run is going on. */
+  running?: boolean;
+};
+
 /** One fired run in an owner's history across their schedules. */
 export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
   id: string;

@@ -252,7 +252,8 @@ export default function MCPServerCard({
           role="group"
           aria-label={label}
           className={cn(
-            'border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3',
+            /** As tall as with a description: two lines of it on a phone, one from `sm` up. */
+            'border-border-light relative flex min-h-22.25 items-center gap-3 rounded-2xl border px-3.5 py-3 sm:min-h-17.5',
             canEdit && 'has-[[data-mcp-description]:hover]:bg-surface-hover',
           )}
         >
@@ -265,7 +266,7 @@ export default function MCPServerCard({
               onClick={handleEditClick}
             />
           )}
-          <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-3">
+          <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-3 max-sm:items-start max-sm:self-start">
             {icon}
             {info}
             {status}

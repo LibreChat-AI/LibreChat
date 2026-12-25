@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ACTIVE_JOBS_SUCCESSOR_GRACE_MS } from '@librechat/chat/react';
 import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
-import { apiBaseUrl, QueryKeys, request, dataService } from 'librechat-data-provider';
+import { apiBaseUrl, Constants, QueryKeys, request, dataService } from 'librechat-data-provider';
 import {
   MAX_RETRIES,
   getReconnectDelay,
   getRetryAfterDelay,
   isServerNotReadyError,
 } from '@librechat/chat';
-import type { ChatEvent, ChatTransport, TConversation } from 'librechat-data-provider';
+import type {
+  ChatEvent,
+  ChatTransport,
+  TConversation,
+  TScheduledChat,
+} from 'librechat-data-provider';
 import type { StreamStatusResponse } from '@librechat/chat';
 import type { QueryClient } from '@tanstack/react-query';
 import {
@@ -18,6 +23,7 @@ import {
   findManualConvoTitleInAllQueries,
 } from '~/utils';
 import { generationProtocolHeaders, withGenerationProtocolQuery } from './protocol';
+import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useGetStartupConfig } from '../Endpoints';
 
 export type { StreamStatusResponse } from '@librechat/chat';
@@ -457,6 +463,110 @@ export function extendActiveJobsGrace(): void {
   lastListedActiveJobsAt = Date.now();
 }
 
+/**
+ * How long an open chat asks for a run that is due and does not start. A server that is busy
+ * starts it later than that; returning to the tab finds its answer then.
+ */
+export const SCHEDULED_START_WAIT_MS = 10 * 60_000;
+
+const scheduledChatKey = (conversationId: string | null) => [
+  QueryKeys.scheduledChat,
+  conversationId,
+];
+
+/** By the address: the first active-jobs request leaves before the chat has rendered. */
+function openChat(): string | null {
+  const id = /\/c\/([^/]+)$/.exec(window.location.pathname)?.[1];
+  return id == null || id === Constants.NEW_CONVO ? null : id;
+}
+
+/** Whether a planned run should be starting now, or is going on. */
+function isRunDue(plan?: TScheduledChat): boolean {
+  if (plan?.nextRunAt == null || plan.running) {
+    return plan?.running === true;
+  }
+  const late = Date.now() - new Date(plan.nextRunAt).getTime();
+  return late >= 0 && late < SCHEDULED_START_WAIT_MS;
+}
+
+function isOpenChatDue(queryClient: QueryClient): boolean {
+  const chat = openChat();
+  return chat != null && isRunDue(queryClient.getQueryData(scheduledChatKey(chat)));
+}
+
+function isPlanUnknown(queryClient: QueryClient, conversationId: string): boolean {
+  const state = queryClient.getQueryState(scheduledChatKey(conversationId));
+  return state?.data == null || state.isInvalidated;
+}
+
+/** Has the next active-jobs request ask what schedules plan for the open chat. */
+export function expireScheduledChats(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries([QueryKeys.scheduledChat], { refetchType: 'none' });
+}
+
+/**
+ * Asks what schedules plan for the open chat, unless that is known. Joins the active-jobs request
+ * that is on its way; while jobs are polled, the next poll asks.
+ */
+export async function askScheduledChat(
+  queryClient: QueryClient,
+  conversationId: string,
+): Promise<void> {
+  const jobs = [QueryKeys.activeJobs];
+  /** Twice at most: the request it joined may have left before the question came up. */
+  for (let tries = 0; tries < 2 && isPlanUnknown(queryClient, conversationId); tries += 1) {
+    if (queryClient.getQueryData<ActiveJobsResponse>(jobs)?.activeJobIds.length) {
+      return;
+    }
+    await queryClient.refetchQueries(jobs, {}, { cancelRefetch: false });
+  }
+}
+
+/**
+ * After a schedule was changed or started here, asks anew if it continues the open chat. A
+ * request already on its way may carry the earlier plan, so it is replaced.
+ */
+export function refreshScheduledChat(
+  queryClient: QueryClient,
+  targets: Array<string | undefined>,
+): void {
+  const chat = openChat();
+  if (chat == null || !targets.includes(chat)) {
+    return;
+  }
+  expireScheduledChats(queryClient);
+  void queryClient.refetchQueries([QueryKeys.activeJobs]);
+}
+
+/**
+ * The running generations. The question about the open chat goes along only when its answer is
+ * not known, may have changed, or a run is due, so that an ordinary poll costs what it did.
+ */
+async function readActiveJobs(
+  queryClient: QueryClient,
+  schedules: boolean,
+): Promise<ActiveJobsResponse> {
+  const chat = schedules ? openChat() : null;
+  if (chat == null || !(isPlanUnknown(queryClient, chat) || isOpenChatDue(queryClient))) {
+    return dataService.getActiveJobs();
+  }
+  const { scheduled, ...jobs } = await dataService.getActiveJobs({ scheduled: chat });
+  /** Without an answer the server could not read it: what was known stands. */
+  queryClient.setQueryData<TScheduledChat>(
+    scheduledChatKey(chat),
+    (known) => scheduled ?? known ?? {},
+  );
+  return jobs;
+}
+
+/** What schedules plan for a chat, as the active-jobs request last heard. */
+export function useScheduledChat(conversationId: string | null): TScheduledChat | undefined {
+  return useQuery<TScheduledChat>({
+    queryKey: scheduledChatKey(conversationId),
+    enabled: false,
+  }).data;
+}
+
 export function getActiveJobsRefetchInterval(
   data?: ActiveJobsResponse,
   expectsSuccessor = false,
@@ -483,9 +593,13 @@ export function getActiveJobsRefetchInterval(
  * affects only the caller that knows.
  */
 export function useActiveJobs(enabled = true, expectsSuccessor = false) {
+  const queryClient = useQueryClient();
+  const { data: config } = useGetStartupConfig();
+  /** Until the config is here, the server is asked. */
+  const schedules = config == null || fixedSchedulesEnabled(config.interface?.schedules);
   return useQuery({
     queryKey: [QueryKeys.activeJobs],
-    queryFn: () => dataService.getActiveJobs(),
+    queryFn: () => readActiveJobs(queryClient, schedules),
     enabled,
     staleTime: 5_000,
     refetchOnMount: true,
@@ -493,9 +607,15 @@ export function useActiveJobs(enabled = true, expectsSuccessor = false) {
      *  another client started during the last `staleTime` window would be
      *  invisible until some unrelated refetch, and returning to the tab is
      *  exactly when a pane needs to know whether its history has moved. */
-    refetchOnWindowFocus: 'always',
+    refetchOnWindowFocus: () => {
+      expireScheduledChats(queryClient);
+      return 'always';
+    },
     refetchInterval: (data?: ActiveJobsResponse) =>
-      getActiveJobsRefetchInterval(data, expectsSuccessor),
+      getActiveJobsRefetchInterval(
+        data,
+        expectsSuccessor || (schedules && isOpenChatDue(queryClient)),
+      ),
     retry: false,
   });
 }

@@ -1,8 +1,12 @@
+import { ErrorTypes } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { ResponseRefusalDependencies } from './refusal';
 import { createResponseRefusal, refusalError } from './refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
+import { backgroundFailure } from './runtime';
+import { SdkAgentRuntimeError } from '../sdk';
+import { A2ARunError } from '../a2a/errors';
 
 const failure = (status?: number, code = 'its_code'): AgentTriggerDeliveryFailure => ({
   code,
@@ -61,5 +65,24 @@ describe('createResponseRefusal', () => {
     expect(retire.mock.calls[0][3]).toMatchObject({ record, error: { code: 'its_code' } });
     expect(release).toHaveBeenCalledWith('user', 'resp_refused');
     expect(onError).toHaveBeenCalledTimes(outcome === 'pending' ? 1 : 0);
+  });
+});
+
+describe('backgroundFailure', () => {
+  it.each([
+    [new A2ARunError(ErrorTypes.A2A_TOO_LARGE), 'invalid_request', ErrorTypes.A2A_TOO_LARGE],
+    [new A2ARunError(ErrorTypes.A2A_UNAVAILABLE), 'server_error', ErrorTypes.A2A_UNAVAILABLE],
+    [new SdkAgentRuntimeError('sdk_runtime_forbidden'), 'invalid_request', 'sdk_runtime_forbidden'],
+    [
+      new SdkAgentRuntimeError('sdk_runtime_unavailable'),
+      'server_error',
+      'sdk_runtime_unavailable',
+    ],
+  ])('keeps the typed A2A/SDK failure code (%s -> %s %s)', (error, type, code) => {
+    expect(backgroundFailure(error, error.message)).toEqual({
+      type,
+      code,
+      message: error.message,
+    });
   });
 });

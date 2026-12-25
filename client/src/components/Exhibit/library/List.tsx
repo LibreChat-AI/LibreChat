@@ -24,10 +24,11 @@ const EMPTY: Record<LibraryTab, TranslationKeys> = {
 const ROW_HEIGHT = 56;
 const SKELETON_ROWS = 7;
 
+/** Leaves the end of each row free for its menu, so the date stays where it first shows. */
 const skeleton = (
   <div className="flex flex-col gap-px" aria-hidden="true">
     {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-      <div key={index} className="flex h-14 items-center gap-3 px-3">
+      <div key={index} className="flex h-14 items-center gap-3 ps-3 pe-15">
         <Skeleton className="size-4 shrink-0 rounded" />
         <div className="flex flex-1 flex-col gap-1.5">
           <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
