@@ -1,12 +1,17 @@
-import { A2A_TASK_PREFIX } from '@librechat/data-schemas';
+import { logger, A2A_TASK_PREFIX } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   checkpointerSchema,
   channelPreviewConfigSchema,
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
+import type {
+  Agents,
+  TMessage,
+  TAgentsEndpoint,
+  ChannelRunFailureCode,
+} from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents, TMessage, TAgentsEndpoint } from 'librechat-data-provider';
 import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
@@ -235,6 +240,17 @@ function backgroundFailure(error: unknown, message: string): ResponseError {
   return { type: 'server_error', code: 'execution_failed', message };
 }
 
+const UNEXPLAINED_FAILURE = 'The Agent could not complete this request.';
+
+/** What a failed run is stored with. It has to end whatever the error is like to read. */
+function storedFailure(error: unknown, describe: (error: unknown) => string): ResponseError {
+  try {
+    return backgroundFailure(error, describe(error));
+  } catch {
+    return { type: 'server_error', code: 'execution_failed', message: UNEXPLAINED_FAILURE };
+  }
+}
+
 /** Ends the stored response of a worker request refused before its run was enrolled. Nothing else
  *  would: the queue stops delivering it, and its owner would wait for it until it expires. */
 export async function retireWorkerResponse(
@@ -254,13 +270,16 @@ export async function retireWorkerResponse(
     throw new Error('Background response retirement is pending');
 }
 
+/** How the request key of a run that answers a channel message begins. */
+const CHANNEL_PREFIX = 'channel:';
+
 /** How often a run writes its answer so far, or nothing when nobody follows it. */
 function previewInterval(
   requestKey: string,
   agents: Partial<TAgentsEndpoint> | undefined,
 ): number | undefined {
   if (requestKey.startsWith(A2A_TASK_PREFIX)) return agents?.remoteApi?.a2a?.streamIntervalMs;
-  if (!requestKey.startsWith('channel:')) return undefined;
+  if (!requestKey.startsWith(CHANNEL_PREFIX)) return undefined;
   const settings = channelPreviewConfigSchema.safeParse(agents?.channels?.preview ?? {});
   return settings.success && settings.data.mode !== 'off' ? settings.data.intervalMs : undefined;
 }
@@ -273,6 +292,7 @@ export function createResponseExecutionRuntime(
     generateResponseId?: () => string;
     /** What a background response's owner is told about a run that failed. */
     describeFailure: (error: unknown) => string;
+    failureReason?: (error: unknown) => ChannelRunFailureCode | undefined;
     jobs?: Pick<
       GenerationJobManagerClass,
       'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
@@ -546,7 +566,7 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled ? null : backgroundFailure(error, continuation.describeFailure(error)),
+            error: cancelled ? null : storedFailure(error, continuation.describeFailure),
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
@@ -573,9 +593,31 @@ export function createResponseExecutionRuntime(
               error: {
                 type: 'server_error',
                 code: 'execution_failed',
-                message: 'The Agent could not complete this request.',
+                message: UNEXPLAINED_FAILURE,
               },
             };
+
+          const { getAgentApiKeyById } = continuation;
+          if (
+            final.status === 'failed' &&
+            getAgentApiKeyById &&
+            (await isRunOfPerson(req, { getAgentApiKeyById }).catch(() => false))
+          ) {
+            /** The run has to end whatever the error is like, or nothing is answered. */
+            let reason: ChannelRunFailureCode | undefined;
+            try {
+              reason = continuation.failureReason?.(error);
+            } catch {
+              reason = undefined;
+            }
+            const runId = admission.record.requestKey.slice(CHANNEL_PREFIX.length);
+            logger.warn('[Channels] A run failed', {
+              runId,
+              ref: runId.slice(-8),
+              reason: reason ?? 'unknown',
+            });
+            if (reason) final = { ...final, reason };
+          }
 
           admission.record = await completion!.stageAndFinish(current, {
             ...identity,

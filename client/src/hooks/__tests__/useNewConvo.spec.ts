@@ -1783,7 +1783,10 @@ describe('passive route navigation', () => {
           replace,
         ),
       );
-      expect(mockNavigate).toHaveBeenCalledWith('/c/new', ...(replace ? [{ replace: true }] : []));
+      expect(mockNavigate).toHaveBeenCalledWith(
+        '/c/new',
+        replace ? { replace: true } : { state: { inPlace: false } },
+      );
     },
   );
 });

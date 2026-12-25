@@ -122,6 +122,7 @@ async function abortMessage(req, res) {
           conversationId: jobData.userMessage.conversationId,
           text: jobData.userMessage.text,
           quotes: jobData.userMessage.quotes,
+          imageEdit: jobData.userMessage.imageEdit,
           reasoningOverride: jobData.userMessage.reasoningOverride,
           isCreatedByUser: true,
         })

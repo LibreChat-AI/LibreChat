@@ -17,6 +17,9 @@ const {
   getImageGenClientOptions,
   appendImageEditOptions,
   resolveImageEditFiles,
+  planAreaEdit,
+  appendAreaParts,
+  resolveDownloadPath,
   resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -235,9 +238,8 @@ function createOpenAIImageTools(fields = {}) {
 
       const formData = new FormData();
       formData.append('model', imageModel);
-      formData.append('prompt', replaceUnwantedChars(prompt));
-      // TODO: `mask` support
-      // TODO: more than 1 image support
+      /** Set when this call edits the image the user selected an area of. */
+      const area = planAreaEdit(req, 'image_edit_oai', image_ids);
       // formData.append('n', n.toString());
       const output_format = appendImageEditOptions(formData, {
         background,
@@ -254,7 +256,7 @@ function createOpenAIImageTools(fields = {}) {
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
       const streamMethods = {};
 
-      const orderedFiles = await resolveImageEditFiles(image_ids, imageFiles, (ids) =>
+      const orderedFiles = await resolveImageEditFiles(area?.ids ?? image_ids, imageFiles, (ids) =>
         getFiles(
           {
             user: req.user.id,
@@ -266,7 +268,9 @@ function createOpenAIImageTools(fields = {}) {
           {},
         ),
       );
-      for (const imageFile of orderedFiles) {
+      let areaNote = '';
+      let attachArea = (artifact) => artifact;
+      for (const [index, imageFile] of orderedFiles.entries()) {
         /** @type {NodeStream<File>} */
         let stream;
         /** @type {NodeStreamDownloader<File>} */
@@ -284,15 +288,20 @@ function createOpenAIImageTools(fields = {}) {
         if (!getDownloadStream) {
           throw new Error(`No download stream method found for source: ${source}`);
         }
-        stream = await getDownloadStream(req, imageFile.filepath);
+        stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
         if (!stream) {
           throw new Error('Failed to get download stream for image file');
+        }
+        if (area && index === 0) {
+          ({ note: areaNote, attach: attachArea } = await appendAreaParts(formData, stream, area));
+          continue;
         }
         formData.append('image[]', stream, {
           filename: imageFile.filename,
           contentType: imageFile.type,
         });
       }
+      formData.append('prompt', replaceUnwantedChars(prompt) + areaNote);
 
       /** @type {import('axios').RawAxiosHeaders} */
       let headers = {
@@ -364,7 +373,8 @@ function createOpenAIImageTools(fields = {}) {
               `\n\ngenerated_image_id: "${file_ids[0]}"\nreferenced_image_ids: ["${image_ids.join('", "')}"]`,
           },
         ];
-        return [textResponse, { content, file_ids }];
+        const artifact = { content, file_ids };
+        return [textResponse, attachArea(artifact)];
       } catch (error) {
         return returnValue(formatToolError(error, 'OpenAI image editing'));
       } finally {

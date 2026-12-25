@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { createRequire } = require('module');
 const LdapStrategy = require('passport-ldapauth');
 const { logger, getTenantId } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
@@ -7,6 +8,7 @@ const {
   findLdapUser,
   createLdapVerify,
   getBalanceConfig,
+  enableLdapUpgrade,
   provisionLdapUser,
   isEmailDomainAllowed,
   resolvePreAuthAppConfig,
@@ -91,7 +93,7 @@ const ldapOptions = {
         })(),
       },
     }),
-    ...(startTLS && { starttls: true }),
+    ...enableLdapUpgrade(startTLS, createRequire(require.resolve('passport-ldapauth'))),
   },
   usernameField: 'email',
   passwordField: 'password',

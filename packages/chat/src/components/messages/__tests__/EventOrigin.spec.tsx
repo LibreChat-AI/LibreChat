@@ -217,9 +217,12 @@ describe('EventOrigin as the turn an event started', () => {
     expect(screen.queryByText(PROMPT)).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    const panel = screen.getByText(PROMPT);
-    expect(toggle).toHaveAttribute('aria-controls', panel.id);
+    const panel = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(panel).toContainElement(screen.getByText(PROMPT));
     fireEvent.click(toggle);
+    /** Closing takes a moment, in which the text can no longer be reached. */
+    expect(screen.getByText(PROMPT).closest('[inert]')).not.toBeNull();
+    fireEvent.transitionEnd(panel as HTMLElement);
     expect(screen.queryByText(PROMPT)).toBeNull();
   });
 

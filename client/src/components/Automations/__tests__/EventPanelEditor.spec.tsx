@@ -98,7 +98,7 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_trigger: 'Trigger',
       com_ui_automations_delivery: 'Results go to',
       com_ui_automations_delivery_options: 'Conversation and reply',
-      com_ui_automations_active: 'Active',
+      com_ui_schedule_enabled: 'Enabled',
       com_ui_automations_listening: 'Listening for events',
       com_ui_automations_connected: 'Connected',
       com_ui_automations_event_pick: 'Choose events',
@@ -371,7 +371,7 @@ describe('EventPanelEditor', () => {
     );
 
     // Non-optimistic Active switch sends revision-fenced patch through real mutation hook
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() =>
       expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-1', {
         enabled: false,
@@ -428,7 +428,7 @@ describe('EventPanelEditor', () => {
     expect(tools().every((button) => !button.hasAttribute('disabled'))).toBe(true);
     expect(remove().every((button) => !button.hasAttribute('disabled'))).toBe(true);
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() => expect(service.updateAgentEventSubscription).toHaveBeenCalled());
     await waitFor(() =>
       expect(tools().every((button) => button.hasAttribute('disabled'))).toBe(true),
@@ -505,7 +505,7 @@ describe('EventPanelEditor', () => {
       </RecoilRoot>,
     );
 
-    const activeSwitch = await screen.findByRole('switch', { name: 'Active' });
+    const activeSwitch = await screen.findByRole('switch', { name: 'Enabled' });
     expect(activeSwitch).toBeChecked();
 
     // Update codeWorkspaces inside the real Tool access (EventGrant) dialog -> bumps revision 4 -> 5.
@@ -527,7 +527,7 @@ describe('EventPanelEditor', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() =>
       expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-1', {
         enabled: false,
@@ -555,9 +555,9 @@ describe('EventPanelEditor', () => {
     expect(stored.revision).toBe(7);
 
     // Toggle Active back on (rev 7 -> 8), then simulate server auto-suspension at the same revision.
-    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() => expect(stored.revision).toBe(8));
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeChecked();
 
     stored = {
       ...stored,
@@ -565,7 +565,7 @@ describe('EventPanelEditor', () => {
       suspended: { reason: 'failures', failures: 3, at: '2026-12-05T12:00:00Z' },
     };
     await queryClient.invalidateQueries();
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Active' })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' })).not.toBeChecked());
     expect(screen.getByText('com_ui_events_suspended_failures')).toBeInTheDocument();
   });
 
@@ -637,7 +637,7 @@ describe('EventPanelEditor', () => {
     renderEditor();
     expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
 
     const conditionsBtn = screen.getByRole('button', { name: /Conditions/i });
     expect(conditionsBtn).toBeEnabled();
@@ -803,7 +803,7 @@ describe('EventPanelEditor', () => {
       return stored;
     });
 
-    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const activeSwitch = screen.getByRole('switch', { name: 'Enabled' });
     expect(activeSwitch).toBeChecked();
     fireEvent.click(activeSwitch);
     await waitFor(() => {
@@ -831,7 +831,7 @@ describe('EventPanelEditor', () => {
     await act(async () => {
       await second.queryClient.invalidateQueries();
     });
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled());
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     second.unmount();
 

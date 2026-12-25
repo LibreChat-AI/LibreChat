@@ -31,6 +31,10 @@ const TIMEOUT: TArtifactFindings = {
 /** After an answer, so that a script cannot keep a person in one dialog after another. */
 const ASK_AGAIN_MS = 1_000;
 
+/** The browser may tell of a click only after the page has asked for its link. */
+const CLICK_MS = 500;
+const LOOK_MS = 20;
+
 /** Between two new addresses that something in the page asks for. */
 const RENEW_MS = 60_000;
 
@@ -136,10 +140,23 @@ export default function Frame({
         setRefused(true);
       }
     };
+    let look: number | undefined;
+    /** The last link that was asked for is the one that waits. */
     const onLink = (target: string) => {
-      if (isActive() && performance.now() >= quietUntil.current) {
-        setAsked((current) => current ?? target);
-      }
+      window.clearTimeout(look);
+      const until = performance.now() + CLICK_MS;
+      const ask = () => {
+        const now = performance.now();
+        if (now < quietUntil.current) {
+          return;
+        }
+        if (isActive()) {
+          setAsked((current) => current ?? target);
+        } else if (now < until) {
+          look = window.setTimeout(ask, LOOK_MS);
+        }
+      };
+      ask();
     };
     const answer = (reply: AnswerCall): AnswerCall => {
       return async (call, signal) => {
@@ -200,6 +217,7 @@ export default function Frame({
       },
     };
     return () => {
+      window.clearTimeout(look);
       link.current?.close();
       link.current = null;
     };

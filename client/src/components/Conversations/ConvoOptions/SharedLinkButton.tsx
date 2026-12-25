@@ -26,6 +26,7 @@ import {
   useCreateSharedLinkMutation,
   useUpdateSharedLinkMutation,
   useDeleteSharedLinkMutation,
+  useGetConvoIdQuery,
 } from '~/data-provider';
 import GenericGrantAccessDialog from '~/components/Sharing/GenericGrantAccessDialog';
 import { useHasAccess, useResourcePermissions, useLocalize } from '~/hooks';
@@ -97,6 +98,7 @@ export default function SharedLinkButton({
   snapshotFiles?: boolean;
   includeArtifacts?: boolean;
 }) {
+  const { data: conversation } = useGetConvoIdQuery(conversationId);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
@@ -293,7 +295,7 @@ export default function SharedLinkButton({
               <GenericGrantAccessDialog
                 resourceType={ResourceType.SHARED_LINK}
                 resourceDbId={share?._id}
-                resourceName={share?.shareId ?? undefined}
+                resourceName={conversation?.title ?? undefined}
               >
                 <TooltipAnchor
                   description={localize('com_ui_shared_link_manage_access')}

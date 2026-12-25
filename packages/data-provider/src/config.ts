@@ -3410,6 +3410,19 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),
+              /** The most runs events may have going at once for one person, apart from their
+               *  chats; more wait. 0 for no limit. Default 2. */
+              concurrentPerUser: z.number().int().min(0).max(1000).optional(),
+              /** The same for the whole deployment. Default 20. */
+              concurrent: z.number().int().min(0).max(10_000).optional(),
+              /** Minutes an event's run may wait for a free place before it is given up as missed.
+               *  0 tries it once. Default 60. */
+              startWithinMinutes: z.number().int().min(0).max(720).optional(),
+              /** The most runs that may wait to start for one subscription or API key; an event
+               *  over it is skipped, or refused to an API caller. Default 50. */
+              maxWaiting: z.number().int().min(1).max(10_000).optional(),
+              /** The same for one person, over all their subscriptions and keys. Default 200. */
+              maxWaitingPerUser: z.number().int().min(1).max(100_000).optional(),
             })
             .optional(),
           /** Conditions a subscription may set on the events it acts on. Each default is used
@@ -7245,6 +7258,16 @@ export const configSchema = z.object({
     .object({
       enabled: z.boolean().default(false),
       timeoutMs: z.number().int().min(1).max(30000).default(10000),
+    })
+    .strict()
+    .optional(),
+  /** Editing a selected area of an image with the agent's image tool. */
+  imageEdit: z
+    .object({
+      /** `auto` sends each tool what it takes: OpenAI-compatible servers get a mask. `marked`
+       *  sends every tool a marked copy instead, which a server that rejects or ignores masks
+       *  needs. `off` refuses a message that selects an area. */
+      area: z.enum(['auto', 'marked', 'off']).default('auto'),
     })
     .strict()
     .optional(),

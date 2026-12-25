@@ -388,6 +388,7 @@ export async function runRemoteResponse(
   const responseRuntime = output.createRuntime({
     generateResponseId: helpers.generateResponseId,
     describeFailure: (error) => failure.describe(error, failureAgents, hasVideo),
+    failureReason: (error) => failure.reason(error),
   });
   const { responseId, background } = responseRuntime;
   const executionContext = helpers.createRemoteExecutionContext({

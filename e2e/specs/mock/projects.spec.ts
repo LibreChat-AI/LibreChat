@@ -1,8 +1,9 @@
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
   escapeRegExp,
   getAccessToken,
+  messagesView,
   mockReply,
   requestJson,
   selectMockEndpoint,
@@ -601,5 +602,299 @@ test.describe('chat projects', () => {
       'placeholder',
       new RegExp(nameB),
     );
+  });
+
+  /** Ways a first send from a project can be refused. `deleted` is the server's own refusal of a
+   *  project that is gone; the others refuse the send while the project is fine. */
+  const refusals = [
+    { name: 'the project is gone', deleted: true, lookupFails: false },
+    { name: 'the project is gone and cannot be looked up', deleted: true, lookupFails: true },
+    { name: 'the send is refused for another reason', deleted: false, lookupFails: false },
+    {
+      name: 'it is refused while the project cannot be looked up',
+      deleted: false,
+      lookupFails: true,
+    },
+  ];
+
+  for (const { name, deleted, lookupFails } of refusals) {
+    test(`keeps a refused first message and its attachment when ${name}`, async ({ page }) => {
+      test.setTimeout(90_000);
+      const projectId = await createProject(page, uniqueName('E2E Refused'));
+      await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+
+      const input = page.getByRole('textbox', { name: 'Message input' });
+      const typed = `typed before the refusal ${projectId}`;
+      await input.fill(typed);
+      await input.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, 'A pasted line long enough to become a file.\n'.repeat(120));
+      const attachment = page.getByText('pasted-text.txt').first();
+      await expect(attachment).toBeVisible();
+      await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 30000 });
+
+      if (lookupFails) {
+        await page.route(
+          (url) => url.pathname === `/api/projects/${projectId}`,
+          (route) => route.fulfill({ status: 500, json: { error: 'lookup failed' } }),
+        );
+      }
+      if (deleted) {
+        await deleteProjects([projectId]);
+      } else {
+        await page.route(
+          (url) => url.pathname.startsWith('/api/agents/chat/'),
+          (route) => route.fulfill({ status: 403, json: { error: 'refused' } }),
+          { times: 1 },
+        );
+      }
+      await input.press('Enter');
+
+      const messages = messagesView(page);
+      /* A sent message shows a paste by its file name, or by its text once that has loaded. */
+      const pasted = messages
+        .getByText('pasted-text.txt')
+        .or(messages.getByText(/A pasted line long enough/))
+        .first();
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+      await expect(
+        messages.getByText(deleted ? 'Project not found' : 'refused', { exact: true }),
+      ).toBeVisible();
+      /* Only a project the server says is gone leaves the address, and nothing is sent again. */
+      const dropsScope = deleted && !lookupFails;
+      await expect(page).toHaveURL(
+        (url) => url.searchParams.get('projectId') === (dropsScope ? null : projectId),
+      );
+      await expect(messages.getByText(typed)).toBeVisible();
+
+      const retried = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && response.url().includes('/api/agents/chat/'),
+      );
+      await page.getByRole('button', { name: 'Regenerate' }).click();
+      const response = await retried;
+      const body = response.request().postDataJSON() as {
+        files?: unknown[];
+        chatProjectId?: string;
+      };
+      expect(body.files).toHaveLength(1);
+      expect(body.chatProjectId).toBe(dropsScope ? undefined : projectId);
+      /* Accepted, the message is saved with its chat; refused again, it stays where it is. */
+      if (response.ok()) {
+        await expect(page).toHaveURL(/\/c\/(?!new)[0-9a-f-]+/);
+        await page.reload();
+      } else {
+        await expect(messages.getByText('Project not found', { exact: true })).toBeVisible();
+      }
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+    });
+  }
+});
+
+test.describe('a refused message and the project in the address', () => {
+  const isSend = (url: URL) => url.pathname.startsWith('/api/agents/chat/');
+  const refuse = async (route: Route) => route.fulfill({ status: 403, json: { error: 'refused' } });
+
+  async function deleteFromSidebar(page: Page, name: string) {
+    const item = page.getByRole('button', { name, exact: true }).first().locator('..');
+    await item.hover();
+    await item.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  }
+
+  async function compose(page: Page, typed: string) {
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    await page.getByRole('textbox', { name: 'Message input' }).fill(typed);
+    await expect(page.getByTestId('send-button')).toBeEnabled();
+  }
+
+  /** The message is still on screen, the address names no other project, and a rerun goes where
+   *  the screen says. */
+  async function expectKept(page: Page, typed: string, projectId?: string) {
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('projectId') === (projectId ?? null),
+    );
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
+    await page.getByRole('button', { name: 'Regenerate' }).click();
+    const body = (await sent).postDataJSON() as { chatProjectId?: string };
+    expect(body.chatProjectId).toBe(projectId);
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+  }
+
+  test('stays through Back and Forward and is not sent into the other project', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const other = await createProject(page, uniqueName('E2E Other'));
+    await page.goto(`/c/new?projectId=${other}`, { timeout: 10000 });
+    await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+    await page.getByTestId('new-chat-button').click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+    const typed = `kept through history ${other}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await page.goBack();
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await page.goForward();
+    await expectKept(page, typed);
+  });
+
+  test('stays when its project is deleted from the sidebar afterwards', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept after deletion ${projectId}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await deleteFromSidebar(page, name);
+    await expectKept(page, typed);
+  });
+
+  test('stays when its project is deleted while the send is still running', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept during deletion ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      isSend,
+      async (route) => {
+        await held;
+        await refuse(route);
+      },
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await deleteFromSidebar(page, name);
+    release();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expectKept(page, typed);
+  });
+
+  test('stays when it is rerun before the project lookup has answered', async ({ page }) => {
+    test.setTimeout(90_000);
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept while looking up ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === `/api/projects/${projectId}`,
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    await deleteProjects([projectId]);
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('Project not found')).toBeVisible();
+    await page.getByRole('button', { name: 'Regenerate' }).click();
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    release();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+  });
+
+  test('does not follow the person into a new chat they open', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.addInitScript(() => localStorage.setItem('duringRunDefaultAction', '"queue"'));
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `left behind ${projectId}`;
+    const followUp = `for a new chat ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      isSend,
+      async (route) => {
+        await held;
+        await refuse(route);
+      },
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await page.getByRole('textbox', { name: 'Message input' }).fill(followUp);
+    await expect(page.getByTestId('during-run-send-button')).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message input' }).press('Enter');
+    const row = page.getByTestId('queued-message-row').filter({ hasText: followUp });
+    await expect(row).toBeVisible();
+    release();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Start in a new chat' }).click();
+    const body = (await sent).postDataJSON() as { text: string; chatProjectId?: string };
+    expect(body).toMatchObject({ text: followUp });
+    expect(body.chatProjectId).toBeUndefined();
+    await expect(messagesView(page).getByText(typed)).toHaveCount(0);
+  });
+
+  test('stays when another model is picked for the retry', async ({ page }) => {
+    test.setTimeout(90_000);
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept across models ${projectId}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
+    await expectKept(page, typed, projectId);
+  });
+
+  test('opens a project again once access to it is back', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    await compose(page, `refused once ${projectId}`);
+    let away = true;
+    await page.route(
+      (url) => url.pathname === `/api/projects/${projectId}`,
+      (route) =>
+        away
+          ? route.fulfill({ status: 404, json: { error: 'Project not found' } })
+          : route.continue(),
+    );
+    await page.route(
+      isSend,
+      (route) =>
+        route.fulfill({ status: 404, json: { error: 'Conversation context unavailable' } }),
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+
+    away = false;
+    await page
+      .getByRole('link', { name: `New chat in ${name}` })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+    await expect(page).toHaveURL((url) => url.searchParams.get('projectId') === projectId);
   });
 });

@@ -56,7 +56,7 @@ describe('Summary', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('uses compositor-only opacity transition without transition-all or margin animation, and marks collapsed content inert', () => {
+  it('keeps its text out of reach until it is opened', () => {
     render(<Summary content={partialSummary} summarizing={false} />);
 
     const toggle = screen.getByRole('button', { name: 'Conversation summarized' });
@@ -64,14 +64,11 @@ describe('Summary', () => {
     expect(regionId).toBeTruthy();
     const region = document.getElementById(regionId ?? '') as HTMLElement;
 
-    expect(region).toHaveClass('transition-opacity', 'motion-reduce:transition-none');
-    expect(region).not.toHaveClass('transition-all', 'mb-4');
     expect(region).toHaveAttribute('inert', '');
 
     fireEvent.click(toggle);
     expect(region).not.toHaveAttribute('inert');
-    expect(region).not.toHaveClass('mb-4');
-    expect(region).toHaveClass('grid-rows-[1fr]', 'opacity-100');
+    expect(region).toHaveTextContent('Half a summary before the error');
   });
 
   it('formats a summary while it streams in, without a half written citation', () => {

@@ -89,6 +89,7 @@ const {
   readChatTurnState,
   updateChatTurnState,
   bindViolationReporter,
+  restoreImageArea,
 } = require('@librechat/api');
 const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
@@ -1148,6 +1149,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       req.body.files = [];
     }
   }
+  await restoreImageArea(req, job.metadata.userMessage?.imageEdit, getFiles);
 
   let resumeState;
   let preparedContent;
@@ -1239,10 +1241,16 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   const { seedContent, storedMessages, userSubmittedPaths, userSubmittedMessageFieldPaths } =
     preparedContent;
 
+  // Finish the legacy checkpoint snapshot before taking a place or scheduled capacity.
+  // It is independent of the approval claim, and holding a deployment-wide slot
+  // while an indexed saver read stalls would unnecessarily block other schedules
+  // and lengthen the Mongo-claim -> approval-CAS hand-off window below.
+  const checkpointGeneration = await checkpointGenerationPromise;
+
   // Count the resume against the concurrency limit. The original turn released its slot
   // when it paused, so resuming must re-acquire one — otherwise pausing several turns
   // and resuming them at once would bypass LIMIT_CONCURRENT_MESSAGES.
-  const { allowed } = await checkAndIncrementPendingRequest(req);
+  const { allowed } = await checkAndIncrementPendingRequest(req, job.metadata?.trigger);
   if (!allowed) {
     return sendGenerationJson(
       res,
@@ -1251,12 +1259,6 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       generationProtocolVersion,
     );
   }
-
-  // Finish the legacy checkpoint snapshot before claiming scheduled capacity.
-  // It is independent of the approval claim, and holding a deployment-wide slot
-  // while an indexed saver read stalls would unnecessarily block other schedules
-  // and lengthen the Mongo-claim -> approval-CAS hand-off window below.
-  const checkpointGeneration = await checkpointGenerationPromise;
 
   // A pause frees its scheduled-run capacity slot. Before consuming the approval,
   // atomically promote the run row back to `started` and claim a fresh global slot.
@@ -2232,6 +2234,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         releaseEventChildLease = undefined;
       }
     }
+  } catch (err) {
+    // Setup failed with the slot taken; changes nothing when it was given back before.
+    await decrementPendingRequest(req);
+    throw err;
   } finally {
     await execution.releaseConversation();
     if (!eventLeaseTransferredToRun) {

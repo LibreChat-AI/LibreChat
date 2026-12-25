@@ -4,6 +4,7 @@ const {
   createEventLogs,
   createConnections,
   createEventStops,
+  createWatches,
   createSubscriptions,
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
@@ -46,6 +47,7 @@ module.exports = createSubscriptionHost({
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
   stops: createEventStops(mongoose),
+  watches: createWatches(mongoose),
   generation: {
     getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
     getJob: (id) => GenerationJobManager.getJob(id),

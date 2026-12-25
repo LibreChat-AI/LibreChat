@@ -199,8 +199,8 @@ function RecoveryActions({
             { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
             {
               overrideFiles: parent.files ?? [],
-              overrideManualSkills: parent.manualSkills,
-              overrideQuotes: parent.quotes,
+              overrideManualSkills: parent.manualSkills ?? [],
+              overrideQuotes: parent.quotes ?? [],
               overrideReasoning: parent.reasoningOverride ?? null,
               addedConvo: getAddedConvo() || undefined,
             },
@@ -221,8 +221,8 @@ function RecoveryActions({
       { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
       {
         overrideFiles: [],
-        overrideManualSkills: parent.manualSkills,
-        overrideQuotes: parent.quotes,
+        overrideManualSkills: parent.manualSkills ?? [],
+        overrideQuotes: parent.quotes ?? [],
         overrideReasoning: parent.reasoningOverride ?? null,
         addedConvo: getAddedConvo() || undefined,
       },
@@ -314,7 +314,11 @@ export default function AttachmentRecoveryActions({
   }
   const messages = getMessages();
   const message = findMessageById(messages, rowMessageId ?? contextMessageId);
-  if (message == null || !isLastErrorPart(message, rowMessageId ? undefined : partIndex)) {
+  if (
+    message == null ||
+    message.metadata?.projectRefused === true ||
+    !isLastErrorPart(message, rowMessageId ? undefined : partIndex)
+  ) {
     return null;
   }
   const recovery = findAttachmentRecovery(messages, message);

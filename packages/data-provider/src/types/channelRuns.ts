@@ -130,8 +130,29 @@ export const CHANNEL_RUN_REFUSALS = [
 ] as const;
 export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
 
+/**
+ * Why a run that had started failed, chosen by LibreChat where the failure happens and worded by
+ * the gateway. None of them carries any part of the failure's own text.
+ */
+export const CHANNEL_RUN_FAILURES = [
+  'model_sign_in',
+  'user_key',
+  'model_unavailable',
+  'model_busy',
+  'input_too_long',
+  'content_blocked',
+  'step_limit',
+  'timed_out',
+  'tool_sign_in',
+  'tool_missing',
+  'tool_denied',
+  'tool_unavailable',
+] as const;
+export type ChannelRunFailure = (typeof CHANNEL_RUN_FAILURES)[number];
+
 export type ChannelRunFailureCode =
   | ChannelRunRefusal
+  | ChannelRunFailure
   | 'inbound_files_missing_scope'
   | 'inbound_files_vision_disabled'
   | 'inbound_files_disabled'
@@ -218,6 +239,8 @@ export interface ChannelRunSnapshot {
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
   /** Stable machine-readable failure code mapped to user-safe copy by the channel renderer. */
   failureCode?: ChannelRunFailureCode;
+  /** The answer was written without tools that did not load, for this reason. */
+  toolsLeftOut?: ChannelRunFailureCode;
   incomplete?: ChannelRunIncomplete;
   /** True when a failed run hit a transient error and may be retried by its actor. */
   retryable?: boolean;

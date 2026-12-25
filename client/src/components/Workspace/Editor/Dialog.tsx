@@ -86,7 +86,6 @@ export default function EditorDialog({
           showCloseButton={false}
           showCancelButton={!readOnly}
           className={className}
-          footerClassName="sm:justify-between"
           /* Start in the name, the first thing to fill in. Left to itself the dialog focuses
              the first control, which can be an info button that opens its card on focus. */
           onOpenAutoFocus={(event) => {
@@ -106,7 +105,12 @@ export default function EditorDialog({
           buttons={
             readOnly ? (
               <OGDialogClose asChild>
-                <Button type="button" variant="outline" aria-label={localize('com_ui_close')}>
+                <Button
+                  id="editor-close"
+                  type="button"
+                  variant="outline"
+                  aria-label={localize('com_ui_close')}
+                >
                   {localize('com_ui_close')}
                 </Button>
               </OGDialogClose>

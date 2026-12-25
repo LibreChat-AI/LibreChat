@@ -25,8 +25,21 @@ function owner(req: Request): ResponseOwner | null {
   return user?.id ? { userId: user.id, tenantId: responseTenantId(user.tenantId) } : null;
 }
 
+type StoredResult = Extract<BackgroundResponseResult, { ok: true }>['response'];
+
+/**
+ * A stored response as a route sends it. A channel reads why its run failed inside the server;
+ * the public API has no such field.
+ */
+export function publicResponse({
+  reason: _reason,
+  ...response
+}: StoredResult): Omit<StoredResult, 'reason'> {
+  return response;
+}
+
 function send(res: HttpResponse, result: BackgroundResponseResult, accepted = false): void {
-  if (result.ok) return void res.status(accepted ? 202 : 200).json(result.response);
+  if (result.ok) return void res.status(accepted ? 202 : 200).json(publicResponse(result.response));
   return void sendResponsesErrorResponse(
     res,
     result.status,

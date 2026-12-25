@@ -17,6 +17,7 @@ const {
   createOpenIDTokenRefresh,
   createQueuedSessionMiddleware,
   createKeyRunResume,
+  createImageAreaGate,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -38,6 +39,7 @@ const addTitle = require('~/server/services/Endpoints/agents/title');
 const balance = require('~/server/services/Agents/balance');
 const {
   getFiles,
+  getMessages,
   getRoleByName,
   getAgentWithVersionCount,
   getFixedScheduleJob,
@@ -104,6 +106,8 @@ router.use(
   }),
 );
 
+const checkImageArea = createImageAreaGate({ getFiles, getMessages });
+
 const controller = async (req, res, next) => {
   await AgentController(req, res, next, initializeClient, addTitle.generateTitle);
 };
@@ -139,8 +143,8 @@ router.post(
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
-router.post('/fixed/dispatch', controller);
-router.post('/', controller);
+router.post('/fixed/dispatch', checkImageArea, controller);
+router.post('/', checkImageArea, controller);
 
 /**
  * @route POST /:endpoint (ephemeral agents)
@@ -150,6 +154,6 @@ router.post('/', controller);
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
-router.post('/:endpoint', controller);
+router.post('/:endpoint', checkImageArea, controller);
 
 module.exports = router;

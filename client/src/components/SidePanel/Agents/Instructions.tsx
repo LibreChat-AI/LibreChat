@@ -68,19 +68,24 @@ export default function Instructions({
 
   return (
     <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'mb-3 flex flex-col gap-2'}>
-      <div className="flex items-center justify-between gap-3">
+      {/* On a phone the choice of source takes a line of its own where a longer word needs it. The
+       * room of the two actions stays while they are hidden, so the choice never moves on a tap. */}
+      <div className="flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <h3
-          className={
+          className={cn(
             workspace
               ? cn(labelVariants(), 'text-sm font-medium')
-              : labelVariants({ variant: 'section' })
-          }
+              : labelVariants({ variant: 'section' }),
+            'max-md:grow',
+          )}
           data-testid="instructions-heading"
         >
           {localize('com_ui_instructions')}
         </h3>
-        <div className="flex shrink-0 items-center gap-2">
-          <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
+        <div className="flex shrink-0 items-center gap-2 max-md:contents">
+          <div className="max-md:min-h-11 max-md:min-w-24">
+            <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
+          </div>
           <SourceToggle disabled={!isReady} />
         </div>
       </div>

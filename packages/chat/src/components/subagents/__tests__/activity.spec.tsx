@@ -59,6 +59,7 @@ jest.mock('@librechat/client', () => ({
   ),
   cn: (...values: Array<string | false | undefined>) => values.filter(Boolean).join(' '),
   Shimmer: jest.requireActual('@librechat/client').Shimmer,
+  useMediaQuery: () => false,
   useLocalize: jest.requireActual('@librechat/client').useLocalize,
 }));
 
@@ -304,7 +305,11 @@ describe('EventSubagentActivityGroup', () => {
       </ChatSurfaceHarness>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Agent activity/ }));
+    const toggle = screen.getByRole('button', { name: /Agent activity/ });
+    const panel = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(panel?.firstElementChild).toHaveAttribute('inert');
+    fireEvent.click(toggle);
+    expect(panel?.firstElementChild).not.toHaveAttribute('inert');
 
     const rows = [
       screen.getByRole('button', { name: /Visible Agent/ }),

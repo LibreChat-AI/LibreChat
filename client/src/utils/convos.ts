@@ -655,7 +655,7 @@ export function upsertConvoInAllQueries(
     (found) => ({
       ...found,
       ...listConvo,
-      updatedAt: listConvo.updatedAt ?? (moveToTop ? new Date().toISOString() : found.updatedAt),
+      updatedAt: listConvo.updatedAt || (moveToTop ? new Date().toISOString() : found.updatedAt),
     }),
     moveToTop,
   );
@@ -697,7 +697,7 @@ export function upsertConvoInAllQueries(
             {
               ...firstPage,
               conversations: [
-                { ...listConvo, updatedAt: listConvo.updatedAt ?? now },
+                { ...listConvo, updatedAt: listConvo.updatedAt || now },
                 ...firstPage.conversations,
               ],
             },
@@ -707,11 +707,14 @@ export function upsertConvoInAllQueries(
       }
 
       const found = oldData.pages[pageIdx].conversations[convoIdx];
-      const updated = {
-        ...found,
-        ...listConvo,
-        updatedAt: listConvo.updatedAt ?? (moveToTop ? now : found.updatedAt),
-      };
+      const updated = preserveListFlags(
+        {
+          ...found,
+          ...listConvo,
+          updatedAt: listConvo.updatedAt || (moveToTop ? now : found.updatedAt),
+        },
+        found,
+      );
 
       if (!conversationBelongsToListQuery(query.queryKey, updated)) {
         return removeConvoFromInfinitePages(oldData, updated.conversationId ?? '');
@@ -1224,12 +1227,18 @@ const listFlags = ['isShared', 'pinned'] as const;
 
 function preserveListFlags(next: TConversation, found: TConversation): TConversation {
   const carried = listFlags.filter((flag) => next[flag] === undefined && found[flag] !== undefined);
-  if (carried.length === 0) {
+  /* A creation date never changes, and a chat started in this tab holds a blank one in the
+     pane until the server's record reaches it. */
+  const dateless = !next.createdAt && !!found.createdAt;
+  if (carried.length === 0 && !dateless) {
     return next;
   }
   const merged = { ...next };
   for (const flag of carried) {
     merged[flag] = found[flag];
+  }
+  if (dateless) {
+    merged.createdAt = found.createdAt;
   }
   return merged;
 }

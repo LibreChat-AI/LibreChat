@@ -667,7 +667,7 @@ function EventPanelBody({
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-col">
                   <Label id={`${id}-active-label`} htmlFor={`${id}-active`}>
-                    {localize('com_ui_automations_active')}
+                    {localize('com_ui_schedule_enabled')}
                   </Label>
                   <span className="text-text-secondary text-xs">{activeSubtitle()}</span>
                 </div>

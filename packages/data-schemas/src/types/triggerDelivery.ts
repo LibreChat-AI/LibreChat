@@ -148,6 +148,35 @@ export interface AgentTriggerDeliveryHistoryEntry {
   error?: AgentTriggerDeliveryFailure;
 }
 
+/**
+ * How long a delivery may wait for its run to start. Only the worker that holds the delivery
+ * writes it, always whole. It speaks for one requeue generation: a requeued delivery, also one
+ * requeued by a server that does not know the field, starts its wait again.
+ */
+export interface AgentTriggerWait {
+  /** The latest start. */
+  by: Date;
+  /** The `requeueCount` this was written for. */
+  requeues: number;
+  /** When its run was last refused for lack of a free place. */
+  refusedAt?: Date;
+  /** `attempts` as that refusal left it: proof that no attempt up to it started a run. */
+  clear?: number;
+  /** The `availableAt` it was put aside with; while both agree, a free place may wake it. */
+  parkedUntil?: Date;
+}
+
+/** The delivery queued last in a lane, and how its wait stands while it has one. */
+export interface AgentTriggerLaneTail {
+  status: AgentTriggerDeliveryStatus;
+  settledAt?: Date;
+  lastError?: AgentTriggerDeliveryFailure;
+  /** Its latest start. */
+  startBy?: Date;
+  /** It is put aside until a place frees. */
+  parked?: true;
+}
+
 export interface IAgentTriggerDelivery {
   _id?: Types.ObjectId;
   deliveryKey: string;
@@ -236,6 +265,7 @@ export interface IAgentTriggerDelivery {
   settledAt?: Date;
   expiresAt?: Date;
   requeueCount?: number;
+  wait?: AgentTriggerWait;
   /** Fairness cursor for bounded recovery of rows stranded before lane publication. */
   stagingRecoveryAt?: Date;
   /** Durable proof that successful settlement still owes lane cleanup publication. */
@@ -347,4 +377,8 @@ export interface AgentTriggerOrderingBlock {
   availableAt: Date;
   leaseUntil?: Date;
   reason?: 'active_handling';
+  /** The blocking delivery's own latest start. */
+  startBy?: Date;
+  /** The blocking delivery is put aside until a place frees. */
+  parked?: true;
 }

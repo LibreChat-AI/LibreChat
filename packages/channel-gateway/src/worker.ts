@@ -28,19 +28,21 @@ import {
   PREVIEW_LIFETIME_MS,
 } from './preview';
 import {
-  buildHydratedThreadContext,
-  fetchThreadMessages,
-  formatThreadTranscript,
-} from './threadContext';
-import {
+  privateReason,
   durableSlackMessage,
   makeSlackPlan,
   streamFinalization,
   supportedRenderer,
 } from './render';
+import {
+  buildHydratedThreadContext,
+  fetchThreadMessages,
+  formatThreadTranscript,
+} from './threadContext';
 import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
 import { SlackClient, SlackWriteError } from './slack';
+import { sendNotice, sendPrivate } from './notice';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
@@ -59,12 +61,18 @@ const waitingTexts = new Map([
   ],
 ]);
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
+/** Status failures that stay until an admin changes the app settings. Others depend on the channel. */
+const APP_SETTING_FAILURES = new Set([
+  'missing_agent_session_stopped_event_subscription',
+  'missing_scope',
+]);
 const fallbackStreamErrors = new Set([
   'message_not_in_streaming_state',
   'message_not_owned_by_app',
   'invalid_blocks',
   'invalid_attachments',
   'msg_blocks_too_long',
+  'msg_too_long',
   'invalid_arguments',
   'invalid_arg_name',
   'unknown_method',
@@ -589,6 +597,7 @@ export class ChannelWorker {
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
           const target = address(current);
+          const { appId, teamId } = current.admission.actor;
           const title =
             current.sequence === 1
               ? deriveThreadTitle(
@@ -612,9 +621,17 @@ export class ChannelWorker {
             sessionUpdated = Date.now();
             sessionRetry = 0;
             native = true;
-          } catch {
+            this.slack.conditions.over('native_status_unavailable', appId, teamId);
+          } catch (error) {
             sessionRetry = Date.now() + 60000;
-            this.log.warn('native_status_unavailable');
+            if (error instanceof SlackWriteError && APP_SETTING_FAILURES.has(error.platform))
+              this.slack.conditions.holds(
+                'native_status_unavailable',
+                appId,
+                teamId,
+                error.platform,
+              );
+            else this.log.warn('native_status_unavailable');
           }
           if (!threadTitled && current.sequence === 1 && title && target.channel.startsWith('D')) {
             threadTitled = true;
@@ -893,6 +910,9 @@ export class ChannelWorker {
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.reportUndelivered(run, token, signal);
+    /** A note about what an answer left out means nothing when the answer did not arrive. */
+    if (!deliveryFailed || run.snapshot?.status === 'failed')
+      await this.tellPrivately(run, bundle, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
@@ -1261,7 +1281,7 @@ export class ChannelWorker {
       (receipt.retryAt ?? 0) > now
     )
       return null;
-    const finalized = streamFinalization(run, parts, stream.shown, renderer);
+    const finalized = streamFinalization(run, parts, stream.shown, renderer, this.config.APP_TITLE);
     if (!finalized) return null;
     const closingTasks: SlackStreamChunk[] = [];
     if (stream.taskDisplayMode && stream.terminalTasks?.length) {
@@ -1400,26 +1420,31 @@ export class ChannelWorker {
     }
   }
 
-  /** The status message is the only place left to say that a finished answer did not arrive. */
+  /**
+   * Says that a finished answer did not arrive: in the status message, or without one in a short
+   * message in the thread.
+   */
   private async reportUndelivered(
     run: ChannelRunView,
     token: string,
     signal: AbortSignal,
   ): Promise<void> {
+    if (run.snapshot?.status !== 'completed') return;
     const { progress } = run;
-    const key = progress?.externalMessageKey;
-    if (run.snapshot?.status !== 'completed' || !key || progress.outcome !== 'confirmed') return;
+    const key = progress?.outcome === 'confirmed' ? progress.externalMessageKey : undefined;
+    const text = ':warning: The agent completed, but Slack could not deliver the reply.';
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]);
     try {
+      if (!key) {
+        await this.slack.postMessage(token, { ...address(run), text }, bounded);
+        return;
+      }
       if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
         throw new Error('Progress address overlaps answer');
       await this.slack.updateMessageOnce(
         token,
-        {
-          ...progressAddress(run),
-          text: ':warning: The agent completed, but Slack could not deliver the reply.',
-          blocks: [],
-        },
-        AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]),
+        { ...progressAddress(run), text, blocks: [] },
+        bounded,
       );
     } catch {
       this.log.warn('optional_progress_cleanup_unavailable');
@@ -1650,6 +1675,37 @@ export class ChannelWorker {
     return settle('confirmed');
   }
 
+  /** Best effort, once the run is settled: see `privateReason`. */
+  private async tellPrivately(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const reason = privateReason(run, this.config.APP_TITLE);
+    if (!reason) return;
+    const { admission } = run;
+    const { channel, thread_ts: thread } = address(run);
+    try {
+      await sendNotice(
+        this.slack,
+        bundle.credentials.botToken,
+        {
+          channel,
+          user: admission.actor.externalUserId,
+          ...reason,
+          thread,
+          ...(admission.externalThreadKey !== admission.externalMessageKey && {
+            channelThread: thread,
+          }),
+        },
+        this.log,
+        signal,
+      );
+    } catch {
+      this.log.warn('slack_private_reason_unavailable');
+    }
+  }
+
   /** Best effort: the run is settled already, and their next message asks them again. */
   private async promptSignIn(
     run: ChannelRunView,
@@ -1659,12 +1715,13 @@ export class ChannelWorker {
   ): Promise<void> {
     const { externalChannelId, actor } = run.admission;
     try {
-      await new IdentityFlow(this.client, this.slack).promptSignIn(
+      await new IdentityFlow(this.client, this.slack, this.log).promptSignIn(
         externalChannelId,
         actor.externalUserId,
         url,
         bundle,
         signal,
+        address(run).thread_ts,
       );
     } catch {
       this.log.warn('sign_in_prompt_unavailable');
@@ -1746,16 +1803,19 @@ export class ChannelWorker {
     if (stagedAny && willProceed && hasNoticeableSkips) {
       try {
         const target = address(current);
-        await this.slack.ephemeral(
+        await sendNotice(
+          this.slack,
           bundle.credentials.botToken,
           {
             channel: target.channel,
             user: current.admission.actor.externalUserId,
-            ...(current.admission.externalThreadKey !== current.admission.externalMessageKey
-              ? { thread_ts: target.thread_ts }
-              : {}),
             text: formatSkippedFilesNotice(current),
+            thread: target.thread_ts,
+            ...(current.admission.externalThreadKey !== current.admission.externalMessageKey
+              ? { channelThread: target.thread_ts }
+              : {}),
           },
+          this.log,
           signal,
         );
       } catch {
@@ -1922,14 +1982,10 @@ export class ChannelWorker {
       }
       markHandled();
       try {
-        await this.slack.ephemeral(
+        await sendPrivate(
+          this.slack,
           bundle.credentials.botToken,
-          {
-            channel: target.channel,
-            user: run.admission.actor.externalUserId,
-            thread_ts: target.thread_ts,
-            ...card,
-          },
+          { ...target, user: run.admission.actor.externalUserId, ...card },
           signal,
         );
       } catch (error) {

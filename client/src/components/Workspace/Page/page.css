@@ -156,6 +156,11 @@
     min-height: 2.75rem;
   }
 
+  /* In a group that wraps, a segment stays as wide as its word and moves to the next row. */
+  [data-page] .flex-wrap > button[role='radio'] {
+    min-width: auto;
+  }
+
   [data-page] [role='checkbox'] {
     position: relative;
   }

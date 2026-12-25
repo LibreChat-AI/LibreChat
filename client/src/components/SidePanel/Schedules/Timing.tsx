@@ -82,9 +82,11 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
             value={field.value}
             onChange={(value) => field.onChange(value as ScheduleFrequency)}
             fullWidth
-            // Five segments no longer fit one row in a phone-width page, and a translated
+            // Six segments no longer fit one row in a phone-width page, and a translated
             // label can push even a desktop one over.
             wrap
+            // Three and three on a phone, not four and two.
+            buttonClassName="max-md:basis-3/10"
             aria-labelledby="schedule-frequency-label"
           />
         )}

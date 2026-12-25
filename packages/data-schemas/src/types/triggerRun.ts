@@ -178,11 +178,12 @@ export type TriggerRunSkip = TriggerRunRow & {
 };
 
 /**
- * The row of a subscription's run that never starts: left out by its hourly cap, or refused
- * before it began, in which case the row's `error` holds the stable code for why.
+ * The row of a subscription's run that never starts: left out by its hourly cap, refused before
+ * it began, or missed because it could not start in time. For the last two the row's `error`
+ * holds the stable code for why.
  */
 export type EventRunSkip = TriggerRunRow & {
-  status: TriggerRunSkip['status'] | 'skipped_cap' | 'refused';
+  status: TriggerRunSkip['status'] | 'skipped_cap' | 'refused' | 'missed';
 };
 
 /**

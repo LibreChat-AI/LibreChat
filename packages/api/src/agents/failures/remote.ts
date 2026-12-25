@@ -1,5 +1,6 @@
 import { redactMessage } from '@librechat/data-schemas';
 import { DEFAULT_MAX_PROVIDER_ERROR_CHARS } from 'librechat-data-provider';
+import type { ChannelRunFailureCode } from 'librechat-data-provider';
 import type { TerminalRunErrorLogger, TerminalRunErrorObserver } from './terminal';
 import {
   isStepLimitError,
@@ -16,10 +17,11 @@ import {
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
 import { isNothingToSendError, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
-import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
+import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
+import { getRunFailureReason } from './reason';
 import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
 import { A2ARunError } from '../a2a/errors';
@@ -78,14 +80,6 @@ function read(value: unknown, property: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-/** The HTTP status a provider answered with. The AWS SDK keeps its own in `$metadata`. */
-function getProviderStatus(error: unknown): number | undefined {
-  const { status } = getSafeErrorMetadata(error);
-  if (status != null) return status;
-  const aws = read(read(error, '$metadata'), 'httpStatusCode');
-  return typeof aws === 'number' && Number.isInteger(aws) ? aws : undefined;
 }
 
 function getHost(address: unknown): string | undefined {
@@ -155,6 +149,8 @@ export interface RemoteRunFailure extends Pick<TerminalRunErrorObserver, 'modelC
     hasVideo?: boolean,
   ) => string;
   readonly log: (error: unknown, signal?: AbortSignal) => void;
+  /** Which fixed reason applies, for a caller that words the failure itself. */
+  readonly reason: (error: unknown) => ChannelRunFailureCode | undefined;
 }
 
 export function createRemoteRunFailure({
@@ -209,6 +205,7 @@ export function createRemoteRunFailure({
 
   return Object.freeze({
     modelCallback: observer.modelCallback,
+    reason: (error: unknown) => getRunFailureReason(error, observer.getUpstreamModelError(error)),
     describe(error: unknown, agents: readonly RemoteFailureAgent[], hasVideo = false) {
       const known = getKnownMessage(error);
       if (known != null) return known;

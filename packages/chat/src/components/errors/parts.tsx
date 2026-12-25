@@ -62,7 +62,7 @@ export function ErrorDetails({
         <span className="min-w-0 wrap-anywhere">{label}</span>
         <ChevronRight
           className={cn(
-            'size-3.5 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none',
+            'size-3.5 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
             open ? 'rotate-90' : 'rtl:-scale-x-100',
           )}
           aria-hidden="true"

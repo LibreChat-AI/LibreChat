@@ -3,6 +3,8 @@ const {
   createSessionStartAuthorization,
   createSessionRunBudgetReader,
   isEnabled,
+  onPlaceFreed,
+  bindEventRunSettings,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -84,6 +86,7 @@ const watchContinueAdapter = createWatchContinueResolver({
     getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
   },
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getLast: methods.getLastAgentTriggerLaneDelivery,
 });
 const eventActorAdapter = createAgentEventContinueResolver({
   methods,
@@ -133,6 +136,10 @@ service = createAgentTriggerService({
   skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),
   settleGivenUp: (...args) => require('../Events/subject').giveUp(...args),
   authorizeKey: (...args) => require('../Responses').authorizeKey(...args),
+  subscribePlaceFreed: (listener) => onPlaceFreed(listener),
+  getEventRuns: bindEventRunSettings((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),

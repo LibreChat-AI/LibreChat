@@ -882,7 +882,7 @@ function SchedulePanelBody({
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-col">
                   <Label id="schedule-panel-enabled-label" htmlFor="schedule-panel-enabled">
-                    {localize('com_ui_automations_active')}
+                    {localize('com_ui_schedule_enabled')}
                   </Label>
                   {current.enabled && view.nextRun != null && (
                     <span className="text-text-secondary text-xs">

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { Constants } from 'librechat-data-provider';
 import { OGDialog, OGDialogTemplate } from '@librechat/client';
+import { Constants, isEphemeralAgentId } from 'librechat-data-provider';
 import { CopyButton, ContextUsage as Usage } from '@librechat/chat/components';
 import {
   EMPTY_USAGE,
@@ -151,7 +151,10 @@ function Details({ conversation, showUsage, showCost, hour12, currency }: InfoPr
           <Detail label={localize('com_ui_model')}>
             {conversation.model ?? conversation.modelLabel}
           </Detail>
-          <Detail label={localize('com_ui_agent_id')}>{conversation.agent_id}</Detail>
+          {/* A plain model chat carries an internal ID made from its endpoint and model. */}
+          <Detail label={localize('com_ui_agent_id')}>
+            {isEphemeralAgentId(conversation.agent_id) ? undefined : conversation.agent_id}
+          </Detail>
           <Detail label={localize('com_ui_model_spec')}>{conversation.spec}</Detail>
           <Detail label={localize('com_ui_conversation_context_limit')}>
             {(conversation.maxContextTokens ?? summary?.contextLimit)?.toLocaleString(

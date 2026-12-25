@@ -3,17 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
-  CircleCheck,
-  Clock,
-  Eye,
-  History,
-  OctagonAlert,
-  TriangleAlert,
-  UserRound,
-  Users,
-  Workflow,
-} from 'lucide-react';
-import {
   Alert,
   Button,
   Chip,
@@ -23,6 +12,18 @@ import {
   TooltipAnchor,
   VirtualizedDataTable,
 } from '@librechat/client';
+import {
+  CircleCheck,
+  Clock,
+  Eye,
+  History,
+  Info,
+  OctagonAlert,
+  TriangleAlert,
+  UserRound,
+  Users,
+  Workflow,
+} from 'lucide-react';
 import type { TableColumn } from '@librechat/client';
 import type { ActivityResultFilter, ActivityRow } from './activityRows';
 import type { FilterGroup } from '~/components/ui';
@@ -53,6 +54,7 @@ type ActivityScope = 'mine' | 'everyone';
 /** The icons toasts show for the tone of each result's chip. */
 const resultIcons: Record<ActivityResultFilter, React.ReactNode> = {
   all: <Eye />,
+  progress: <Info />,
   success: <CircleCheck />,
   failed: <OctagonAlert />,
   skipped: <TriangleAlert />,
@@ -257,6 +259,7 @@ export default function Activity() {
   ];
   const resultOptions: Array<{ value: ActivityResultFilter; label: string }> = [
     { value: 'all', label: localize('com_ui_automations_all_results') },
+    { value: 'progress', label: localize(resultWords.progress) },
     { value: 'success', label: localize(resultWords.ran) },
     { value: 'failed', label: localize(resultWords.failed) },
     { value: 'skipped', label: localize(resultWords.skipped) },

@@ -66,6 +66,8 @@ export class WebhookHTTPServer {
     }
     const interactive = this.options.match(path);
     if (request.method !== 'POST' || interactive === undefined) {
+      // A provider posting to a wrong address would otherwise leave no trace.
+      if (request.method === 'POST') this.options.log.warn('webhook_path_unmatched');
       send(404, { error: 'not_found' });
       return;
     }
@@ -77,6 +79,7 @@ export class WebhookHTTPServer {
       this.reading >= (this.options.readers?.total ?? 4 * this.options.capacity) ||
       this.active >= this.options.capacity
     ) {
+      this.options.log.warn('webhook_capacity_exhausted');
       send(503, { error: 'capacity_exhausted' });
       return;
     }
@@ -112,6 +115,7 @@ export class WebhookHTTPServer {
           const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           size += bytes.length;
           if (size > (this.options.ingress?.maxBodyBytes ?? SLACK_REQUEST_MAX_BYTES)) {
+            this.options.log.warn('webhook_payload_too_large');
             send(413, { error: 'payload_too_large' });
             return;
           }
@@ -123,6 +127,7 @@ export class WebhookHTTPServer {
         doneReading();
       }
       if (this.active >= this.options.capacity) {
+        this.options.log.warn('webhook_capacity_exhausted');
         send(503, { error: 'capacity_exhausted' });
         return;
       }

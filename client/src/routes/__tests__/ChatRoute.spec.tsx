@@ -88,6 +88,7 @@ jest.mock('~/store', () => ({
       conversation: mockConversation,
       hasSetConversation: mockHasSetConversation,
     }),
+    useClearConvoState: () => jest.fn(),
   },
 }));
 jest.mock('~/store/temporary', () => ({ __esModule: true, default: {} }));
