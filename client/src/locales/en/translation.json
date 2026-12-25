@@ -6051,6 +6051,7 @@
   "com_ui_events_grant_confirmed": "Tool access recorded.",
   "com_ui_events_grant_expired": "Tool access expired",
   "com_ui_events_grant_missing": "No tools allowed",
+  "com_ui_events_grant_note": "Runs can use only the tools you tick.",
   "com_ui_events_notice_no_tools": "The agent can read this event but not act on it: no tools are allowed for these runs.",
   "com_ui_events_notice_choose": "Choose tools",
   "com_ui_events_notice_allowed": "Tools are allowed now. Later events will use them.",

@@ -1,7 +1,7 @@
 import { Button, Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
+import GrantTools, { grantEnd, grantToolLabel } from '~/components/MCP/GrantTools';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
-import GrantTools, { grantToolLabel } from '~/components/MCP/GrantTools';
 import { useLocalize } from '~/hooks';
 
 const HOUR_MS = 3_600_000;
@@ -15,7 +15,10 @@ export function NewEventAccess({ f }: { f: EventFormModel }) {
   return (
     <div className="text-text-secondary flex flex-col gap-2 text-xs">
       {data?.offer != null && f.roots == null && (
-        <GrantTools data={data} choosing state={f.tools} busy={isFetching || f.isSaving} />
+        <>
+          <p>{localize('com_ui_events_grant_note')}</p>
+          <GrantTools data={data} choosing state={f.tools} busy={isFetching || f.isSaving} />
+        </>
       )}
       {isError && f.roots == null && (
         <div role="alert" className="flex flex-col items-start gap-2">
@@ -61,11 +64,7 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
   return (
     <div className="text-text-secondary flex flex-col gap-1 text-xs">
       {data.state === 'active' && data.expiresAtMs != null && (
-        <p>
-          {localize('com_ui_schedule_consent_deadline', {
-            time: new Date(data.expiresAtMs).toLocaleString(),
-          })}
-        </p>
+        <p>{grantEnd(data.expiresAtMs, localize)}</p>
       )}
       {data.state === 'active' && data.everything && (
         <p>{localize('com_ui_schedule_consent_everything_allowed')}</p>

@@ -6,7 +6,7 @@ import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { MutableRefObject, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import GrantTools, { useGrantChoice } from './GrantTools';
+import GrantTools, { grantEnd, useGrantChoice } from './GrantTools';
 import { useLocalize } from '~/hooks';
 
 /** Where a grant is read and written: a schedule's, or an API key's for one agent. */
@@ -208,11 +208,7 @@ function Grant({
             </p>
           )}
           {data.expiresAtMs != null && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_schedule_consent_deadline', {
-                time: new Date(data.expiresAtMs).toLocaleString(),
-              })}
-            </p>
+            <p className="text-text-secondary text-sm">{grantEnd(data.expiresAtMs, localize)}</p>
           )}
           {data.codeWorkspaces?.length ? (
             <p className="text-text-secondary text-sm">

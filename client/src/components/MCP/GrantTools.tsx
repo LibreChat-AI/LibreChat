@@ -6,6 +6,9 @@ import type { LocalizeFunction } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
+/** One box and its name. On a phone each row grows to a 44px target, clear of the one beside it. */
+const row = 'flex items-start gap-2 max-md:py-3.5';
+
 /** Built-in tools the owner knows by name. Any other, such as an action, is shown by its key. */
 const toolKeys = new Map<string, TranslationKeys>([
   [Tools.execute_code, 'com_ui_schedule_consent_tool_code'],
@@ -394,6 +397,14 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   };
 }
 
+/** When a grant ends, or ended. */
+export function grantEnd(expiresAtMs: number, localize: LocalizeFunction): string {
+  const time = new Date(expiresAtMs).toLocaleString();
+  return expiresAtMs > Date.now()
+    ? localize('com_ui_schedule_consent_deadline', { time })
+    : localize('com_ui_api_key_expired_on', { 0: time });
+}
+
 /**
  * The servers and tools of one offer. While the owner is choosing, each is a box to tick;
  * otherwise what the stored grant allows is listed.
@@ -493,7 +504,8 @@ export default function GrantTools({
           disabled={busy}
           onClick={allowEverything}
         >
-          {localize('com_ui_schedule_consent_allow_all')}
+          {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
+          {localize(listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all')}
         </Button>
       )}
       {(!choosing || (listed && data.state === 'active')) && data.everything && (
@@ -599,7 +611,7 @@ export default function GrantTools({
           </legend>
           <ul className="space-y-1 pl-6">
             {offeredOther.map((tool) => (
-              <li key={tool} className="flex items-start gap-2">
+              <li key={tool} className={row}>
                 <Checkbox
                   id={`${otherId}-${tool}`}
                   checked={other.includes(tool)}
@@ -691,7 +703,7 @@ function ToolChoice({
     <fieldset className="mt-2 space-y-1" disabled={disabled}>
       {whole && (
         <div>
-          <div className="flex items-start gap-2">
+          <div className={row}>
             <Checkbox
               id={everyId}
               checked={covered}
@@ -716,7 +728,7 @@ function ToolChoice({
           {retained.length > 0 && (
             <ul className="space-y-1 pl-6">
               {retained.map((asked) => (
-                <li key={asked} className="flex items-start gap-2">
+                <li key={asked} className={row}>
                   <Checkbox
                     id={`${groupId}-${asked}-retained`}
                     checked
@@ -737,7 +749,7 @@ function ToolChoice({
         </div>
       )}
       {named.length > 0 && (
-        <div className="flex items-start gap-2">
+        <div className={row}>
           <Checkbox
             id={`${groupId}-all`}
             checked={all}
@@ -761,7 +773,7 @@ function ToolChoice({
             ].filter(Boolean);
             return (
               <li key={tool}>
-                <div className="flex items-start gap-2">
+                <div className={row}>
                   <Checkbox
                     id={`${groupId}-${tool}`}
                     checked={chosen.includes(tool)}
