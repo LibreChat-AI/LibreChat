@@ -21,9 +21,11 @@ and has the chat it runs in follow a pull request or an issue.
   (`tool_options.subscribe.limits`) counts, and neither exceeds `events.watch` and `events.runs`.
   The operator's present limit per hour also holds for what was set up before it.
 - **Approval** is that of the schedule tools (`agents/automations/approval.ts`).
+- **A Slack or Discord chat** can list and stop, but not subscribe, whatever the operator allows:
+  the answer to an event goes to the chat LibreChat keeps, not back to the channel.
 - **An existing watch** that the person's own trigger governs is left as it is.
 - **The `watch` and `unwatch` tools** leave such a subscription to `subscribe`, and an agent that
-  holds `subscribe` is not offered them.
+  holds `find_subscriptions` is not offered them, also where it may not subscribe.
 - **Removing** the subscription in Automations ends its watches.
 
 A provider can be followed once its `Provider` names what (`follows`) and its `watch` can find an

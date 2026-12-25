@@ -634,6 +634,31 @@ describe('createWatchContinueResolver', () => {
       expect(await held()).toBeUndefined();
     });
 
+    it.each([
+      ['asking about the person fails', { allowed: jest.fn().mockRejectedValue(new Error('db')) }],
+      ['a no cannot be kept', { allowed: async () => ({ ok: false, code: 'hidden' }) as const }],
+    ])('retries when %s', async (_label, people) => {
+      const watch = await made();
+      const hold = jest.fn().mockRejectedValue(new Error('db'));
+      const getMessages = jest.fn();
+      const failing = resolver({ people, getMessages, watches: { ...watches, hold } });
+      await expect(failing(envelope(watch), context)).rejects.toMatchObject({
+        code: 'WATCH_UNAVAILABLE',
+        retryable: true,
+      });
+      expect(getMessages).not.toHaveBeenCalled();
+    });
+
+    it('lets an allowed event through when the pause it ends cannot be cleared', async () => {
+      const watch = await made();
+      await watches.hold(watch.id, OWNER, 'access_lost');
+      const hold = jest.fn().mockRejectedValue(new Error('db'));
+      const people = { allowed: async () => ({ ok: true }) as const };
+      const resolve = resolver({ people, watches: { ...watches, hold } });
+      expect(await resolve(envelope(watch), context)).toMatchObject({ status: 'ready' });
+      expect(hold).toHaveBeenCalledWith(watch.id, OWNER, null);
+    });
+
     it('lets nothing through where nobody can be asked', async () => {
       const watch = await made();
       expect(await resolver()(envelope(watch), context)).toEqual({ status: 'settled' });

@@ -155,6 +155,8 @@ interface AutomationToolsInput<D, L> {
   list: string;
   tools: ReadonlyArray<ToolSpec<D, L>>;
   limits: (config: AppConfig | undefined, agent: TAutomationLimits | undefined) => L;
+  /** Why a run may create nothing whatever the operator allows, if there is a reason. */
+  stops?: (req: RunRequest) => Refused['error'] | undefined;
   /** What the person is told where a run may create nothing. */
   words: Record<'unattended' | 'blocked' | 'role' | 'nobody', string>;
 }
@@ -166,6 +168,7 @@ export function createAutomationTools<D, L>({
   list,
   tools,
   limits,
+  stops,
   words,
 }: AutomationToolsInput<D, L>): AutomationTools<D> {
   const { capability, asks: create, writes, isOwn } = family;
@@ -179,6 +182,8 @@ export function createAutomationTools<D, L>({
     config: AppConfig | undefined,
     req: RunRequest | undefined,
   ): Refused['error'] | undefined {
+    const stopped = req && stops?.(req);
+    if (stopped) return stopped;
     const approval = automationApproval(config?.endpoints?.agents?.toolApproval, create);
     if (startedUnasked(req) && (!mayWriteUnasked(config) || approval !== 'allow')) {
       return refuse('unattended_run', words.unattended).error;

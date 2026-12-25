@@ -7,6 +7,7 @@ import type {
   ConditionOp,
   ScheduleRunStatus,
   SubscriptionActors,
+  Subscription,
   AgentEventType,
   RunGrantView,
   SubscriptionRun,
@@ -200,6 +201,17 @@ export const grantLabels: Partial<Record<RunGrantView['state'], TranslationKeys>
   expired: 'com_ui_events_grant_expired',
   revoked: 'com_ui_events_needs_grant',
 };
+
+/**
+ * Whether a subscription runs without tools as someone approved: the agent set it up from a
+ * chat, and nobody has allowed any since. That is no fault to warn about.
+ */
+export function runsAsApproved(
+  { madeBy }: Pick<Subscription, 'madeBy'>,
+  state: RunGrantView['state'] | undefined,
+): boolean {
+  return madeBy === 'agent' && state === 'missing';
+}
 
 /**
  * The same for one grant read in full. An agent with nothing to allow runs as it is, so a

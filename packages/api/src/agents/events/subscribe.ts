@@ -34,6 +34,8 @@ import {
 import { DEFAULT_MAX_PER_USER, eventSettings, followLimits } from './settings';
 import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
 import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
+import { hasChannelName } from '~/agents/responses/person';
+import { isChannelMessage } from '~/agents/chat/origin';
 import { hasOtherReaders } from '~/agents/chat/state';
 import { ProviderError } from './provider';
 import { pauseOf } from './controls';
@@ -136,6 +138,10 @@ const LIMIT = refuse(
 const UNFILLED = refuse(
   'invalid_instructions',
   'Write `instructions` in plain words, without {{placeholders}}. The event is shown with them.',
+);
+const CHANNEL = refuse(
+  'channel_chat',
+  'This chat runs in Slack or Discord, and answers to events cannot go there yet. The person can ask for this in a chat in LibreChat.',
 );
 const NOTHING = refuse('not_following', 'This chat does not follow that item.');
 
@@ -461,6 +467,8 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
   ],
   limits: (config, agent) =>
     resolveSubscribeToolLimits(config?.endpoints?.agents?.subscribe, agent),
+  /** An event's answer goes to the chat LibreChat keeps, which nobody in a channel looks at. */
+  stops: (req) => (isChannelMessage(req) || hasChannelName(req) ? CHANNEL.error : undefined),
   words: {
     unattended: 'A scheduled or event-started run may subscribe to nothing.',
     blocked: 'Subscribing needs approval, and approvals are turned off on this server.',

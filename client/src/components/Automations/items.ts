@@ -8,7 +8,11 @@ import type {
 } from 'librechat-data-provider';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
-import { eventLabels, grantLabels } from '~/components/SidePanel/Agents/Events/labels';
+import {
+  eventLabels,
+  grantLabels,
+  runsAsApproved,
+} from '~/components/SidePanel/Agents/Events/labels';
 import { describeCadence } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
@@ -119,10 +123,8 @@ export function eventItem(
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
-  // Someone let the agent follow without tools, so having none is no fault until they allow some.
-  const isAsApproved = subscription.madeBy === 'agent' && grantState === 'missing';
   const grantWarningKey =
-    grantState != null && !isAsApproved && grantState in grantLabels
+    grantState != null && !runsAsApproved(subscription, grantState) && grantState in grantLabels
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
   let attention: AttentionState | undefined;

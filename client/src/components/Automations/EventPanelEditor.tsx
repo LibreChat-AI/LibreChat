@@ -40,8 +40,8 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
+import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
@@ -272,6 +272,7 @@ function EventPanelBody({
   const { grant } = f;
   const grantState = grant.data?.state;
   const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
+  const isAsApproved = current != null && runsAsApproved(current, grantState);
 
   useEffect(() => {
     const heading = headingRef.current;
@@ -486,7 +487,10 @@ function EventPanelBody({
             </Alert>
           )}
           {!isNew && current != null && grantWarningKey != null && (
-            <Alert variant="warning">
+            <Alert
+              variant={isAsApproved ? 'info' : 'warning'}
+              role={isAsApproved ? 'note' : 'alert'}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span>{localize(grantWarningKey)}</span>
                 <Button

@@ -23,6 +23,8 @@ import type { EventConfig } from './settings';
 import type { Sight, Unseen } from './person';
 import type { ServerRequest } from '~/types';
 import { createSubscribeToolResolver, registerSubscribeTools } from './subscribe';
+import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
+import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { createProviders } from './providers';
@@ -30,6 +32,11 @@ import { createProviders } from './providers';
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn(), info: jest.fn() },
+}));
+
+jest.mock('~/agents/responses/worker', () => ({
+  ...jest.requireActual('~/agents/responses/worker'),
+  getBackgroundResponseWorkerRecord: jest.fn(),
 }));
 
 const CHAT = 'c0a80121-7ac0-4d1c-9d3a-1f0b8f4b2a11';
@@ -514,6 +521,60 @@ describe('who gets the tools', () => {
       [SUBSCRIBE, { name: SUBSCRIBE, description: 'Something else' }],
     ]);
     expect(resolve({ tool: SUBSCRIBE, toolRegistry })).toBeNull();
+  });
+
+  describe('in a channel, where answers to events cannot go', () => {
+    const recordOf = jest.mocked(getBackgroundResponseWorkerRecord);
+    const slack = () =>
+      recordOf.mockReturnValue({ requestKey: 'channel:run-1' } as ReturnType<
+        typeof getBackgroundResponseWorkerRecord
+      >);
+    const discord = asTurn({
+      triggered: true,
+      body: {
+        agentTrigger: {
+          event: {
+            id: 'ask-1',
+            type: DISCORD_ASK_EVENT,
+            occurredAt: 1,
+            source: { type: DISCORD_EVENT_SOURCE, id: 'app-1' },
+          },
+        },
+      },
+    });
+    const shared = { body: { memory: 'none' } };
+    /** All an operator can allow, which changes nothing here. */
+    const allowed = { subscribe: { unattended: true }, toolApproval: { allow: [SUBSCRIBE] } };
+    afterEach(() => recordOf.mockReset());
+
+    it.each([
+      ['a private Slack chat', slack, {}],
+      ['a shared Slack channel', slack, shared],
+      ['a private Discord chat', () => undefined, discord],
+      ['a shared Discord channel', () => undefined, { ...discord, ...shared }],
+    ])('lists and stops but does not subscribe in %s', async (_place, arrange, request) => {
+      const userId = newUser();
+      await connect();
+      expect((await (await open({ userId })).subscribe()).subscribed).toBeDefined();
+      arrange();
+      const run = await open({ userId, request, ...allowed });
+      expect(run.toolNames).toEqual([FIND_SUBSCRIPTIONS, UNSUBSCRIBE]);
+      const listed = await run.find_all();
+      expect(listed.cannot_subscribe).toEqual({
+        code: 'channel_chat',
+        message: expect.stringContaining('in LibreChat'),
+      });
+      expect(listed.this_chat_follows).toHaveLength(1);
+      expect(await run.unsubscribe()).toHaveProperty('unsubscribed');
+      expect(await run.held()).toEqual([]);
+    });
+
+    it('subscribes for an API request of any other name', async () => {
+      recordOf.mockReturnValue({ requestKey: 'my-request' } as ReturnType<
+        typeof getBackgroundResponseWorkerRecord
+      >);
+      expect((await open(allowed)).toolNames).toEqual(ALL);
+    });
   });
 
   it('lets an event-started run only look, unless the operator allows more', async () => {

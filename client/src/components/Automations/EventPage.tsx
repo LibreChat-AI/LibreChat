@@ -24,8 +24,8 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
+import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
@@ -206,6 +206,7 @@ function EventPageBody({
   const { grant } = f;
   const grantState = grant.data?.state;
   const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
+  const isAsApproved = current != null && runsAsApproved(current, grantState);
 
   useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
 
@@ -357,7 +358,7 @@ function EventPageBody({
       )}
       {!isNew && current != null && grantWarningKey != null && (
         <div data-page-banner="">
-          <Alert variant="warning">
+          <Alert variant={isAsApproved ? 'info' : 'warning'} role={isAsApproved ? 'note' : 'alert'}>
             <div className="flex items-center justify-between gap-2">
               <span>{localize(grantWarningKey)}</span>
               <Button

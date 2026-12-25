@@ -16,7 +16,7 @@ import {
   hasActivePiiPatterns,
   KnownEndpoints,
   EModelEndpoint,
-  SUBSCRIBE,
+  FIND_SUBSCRIPTIONS,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -4797,12 +4797,12 @@ export async function createRun({
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
     }
     // Following a pull request continues this conversation, so only its own agent is offered it,
-    // and one that holds `subscribe` follows with that instead.
+    // and one with the `subscribe` tools follows with those, or not at all where they may not.
     if (
       watch != null &&
       !isSubagent &&
       agent.id === watch.agentId &&
-      !isSubscribeTool(agent.toolRegistry?.get(SUBSCRIBE))
+      !isSubscribeTool(agent.toolRegistry?.get(FIND_SUBSCRIPTIONS))
     ) {
       graphTools = [...(graphTools ?? []), ...watch.tools];
     }

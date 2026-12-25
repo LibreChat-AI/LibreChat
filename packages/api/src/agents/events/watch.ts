@@ -255,19 +255,36 @@ const HOLDS: Record<Exclude<Unseen, 'unavailable'>, WatchHold> = {
 /**
  * Whether the person may still see what a watch the `subscribe` tool made follows. A no is kept
  * on the watch, which shows it as paused, and is asked about again for the next event, so a
- * chat goes on by itself once access is back. An outage is retried, never taken for a yes.
+ * chat goes on by itself once access is back. An answer or a no that could not be had or kept is
+ * retried, never taken for a yes and never dropped.
  */
 async function reaches(deps: WatchContinueResolverDeps, watch: Watch): Promise<boolean> {
   if (watch.madeBy == null) return true;
-  const access = await deps.people?.allowed(watch.user, watch.item);
+  let access: Awaited<ReturnType<People['allowed']>> | undefined;
+  try {
+    access = await deps.people?.allowed(watch.user, watch.item);
+  } catch {
+    throw refused('Access is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+  }
   if (access?.ok === true) {
-    if (watch.held != null) await deps.watches.hold?.(watch.id, watch.user, null);
+    if (watch.held == null) return true;
+    try {
+      await deps.watches.hold?.(watch.id, watch.user, null);
+    } catch (error) {
+      // Only what the watch shows is out of date, and its next event clears that.
+      logger.warn('[events] A follow still shows as paused', getSafeErrorMetadata(error));
+    }
     return true;
   }
   const code = access?.code ?? 'unset';
   if (code === 'unavailable')
     throw refused('Access is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
-  if (HOLDS[code] !== watch.held) await deps.watches.hold?.(watch.id, watch.user, HOLDS[code]);
+  if (HOLDS[code] === watch.held) return false;
+  try {
+    await deps.watches.hold?.(watch.id, watch.user, HOLDS[code]);
+  } catch {
+    throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+  }
   return false;
 }
 
