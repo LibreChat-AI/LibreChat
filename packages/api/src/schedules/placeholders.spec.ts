@@ -46,6 +46,21 @@ describe('renderSchedulePrompt', () => {
     ).toBe('Report {{date}}');
   });
 
+  it('tells a late run its planned time, in its own zone, and how late it is', () => {
+    const run = (minutes: number, prompt = 'Call {{weekday}}') =>
+      renderSchedulePrompt(prompt, {
+        at,
+        timezone: 'Europe/Berlin',
+        name: 'x',
+        startedAt: new Date(at.getTime() + minutes * 60_000),
+      });
+    expect(run(4)).toBe('Call Tuesday');
+    expect(run(200)).toBe(
+      'Call Tuesday\n\n[This run was planned for 2026-12-01 15:05 (Europe/Berlin) and starts 3 h 20 min late.]',
+    );
+    expect(run(60, 'Call')).toContain('starts 1 h late.]');
+  });
+
   it('falls back to UTC for a timezone it cannot read, and sends a plain prompt as it is', () => {
     expect(renderSchedulePrompt('{{time}}', { at, timezone: 'Not/AZone', name: 'x' })).toBe(
       '14:05',

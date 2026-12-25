@@ -131,7 +131,7 @@ describe('computeToggleAction', () => {
   });
 });
 
-describe.each(['ask_user_question', 'agent_builder', 'artifact_tools'])(
+describe.each(['ask_user_question', 'agent_builder', 'artifact_tools', 'schedule'])(
   'computeToggleAction — %s builtin',
   (id) => {
     const item = { kind: 'builtin', id, iconKey: id, name: 'name', description: 'description' };

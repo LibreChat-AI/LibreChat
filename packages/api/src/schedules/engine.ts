@@ -5,12 +5,12 @@ import type { RunMissedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import type { Waiting } from '~/agents/limits/turn';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
+import { onceAt, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { byTurn } from '~/agents/limits/turn';
-import { computeNextRunAt } from './cadence';
 
 const TICK_MS = 30_000;
 const TICK_JITTER_MS = 2_000;
@@ -28,6 +28,18 @@ const LINE_LIMIT = 1000;
 const SLOW_ADMISSION_MS = 2_000;
 /** The most occurrences put on record as passed over when a late one starts. */
 const PASSED_OVER_LIMIT = 12;
+// How long after its moment a tick may pick a one-time schedule up without it being late.
+const ON_TIME_MS = 2 * 60_000;
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+
+/** Why a one-time schedule ends without a run: its moment was missed. */
+function endReason(schedule: ISchedule): 'missed' | undefined {
+  const at = onceAt(schedule.cadence);
+  const last = schedule.lastRun?.scheduledFor ?? schedule.lastRun?.firedAt;
+  const ran = last != null && at != null && last.getTime() >= at.getTime();
+  return at == null || (ran && schedule.lastRun?.status !== 'missed') ? undefined : 'missed';
+}
 
 /**
  * Why a late occurrence could not start. A full deployment is said only when it was seen
@@ -75,6 +87,15 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   let ticks = 0;
   const instanceId = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
+  /** The limits of a schedule's owner, resolved in their tenant, or `base` for an owner who is gone. */
+  const ownerLimits = async (
+    user: ISchedule['user'],
+    base: ScheduleLimits,
+  ): Promise<ScheduleLimits> => {
+    const owner = await deps.getUserContext(user);
+    return owner ? deps.runInTenantContext(owner, () => deps.getLimits(owner)) : base;
+  };
+
   /**
    * Job-store-aware run reconciliation: pauses (`requires_action`) surface on
    * the run doc so overlap-skip ignores them; crashed runs become
@@ -117,10 +138,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
             // the same per-principal threshold as an inline completion. Must run in
             // the OWNER's tenant context: getLimits resolves config via the ALS
             // tenant, and this loop is under runAsSystem (system tenant).
-            const owner = await deps.getUserContext(run.user);
-            const runLimits = owner
-              ? await deps.runInTenantContext(owner, () => deps.getLimits(owner))
-              : limits;
+            const runLimits = await ownerLimits(run.user, limits);
             // All transitions go through recordRunOutcome so the schedule's lastRun
             // (and the card's status chip) tracks the run, including the pause.
             const finalize = async (
@@ -376,10 +394,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => {
         for (const run of unbookkept) {
           try {
-            const owner = await deps.getUserContext(run.user);
-            const runLimits = owner
-              ? await deps.runInTenantContext(owner, () => deps.getLimits(owner))
-              : limits;
+            const runLimits = await ownerLimits(run.user, limits);
             await deps.methods.finalizeBookkeeping({
               scheduleId: run.scheduleId,
               scheduledFor: run.scheduledFor,
@@ -505,6 +520,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           });
         }
       });
+      await runAsSystem(() => sweepEnded(limits));
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
@@ -547,7 +563,6 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     limits: ScheduleLimits,
   ): Promise<'started' | 'full' | 'capped' | 'ended'> =>
     runAsSystem(async () => {
-      const windowMs = limits.startWithinMinutes * 60_000;
       const scheduledFor = schedule.nextRunAt ?? new Date();
       /**
        * Advances this claimed occurrence without preserving a superseded holder.
@@ -584,9 +599,54 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       // most the skew and can never double-fire: the lease CAS and the unique
       // occurrence index arbitrate that regardless of clocks.)
       const dbNow = schedule.leaseUntil ? schedule.leaseUntil.getTime() - LEASE_MS : Date.now();
+      // A one-time schedule has no later occurrence to make up for it, so it may still run for
+      // as long as the operator allows one of those, whatever it waited for.
+      const once = onceAt(schedule.cadence);
+      const lateMs = dbNow - scheduledFor.getTime();
+      let windowMs = once != null ? ON_TIME_MS : limits.startWithinMinutes * MINUTE_MS;
+      if (once != null && lateMs > ON_TIME_MS) {
+        try {
+          // The owner's own limit, read only for a run that is late.
+          const { once: allowed } = await ownerLimits(schedule.user, limits);
+          windowMs = Math.max(ON_TIME_MS, allowed.lateMinutes * MINUTE_MS);
+        } catch (error) {
+          // Unknown is no reason to drop its only run: the lease expires and it is retried.
+          logger.warn(`[schedules] could not read the limits for ${schedule.id}:`, error);
+          return 'ended';
+        }
+      }
+      // Next year's run, armed by a replica that reads one run as a yearly cadence. Such a
+      // replica also adds its jitter to this year's, which is still the run that was meant.
+      const over =
+        once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS;
       // An occurrence past its latest start (the engine was down or paused, or no place freed
       // in time) is given up without firing, so a restart doesn't launch stale chats.
-      if (dbNow - scheduledFor.getTime() > windowMs) {
+      if (over || lateMs > windowMs) {
+        /** Moves on, and puts on record what is given up; next year's run was never meant. */
+        const giveUp = async (next: Date | null): Promise<void> => {
+          const missed = over
+            ? undefined
+            : {
+                scheduledFor,
+                reason: missedReason(schedule.capacityFullAt, scheduledFor, dbNow),
+                revision: schedule.configRevision,
+              };
+          if (!(await advanceClaim(next, missed)) || missed == null) return;
+          // The schedule has moved on either way: reconciliation writes what this cannot.
+          await deps.methods
+            .recordPendingMissed(schedule.id)
+            .catch((error) =>
+              logger.warn(`[schedules] missed run not yet recorded for ${schedule.id}:`, error),
+            );
+        };
+        if (once != null) {
+          await giveUp(null);
+          await deps.methods
+            .finishSchedule(schedule.id, endReason(schedule))
+            .catch((err) => logger.warn(`[schedules] failed to finish ${schedule.id}:`, err));
+          logger.info(`[schedules] ${schedule.id} ended with no run left`);
+          return 'ended';
+        }
         const next = computeNextRunAt({
           cadence: schedule.cadence,
           timezone: schedule.timezone,
@@ -613,19 +673,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         // The SKIP-FORWARD itself, and the whole point of this branch. Without it nextRunAt keeps pointing at the stale
         // one, so every later tick reclaims and skips the same occurrence forever and
         // a schedule overdue past an outage never fires again.
-        const missed = await advanceClaim(next, {
-          scheduledFor,
-          reason: missedReason(schedule.capacityFullAt, scheduledFor, dbNow),
-          revision: schedule.configRevision,
-        });
-        if (missed) {
-          // The schedule has moved on either way: reconciliation writes what this cannot.
-          await deps.methods
-            .recordPendingMissed(schedule.id)
-            .catch((error) =>
-              logger.warn(`[schedules] missed run not yet recorded for ${schedule.id}:`, error),
-            );
-        }
+        await giveUp(next);
         logger.info(`[schedules] gave up an occurrence of ${schedule.id} past its latest start`);
         return 'ended';
       }
@@ -674,7 +722,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           // reschedule to an already-due occurrence and reclaim the same row.
           after: new Date(dbNow),
         });
-        if (next == null) {
+        // A one-time schedule keeps this occurrence due, as any other retry does.
+        if (next == null && once == null) {
           const disabled = await deps.methods
             .disableSchedule(schedule.id, 'invalid_schedule', schedule.claimToken)
             .then(() => true)
@@ -689,6 +738,42 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
 
   /** Admissions still going, also ones a pass no longer waits for. */
   const admissions = new Set<Promise<void>>();
+
+  /**
+   * Finishes one-time schedules with no run left, and removes the ones that finished long ago.
+   * A run's own outcome finishes its schedule at once; this covers a crash, an occurrence that
+   * was let go without a run, and one an older replica settled.
+   */
+  const sweepEnded = async (limits: ScheduleLimits): Promise<void> => {
+    for (const schedule of await deps.methods.getEndedSchedules(RECONCILE_BATCH)) {
+      try {
+        const next = computeNextRunAt({ ...schedule, scheduleId: schedule.id });
+        const at = onceAt(schedule.cadence);
+        if (schedule.nextRunAt == null && next != null) {
+          // Inserted and never armed: its moment is still ahead, so it only needs arming.
+          await deps.methods.armSchedule(schedule.id, next);
+          continue;
+        }
+        if (schedule.nextRunAt == null && at != null && schedule.claimToken == null) {
+          // The same, found after its moment. Nothing has taken it yet, so it is due like any
+          // other late one, and the claim decides whether it is too late for its owner.
+          await deps.methods.armSchedule(schedule.id, at, undefined, true);
+          continue;
+        }
+        await deps.methods.finishSchedule(schedule.id, endReason(schedule));
+      } catch (error) {
+        logger.warn(`[schedules] failed to finish ${schedule.id}:`, error);
+      }
+    }
+    const before = new Date(Date.now() - limits.once.keepDays * DAY_MS);
+    for (const { id, user } of await deps.methods.getFinishedSchedules(before, RECONCILE_BATCH)) {
+      // Hidden now, and erased with its run history by the sweep above once it is drained.
+      // Not one that was turned on again since it was read.
+      await deps.methods.markScheduleDeleting(id, user, before).catch((error) => {
+        logger.warn(`[schedules] failed to remove finished ${id}:`, error);
+      });
+    }
+  };
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system

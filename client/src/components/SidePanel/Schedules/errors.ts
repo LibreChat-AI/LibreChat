@@ -78,6 +78,7 @@ export const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationK
   project_deleted: 'com_ui_schedule_disabled_project_deleted',
   project_required: 'com_ui_schedule_disabled_project_required',
   sign_in_required: 'com_ui_schedule_disabled_sign_in_required',
+  missed: 'com_ui_schedule_disabled_missed',
 };
 
 /** Why Run now started nothing, by the server's `skipped` code. The last four turn the
@@ -186,6 +187,7 @@ export function scheduleMCPErrorMessage(
     return localize('com_ui_schedule_sign_in_required');
   if (response?.data?.code === 'fixed_schedule_target_unavailable')
     return localize('com_ui_schedule_target_unavailable');
+  if (response?.data?.code === 'time_passed') return localize('com_ui_schedule_time_passed');
   if (response?.data?.code === 'workspace_enable_required')
     return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'

@@ -673,6 +673,34 @@ describe('createEndpointsConfigService', () => {
       expect(capabilities).toContain(AgentCapabilities.artifacts);
     });
 
+    it.each([
+      ['schedules', { schedules: true }, true],
+      ['no schedules', {}, false],
+      ['schedules that nobody may use', { schedules: { use: false } }, false],
+    ])('with %s, schedule is advertised: %s', async (_case, interfaceConfig, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            interfaceConfig,
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.schedule],
+                schedule: { maxPerChat: 3, unattended: true },
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const agents = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents];
+      expect(agents?.capabilities?.includes(AgentCapabilities.schedule)).toBe(isAdvertised);
+      /** The Agent Builder shows the limits; who may run unattended is the operator's matter. */
+      expect(agents?.schedule).toEqual({ maxPerChat: 3 });
+    });
+
     it.each([undefined, false, true])(
       'public approval metadata preserves attached runtime wiring with endpoint enabled=%s',
       async (enabled) => {

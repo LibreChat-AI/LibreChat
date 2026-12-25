@@ -14,6 +14,7 @@ import type {
   CodeEnvironmentUserConfigSchema,
   CodeEnvironmentUserSettings,
   ResolvedSkillLearningConfig,
+  TAutomationLimits,
   TAgentsEndpoint,
 } from './config';
 import type {
@@ -855,6 +856,8 @@ export type TConfig = {
   /** Effective subagents-per-agent cap served from `endpoints.agents.maxSubagents`. */
   maxSubagents?: number;
   fileSharing?: TAgentsEndpoint['fileSharing'];
+  /** The operator's limits on schedules agents make, which the Builder shows. */
+  schedule?: TAutomationLimits;
   /** Rollout switches served to the Builder from `endpoints.agents.linkedInstructions`. */
   linkedInstructions?: {
     langfuse?: { enabled?: boolean };

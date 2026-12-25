@@ -176,6 +176,20 @@ describe('activityRows', () => {
     ]);
     expect(filterActivityRows(rows, 'all', 'sub-1').map((r) => r.id)).toEqual(['event:evt-1']);
   });
+
+  it('notes how late a run started, and nothing for one on time', () => {
+    const late = { ...scheduleRuns[0], firedAt: '2026-12-05T11:10:00Z' };
+    const [first, second] = buildActivityRows({
+      scheduleRuns: [late, scheduleRuns[1]],
+      schedulesById,
+      eventEntries: [],
+      nameOf: () => undefined,
+      localize,
+      locale: 'en',
+    });
+    expect(first.extraNote).toBe('com_ui_schedule_ran_late:{"time":"3 hours"}');
+    expect(second.extraNote).toBeUndefined();
+  });
 });
 
 describe('an event run that went without its tools', () => {

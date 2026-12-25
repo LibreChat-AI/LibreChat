@@ -8,9 +8,9 @@ import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
+import { onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
-import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
@@ -56,6 +56,7 @@ function buildScheduleTriggerEnvelope(
   files: Awaited<ReturnType<ScheduleEngineDeps['resolveFiles']>>,
   conversationId: string,
   manual: boolean,
+  startedAt: Date,
   chatProjectId?: string,
   /** MCP servers that were not ready, which the run is started without, among those checked. */
   skipped: ReturnType<typeof skippedMCPServers> = { skip: [], servers: [], signIn: [] },
@@ -94,6 +95,8 @@ function buildScheduleTriggerEnvelope(
       at: scheduledFor,
       timezone: schedule.timezone,
       name: schedule.name,
+      // Only a one-time schedule is told: it may run hours late, a repeating one waits briefly.
+      ...(!manual && onceAt(schedule.cadence) != null && { startedAt }),
     }),
     run: {
       conversationId,
@@ -254,7 +257,8 @@ export async function fireSchedule(
     return { fired: false, skipped: 'workspace_enable_required' };
   }
 
-  if (nextRunAt == null) {
+  // For a one-time schedule, no next occurrence means that this is the only one.
+  if (nextRunAt == null && onceAt(schedule.cadence) == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();
     return { fired: false, error: 'No next occurrence computable' };
@@ -306,7 +310,8 @@ export async function fireSchedule(
     // question: spring-forward compresses a pair that straddles it, and the structured
     // branches ignore the argument entirely.
     if (
-      cadenceIntervalMinutes(schedule.cadence, schedule.timezone) < ownerLimits.minIntervalMinutes
+      cadenceIntervalMinutes(readCadence(schedule.cadence, schedule.timezone), schedule.timezone) <
+      ownerLimits.minIntervalMinutes
     ) {
       await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
       await advance();
@@ -582,6 +587,7 @@ export async function fireSchedule(
         files,
         conversationId,
         options?.manual === true,
+        now,
         chatProjectId,
         skippedMCPServers(mcp),
         anchor ?? undefined,

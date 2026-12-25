@@ -322,8 +322,9 @@ function AvailableAutomations({
   };
 
   const maxPerUser = schedules.data?.limits.maxPerUser;
-  const atScheduleLimit =
-    maxPerUser !== undefined && (schedules.data?.schedules.length ?? 0) >= maxPerUser;
+  /** A finished one has given its place back. */
+  const unfinished = schedules.data?.schedules.filter((schedule) => schedule.finishedAt == null);
+  const atScheduleLimit = maxPerUser !== undefined && (unfinished?.length ?? 0) >= maxPerUser;
   const canSetup =
     eventsOn &&
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);

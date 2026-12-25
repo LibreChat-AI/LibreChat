@@ -1,6 +1,7 @@
 import type { ScheduleEngineDeps, ScheduleLimits, ScheduleUserContext } from './types';
 import type { FireableSchedule } from './types';
 import { startScheduleEngine } from './engine';
+import { onceAt } from './cadence';
 
 const LEASE_MS = 5 * 60_000;
 const OWNER: ScheduleUserContext = { id: 'user-1', tenantId: 't1', role: 'USER' };
@@ -15,6 +16,7 @@ const LIMITS: ScheduleLimits = {
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 /**
@@ -49,7 +51,8 @@ function makeMethods(...schedules: FireableSchedule[]) {
   const waiting = [...schedules];
   const due = (schedule: FireableSchedule) => schedule.nextRunAt ?? new Date();
   return {
-    // Each occurrence can be claimed once: a late one by the pass that gives those up.
+    // Each occurrence can be claimed once: a late one by the pass that gives those up, unless
+    // it is of a one-time schedule, which stays in line.
     claimDueSchedule: jest.fn(
       async ({
         user,
@@ -61,14 +64,14 @@ function makeMethods(...schedules: FireableSchedule[]) {
         const found = waiting.findIndex(
           (schedule) =>
             (user == null || String(schedule.user) === String(user)) &&
-            (before == null || due(schedule) < before),
+            (before == null || (due(schedule) < before && onceAt(schedule.cadence) == null)),
         );
         return found < 0 ? null : waiting.splice(found, 1)[0];
       },
     ),
     getDueSchedules: jest.fn(async (notBefore: Date) =>
       waiting
-        .filter((schedule) => due(schedule) >= notBefore)
+        .filter((schedule) => due(schedule) >= notBefore || onceAt(schedule.cadence) != null)
         .map(({ user, nextRunAt }) => ({ user, nextRunAt })),
     ),
     getCapacityOccupancy: jest.fn(async () => ({ takenSlots: [], unslotted: 0, owners: [] })),
@@ -98,6 +101,11 @@ function makeMethods(...schedules: FireableSchedule[]) {
     armSchedule: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => true),
     finalizeBookkeeping: jest.fn(async () => undefined),
+    finishSchedule: jest.fn(async (_id: string, _reason?: 'missed') => true),
+    getEndedSchedules: jest.fn(async (): Promise<FireableSchedule[]> => []),
+    getFinishedSchedules: jest.fn(async (): Promise<Array<{ id: string; user: string }>> => []),
+    getActiveRunsForSchedule: jest.fn(async (): Promise<unknown[]> => []),
+    markScheduleDeleting: jest.fn(async (_id: string, _user: string, _finishedBy?: Date) => null),
   };
 }
 
@@ -1140,6 +1148,177 @@ describe('reconciliation preserves the intended outcome', () => {
     expect(methods.recordRunOutcome).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'success' }),
     );
+  });
+});
+
+describe('one-time schedules', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  /** A one-time schedule due `minutes` ago, as it is stored. */
+  const once = (minutes: number, over: Partial<FireableSchedule> = {}) => {
+    const at = minutesAgo(minutes);
+    return makeClaimedSchedule({
+      cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+      nextRunAt: at,
+      ...over,
+    });
+  };
+  const lateBy = (lateMinutes: number) => ({
+    getLimits: async () => ({ ...LIMITS, once: { ...LIMITS.once, lateMinutes } }),
+  });
+
+  it('still runs a one-time schedule that a stopped server slept through', async () => {
+    const methods = makeMethods(once(5 * 60));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    // The run's own checks began, which a skipped occurrence never reaches.
+    expect(agentAccess).toHaveBeenCalled();
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+  });
+
+  it('counts it as missed once it is later than the operator allows', async () => {
+    const methods = makeMethods(once(5 * 60));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { ...lateBy(60), agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed');
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+    // Its history says so too, from the note that the same write left.
+    const [, next, scheduledFor, , missed] = methods.advanceSchedule.mock.calls[0];
+    expect(next).toBeNull();
+    expect(missed).toMatchObject({ scheduledFor, reason: 'not_started' });
+    expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-1');
+  });
+
+  it.each([
+    ['stricter', 1440, 60, false],
+    ['more generous', 60, 1440, true],
+  ])("goes by the owner's %s limit, not the server's", async (_name, base, own, runs) => {
+    const methods = makeMethods(once(5 * 60));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    const getLimits = jest.fn(async (user?: ScheduleUserContext) =>
+      lateBy(user ? own : base).getLimits(),
+    );
+    let tenant: string | undefined;
+    const runInTenantContext: ScheduleEngineDeps['runInTenantContext'] = (user, fn) => {
+      tenant = user.tenantId;
+      return fn();
+    };
+    await tickOnce(makeDeps(methods, { getLimits, runInTenantContext, agentAccess }));
+    expect(getLimits).toHaveBeenCalledWith(OWNER);
+    expect(tenant).toBe('t1');
+    expect(agentAccess).toHaveBeenCalledTimes(runs ? 1 : 0);
+    expect(methods.finishSchedule).toHaveBeenCalledTimes(runs ? 0 : 1);
+  });
+
+  it("reads no owner's limit for one on time, and runs it where none may be late", async () => {
+    const methods = makeMethods(once(1));
+    const getUserContext = jest.fn(async () => OWNER);
+    const seen: number[] = [];
+    const agentAccess = jest.fn(async () => {
+      seen.push(getUserContext.mock.calls.length);
+      return 'ok' as const;
+    });
+    await tickOnce(makeDeps(methods, { ...lateBy(0), getUserContext, agentAccess }));
+    // Only the run itself looked its owner up.
+    expect(seen).toEqual([1]);
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+  });
+
+  it('keeps a late one due while the limit of its owner cannot be read', async () => {
+    const methods = makeMethods(once(5 * 60));
+    const getUserContext = jest.fn(async () => {
+      throw new Error('mongo unavailable');
+    });
+    await tickOnce(makeDeps(methods, { getUserContext }));
+    expect(methods.advanceSchedule).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+  });
+
+  it('runs one that an older replica armed with its jitter', async () => {
+    const methods = makeMethods(once(3, { nextRunAt: minutesAgo(1) }));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).toHaveBeenCalled();
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+  });
+
+  it("does not run the next year's occurrence that an older replica armed", async () => {
+    const lastRun = { scheduledFor: minutesAgo(525_600), status: 'success' } as never;
+    const methods = makeMethods(once(525_600, { nextRunAt: minutesAgo(1), lastRun }));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.recordPendingMissed).not.toHaveBeenCalled();
+  });
+
+  describe('in the sweep', () => {
+    it('finishes one that ran and tells a missed one apart', async () => {
+      const at = minutesAgo(5);
+      const noted = { scheduledFor: at, status: 'missed' } as never;
+      const ran = once(5, { id: 'ran', lastRun: { scheduledFor: at, status: 'success' } as never });
+      const missed = once(5, { id: 'missed' });
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getEndedSchedules.mockResolvedValue([
+        ran,
+        missed,
+        once(5, { id: 'noted', lastRun: noted }),
+      ]);
+      await reconcileOnce(makeDeps(methods));
+      // Startup makes a pass of its own, so each call may be there twice.
+      const finished = methods.finishSchedule.mock.calls.map(
+        ([id, reason]) => [id, reason] as const,
+      );
+      expect(new Map(finished)).toEqual(
+        new Map([
+          ['ran', undefined],
+          ['missed', 'missed'],
+          ['noted', 'missed'],
+        ]),
+      );
+    });
+
+    it('arms one whose creation stopped before it was armed', async () => {
+      const at = new Date(Date.now() + 60 * 60_000);
+      const ahead = once(0, {
+        cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+        nextRunAt: undefined,
+      });
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getEndedSchedules.mockResolvedValue([ahead]);
+      await reconcileOnce(makeDeps(methods));
+      expect(methods.armSchedule).toHaveBeenCalledWith('sched-1', at);
+      expect(methods.finishSchedule).not.toHaveBeenCalled();
+    });
+
+    it('arms such a one after its moment too, unless something took it before', async () => {
+      const unarmed = { nextRunAt: undefined };
+      const fresh = once(5, { ...unarmed, id: 'fresh', claimToken: undefined });
+      const taken = once(5, { ...unarmed, id: 'taken' });
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getEndedSchedules.mockResolvedValue([fresh, taken]);
+      await reconcileOnce(makeDeps(methods));
+      expect(methods.armSchedule).toHaveBeenCalledWith(
+        'fresh',
+        onceAt(fresh.cadence),
+        undefined,
+        true,
+      );
+      expect(methods.armSchedule).not.toHaveBeenCalledWith('taken', expect.anything());
+      expect(new Set(methods.finishSchedule.mock.calls.map(([id]) => id))).toEqual(
+        new Set(['taken']),
+      );
+    });
+
+    it('removes finished ones after the days the operator keeps them', async () => {
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.getFinishedSchedules.mockResolvedValue([{ id: 'old', user: 'user-1' }]);
+      await reconcileOnce(makeDeps(methods));
+      const [before] = methods.getFinishedSchedules.mock.calls[0] as unknown as [Date];
+      expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(30 * 86_400_000);
+      expect(methods.markScheduleDeleting).toHaveBeenCalledWith('old', 'user-1', before);
+    });
   });
 });
 

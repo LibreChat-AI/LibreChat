@@ -1051,6 +1051,9 @@ export enum AgentCapabilities {
   /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
    * needs `exhibits.enabled` and `exhibits.origin.url`. */
   artifact_tools = 'artifact_tools',
+  /** Tools that create, list and cancel schedules from a chat; off unless listed in
+   * `endpoints.agents.capabilities`. Limits: `endpoints.agents.schedule`. */
+  schedule = 'schedule',
 }
 
 export const baseEndpointSchema = z.object({
@@ -2535,6 +2538,36 @@ export const agentBuilderConfigSchema = z
 
 export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 
+/**
+ * What limits an agent that makes automations from a chat. An operator sets them for every
+ * agent, and an agent's editor for that agent; of two values the stricter one counts. The
+ * limits of schedules themselves (`interface.schedules`) apply on top.
+ */
+export const automationLimitsSchema = z
+  .object({
+    /** How many unfinished ones a chat may have. */
+    maxPerChat: z.number().int().min(1).max(100).optional(),
+    /** The shortest time between two runs. */
+    minIntervalMinutes: z.number().int().min(1).max(525_600).optional(),
+  })
+  .strict();
+export type TAutomationLimits = z.infer<typeof automationLimitsSchema>;
+
+/** Unfinished schedules a chat may have when the operator sets no `maxPerChat`. */
+export const SCHEDULES_PER_CHAT = 5;
+
+/**
+ * `endpoints.agents.schedule`: settings for the tools behind the `schedule` capability.
+ * Creating a schedule asks the person first unless `toolApproval.allow` names the tool.
+ */
+export const scheduleToolsConfigSchema = automationLimitsSchema.extend({
+  /** Lets a run that nobody asked for, a schedule's or an event's, create and cancel
+   *  schedules too. Creating also needs `create_schedule` in `toolApproval.allow`, because
+   *  such a run has nobody to ask. Default false. */
+  unattended: z.boolean().optional(),
+});
+export type TScheduleToolsConfig = z.infer<typeof scheduleToolsConfigSchema>;
+
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
   maxValues: z.number().int().min(1).max(100_000).default(50_000),
@@ -3064,6 +3097,7 @@ export const agentsEndpointSchema = baseEndpointSchema
        *  starting value, and without effect when the `deferred_tools` capability is off. */
       defaultDeferLoading: z.boolean().optional().default(false),
       builder: agentBuilderConfigSchema.optional(),
+      schedule: scheduleToolsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z
@@ -5165,7 +5199,7 @@ export const interfaceSchema = z
           admissionConcurrency: z.number().int().min(1).max(100).optional(),
           fireConcurrency: z.number().int().min(1).optional(),
           /** Minutes a due schedule may wait for a free place before it is given up as missed,
-           *  the whole deployment's. Default 60. */
+           *  the whole deployment's. Default 60. One-time schedules go by `once.lateMinutes`. */
           startWithinMinutes: z.number().int().min(5).max(1440).optional(),
           mcpConsent: z
             .object({
@@ -5201,6 +5235,17 @@ export const interfaceSchema = z
            *  schedule's owner, so a deployment-wide value only makes sense with
            *  a per-user/per-role config override. */
           projectId: z.string().trim().min(1).optional(),
+          /** One-time schedules. `lateMinutes`: how long after its moment one may still run when
+           *  the server was down or had no free place, before it counts as missed (default 1440);
+           *  `startWithinMinutes` is for repeating ones. `keepDays`: how
+           *  long a finished schedule stays in Automations; its chats stay (default 30). It
+           *  holds for the whole server: only the base configuration is read for it. */
+          once: z
+            .object({
+              lateMinutes: z.number().int().min(0).max(10_080).optional(),
+              keepDays: z.number().int().min(1).max(3650).optional(),
+            })
+            .optional(),
           /** Run history in Automations' activity list: runs per page when the client does
            *  not ask (default 20), and the most one page may hold (default 50). */
           history: z

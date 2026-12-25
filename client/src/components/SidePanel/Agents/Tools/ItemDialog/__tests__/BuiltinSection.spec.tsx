@@ -11,7 +11,8 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: {} }),
   useGetAgentsConfig: () => ({
     agentsConfig: {
-      capabilities: ['stateful_code_sessions'],
+      capabilities: ['stateful_code_sessions', 'schedule'],
+      schedule: { maxPerChat: 3, minIntervalMinutes: 60 },
       statefulCodeSessions: {
         environments: [{ id: 'byom', name: 'My machine', type: 'attached', default: true }],
       },
@@ -32,8 +33,10 @@ function ScopeProbe() {
   const value = useWatch<AgentForm>({ name: 'memory_scope' });
   const access = useWatch<AgentForm>({ name: 'memory_access' });
   const tool = useWatch<AgentForm>({ name: 'memory' as never });
+  const options = useWatch<AgentForm>({ name: 'tool_options' });
   return (
     <>
+      <span data-testid="tool-options">{JSON.stringify(options)}</span>
       <span data-testid="scope">{String(value)}</span>
       <span data-testid="access">{`${String(tool)} ${String(access)}`}</span>
     </>
@@ -209,5 +212,52 @@ describe('BuiltinSection artifacts mode docs link', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'com_ui_artifacts_mode_custom' }));
     expect(docsLink()).toBeInTheDocument();
+  });
+});
+
+describe('BuiltinSection schedule limits', () => {
+  const field = (name: string) => screen.getByLabelText(`com_agents_automation_${name}`);
+  const options = () => JSON.parse(screen.getByTestId('tool-options').textContent || 'null');
+
+  test("shows the administrator's limits where the agent has none", () => {
+    renderSection('schedule');
+    expect(field('max_per_chat')).toHaveAttribute('placeholder', '3');
+    expect(field('min_interval')).toHaveAttribute('placeholder', '60');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('keeps the limits beside what else the options hold', () => {
+    const other = { calculator: { defer_loading: true } };
+    renderSection('schedule', {
+      tool_options: {
+        ...other,
+        schedule: { defer_loading: false, limits: { minIntervalMinutes: 90 } },
+      },
+    });
+    fireEvent.change(field('max_per_chat'), { target: { value: '2' } });
+    expect(options()).toEqual({
+      ...other,
+      schedule: { defer_loading: false, limits: { minIntervalMinutes: 90, maxPerChat: 2 } },
+    });
+    fireEvent.change(field('max_per_chat'), { target: { value: '' } });
+    fireEvent.change(field('min_interval'), { target: { value: '' } });
+    expect(options()).toEqual({ ...other, schedule: { defer_loading: false } });
+  });
+
+  test('leaves nothing behind once every field is empty', () => {
+    renderSection('schedule', { tool_options: { schedule: { limits: { maxPerChat: 2 } } } });
+    fireEvent.change(field('max_per_chat'), { target: { value: '' } });
+    expect(options()).toEqual({});
+  });
+
+  test.each([
+    ['max_per_chat', '9', 'com_agents_automation_looser'],
+    ['min_interval', '5', 'com_agents_automation_looser'],
+    ['max_per_chat', '0', 'com_agents_automation_invalid'],
+  ])('says why %s may not be %s', (name, value, message) => {
+    renderSection('schedule');
+    fireEvent.change(field(name), { target: { value } });
+    expect(field(name)).toBeInvalid();
+    expect(field(name)).toHaveAccessibleDescription(message);
   });
 });

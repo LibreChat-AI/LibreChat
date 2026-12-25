@@ -27,6 +27,7 @@ export default function useScheduleView(schedule: TSchedule) {
     i18n.language,
     hour12,
     weekStartsOn,
+    schedule.timezone,
   );
 
   const nextRun = useMemo(() => {

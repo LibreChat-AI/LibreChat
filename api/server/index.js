@@ -193,6 +193,7 @@ installSocksProxySupport(axios);
 let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';
+app.locals.scheduleEngineState = scheduleEngineState;
 
 const CHAT_START_RETRY_AFTER_SECONDS = '1';
 const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady, isShutdownInProgress);
@@ -768,6 +769,7 @@ const startServer = async () => {
       await initializeChannelCleanup();
       startDiscordApiWorker(require('~/server/services/DiscordControl'));
       scheduleEngineState = scheduleEngineArmed ? 'armed' : 'unavailable';
+      app.locals.scheduleEngineState = scheduleEngineState;
       if (!scheduleEngineArmed) {
         // Terminal, not transient: arming is attempted once, so schedule writes are refused
         // for the life of this process. Logged at error level because the only other signal

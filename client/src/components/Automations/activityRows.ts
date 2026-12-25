@@ -19,6 +19,7 @@ import {
   runReason,
   skipLabels,
 } from '~/components/SidePanel/Agents/Events/labels';
+import { describeLateness } from '~/components/SidePanel/Schedules/cadence';
 import { passedReason } from './results';
 
 export type ActivityResultFilter = 'all' | 'progress' | 'success' | 'failed' | 'skipped' | 'missed';
@@ -121,12 +122,14 @@ export function buildActivityRows({
   eventEntries,
   nameOf,
   localize,
+  locale,
 }: {
   scheduleRuns: readonly TScheduleRunEntry[];
   schedulesById: ReadonlyMap<string, TSchedule>;
   eventEntries: readonly EventActivity[];
   nameOf: (agentId: string) => string | undefined;
   localize: LocalizeFunction;
+  locale?: string;
 }): ActivityRow[] {
   const gone = localize('com_ui_automations_schedule_deleted');
   const rows: ActivityRow[] = [];
@@ -152,7 +155,7 @@ export function buildActivityRows({
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
       statusLabel: localize(activityRunLabels[run.status]),
-      extraNote: why != null ? localize(why) : undefined,
+      extraNote: why != null ? localize(why) : describeLateness(run, localize, locale),
       tone,
       bucket,
       at,

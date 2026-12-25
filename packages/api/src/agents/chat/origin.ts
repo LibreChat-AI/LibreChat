@@ -258,6 +258,11 @@ export function readScheduled(req: Carrier): boolean | undefined {
   return origin && origin.schedule != null;
 }
 
+/** The schedule the request's run belongs to. */
+export function readScheduleId(req: Carrier): string | undefined {
+  return readChatTurnOrigin(req)?.schedule?.scheduleId;
+}
+
 /** Whether the owner started the request's occurrence by hand. */
 export function isManualFire(req: Carrier): boolean {
   return readChatTurnOrigin(req)?.schedule?.manual === true;

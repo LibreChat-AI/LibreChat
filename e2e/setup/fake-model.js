@@ -39,6 +39,9 @@ const EDIT_SKILL_TITLE_MARKER = 'E2E_EDIT_SKILL_TITLE:';
 /** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
  *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
+/** Followed by JSON, `{"name","args"}`, up to the end of the message: one call of a tool that is
+ *  found through the tool search first. */
+const DEFERRED_CALL_MARKER = 'E2E_DEFERRED_CALL:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -3966,6 +3969,32 @@ function deferredOAuthInvocationResponse(messages) {
   };
 }
 
+/** Finds one deferred tool, calls it, and repeats its result as the reply. */
+function deferredCallInvocationResponse(messages) {
+  const text = getLatestUserText(messages);
+  const start = text.indexOf(DEFERRED_CALL_MARKER);
+  if (start < 0) {
+    return null;
+  }
+
+  const { name, args } = JSON.parse(text.slice(start + DEFERRED_CALL_MARKER.length));
+  const turn = messages.slice(messages.findLastIndex((message) => message.getType() === 'human'));
+  const results = turn.filter((message) => message.getType() === 'tool');
+  const answer = results.find((message) => message.name === name);
+  if (answer) {
+    return { response: `E2E ${name}: ${getContentText(answer.content)}` };
+  }
+
+  const call =
+    results.length > 0
+      ? { name, args }
+      : { name: TOOL_SEARCH_NAME, args: { query: name, max_results: 1 } };
+  return {
+    response: '',
+    toolCalls: [{ ...call, id: `call_e2e_${call.name}_${Date.now()}`, type: 'tool_call' }],
+  };
+}
+
 /**
  * An agent going without a server's tools holds a sign-in tool in their place: the model calls it,
  * and once the user has signed in, the server's tool is bound for the next model call of the turn.
@@ -5056,6 +5085,7 @@ module.exports = function fakeModelHook(run, context) {
         runManager,
       }) ??
       deferredOAuthInvocationResponse(streamMessages) ??
+      deferredCallInvocationResponse(streamMessages) ??
       subagentTaskInvocationResponse(streamMessages) ??
       signInToolInvocationResponse({
         graph,

@@ -3,7 +3,7 @@
  */
 import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
+import { SCHEDULE_AGENT_LABEL, SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalRequestRenderProps, ApprovalReviewCopy } from '../Review';
@@ -472,5 +472,74 @@ describe('PendingToolApproval', () => {
       ).toBeInTheDocument();
       expect(screen.queryByText(SCHEDULE_APPROVAL_REASON)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('reviewing a schedule', () => {
+  const review = async (args: Record<string, unknown>) => {
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'create_schedule',
+            tool_call_id: 'call-1',
+            description: `${SCHEDULE_AGENT_LABEL}Release helper`,
+            arguments: { name: 'Release check', prompt: 'Is it out?', ...args },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'create_schedule',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel
+            conversationId="conversation-1"
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+            renderRequest={renderRequest}
+          />
+        </ApprovalProvider>
+      </JotaiProvider>,
+    );
+    return within(await screen.findByTestId('approval-schedule')).getAllByRole('definition');
+  };
+
+  test('says what runs, when, and where', async () => {
+    const [agent, when, where] = await review({ in_minutes: 120 });
+    expect(agent).toHaveTextContent('Release helper');
+    expect(when).toHaveTextContent('com_ui_approval_schedule_in in 2 hours');
+    expect(where).toHaveTextContent(/^com_ui_approval_schedule_new_chat$/);
+    expect(screen.getByText(/com_ui_review_create_schedule Release check/)).toBeInTheDocument();
+    const prompt = screen.getByRole('region', { name: 'com_ui_prompt' });
+    expect(prompt).toHaveTextContent('Is it out?');
+    expect(prompt).toHaveAttribute('tabindex', '0');
+  });
+
+  test('says how often a repeating one runs, in words, and when next', async () => {
+    const [, when, where] = await review({
+      cron: '0 9 * * *',
+      timezone: 'Asia/Tokyo',
+      where: 'this_chat',
+    });
+    expect(when).toHaveTextContent(
+      /com_ui_approval_schedule_repeats com_ui_schedule_runs_daily 9:00.*\|.*9:00.*\|Asia\/Tokyo/,
+    );
+    expect(where).toHaveTextContent('com_ui_approval_schedule_here');
+  });
+
+  test('gives the shortest time between runs for any other expression', async () => {
+    const [, when, where] = await review({ cron: '*/20 9-17 * * *' });
+    expect(where).toHaveTextContent('com_ui_approval_schedule_new_chats');
+    expect(when).toHaveTextContent('com_ui_approval_schedule_cron */20 9-17 * * *|20 minutes');
   });
 });

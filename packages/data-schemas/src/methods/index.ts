@@ -261,7 +261,11 @@ import {
   type DeleteSkillCleanupStep,
   type DeleteSkillResult,
 } from './skill';
-import { createScheduleMethods, type ScheduleMethods } from './schedule';
+import {
+  createScheduleMethods,
+  type ScheduleMethods,
+  type UpdateScheduleOptions,
+} from './schedule';
 import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
@@ -918,6 +922,7 @@ export type {
   AgentEventItemDelivery,
   AgentEventActorReceiptStorageMetrics,
   ScheduleMethods,
+  UpdateScheduleOptions,
   AgentMethods,
   AgentGraphNode,
   AgentGraphAccess,

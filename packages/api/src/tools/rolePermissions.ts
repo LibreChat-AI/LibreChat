@@ -22,6 +22,7 @@ export const toolRolePermissions: Partial<Record<string, PermissionTypes>> = {
   /** The marker's tools run as the user, so they need the agent routes' `AGENTS.USE`. */
   [AgentCapabilities.agent_builder]: PermissionTypes.AGENTS,
   [AgentCapabilities.artifact_tools]: PermissionTypes.ARTIFACTS,
+  [AgentCapabilities.schedule]: PermissionTypes.SCHEDULES,
 };
 
 /**

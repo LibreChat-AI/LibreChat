@@ -467,3 +467,52 @@ The default host supplies no process-termination oracle. Such unknown-owner obli
 remain retained until an operator can confirm termination; elapsed time or a missing
 heartbeat must never substitute for that proof. This is an activation/operations gate,
 not a new managed infrastructure requirement or an authorization bypass.
+
+# One-time schedules
+
+A one-time schedule is stored as a yearly cron expression plus the exact moment (`cadence.at`).
+A replica from before one-time schedules reads the expression as an ordinary cron cadence, so it
+can still fire the schedule during a rolling upgrade. It would then arm next year's run, which
+`getEndedSchedules` finds, so a current replica finishes the schedule. `cadence.ts`
+(`storeCadence`, `readCadence`) is the only place that translates between the stored and the wire
+form.
+
+The moment may be at most 364 days ahead (`ONCE_MAX_DAYS`), because such a replica fires at the
+first match of the expression. One for 29 February has its first match on that day, so it is
+created within the year before like any other.
+
+After a downgrade for good, no replica is left that finishes them: an older version runs each
+one-time schedule again every year. Turn off or delete the unfinished ones first.
+
+A one-time schedule runs on a whole minute and without jitter. The interval floor does not apply
+to it. One that is late, because the server was down or had no free place, runs for up to
+`interface.schedules.once.lateMinutes`, not `startWithinMinutes`, and keeps its turn until then.
+After that it is finished with `disabledReason: 'missed'`, and its history shows the missed run.
+A run that starts five minutes late or more is told its planned time and how late it is, at the
+end of its prompt, and Automations shows it as late.
+
+A finished schedule is turned off, has `finishedAt`, and gives its slot back. It is removed with
+its run history after `interface.schedules.once.keepDays`; the chats stay. Turning it on again
+with a new time claims a slot again.
+
+# Schedules an agent makes
+
+`tools.ts` holds `create_schedule`, `list_schedules` and `cancel_schedule`, which the `schedule`
+marker in an agent's `tools` stands for. They write through `createScheduleWriter`, as the routes
+do, so ownership, permissions, limits and readiness are checked once and in one place.
+
+- The tools act for the signed-in person and schedule only the agent that runs them.
+- They are deferred unless the agent's `tool_options.schedule.defer_loading` is `false`.
+- `agents/automations/settings.ts` combines the operator's limits (`endpoints.agents.schedule`)
+  with the agent's (`tool_options.schedule.limits`). The stricter value counts.
+- The limit per chat holds for calls made at the same time: each unfinished schedule of a chat
+  takes a numbered place under a unique index, as each schedule of a person takes a slot.
+- `agents/automations/approval.ts` decides at run start whether `create_schedule` asks. It asks
+  unless `toolApproval.allow` names it, or the person chose "Always allow" for the chat. Where
+  nobody can see the question, the tool is taken from the run and `list_schedules` says why. An
+  "Always allow" counts only in a run whose questions the person could answer.
+- The question shows the agent, the whole prompt, when or how often it runs, and where the answer
+  goes. It offers no edited call, so a changed request is a new call that asks again.
+- A run that a schedule or an event started can only list, unless
+  `endpoints.agents.schedule.unattended` is on.
+- `cancel_schedule` removes only what an agent made (`origin` is set).

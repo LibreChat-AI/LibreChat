@@ -34,18 +34,24 @@ export function discordAskTitle(prompt: string): string {
   const words = prompt.trim().split(/\s+/u).slice(0, 8).join(' ');
   return 'Discord: ' + Array.from(words).slice(0, 64).join('');
 }
-/** Apply the standard user memory opt-out only to this authenticated trigger request. */
+/**
+ * Apply the standard user memory opt-out only to this authenticated trigger request. Answers
+ * whether a Discord message began its work.
+ */
 export function applyDiscordAskMemoryPolicy(
   req: DiscordTriggerRequest & {
     user?: { personalization?: { memories?: boolean } };
   },
   restored?: RunTrigger,
-): void {
+): boolean {
   const admitted = isDiscordAsk(req);
   const completed = isTriggered(req) && hasInheritedDiscordAsk(req.body);
   const resumed = isDiscordAskTrigger(restored);
-  if ((!admitted && !completed && !resumed) || !req.user) return;
-  req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };
+  if (!admitted && !completed && !resumed) return false;
+  if (req.user) {
+    req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };
+  }
+  return true;
 }
 
 type AskOrigin = { applicationId: string; eventId: string };

@@ -184,6 +184,63 @@ describe('schedule places while event runs are going', () => {
     expect(rows.map((row) => row.status)).toEqual(['missed', 'started']);
   });
 
+  describe('for a schedule that runs once', () => {
+    const once = (id: string, late: number) => {
+      const at = new Date(Date.now() - late * MINUTE);
+      return methods.createSchedule({
+        id,
+        user,
+        agent_id: 'agent',
+        name: id,
+        prompt: 'Report',
+        cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+        timezone: 'UTC',
+        target: 'new',
+        enabled: true,
+        nextRunAt: at,
+      });
+    };
+    const rows = (scheduleId: string) =>
+      database.models.ScheduleRun.find({ scheduleId }).lean<Array<{ status: string }>>();
+
+    it('keeps its turn past the time a repeating one may wait', async () => {
+      await Promise.all(Array.from({ length: CAP }, (_, n) => due(`going-${n}`)));
+      const engine = server();
+      try {
+        await engine.runTick();
+        await once('reminder', 5 * 60);
+        await engine.runTick();
+        expect(await rows('reminder')).toEqual([]);
+        expect(await methods.getScheduleById('reminder', user)).toMatchObject({ enabled: true });
+
+        await end('going-0');
+        await engine.runTick();
+      } finally {
+        engine.stop();
+      }
+
+      expect((await rows('reminder')).map((row) => row.status)).toEqual(['started']);
+    });
+
+    it('ends as missed, once, when it is later than it may be', async () => {
+      await once('reminder', 25 * 60);
+      const engine = server();
+      try {
+        await engine.runTick();
+        await engine.runTick();
+      } finally {
+        engine.stop();
+      }
+
+      expect((await rows('reminder')).map((row) => row.status)).toEqual(['missed']);
+      expect(await methods.getScheduleById('reminder', user)).toMatchObject({
+        enabled: false,
+        disabledReason: 'missed',
+        finishedAt: expect.any(Date),
+      });
+    });
+  });
+
   it('puts the occurrence that fell due while an earlier one waited on record as skipped', async () => {
     await due('hourly', { late: 58, hourly: true });
     await database.models.Schedule.updateOne(

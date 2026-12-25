@@ -203,6 +203,7 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
       mcpPreflightConcurrency: 3,
       mcpPreflightTimeoutMs: 300_000,
       requireProject: false,
+      once: { lateMinutes: 1440, keepDays: 30 },
     }),
     preflightMCP: jest.fn().mockResolvedValue([]),
     canViewAgent: async () => true,
@@ -252,6 +253,7 @@ describe('fixed chat creation', () => {
         expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
           expect.objectContaining({ user: 'user-1', tenantId: 't1', targetConversationId: target }),
           10,
+          undefined,
         );
       } else expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
     },
@@ -575,6 +577,7 @@ describe('create with a cron cadence', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleByClientRequestId as jest.Mock).mockResolvedValue(committed);
@@ -601,6 +604,7 @@ describe('create with a cron cadence', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     const { res, captured } = makeRes();
@@ -630,6 +634,7 @@ describe('create with a cron cadence', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     const { res, captured } = makeRes();
@@ -1144,6 +1149,7 @@ describe('attachment id deduplication', () => {
     expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
       expect.objectContaining({ file_ids: ['file-a'] }),
       expect.any(Number),
+      undefined,
     );
   });
 });
@@ -1184,6 +1190,7 @@ describe('updateSchedule cadence timezone resolution', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue(nyRow(false));
@@ -1212,6 +1219,7 @@ describe('updateSchedule cadence timezone resolution', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({
@@ -1248,6 +1256,7 @@ describe('updateSchedule cadence timezone resolution', () => {
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({
@@ -1783,6 +1792,7 @@ describe('createSchedule where the owner authorizes a schedule as it is created'
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(consent && { mcpConsent: { enabled: true, maxLifetimeHours: 24 } }),
   });
   const authorization = {
@@ -1925,6 +1935,7 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(consent && { mcpConsent: { enabled: true, maxLifetimeHours: 24 } }),
   });
   const authorization = {
@@ -1983,6 +1994,54 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     invocationMode: 'delegated',
   });
 
+  it.each([
+    ['an edit', { name: 'Renamed' }],
+    ['an edit that authorizes again', { name: 'Renamed', authorization }],
+  ])(
+    'refuses %s whose schedule ended meanwhile, so that it can be tried again',
+    async (_n, body) => {
+      const update = jest.fn(async () => null);
+      const deps = makeCreateDeps({
+        isUserDeleting: jest.fn(async () => false),
+        getLimits: getLimits(true),
+        canViewAgent: jest.fn(async () => true),
+        renew: jest.fn(async () => ({ enrollment: made, basis: stored })),
+        grant: jest.fn(),
+        preflightMCP: jest.fn(async () => []),
+      } as Partial<SchedulesHandlersDeps>);
+      deps.methods.updateScheduleById = update as never;
+      const row = {
+        id: 'sched-1',
+        enabled: true,
+        agent_id: 'agent-1',
+        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        timezone: 'UTC',
+        nextRunAt: new Date('2026-07-31T09:00:00Z'),
+        configRevision: 7,
+        mcpConsent: stored,
+      };
+      (deps.methods.getScheduleById as jest.Mock)
+        .mockResolvedValueOnce(row)
+        .mockResolvedValue({ ...row, enabled: false, finishedAt: new Date() });
+      const { res, captured } = makeRes();
+      await createSchedulesHandlers(deps).updateSchedule(
+        {
+          params: { id: 'sched-1' },
+          body,
+          user: { id: 'user-1', tenantId: 't1', role: 'USER' },
+        } as never,
+        res,
+      );
+      expect(update.mock.calls[0]?.[4 as never]).toMatchObject({
+        expectedConfigRevision: 7,
+        expectedFinishedAt: null,
+      });
+      expect(captured.status).toBe(409);
+      expect(captured.body).toMatchObject({ error: expect.stringContaining('retry') });
+      expect(captured.body).not.toMatchObject({ code: 'consent_changed' });
+    },
+  );
+
   it('writes the new grant with the edit, made from the offer of the schedule for the revision the edit makes', async () => {
     // What the service decided against: read after the handler read the row, so it may
     // hold a pin the row the handler has does not.
@@ -2005,7 +2064,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     expect(write![3]).toMatchObject({ mcpConsentRequired: 1 });
     // The grant the edit replaces is named, so the write is refused if it is no longer the
     // stored one, and it is not carried over beside the new one.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: decided });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: decided,
+    });
     // Readiness is about the grant the schedule will have.
     expect(preflightMCP).toHaveBeenCalledWith(
       'agent-1',
@@ -2021,7 +2084,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     const { write } = await patch({ enabled: false, authorization }, { renew, grant: jest.fn() });
     expect(write![2]).toMatchObject({ mcpConsent: made });
     // One write cannot both replace the grant and move the old one forward.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: stored });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: stored,
+    });
   });
 
   it('makes it from the offer of the agent the edit moves the schedule to', async () => {
@@ -2036,7 +2103,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     expect(renew).not.toHaveBeenCalled();
     expect(write![2]).toMatchObject({ agent_id: 'agent-2', mcpConsent: made });
     // There is no stored grant for that agent to decide against: the one on the row is named.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: stored });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: stored,
+    });
   });
 
   it('changes nothing when the choice does not fit what can be offered', async () => {
@@ -2108,6 +2179,7 @@ describe('updateSchedule on a schedule its owner never authorized', () => {
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(mcpConsent && { mcpConsent }),
   });
   const consentOn = limits({ enabled: true, maxLifetimeHours: 24 });

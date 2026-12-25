@@ -1,6 +1,6 @@
 import type { ScheduledPause } from '~/agents/hitl/admission';
 import type { A2AParent } from '~/agents/a2a/child';
-import { isTriggered, readScheduled } from '~/agents/chat/origin';
+import { isTriggered, readTurnKind, readScheduled, isChannelMessage } from '~/agents/chat/origin';
 import { resolveScheduledPause } from '~/agents/hitl/admission';
 import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
@@ -8,6 +8,10 @@ import { canA2AChildAsk } from '~/agents/a2a/child';
 import { grantExecution } from './execution';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
+/** A request as a run holds it, whose types allow for one without a user. */
+export type RunRequest = Partial<TriggerRequest>;
+
+const hasUser = (req: RunRequest): req is TriggerRequest => req.user != null;
 
 /**
  * What a request's turn is to an event subscription: the run a delivery started or a resume
@@ -48,6 +52,19 @@ export function showsApprovalCard(req?: TriggerRequest): boolean {
     subscribed(req) == null &&
     grantExecution(findMCPRequestContext(req)) == null
   );
+}
+
+/**
+ * Whether nobody asked for this request's run as it started: a schedule's occurrence, an event,
+ * or a report of work such a run left behind. A message its user queued for later, or sent in
+ * a channel, is asked for, although nobody sees a card for it.
+ */
+export function startedUnasked(req?: RunRequest): boolean {
+  if (req == null) return false;
+  if (!hasUser(req)) return true;
+  if (waitsUnattended(req) || subscribed(req) != null) return true;
+  if (grantExecution(findMCPRequestContext(req)) != null) return true;
+  return isTriggered(req) && readTurnKind(req) !== 'queued' && !isChannelMessage(req);
 }
 
 /**

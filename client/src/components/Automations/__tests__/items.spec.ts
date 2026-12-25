@@ -101,6 +101,31 @@ describe('Automations items', () => {
     expect(suspendedEvent.attention?.tone).toBe('error');
   });
 
+  it('shows a finished schedule as done and a missed one as needing attention', () => {
+    const at = '2026-12-01T08:00:00Z';
+    const once: TSchedule = {
+      ...baseSchedule,
+      cadence: { frequency: 'once', at },
+      enabled: false,
+      finishedAt: at,
+    };
+    const done = scheduleItem(
+      { ...once, lastRun: { status: 'success', firedAt: at } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+    const missed = scheduleItem({ ...once, disabledReason: 'missed' }, localize, 'en', true, 0);
+    expect(done.when).toContain('com_ui_schedule_runs_once');
+    expect(done).toMatchObject({ finished: true, next: 'com_ui_schedule_finished' });
+    expect(done.attention).toBeUndefined();
+    expect(missed.attention).toMatchObject({
+      tone: 'error',
+      label: 'com_ui_automations_result_missed',
+    });
+  });
+
   it('filters by query across name, agent name, and source, plus optional agent filter', () => {
     const s = scheduleItem(baseSchedule, localize, 'en', true, 0);
     const e = eventItem(

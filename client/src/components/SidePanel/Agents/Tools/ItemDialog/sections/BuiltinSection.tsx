@@ -20,6 +20,7 @@ import { useVerifyAgentToolAuth } from '~/data-provider';
 import CodeBackground from '../../../Code/Background';
 import CodeSettings from '../../../Code/Settings';
 import SearchAction from '../../../Search/Action';
+import AutomationLimits from './AutomationLimits';
 import FileContext from '../../../FileContext';
 import FileSearch from '../../../FileSearch';
 import CodeFiles from '../../../Code/Files';
@@ -273,6 +274,8 @@ export default function BuiltinSection({
         }}
       />
     );
+  } else if (builtinId === 'schedule') {
+    body = <AutomationLimits capability={AgentCapabilities.schedule} />;
   } else if (builtinId === 'context') {
     body = <FileContext agent_id={agentId} files={contextFiles} showHeader={false} />;
   } else if (builtinId === 'memory') {

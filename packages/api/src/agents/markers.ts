@@ -1,12 +1,14 @@
-import type { AgentCapabilities } from 'librechat-data-provider';
+import { AgentCapabilities } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { AGENT_BUILDER_CAPABILITY_GATES, resolveAgentBuilderTools } from './builder';
+import { areSchedulesConfigured } from '~/schedules/configured';
 
 /** Capabilities that switch the markers, spread into the tool service's role-gate map. */
 export const MARKER_CAPABILITY_GATES: Readonly<Record<string, AgentCapabilities>> = {
   ...AGENT_BUILDER_CAPABILITY_GATES,
   [ARTIFACT_TOOLS_MARKER]: ARTIFACT_TOOLS_MARKER,
+  [AgentCapabilities.schedule]: AgentCapabilities.schedule,
 };
 
 /**
@@ -19,12 +21,22 @@ export function resolveMarkerTools({
   filter,
   ...params
 }: Parameters<typeof resolveAgentBuilderTools>[0] & {
-  config?: Pick<AppConfig, 'exhibits'>;
-}): ReturnType<typeof resolveAgentBuilderTools> & { artifactToolsEnabled: boolean } {
+  config?: Pick<AppConfig, 'exhibits' | 'interfaceConfig'>;
+}): ReturnType<typeof resolveAgentBuilderTools> & {
+  artifactToolsEnabled: boolean;
+  scheduleToolsEnabled: boolean;
+} {
   let artifactToolsEnabled = false;
+  let scheduleToolsEnabled = false;
   const resolved = resolveAgentBuilderTools({
     ...params,
     filter: (tool) => {
+      if (tool === AgentCapabilities.schedule) {
+        const isAllowed =
+          params.checkCapability(tool) && areSchedulesConfigured(config) && params.canUseTool(tool);
+        scheduleToolsEnabled ||= isAllowed;
+        return isAllowed;
+      }
       if (tool !== ARTIFACT_TOOLS_MARKER) {
         return filter(tool);
       }
@@ -36,5 +48,5 @@ export function resolveMarkerTools({
       return isAllowed;
     },
   });
-  return { ...resolved, artifactToolsEnabled };
+  return { ...resolved, artifactToolsEnabled, scheduleToolsEnabled };
 }

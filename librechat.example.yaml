@@ -539,11 +539,19 @@ interface:
   #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
+  #   # Schedules that run once. One that could not start in time still runs
+  #   # up to `lateMinutes` later (0-10080), and is otherwise shown as missed. Finished
+  #   # schedules leave Automations after `keepDays` (1-3650), which cannot be overridden per role or
+  #   # user. They do not count toward `maxPerUser`.
+  #   once:
+  #     lateMinutes: 1440
+  #     keepDays: 30
   #   autoDisableAfterFailures: 5
   #   # Maximum occurrences concurrently passing readiness admission per replica (1-100).
   #   admissionConcurrency: 20
   #   fireConcurrency: 5
   #   # How many minutes late a schedule may start while it waits for a free place; then it is missed (5-1440).
+  #   # A schedule that runs once goes by `once.lateMinutes` instead.
   #   startWithinMinutes: 60
   #   # Maximum MCP readiness connections opened at once by one schedule admission (1-10).
   #   mcpPreflightConcurrency: 3
@@ -1440,8 +1448,21 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Limits for agents that create schedules from a chat ("schedule" capability,
+  #   # which also needs `interface.schedules`). An agent's own limits can only be stricter, and
+  #   # the limits under `interface.schedules` apply on top.
+  #   # Creating a schedule asks the person first, even where `toolApproval` is off. Add
+  #   # `create_schedule` to `toolApproval.allow` to skip that, or to `toolApproval.deny` to
+  #   # refuse it. Where nobody can be asked (an API call, or a chat app that does not know who
+  #   # wrote), agents can create schedules only with it in `toolApproval.allow`.
+  #   schedule:
+  #     maxPerChat: 5           # Unfinished schedules per chat (default: 5)
+  #     minIntervalMinutes: 60  # Shortest time between two runs (default: none)
+  #     # Let runs started by a schedule or an event create and cancel schedules too. Creating
+  #     # also needs `create_schedule` in `toolApproval.allow`. Default: false.
+  #     unattended: false
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
   #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than

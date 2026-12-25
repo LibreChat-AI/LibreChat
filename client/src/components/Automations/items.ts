@@ -30,6 +30,8 @@ export interface AutomationItem {
   provider?: ConnectionProvider;
   when: string;
   enabled: boolean;
+  /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
+  finished?: boolean;
   attention?: AttentionState;
   next?: string;
   codeWorkspaces?: boolean;
@@ -67,7 +69,10 @@ export function scheduleItem(
   if (rowState.tone === 'error') {
     attention = {
       tone: 'error',
-      label: localize(resultWords.failed),
+      label:
+        schedule.disabledReason === 'missed' && rowState.label != null
+          ? rowState.label
+          : localize(resultWords.failed),
       detail: rowState.label ?? localize('com_ui_automations_last_run_failed'),
     };
   } else if (rowState.tone === 'warning') {
@@ -91,10 +96,18 @@ export function scheduleItem(
     kind: 'schedule',
     name: schedule.name,
     agentId: schedule.agent_id,
-    when: describeCadence(schedule.cadence, localize, locale, hour12, weekStartsOn),
+    when: describeCadence(
+      schedule.cadence,
+      localize,
+      locale,
+      hour12,
+      weekStartsOn,
+      schedule.timezone,
+    ),
     enabled: schedule.enabled,
+    finished: schedule.finishedAt != null,
     attention,
-    next,
+    next: rowState.tone === 'finished' ? (rowState.label ?? undefined) : next,
     schedule,
   };
 }

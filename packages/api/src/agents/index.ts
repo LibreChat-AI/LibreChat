@@ -94,6 +94,7 @@ export * from './lazyHistory';
 export * from './memory';
 export * from './builder';
 export * from './markers';
+export * from './automations/approval';
 export * from './management';
 export * from './failures';
 export * from './categories';

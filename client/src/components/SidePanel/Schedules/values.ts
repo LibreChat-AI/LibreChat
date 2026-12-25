@@ -1,4 +1,4 @@
-import { isCronCadence } from 'librechat-data-provider';
+import { isCronCadence, isOnceCadence, localInstant } from 'librechat-data-provider';
 import type {
   TSchedule,
   TScheduleCadence,
@@ -6,7 +6,7 @@ import type {
   CodeWorkspaceSelection,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { resolveLocalTimezone } from './cadence';
+import { resolveLocalTimezone, toDateValue } from './cadence';
 
 export type ScheduleFormValues = {
   name: string;
@@ -20,6 +20,8 @@ export type ScheduleFormValues = {
   hour: number;
   minute: number;
   daysOfWeek: number[];
+  /** The day of a one-time run, as `YYYY-MM-DD` in the schedule's zone. */
+  date: string;
   /** Only read when `frequency` is `cron`; held across a switch away and back so a
    *  user who tries a preset does not lose the expression they typed. */
   expression: string;
@@ -34,6 +36,7 @@ export const FREQUENCY_LABELS: Record<ScheduleFrequency, TranslationKeys> = {
   weekdays: 'com_ui_schedule_weekdays',
   weekly: 'com_ui_schedule_weekly',
   cron: 'com_ui_schedule_cron',
+  once: 'com_ui_schedule_once',
 };
 
 /** Every weekday at 09:00: a recognisable starting point to edit rather than an
@@ -49,10 +52,14 @@ export const DEFAULT_WEEKLY_DAYS = [1];
  *  schedule's next occurrences remain easy to scan in the dialog. */
 export const PREVIEW_RUN_COUNT = 3;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const FORM_ID = 'schedule-form';
 
 export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFormValues => {
   const localTimezone = resolveLocalTimezone();
+  /** Tomorrow, so that the default time of day is still ahead. */
+  const date = toDateValue(new Date(Date.now() + DAY_MS), localTimezone);
   if (!schedule) {
     return {
       name: '',
@@ -65,6 +72,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
       hour: 9,
       minute: 0,
       daysOfWeek: DEFAULT_WEEKLY_DAYS,
+      date,
       expression: DEFAULT_CRON,
       timezone: localTimezone,
       mcpStrict: false,
@@ -81,8 +89,25 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
     // before the field existed, which would otherwise render an empty picker.
     timezone: schedule.timezone || localTimezone,
     mcpStrict: schedule.mcpStrict === true,
+    date,
   };
   const cadence = schedule.cadence;
+  if (isOnceCadence(cadence)) {
+    const at = new Date(cadence.at);
+    const [hour, minute] = at
+      .toLocaleTimeString('sv-SE', { timeZone: identity.timezone })
+      .split(':')
+      .map(Number);
+    return {
+      ...identity,
+      frequency: 'once',
+      date: toDateValue(at, identity.timezone),
+      hour,
+      minute,
+      daysOfWeek: DEFAULT_WEEKLY_DAYS,
+      expression: DEFAULT_CRON,
+    };
+  }
   if (isCronCadence(cadence)) {
     // A cron row carries no hour or minute of its own, so the structured pickers keep
     // their defaults: switching away from Custom then lands on a sensible time rather
@@ -110,10 +135,20 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
 
 type CadenceFormValues = Pick<
   ScheduleFormValues,
-  'frequency' | 'hour' | 'minute' | 'daysOfWeek' | 'expression'
+  'frequency' | 'hour' | 'minute' | 'daysOfWeek' | 'expression' | 'date' | 'timezone'
 >;
 
-export const buildCadence = (values: CadenceFormValues): TScheduleCadence => {
+const pad = (value: number): string => String(value).padStart(2, '0');
+
+/** Null only for a one-time schedule whose date is missing or not a real one. */
+export const buildCadence = (values: CadenceFormValues): TScheduleCadence | null => {
+  if (values.frequency === 'once') {
+    const at = localInstant(
+      `${values.date}T${pad(values.hour)}:${pad(values.minute)}`,
+      values.timezone,
+    );
+    return at && { frequency: 'once', at: at.toISOString() };
+  }
   if (values.frequency === 'cron') {
     return { frequency: 'cron', expression: values.expression.trim() };
   }
