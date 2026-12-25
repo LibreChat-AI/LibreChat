@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const { createTriggerRuns } = require('@librechat/data-schemas');
-const { deleteAgentCheckpoint, captureAgentCheckpointGeneration } = require('@librechat/api');
+const {
+  cancelPausedA2ATasks,
+  deleteAgentCheckpoint,
+  captureAgentCheckpointGeneration,
+} = require('@librechat/api');
 const {
   getConvo,
   saveConvo,
@@ -28,6 +32,7 @@ module.exports = {
   restoreEventProject: (job) =>
     require('~/server/services/Events/subject').restoreEventProject(job),
   checkpoints: { capture: captureAgentCheckpointGeneration, remove: deleteAgentCheckpoint },
+  cancelPausedA2A: cancelPausedA2ATasks,
   schedules: {
     beginFixedScheduleStop,
     releaseFixedScheduleStop,

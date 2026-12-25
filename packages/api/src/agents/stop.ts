@@ -14,6 +14,7 @@ import type { AbortResult } from '~/stream/interfaces/IJobStore';
 import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
+import type { cancelPausedA2ATasks } from './a2a/run';
 import type { GenerationJob } from '~/types/stream';
 import type { Settle } from './authority/subject';
 import { attachResolvedDecisions, attachAskUserQuestionArgs } from './hitl/resume';
@@ -28,7 +29,6 @@ import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { cancelPausedA2ATasks } from './a2a/run';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -93,6 +93,8 @@ export interface StopGenerationDeps {
   runs: Pick<TriggerRuns, 'abort'>;
   /** Records how an event's run ended. */
   settleEvent: (run: Settle) => Promise<boolean>;
+  /** Tells paused remote A2A agents to cancel their task when a run stops. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
 }
 
 export type StopGenerationResult =
@@ -432,7 +434,7 @@ export async function stopGeneration(
     abortResultResponseMessageId: abortResult.jobData?.responseMessageId,
   });
 
-  cancelPausedA2ATasks(
+  deps.cancelPausedA2A?.(
     abortResult.jobData?.a2aPausedTasks ??
       abortResult.jobData?.pendingAction?.a2aPausedTasks ??
       job.metadata?.a2aPausedTasks ??

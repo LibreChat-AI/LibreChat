@@ -20,6 +20,7 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { AnswerPreview } from '../remote/preview';
 import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
@@ -85,7 +86,6 @@ import { createResponseRetirement } from './retirement';
 import { isNothingToSendError } from '../remote/empty';
 import { collectReachableAgents } from '../traversal';
 import { copySubagentBuffers } from '../aggregation';
-import { cancelPausedA2ATasks } from '../a2a/run';
 import { readChatTurnState } from '../chat/state';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
@@ -257,6 +257,7 @@ function storedFailure(error: unknown, describe: (error: unknown) => string): Re
 export async function retireWorkerResponse(
   req: Request,
   jobs: Parameters<typeof createResponseRetirement>[0]['jobs'],
+  cancelPausedA2A?: typeof cancelPausedA2ATasks,
 ): Promise<void> {
   const admission = getBackgroundResponseWorkerAdmission(req);
   if (!admission) return;
@@ -266,7 +267,9 @@ export async function retireWorkerResponse(
     storage,
     getFileCipher,
     cleanupCheckpoint: cleanupResponseCheckpoint,
-    cancelPausedA2A: (tasks) => cancelPausedA2ATasks(tasks, (req as ServerRequest).config),
+    cancelPausedA2A: cancelPausedA2A
+      ? (tasks) => cancelPausedA2A(tasks, (req as ServerRequest).config)
+      : undefined,
   });
   if ((await retire(record, record.responseId)) !== 'stopped')
     throw new Error('Background response retirement is pending');
@@ -308,6 +311,7 @@ export function createResponseExecutionRuntime(
     /** Skill learning lookups, loaded only when an interactive run builds the gate. */
     skillLearningDeps?: Parameters<typeof resolveSkillLearningRun>[0]['deps'];
     getAgentApiKeyById?: RunKeyReader['getAgentApiKeyById'];
+    cancelPausedA2A?: typeof cancelPausedA2ATasks;
   },
 ): ResponseExecutionRuntime {
   const admission = getBackgroundResponseWorkerAdmission(req);
@@ -523,7 +527,9 @@ export function createResponseExecutionRuntime(
             recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
-            cancelPausedA2A: (tasks) => cancelPausedA2ATasks(tasks, (req as ServerRequest).config),
+            cancelPausedA2A: continuation.cancelPausedA2A
+              ? (tasks) => continuation.cancelPausedA2A?.(tasks, (req as ServerRequest).config)
+              : undefined,
           })(admission.record, admission.record.responseId);
           if (stopped !== 'stopped')
             throw new Error('Background response pause retirement is pending');

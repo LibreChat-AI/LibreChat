@@ -51,6 +51,7 @@ import type { SerializableJobData, ScheduleProviderOwner } from '../stream/inter
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunBalanceStore } from '../middleware/runBalance';
+import type { cancelPausedA2ATasks } from '../agents/a2a/run';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
 import type { A2APausedTask } from '../agents/a2a/model';
@@ -84,13 +85,13 @@ import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { GenerationJobManager } from '../stream/GenerationJobManager';
-import { a2aHost, cancelPausedA2ATasks } from '../agents/a2a/run';
 import { createRunBalanceCheck } from '../middleware/runBalance';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { startScheduleErasureSweep } from './erasure';
 import { isPrivateScheduleStream } from './private';
 import { canOpenProject } from '~/projects/access';
@@ -222,6 +223,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
+  /** Tells paused remote A2A agents to cancel their task on schedule stop or expiry. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
    *  reconciliation's live-vs-dead delivery check. */
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
@@ -2915,14 +2918,18 @@ export function createSchedulesService(
     tasks: readonly A2APausedTask[] | undefined,
     job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
   ): void {
-    if (!tasks?.length) return;
+    if (!tasks?.length || !deps.cancelPausedA2A) return;
+    const cancel = deps.cancelPausedA2A;
     const options: GetAppConfigOptions = { baseOnly: true, failClosed: true };
     void tenantStorage
       .run({ userId: job.userId, tenantId: job.tenantId }, () => deps.getAppConfig(options))
       .then(
-        (appConfig) => cancelPausedA2ATasks(tasks, appConfig),
+        (appConfig) => cancel(tasks, appConfig),
         (error) =>
-          a2aHost.log('debug', 'Could not load config to cancel paused remote task', error),
+          logger.debug(
+            '[schedules] Could not load config to cancel paused remote task',
+            getSafeErrorMetadata(error),
+          ),
       );
   }
 

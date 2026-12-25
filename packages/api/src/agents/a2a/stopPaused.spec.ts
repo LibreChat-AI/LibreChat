@@ -234,6 +234,7 @@ const stopPaused = (
       },
       runs: { abort: noop },
       settleEvent: ok,
+      cancelPausedA2A: cancelPausedA2ATasks,
     } as unknown as Parameters<typeof stopGeneration>[1],
   );
 };
