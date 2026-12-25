@@ -1064,8 +1064,8 @@ actions:
 #   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
 #   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
 #   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, the hostname of
-#   # every MCP server must be listed, and that of the OAuth sign-in host when a server's own
-#   # `proxy` is SOCKS. If `allowedDomains` is set, it must allow that sign-in host too.
+#   # every MCP server must be listed, and that of its OAuth sign-in host too. If `allowedDomains`
+#   # is set, it must allow that sign-in host as well.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'

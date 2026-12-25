@@ -105,7 +105,7 @@ const CODES: Readonly<Record<Extract<ReplyResult, { ok: false }>['code'], string
 };
 
 export interface ReplyDeps {
-  runs: Pick<TriggerRuns, 'answering' | 'answered'>;
+  runs: Pick<TriggerRuns, 'answered'>;
   /** The answer a run left in its conversation, within its generation; empty when none. */
   answer: (conversationId: string, user: string, window?: AnswerWindow) => Promise<string>;
   /** The source that posts for a connection's provider, or `null` when it is not configured. */
@@ -123,27 +123,27 @@ export const EMPTY_REPLY =
   'The agent finished without a written answer. Its conversation shows what it did.';
 
 /**
- * Posts an ended run's answer back where its event came from, once: the run's row is claimed
- * first, so a replay or another replica posts nothing, and a crash after the claim leaves it
- * unsent rather than sent twice. A run that did not succeed posts only to an item that waits on
+ * Posts an ended run's answer back where its event came from, once: the caller claimed the
+ * run's row first, so a replay or another replica posts nothing, and a crash after the claim
+ * leaves it unsent rather than sent twice. A run that did not succeed posts only to an item that waits on
  * an answer. Never throws; how it went is recorded on the run, by code.
  */
 export async function deliverReply(
   deps: ReplyDeps,
   input: {
     ref: TriggerRunRef;
+    /** The run's row, as it was claimed for this answer. */
+    claimed: TriggerRunAnswering;
     /** The run's delivery key: what a provider that takes a caller's id names the post by. */
     key: string;
     owner: string;
     status: string;
-    /** The run's connection, read only once a reply is claimed. */
+    /** Reads the run's connection. */
     connection: () => Promise<Connection | null>;
   },
 ): Promise<void> {
-  let claimed: TriggerRunAnswering | null = null;
+  const { claimed } = input;
   try {
-    claimed = await deps.runs.answering(input.ref);
-    if (claimed == null) return;
     const target: ReplyTarget = {
       item: claimed.reply.item,
       ...(claimed.reply.thread != null && { thread: claimed.reply.thread }),
@@ -207,11 +207,9 @@ export async function deliverReply(
     );
   } catch (error) {
     logger.warn('[events] a run answer could not be posted back', getSafeErrorMetadata(error));
-    if (claimed != null) {
-      await deps.runs
-        .answered(input.ref, { state: 'failed', code: 'reply_unavailable' })
-        .catch(() => undefined);
-    }
+    await deps.runs
+      .answered(input.ref, { state: 'failed', code: 'reply_unavailable' })
+      .catch(() => undefined);
   }
 }
 

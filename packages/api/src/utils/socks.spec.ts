@@ -18,8 +18,12 @@ import {
   getHttpsProxyAgent,
   applyAxiosProxyConfig,
 } from './proxy';
+import {
+  createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeNodeProxyAgent,
+} from '~/auth/agent';
 import { createTestIdentity, SERVER_AUTH } from '~/files/credentials/certificate.helper';
-import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { createAxiosInstance, installSocksProxySupport } from './axios';
 import { splitChain } from '~/files/credentials/cose';
 import { createProxyAgent } from '~/mcp/proxy';
@@ -520,5 +524,104 @@ describe('a client that speaks only HTTP to its proxy', () => {
       expect.stringContaining('Client of ALL_PROXY does not support SOCKS'),
     ]);
     expect(said[0]).toContain('store.test');
+  });
+});
+
+describe('a plain target of an agent-based client', () => {
+  it('goes through the SOCKS proxy', async () => {
+    const socks = await socksProxy();
+    const port = await origin();
+    const url = `http://model.test:${port}/`;
+    process.env.PROXY = `socks5://agent:p%40ss@127.0.0.1:${socks.port}`;
+
+    expect(await fetched(url, getHttpsProxyAgent(url))).toBe('200 ok');
+    expect(socks.requests).toEqual([{ type: 3, port, login: 'agent:p@ss' }]);
+  });
+
+  it('is sent to the HTTP proxy by its whole URL', async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      seen.push(`${req.url} ${req.headers['proxy-authorization']}`);
+      res.end('proxied');
+    });
+    const port = await listen(server);
+    const url = 'http://model.test:8001/keys';
+    process.env.PROXY = `http://agent:p%40ss@127.0.0.1:${port}`;
+
+    expect(await fetched(url, getHttpsProxyAgent(url))).toBe('200 proxied');
+    expect(seen).toEqual([`${url} Basic ${Buffer.from('agent:p@ss').toString('base64')}`]);
+  });
+
+  it('names an HTTPS proxy in the handshake, as a server on a shared address needs', async () => {
+    const names: string[] = [];
+    const address = Buffer.from([127, 0, 0, 1]);
+    const { key, chain } = createTestIdentity(-1, 90, { usage: SERVER_AUTH, address });
+    const server = createSecureServer({
+      key,
+      cert: chain,
+      SNICallback: (name, done) => {
+        names.push(name);
+        done(null);
+      },
+    });
+    process.env.PROXY = `https://localhost:${await listen(server, 'localhost')}`;
+    const url = 'http://model.test:8001/keys';
+
+    await fetched(url, getHttpsProxyAgent(url));
+
+    expect(names).toEqual(['localhost']);
+  });
+});
+
+describe('a proxy URL that cannot be parsed', () => {
+  const reason =
+    /^(Invalid proxy URL( in the proxy variable)?|SOCKS proxies are not supported for .*)$/;
+  const unusable = (scheme: string) => `${scheme}://127.0.0.1:99999`;
+  const builders: Array<[string, (url: string) => unknown]> = [
+    ['a configured dispatcher', (url) => getProxyDispatcher(url)],
+    ['the environment dispatcher', (url) => ((process.env.PROXY = url), getProxyDispatcher())],
+    [
+      'a Node agent',
+      (url) => ((process.env.PROXY = url), getHttpsProxyAgent('https://model.test/')),
+    ],
+    [
+      'the agent of a plain target',
+      (url) => ((process.env.PROXY = url), getHttpsProxyAgent('http://model.test/')),
+    ],
+    [
+      'an axios request',
+      (url) => ((process.env.PROXY = url), applyAxiosProxyConfig({}, 'http://model.test/')),
+    ],
+    ['an axios instance', (url) => ((process.env.proxy = url), createAxiosInstance())],
+    ['an MCP dispatcher', (url) => createProxyAgent({ uri: url })],
+    ['an address-checked dispatcher', (url) => createSSRFSafeProxyAgent(url, undefined)],
+    ['an address-checked agent', (url) => createSSRFSafeNodeProxyAgent(url)],
+    [
+      'an agent that takes the place of another',
+      (url) => (
+        (process.env.PROXY = url),
+        applyAxiosProxyConfig(
+          { httpsAgent: new SecureAgent({ rejectUnauthorized: false }) },
+          'https://model.test/',
+        )
+      ),
+    ],
+  ];
+
+  it.each(builders)('is reported as one by %s', (_name, build) => {
+    for (const scheme of ['http', 'socks4', 'socks5']) {
+      expect(() => build(unusable(scheme))).toThrow(reason);
+    }
+  });
+
+  it('is reported as one for a request that takes it from the standard variables', async () => {
+    for (const value of ['http://127.0.0.1:99999', '127.0.0.1:99999']) {
+      process.env.HTTP_PROXY = value;
+      const server = axios.create();
+      installSocksProxySupport(server);
+      for (const client of [server, createAxiosInstance()]) {
+        await expect(client.get('http://model.test/')).rejects.toThrow(/^Invalid proxy URL$/);
+      }
+    }
   });
 });

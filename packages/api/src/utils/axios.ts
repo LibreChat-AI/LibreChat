@@ -8,15 +8,18 @@ import type {
   AxiosError,
   InternalAxiosRequestConfig,
 } from 'axios';
-import { isAddressCheckedAgent, isSocksProxy, SOCKS_ADDRESS_CHECK } from './socks';
+import { isAddressCheckedAgent, assertProxyUrl, isSocksProxy, SOCKS_ADDRESS_CHECK } from './socks';
 import { isClientDisconnect, isPrefetchCancel } from './streams';
 import { getTunnelAgent, isExcludedAddress } from './proxy';
 import { getOutboundTimeout } from './timeouts';
 
 /** The proxy axios would take from the environment, unless `NO_PROXY` covers the target for it. */
 function getStandardProxy(url: string): string | undefined {
+  const proxy = getProxyForUrl(url);
+  /** Axios parses this value itself, so a wrong one is reported here first. */
+  if (proxy) assertProxyUrl(proxy);
   const noProxy = process.env.no_proxy || process.env.NO_PROXY;
-  return isExcludedAddress(url, noProxy) ? undefined : getProxyForUrl(url);
+  return isExcludedAddress(url, noProxy) ? undefined : proxy;
 }
 
 /**
@@ -44,9 +47,9 @@ export function installSocksProxySupport(
   });
 }
 
-function hasStandardSocksProxy(): boolean {
-  return ['http_proxy', 'https_proxy', 'all_proxy'].some(
-    (name) => isSocksProxy(process.env[name]) || isSocksProxy(process.env[name.toUpperCase()]),
+function hasStandardProxy(): boolean {
+  return ['http_proxy', 'https_proxy', 'all_proxy'].some((name) =>
+    Boolean(process.env[name] || process.env[name.toUpperCase()]),
   );
 }
 
@@ -173,34 +176,32 @@ export function createAxiosInstance(): AxiosInstance {
   const instance = axios.create();
 
   const own = process.env.proxy;
+  if (own && !URL.canParse(own)) {
+    throw new Error('Invalid proxy URL in the proxy variable');
+  }
   if (isSocksProxy(own)) {
     /* As with an HTTP `proxy`, which axios applies to every request whatever `NO_PROXY` says. */
     installSocksProxySupport(instance, () => own);
     return instance;
   }
 
-  if (hasStandardSocksProxy()) {
+  if (hasStandardProxy()) {
     installSocksProxySupport(instance);
   }
 
-  if (process.env.proxy) {
-    try {
-      const url = new URL(process.env.proxy);
+  if (own) {
+    const url = new URL(own);
 
-      const proxyConfig: Partial<AxiosProxyConfig> = {
-        host: url.hostname.replace(/^\[|\]$/g, ''),
-        protocol: url.protocol.replace(':', ''),
-      };
+    const proxyConfig: Partial<AxiosProxyConfig> = {
+      host: url.hostname.replace(/^\[|\]$/g, ''),
+      protocol: url.protocol.replace(':', ''),
+    };
 
-      if (url.port) {
-        proxyConfig.port = parseInt(url.port, 10);
-      }
-
-      instance.defaults.proxy = proxyConfig as AxiosProxyConfig;
-    } catch (error) {
-      console.error('Error parsing proxy URL:', error);
-      throw new Error(`Invalid proxy URL: ${process.env.proxy}`);
+    if (url.port) {
+      proxyConfig.port = parseInt(url.port, 10);
     }
+
+    instance.defaults.proxy = proxyConfig as AxiosProxyConfig;
   }
 
   return instance;

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createInteractiveResponsesHost,
+  createKeyAuthority,
   createPrivateTextCipher,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
@@ -91,6 +92,7 @@ const host = createInteractiveResponsesHost({
 });
 
 module.exports = {
+  authorizeKey: (...args) => createKeyAuthority(dependencies)(...args),
   backgroundResponses: host.responses,
   configureBackgroundResponseQueue: producer.bind,
   readInteractiveReview: host.readInteractiveReview,

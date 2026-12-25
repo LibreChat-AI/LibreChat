@@ -25,7 +25,7 @@ export { createStoredToolContinuation, formatResponseMessages } from './continua
 export { bindStoredClientResults } from './foreground';
 export { createResponseDecisionSubmission } from './decision';
 export { createResponseResumeValidation, createResponseResumeAdmission } from './resume';
-export { createBackgroundResponseAuthority } from './authority';
+export { createBackgroundResponseAuthority, createKeyAuthority } from './authority';
 export type {
   ResponseDecisionDependencies,
   ResponseDecisionResult,
