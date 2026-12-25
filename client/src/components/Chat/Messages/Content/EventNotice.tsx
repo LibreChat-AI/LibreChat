@@ -7,7 +7,6 @@ import { useEventGrant, useEventConnections, useEventSubscriptions } from '~/dat
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { subscriptionTitle } from '~/components/Automations/items';
-import useSubmitMessage from '~/hooks/Messages/useSubmitMessage';
 import { useChatContext } from '~/Providers/ChatContext';
 import { useHasAccess, useLocalize } from '~/hooks';
 import useEventsOffered from './useEventsOffered';
@@ -15,8 +14,7 @@ import useEventsOffered from './useEventsOffered';
 /** Mounted for the latest event turn alone, so a long chat asks about one grant. */
 function Notice({ subscription }: { subscription: Subscription }) {
   const localize = useLocalize();
-  const { isSubmitting } = useChatContext();
-  const { submitMessage } = useSubmitMessage();
+  const { ask, isSubmitting } = useChatContext();
   const canConfirm = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
@@ -30,6 +28,12 @@ function Notice({ subscription }: { subscription: Subscription }) {
   const workspaces =
     connections.data?.find((item) => item.id === subscription.connection)?.shape?.codeWorkspaces ===
     true;
+  /** Sent beside the composer: what is typed or staged there stays for the user's own message. */
+  const goOn = () =>
+    ask(
+      { text: localize('com_ui_events_notice_continue_text') },
+      { overrideFiles: [], overrideQuotes: [], overrideManualSkills: [], overrideReasoning: null },
+    );
   const lacks = grant.data != null && grantWarning(grant.data) != null;
   const allowed = asked && grant.data?.state === 'active';
   if (!open && !lacks && !allowed) return null;
@@ -42,13 +46,7 @@ function Notice({ subscription }: { subscription: Subscription }) {
         {localize(allowed ? 'com_ui_events_notice_allowed' : 'com_ui_events_notice_no_tools')}
       </p>
       {allowed ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={isSubmitting}
-          onClick={() => submitMessage({ text: localize('com_ui_events_notice_continue_text') })}
-        >
+        <Button type="button" variant="outline" size="xs" disabled={isSubmitting} onClick={goOn}>
           {localize('com_ui_events_notice_continue')}
         </Button>
       ) : (

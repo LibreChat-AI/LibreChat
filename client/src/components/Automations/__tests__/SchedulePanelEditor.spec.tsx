@@ -26,6 +26,12 @@ import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
 
+jest.mock('~/components/SidePanel/Schedules/ScheduleMCPRecovery', () => ({
+  __esModule: true,
+  default: ({ onRunAgain }: { onRunAgain?: () => void }) => (
+    <div role="status">{onRunAgain != null && <button aria-label="run again" />}</div>
+  ),
+}));
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
@@ -400,6 +406,16 @@ describe('SchedulePanelEditor', () => {
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
+  });
+
+  it.each([true, false])('offers to run again only to who may, canWrite: %s', (canWrite) => {
+    const missed = { server: 'clickstack', status: 'mcp_unavailable', skipped: true } as const;
+    const lastRun = { status: 'success', firedAt: '2026-12-25T14:03:25Z', mcp: [missed] } as const;
+    renderEditor(
+      { schedule: { ...sampleSchedule, lastRun: { ...lastRun, mcp: [missed] } } },
+      { canWrite },
+    );
+    expect(screen.queryAllByRole('button', { name: 'run again' })).toHaveLength(canWrite ? 1 : 0);
   });
 
   it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {

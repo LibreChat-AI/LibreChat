@@ -5,7 +5,7 @@ import EventNotice from '../EventNotice';
 let mockState = 'missing';
 let mockLatest: string | null = 'reply';
 let mockCreate = true;
-const mockSubmit = jest.fn();
+const mockAsk = jest.fn();
 const mockGrant = jest.fn();
 
 jest.mock('~/hooks', () => ({
@@ -13,12 +13,9 @@ jest.mock('~/hooks', () => ({
   useHasAccess: () => mockCreate,
 }));
 jest.mock('../useEventsOffered', () => ({ __esModule: true, default: () => true }));
-jest.mock('~/hooks/Messages/useSubmitMessage', () => ({
-  __esModule: true,
-  default: () => ({ submitMessage: mockSubmit }),
-}));
 jest.mock('~/Providers/ChatContext', () => ({
   useChatContext: () => ({
+    ask: mockAsk,
     isSubmitting: false,
     latestMessageId: mockLatest,
     getMessages: () => [
@@ -64,9 +61,13 @@ it('offers the tool choice in place, then to go on with the event', async () => 
   await userEvent.click(screen.getByRole('button', { name: 'close' }));
   view.rerender(<EventNotice subscription="sub_1" agentId="agent_1" messageId="event" />);
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_notice_allowed');
-  expect(mockSubmit).not.toHaveBeenCalled();
+  expect(mockAsk).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_notice_continue' }));
-  expect(mockSubmit).toHaveBeenCalledWith({ text: 'com_ui_events_notice_continue_text' });
+  // Nothing of the composer goes with it: empty overrides leave the draft's context where it is.
+  expect(mockAsk).toHaveBeenCalledWith(
+    { text: 'com_ui_events_notice_continue_text' },
+    { overrideFiles: [], overrideQuotes: [], overrideManualSkills: [], overrideReasoning: null },
+  );
 });
 
 it('says nothing when the runs may use tools', () => {
