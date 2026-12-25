@@ -5,7 +5,7 @@ import { MOCK_ENDPOINTS, NEW_CHAT_PATH, getAccessToken, requestJson, uniqueName 
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 
 /** An agent holding many File Search files must not turn its dialog into one endless list. */
-test('a long File Search list shows its newest files until asked for all @scenario:agent-file-search-folds-a-long-list', async ({
+test('a long File Search list shows its newest files until asked for all @scenario:agent-file-search-folds-a-long-list @scenario:agent-tool-dialog-escape-and-focus', async ({
   page,
 }) => {
   test.setTimeout(120000);
@@ -49,11 +49,11 @@ test('a long File Search list shows its newest files until asked for all @scenar
     const form = await openAgentBuilder(page, { navigate: false });
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agent.name ?? '' }).click();
-    await form
+    const configure = form
       .getByRole('listitem')
       .filter({ hasText: 'File Search' })
-      .getByRole('button', { name: 'Configure' })
-      .click();
+      .getByRole('button', { name: 'Configure' });
+    await configure.click();
 
     const dialog = page.getByTestId('item-dialog');
     const chips = dialog.getByRole('button', { name: new RegExp(`^${run}-`) });
@@ -66,6 +66,12 @@ test('a long File Search list shows its newest files until asked for all @scenar
 
     await dialog.getByRole('button', { name: 'Show less' }).click();
     await expect(chips).toHaveCount(4);
+
+    /* The focus stays on the button that unfolded the list, and Escape still belongs to the dialog. */
+    await dialog.getByRole('button', { name: 'Show all 6 files' }).press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(configure).toBeFocused();
   } finally {
     await cleanupAgent(page, agentId);
   }

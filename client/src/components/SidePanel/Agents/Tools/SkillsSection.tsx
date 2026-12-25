@@ -256,6 +256,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                 type="button"
                 onClick={onAdd}
                 aria-label={localize('com_ui_skills_add_row')}
+                data-return-focus
                 className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
               >
                 <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
