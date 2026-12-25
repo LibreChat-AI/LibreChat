@@ -3082,7 +3082,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.getResumeState).toHaveBeenCalledWith(
         CONVO_ID,
         job.createdAt,
-        { validateEarlyBufferRecovery: true },
+        { validateEarlyBufferRecovery: true, keepSlots: true },
       );
     });
 

@@ -1154,11 +1154,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   let resumeState;
   let preparedContent;
   try {
-    resumeState = await GenerationJobManager.getResumeState(
-      streamId,
-      job.createdAt,
-      schedule.readOptions,
-    );
+    resumeState = await GenerationJobManager.getResumeState(streamId, job.createdAt, {
+      ...schedule.readOptions,
+      keepSlots: true,
+    });
     const missing = schedule.rejectMissingState(resumeState);
     if (missing) return sendGenerationJson(res, 409, missing, generationProtocolVersion);
     resumeState = await restoreSubagentContent(
