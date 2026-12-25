@@ -84,7 +84,7 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
 function ListSkeleton() {
   const workspace = useWorkspace();
   if (workspace) {
-    return <TileSkeletons lines={1} />;
+    return <TileSkeletons />;
   }
   return (
     <div className="flex flex-col gap-1 px-2">
@@ -485,7 +485,6 @@ function AvailableAutomations({
                   icon={tileIcon(item)}
                   title={item.name}
                   description={`${item.when} · ${nameOf(item.agentId)}`}
-                  singleLine={true}
                   badge={renderTileBadge(item, localize)}
                   actionsGutter="pe-20"
                   actions={
@@ -532,7 +531,6 @@ function AvailableAutomations({
                 icon={tileIcon(item)}
                 title={item.name}
                 description={`${item.when} · ${nameOf(item.agentId)}`}
-                singleLine={true}
                 badge={renderTileBadge(item, localize)}
                 onClick={() => handleOpenItem(item)}
               />

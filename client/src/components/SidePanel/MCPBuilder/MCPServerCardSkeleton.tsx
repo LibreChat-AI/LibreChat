@@ -7,7 +7,7 @@ import { TileSkeletons } from '~/components/Workspace/Skeletons';
 export default function MCPServerCardSkeleton({ count = 5 }: { count?: number }) {
   const workspace = useWorkspace();
   if (workspace) {
-    return <TileSkeletons lines={1} />;
+    return <TileSkeletons lines="phone" />;
   }
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">

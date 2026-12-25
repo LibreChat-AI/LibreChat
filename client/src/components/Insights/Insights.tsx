@@ -38,10 +38,10 @@ function Loading({ panel }: { panel: boolean }) {
     <div className={cn('flex flex-col gap-3', panel && 'px-3')} aria-hidden="true">
       <div className="grid grid-cols-2 gap-3 @5xl/insights:grid-cols-4">
         {Array.from({ length: 4 }, (_, index) => (
-          <Skeleton key={index} className="h-28 rounded-xl @xl/insights:h-40" />
+          <Skeleton key={index} className="h-25.5 rounded-xl @xl/insights:h-41" />
         ))}
       </div>
-      <Skeleton className="h-72 rounded-xl @xl/insights:h-84" />
+      <Skeleton className="h-69.5 rounded-xl @xl/insights:h-84.5" />
       <div className="grid gap-3 @4xl/insights:grid-cols-3">
         {Array.from({ length: 3 }, (_, index) => (
           <Skeleton key={index} className="h-80 rounded-xl" />

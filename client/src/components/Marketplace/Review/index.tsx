@@ -15,6 +15,7 @@ import {
 import { useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
+import { TitleLines } from '~/components/Workspace/Skeletons';
 import WorkspaceShell from '~/components/Workspace/Shell';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import PageError, { usePageRetry } from '../PageError';
@@ -76,11 +77,7 @@ function Queue() {
                 <TableCell size="compact">
                   <div className="flex items-center gap-3">
                     <Skeleton className="size-9 shrink-0 rounded-lg" />
-                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                      <Skeleton className="h-3.5 w-40 max-w-[70%] rounded" />
-                      <Skeleton className="h-3 w-56 max-w-[90%] rounded" />
-                      <Skeleton className="h-3 w-24 rounded sm:hidden" />
-                    </div>
+                    <TitleLines last="h-4" />
                   </div>
                 </TableCell>
                 <TableCell size="compact" className="hidden md:table-cell">

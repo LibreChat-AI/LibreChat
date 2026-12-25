@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Button, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
+import { Button, Skeleton, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -72,10 +72,14 @@ const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
 function Skeletons() {
   const localize = useLocalize();
   return (
-    <div aria-busy="true">
+    <div aria-busy="true" className="flex flex-col gap-3">
       <span className="sr-only" role="status">
         {localize('com_ui_loading')}
       </span>
+      {/* The line that counts the listings. */}
+      <div className="flex h-5 items-center" aria-hidden="true">
+        <Skeleton className="h-3.5 w-20 rounded" />
+      </div>
       <TableSkeletons listing />
     </div>
   );
