@@ -147,7 +147,7 @@ async function openVisibleSidebar(page: Page) {
 
 /** Opens the account menu, another surface using the same controller. */
 async function openAccountMenu(page: Page, account: Locator) {
-  // Opening with the keyboard keeps the avatar hover out of the menu observer probes.
+  // Opening with the keyboard keeps pointer movement out of the menu observer probes.
   await account.press('Enter');
   const settings = page.getByTestId('nav-settings');
   await expect(settings).toBeVisible();
