@@ -197,6 +197,17 @@ export function isServerBack(
     : view.canUse;
 }
 
+/**
+ * Whether only a run can tell if a server is back. One that connects for each request has no
+ * connection to look at between runs, and trying it from here reaches nothing.
+ */
+export function needsRunToTell(
+  outcome: ScheduleMCPOutcome,
+  view: Pick<MCPConnectionView, 'state'> | undefined,
+): boolean {
+  return outcome.status === 'mcp_unavailable' && view?.state === 'on_demand';
+}
+
 export function scheduleMCPErrorMessage(
   error: Error,
   localize: ReturnType<typeof useLocalize>,

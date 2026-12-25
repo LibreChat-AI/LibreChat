@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Spinner } from '@librechat/client';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import { isServerBack, recoveryOf, scheduleMCPStatusLabel } from './errors';
+import { isServerBack, needsRunToTell, recoveryOf, scheduleMCPStatusLabel } from './errors';
 import { useClockFormat, useLocalize, useMCPServerManager } from '~/hooks';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
@@ -17,7 +17,7 @@ interface RecoveryProps {
   passed?: boolean;
   fallbackAgentId: string;
   agentNames?: Record<string, string>;
-  /** Starts the schedule now, offered once a server a run missed is back. */
+  /** Starts the schedule now, offered once the servers a run missed are back or only it can tell. */
   onRunAgain?: () => void;
   onOpenAgent: (agentId: string) => void;
 }
@@ -78,8 +78,12 @@ function Servers({
   const time = getMessageTimestamp(at, i18n.language, hour12)?.absolute;
   const dialog = getConfigDialogProps();
   const missed = outcomes.filter((item) => item.skipped === true);
-  const allBack =
-    missed.length > 0 && missed.every((item) => isServerBack(item, connectionViews[item.server]));
+  const worthRunning =
+    missed.length > 0 &&
+    missed.every((item) => {
+      const view = connectionViews[item.server];
+      return isServerBack(item, view) || needsRunToTell(item, view);
+    });
 
   const connect = async (item: ScheduleMCPOutcome) => {
     const response = await initializeServer(item.server);
@@ -93,8 +97,9 @@ function Servers({
         const ownerId = item.agentId ?? fallbackAgentId;
         const known = availableMCPServersMap?.[item.server];
         const title = known?.title?.trim() || item.server;
-        const back = isServerBack(item, connectionViews[item.server]);
-        const step = back ? undefined : recoveryOf(item);
+        const view = connectionViews[item.server];
+        const back = isServerBack(item, view);
+        const step = back || needsRunToTell(item, view) ? undefined : recoveryOf(item);
         const busy = isInitializing(item.server);
         const owner = agentNames?.[ownerId] ?? ownerId;
         return (
@@ -140,7 +145,7 @@ function Servers({
           </div>
         );
       })}
-      {allBack && onRunAgain != null && (
+      {worthRunning && onRunAgain != null && (
         <Button type="button" variant="outline" size="xs" onClick={onRunAgain}>
           {localize(passed ? 'com_ui_schedule_run_now' : 'com_ui_schedule_mcp_run_again')}
         </Button>

@@ -1498,6 +1498,16 @@ describe('a server that cannot be reached', () => {
     expect(methods.reserveStartedRun).not.toHaveBeenCalled();
   });
 
+  it('skips on request even when the balance ran out meanwhile', async () => {
+    const { methods, deps } = setup(down());
+    deps.isOutOfBalance = async () => true;
+    const due = ago(1);
+    const result = await fireSchedule(deps, makeSchedule(decided(due, 'skip')), WAITING, due);
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    expect(methods.recordSkippedRun).toHaveBeenCalledTimes(1);
+    expect(methods.recordSkippedRun.mock.calls[0][0]).toMatchObject({ status: 'skipped_mcp' });
+  });
+
   it('ignores a decision about an earlier run', async () => {
     const { methods, deps } = setup(down());
     const result = await fireSchedule(

@@ -433,6 +433,39 @@ export async function fireSchedule(
         );
     }
 
+    const decision =
+      options?.manual === true || claimToken == null
+        ? undefined
+        : decisionOf(schedule, scheduledFor);
+    /** Ends the occurrence without a run, which is neither a failure nor a reason to stop. */
+    const skipForMCP = async (outcomes?: ScheduleMCPOutcome[]): Promise<FireResult> => {
+      try {
+        await methods.recordSkippedRun({
+          ...baseRun,
+          status: 'skipped_mcp',
+          ...(outcomes != null && { mcp: outcomes }),
+          ...claimedRevision,
+        });
+      } catch (skipError) {
+        // Left due, as for the other skips: nothing repairs one that was half applied.
+        logger.error(`[schedules] skip bookkeeping failed for ${schedule.id}:`, skipError);
+        return { fired: false, skipped: 'mcp' };
+      }
+      await advance();
+      return { fired: false, skipped: 'mcp' };
+    };
+    // Ahead of the balance: the owner wants no run, so what one would cost does not matter, and a
+    // skip for the balance would count toward turning the schedule off.
+    if (decision === 'skip') {
+      if (
+        claimToken != null &&
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
+      ) {
+        return stepAsideSuperseded();
+      }
+      return skipForMCP();
+    }
+
     if (await deps.isOutOfBalance(user, schedule.agent_id)) {
       // Revalidate BEFORE writing the skip. Everything above (user, config, permission
       // and balance lookups) can outlast the 5-minute lease, and a skip is not a no-op:
@@ -513,29 +546,6 @@ export async function fireSchedule(
       logger.info(`[schedules] shutdown in progress; releasing claim on ${schedule.id}`);
       return stepAsideSuperseded();
     }
-
-    const decision =
-      options?.manual === true || claimToken == null
-        ? undefined
-        : decisionOf(schedule, scheduledFor);
-    /** Ends the occurrence without a run, which is neither a failure nor a reason to stop. */
-    const skipForMCP = async (outcomes?: ScheduleMCPOutcome[]): Promise<FireResult> => {
-      try {
-        await methods.recordSkippedRun({
-          ...baseRun,
-          status: 'skipped_mcp',
-          ...(outcomes != null && { mcp: outcomes }),
-          ...claimedRevision,
-        });
-      } catch (skipError) {
-        // Left due, as for the other skips: nothing repairs one that was half applied.
-        logger.error(`[schedules] skip bookkeeping failed for ${schedule.id}:`, skipError);
-        return { fired: false, skipped: 'mcp' };
-      }
-      await advance();
-      return { fired: false, skipped: 'mcp' };
-    };
-    if (decision === 'skip') return skipForMCP();
 
     // Readiness is admission work, not generation work. Probe before reserving a
     // durable started row or a global generation slot so a slow MCP endpoint cannot

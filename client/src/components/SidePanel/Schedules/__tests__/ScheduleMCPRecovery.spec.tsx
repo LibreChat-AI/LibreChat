@@ -92,6 +92,15 @@ it('says a server is back by itself, and offers to run again', async () => {
   expect(onRunAgain).toHaveBeenCalledTimes(1);
 });
 
+it('offers to run again for a server that only connects during a run', async () => {
+  mockViews = { clickstack: { state: 'on_demand', canUse: true } };
+  const { onRunAgain } = show([down]);
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_schedule_mcp_offline ClickStack');
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_schedule_mcp_run_again' }));
+  expect(onRunAgain).toHaveBeenCalledTimes(1);
+});
+
 it('waits with running again until every missed server is back', () => {
   mockViews = { clickstack: { state: 'connected', canUse: true } };
   show([down, { server: 'notion', status: 'mcp_reauth_required', skipped: true }]);
