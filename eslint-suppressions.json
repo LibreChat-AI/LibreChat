@@ -483,11 +483,6 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerCard.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/AuthSection.tsx": {
     "shadcn/no-restyle": {
       "count": 2

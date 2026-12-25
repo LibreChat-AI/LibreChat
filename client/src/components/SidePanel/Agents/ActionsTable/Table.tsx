@@ -21,7 +21,7 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
             {headerGroup.headers.map((header) => (
               <th
                 key={header.id}
-                className="border-border-light bg-surface-primary text-text-secondary text-2xs sticky top-0 z-10 border-b py-2 pe-3 text-start font-medium tracking-wide uppercase"
+                className="bg-surface-primary text-table-header-text sticky top-0 z-10 py-2 pe-3 text-start font-medium"
               >
                 {header.isPlaceholder
                   ? null

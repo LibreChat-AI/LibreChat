@@ -70,7 +70,7 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
         )}
         aria-hidden="true"
       >
-        <div className={cn('order-2 flex flex-col gap-3', !panel && 'lg:order-1')}>
+        <div className="flex flex-col gap-3">
           <Skeleton className="h-3 w-14 rounded" />
           <div className="flex flex-col gap-2">
             {SKELETON_CHAT_WIDTHS.map((widthClass, index) => (
@@ -83,7 +83,7 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
             ))}
           </div>
         </div>
-        <div className={cn('order-1 flex flex-col gap-8', !panel && 'lg:order-2')}>
+        <div className="flex flex-col gap-8">
           <div className="flex flex-col gap-2.5">
             <Skeleton className="h-3 w-20 rounded" />
             <Skeleton className="h-3.5 w-full rounded" />
@@ -527,8 +527,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
         <section
           id={`${prefix}-chats`}
           className={cn(
-            'order-2 flex min-h-[24rem] min-w-0 flex-1 flex-col',
-            !panel && 'lg:order-1 lg:min-h-0',
+            'flex min-w-0 flex-col',
+            /* Above the details it is as tall as its chats, so nothing blank parts the two. */
+            hasDetailsColumn ? 'shrink-0' : 'min-h-[24rem] flex-1',
+            !panel && 'lg:min-h-0 lg:flex-1',
           )}
           aria-labelledby={`${prefix}-chats-heading`}
         >
@@ -594,8 +596,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           <div
             id={`${prefix}-details`}
             className={cn(
-              'order-1 flex min-w-0 flex-col gap-8',
-              !panel && 'lg:order-2 lg:min-h-0 lg:overflow-y-auto lg:pe-1',
+              'flex min-w-0 flex-col gap-8',
+              !panel && 'lg:min-h-0 lg:overflow-y-auto lg:pe-1',
             )}
           >
             {hasInstructions && (

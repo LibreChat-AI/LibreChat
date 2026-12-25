@@ -302,21 +302,21 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
             {listErrorMessage == null && listItems.length > 0 && (
               <>
                 <Table>
-                  <TableHeader>
+                  <TableHeader filled={false}>
                     <TableRow>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_name')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_type')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_versions')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_labels')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_tags')}
                       </TableHead>
                     </TableRow>

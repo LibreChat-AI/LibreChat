@@ -20,6 +20,7 @@ export function TileGrid(props: Omit<VirtualGridProps, 'tiles'>) {
  *  card as the target. Pass `to` for a page of its own, `onClick` to open it in place. */
 export function Tile({
   icon: Icon,
+  mark,
   image,
   title,
   description,
@@ -33,6 +34,8 @@ export function Tile({
   onClick,
 }: {
   icon: LucideIcon;
+  /** A mark drawn in its own color in place of the icon, such as a prompt's category. */
+  mark?: ReactNode;
   /** A picture the item already has, such as an agent's avatar, shown in place of the icon. */
   image?: string;
   title: string;
@@ -71,7 +74,7 @@ export function Tile({
             onError={onError}
           />
         ) : (
-          <Icon className="size-5" aria-hidden={true} />
+          (mark ?? <Icon className="size-5" aria-hidden={true} />)
         )}
       </span>
       <span className="min-w-0 flex-1 text-start">
