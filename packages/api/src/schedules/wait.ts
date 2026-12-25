@@ -10,11 +10,11 @@ export const RECHECK_MS: number = MINUTE_MS;
 type WaitLimits = Pick<ScheduleLimits, 'mcpWaitMinutes' | 'startWithinMinutes' | 'once'>;
 
 /**
- * When to check a due run's servers again and when to stop, or null to go on without the ones that are down.
- * Only a server that could not be reached is worth waiting for: it may just be starting. One the
+ * When to check a due run's servers again and when to stop, or null to go on without the ones
+ * that are down. Only a server that could not be reached is worth waiting for: it may just be starting. One the
  * last run already went without is taken to be down for longer, so an outage delays a schedule
  * once and not at every run. The wait never takes more than half the time the run may be late,
- * nor reaches the schedule's next run.
+ * and ends a minute before the schedule's next run.
  */
 export function recheckAt(
   schedule: FireableSchedule,
@@ -38,18 +38,20 @@ export function recheckAt(
 
   const once = onceAt(schedule.cadence) != null;
   const late = once ? limits.once.lateMinutes : limits.startWithinMinutes;
-  const at = new Date(now.getTime() + RECHECK_MS);
-  const until = new Date(scheduledFor.getTime() + Math.min(minutes, late / 2) * MINUTE_MS);
-  if (at > until) return null;
-  if (once) return { at, until };
-  const next = computeNextRunAt({
-    cadence: schedule.cadence,
-    timezone: schedule.timezone,
-    scheduleId: schedule.id,
-    after: scheduledFor,
-  });
-  if (next == null || next > until) return { at, until };
-  return next <= at ? null : { at, until: next };
+  const latest = scheduledFor.getTime() + Math.min(minutes, late / 2) * MINUTE_MS;
+  const next = once
+    ? null
+    : computeNextRunAt({
+        cadence: schedule.cadence,
+        timezone: schedule.timezone,
+        scheduleId: schedule.id,
+        after: scheduledFor,
+      });
+  const until = next == null ? latest : Math.min(latest, next.getTime() - RECHECK_MS);
+  if (now.getTime() >= until) return null;
+  // The last check is at the end of the wait, which is the time its owner is told.
+  const at = Math.min(now.getTime() + RECHECK_MS, until);
+  return { at: new Date(at), until: new Date(until) };
 }
 
 /** What the owner decided about the run due at `scheduledFor`, while it waited for a server. */

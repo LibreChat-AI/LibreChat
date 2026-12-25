@@ -18,9 +18,9 @@ export const useSchedulesQuery = (
     refetchOnReconnect: true,
     // A waiting run changes within seconds, and at once when its owner has just decided it.
     refetchInterval: (data) => {
-      const waits = data?.schedules.flatMap(({ mcpWait }) => (mcpWait ? [mcpWait] : [])) ?? [];
-      if (waits.length === 0) return 60_000;
-      return waits.some(({ decision }) => decision != null) ? 3_000 : 10_000;
+      const waiting = data?.schedules.filter((schedule) => schedule.waiting) ?? [];
+      if (waiting.length === 0) return 60_000;
+      return waiting.some(({ mcpWait }) => mcpWait?.decision != null) ? 3_000 : 10_000;
     },
     ...config,
   });

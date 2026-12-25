@@ -439,3 +439,21 @@ describe('useRunSync', () => {
     queryClient.clear();
   });
 });
+
+it('reads the run history again once a run has ended, not on first sight', () => {
+  const client = new QueryClient();
+  const invalidate = jest.spyOn(client, 'invalidateQueries');
+  const { rerender } = renderHook(({ list }: { list: TSchedule[] }) => useRunSync(list), {
+    initialProps: { list: [schedule] },
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  expect(invalidate).not.toHaveBeenCalledWith([QueryKeys.scheduleRuns]);
+  rerender({
+    list: [
+      { ...schedule, lastRun: { status: 'skipped_mcp', firedAt: '2026-09-05T09:05:00.000Z' } },
+    ],
+  });
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.scheduleRuns]);
+});

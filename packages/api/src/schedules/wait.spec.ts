@@ -35,7 +35,8 @@ describe('recheckAt', () => {
   it('checks a server that is down once a minute until the wait is over', () => {
     expect(recheckAt(schedule(), [down], due, at(0), limits)?.at).toEqual(next(0));
     expect(recheckAt(schedule(), [down], due, at(4), limits)?.at).toEqual(next(4));
-    expect(recheckAt(schedule(), [down], due, at(4.5), limits)).toBeNull();
+    expect(recheckAt(schedule(), [down], due, at(4.5), limits)?.at).toEqual(at(5));
+    expect(recheckAt(schedule(), [down], due, at(5), limits)).toBeNull();
   });
 
   it('does not wait when it is turned off, or for a server only its owner can fix', () => {
@@ -59,7 +60,8 @@ describe('recheckAt', () => {
   it('leaves half of the time a run may be late, and stops before the next run', () => {
     const short = { ...limits, mcpWaitMinutes: 60, startWithinMinutes: 6 };
     expect(recheckAt(schedule(), [down], due, at(2), short)?.at).toEqual(next(2));
-    expect(recheckAt(schedule(), [down], due, at(2.5), short)).toBeNull();
+    expect(recheckAt(schedule(), [down], due, at(2.5), short)?.at).toEqual(at(3));
+    expect(recheckAt(schedule(), [down], due, at(3), short)).toBeNull();
     const often = schedule({ cadence: { frequency: 'cron', expression: '* * * * *' } });
     expect(recheckAt(often, [down], due, at(1), limits)).toBeNull();
   });
