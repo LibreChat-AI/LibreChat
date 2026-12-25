@@ -55,8 +55,8 @@ export interface PeopleDeps {
   providers: Pick<Providers, 'get'>;
   /** How each provider's people sign in. A provider left out has nobody to ask as. */
   accounts: Partial<Record<AgentEventProvider, Accounts>>;
-  /** A person by id, for an event that names no more than that; `null` when they are gone. */
-  person: (id: string) => Promise<Person | null>;
+  /** What a person's config depends on, by their id; `null` when they are gone. */
+  person: (id: string) => Promise<AppConfigUserLike | null>;
   now?: () => number;
 }
 
@@ -97,7 +97,8 @@ export function createPeople(deps: PeopleDeps): People {
     settings: EventSettings,
   ): Promise<Sight> {
     const person = await deps.person(userId);
-    return person == null ? refused('unlinked') : look(person, provider, { item }, settings);
+    if (person == null) return refused('unlinked');
+    return look({ ...person, id: userId }, provider, { item }, settings);
   }
 
   async function look(

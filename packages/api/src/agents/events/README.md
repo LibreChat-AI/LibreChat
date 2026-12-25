@@ -22,6 +22,8 @@ and has the chat it runs in follow a pull request or an issue.
   The operator's present limit per hour also holds for what was set up before it.
 - **Approval** is that of the schedule tools (`agents/automations/approval.ts`).
 - **An existing watch** that the person's own trigger governs is left as it is.
+- **The `watch` and `unwatch` tools** leave such a subscription to `subscribe`, and an agent that
+  holds `subscribe` is not offered them.
 - **Removing** the subscription in Automations ends its watches.
 
 A provider can be followed once its `Provider` names what (`follows`) and its `watch` can find an

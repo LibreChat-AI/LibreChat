@@ -455,6 +455,13 @@ describe('createWatchToolHost', () => {
     expect(list).toHaveBeenCalledWith(OWNER, AGENT);
   });
 
+  it('leaves a subscription the agent made to `subscribe`', async () => {
+    const list = jest.fn(async () => [subscription({ madeBy: 'agent' })]);
+    const { resolve } = host({ subscriptions: { list } });
+    expect(await resolve({ user, agentId: AGENT, conversationId: CONVO })).toBeUndefined();
+    expect(list).toHaveBeenCalled();
+  });
+
   it('watches only through a connection shared with the owner', async () => {
     const client = app({ 'example-org/widgets': found() });
     const connection = { id: 'conn_1', status: 'active', installation: '4400', resourceId: 'r1' };

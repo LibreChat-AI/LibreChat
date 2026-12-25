@@ -502,6 +502,8 @@ function EventPanelBody({
             </Alert>
           )}
 
+          {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
+
           <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
             <Label id={triggerHeadingId} variant="section">
               {localize('com_ui_automations_trigger')}
@@ -716,8 +718,6 @@ function EventPanelBody({
               )}
 
               <EventAccess f={f} readOnly={readOnly} />
-
-              {current.madeBy === 'agent' && <EventFollowed subscription={current} />}
 
               <EventRecentRuns subscription={current} headingId={runsHeadingId} />
             </>

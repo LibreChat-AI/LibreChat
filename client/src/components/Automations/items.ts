@@ -119,8 +119,10 @@ export function eventItem(
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
+  // Someone let the agent follow without tools, so having none is no fault until they allow some.
+  const isAsApproved = subscription.madeBy === 'agent' && grantState === 'missing';
   const grantWarningKey =
-    grantState != null && grantState in grantLabels
+    grantState != null && !isAsApproved && grantState in grantLabels
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
   let attention: AttentionState | undefined;

@@ -541,8 +541,9 @@ export interface RunWatchTools {
 /**
  * Builds, per run, the `watch` and `unwatch` tools a conversation's agent is offered. Nothing is
  * offered, and nothing is read beyond the config, while events are off; otherwise one read of
- * the owner's subscriptions on the agent decides whether any allows watching. The providers
- * are opened once for the host, so a provider's tokens are reused across runs.
+ * the owner's subscriptions on the agent decides whether any allows watching. One the agent made
+ * with `subscribe` is left to that tool. The providers are opened once for the host, so a
+ * provider's tokens are reused across runs.
  */
 export function createWatchToolHost(
   deps: WatchToolHostDeps,
@@ -559,7 +560,9 @@ export function createWatchToolHost(
     const tenantId = user.tenantId ?? null;
     const subscriptions = (await deps.subscriptions.list(user.id, agentId)).filter(
       (subscription) =>
-        allowsWatching(subscription, agentId) && (subscription.tenantId ?? null) === tenantId,
+        subscription.madeBy !== 'agent' &&
+        allowsWatching(subscription, agentId) &&
+        (subscription.tenantId ?? null) === tenantId,
     );
     const tools = createWatchTools({
       owner: { id: user.id, ...(user.tenantId != null && { tenantId: user.tenantId }) },

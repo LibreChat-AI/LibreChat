@@ -86,6 +86,7 @@ test.describe('subscriptions an agent makes in a chat', () => {
     await answer(page, 'Approve');
     await expect(reply(page, 'subscribe')).toContainText('"subscribed"', { timeout: 30_000 });
     await expect(follows(page)).toContainText(`Watching ${item}`);
+    const chat = new URL(page.url()).pathname;
     const { subscriptions } = await listSubscriptions(page.request, token, agent.id);
     expect(subscriptions).toHaveLength(1);
     expect(subscriptions[0]).toMatchObject({ madeBy: 'agent', enabled: true });
@@ -111,13 +112,13 @@ test.describe('subscriptions an agent makes in a chat', () => {
     expect(other.body.enqueued ?? 0).toBe(0);
 
     /** Automations shows what is followed and from where; removing it there ends it. */
-    const editor = await openAgentEventEditor(page, agent.name, /Followed from chats/);
+    const editor = await openAgentEventEditor(page, agent.name, /Followed by the agent/);
     const followed = editor.getByTestId('event-followed');
     await expect(followed.getByRole('listitem')).toHaveCount(1);
     await expect(followed.getByRole('link', { name: item, exact: true })).toBeVisible();
     await expect(
       followed.getByRole('link', { name: `Open the chat that follows ${item}` }),
-    ).toHaveAttribute('href', new RegExp(`/c/${new URL(page.url()).pathname.split('/').pop()}$`));
+    ).toHaveAttribute('href', new RegExp(`${chat}$`));
     await followed.getByRole('button', { name: `Stop watching ${item}` }).click();
     await expect(followed).toContainText('Nothing is followed at the moment');
     const after = await deliver(page.request, 'pull_request_review', review(60, 6103));

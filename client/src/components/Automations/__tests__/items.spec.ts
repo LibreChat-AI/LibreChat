@@ -66,6 +66,21 @@ describe('Automations items', () => {
     );
   });
 
+  it('asks for no attention to a follow that runs without tools, as it was approved', () => {
+    const attention = (madeBy: Subscription['madeBy'], state: 'missing' | 'changed') =>
+      eventItem(
+        { ...baseSubscription, ...(madeBy != null && { madeBy }) },
+        connections,
+        ['write', 'any'],
+        (c) => c.provider,
+        localize,
+        state,
+      ).attention;
+    expect(attention('agent', 'missing')).toBeUndefined();
+    expect(attention('agent', 'changed')).toBeDefined();
+    expect(attention(undefined, 'missing')).toBeDefined();
+  });
+
   it('places failed schedules and suspended subscriptions into Needs attention', () => {
     const healthySchedule = scheduleItem(baseSchedule, localize, 'en', true, 0);
     const failedSchedule = scheduleItem(

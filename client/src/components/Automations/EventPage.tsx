@@ -392,6 +392,7 @@ function EventPageBody({
         >
           <div data-page-columns="">
             <div data-page-main="">
+              {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
               <fieldset disabled={readOnly || f.isSaving} className="contents">
                 <Section title={localize('com_ui_automations_trigger')}>
                   <div className="flex flex-col gap-3">
@@ -544,8 +545,6 @@ function EventPageBody({
                     )}
 
                     <EventAccess f={f} readOnly={readOnly} />
-
-                    {current.madeBy === 'agent' && <EventFollowed subscription={current} />}
 
                     <EventRecentRuns subscription={current} headingId={runsHeadingId} />
                   </div>

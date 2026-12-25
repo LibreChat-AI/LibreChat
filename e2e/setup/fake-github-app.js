@@ -13,6 +13,7 @@
  *   GET  /api/v3/user/memberships/orgs/:org                     the user’s organization role
  *   GET  /api/v3/repos/:owner/:name                            a repository the install reads
  *   GET  /api/v3/repos/:owner/:name/issues/:n                  what the signed-in user sees; 404 is hidden
+ *   GET  /api/v3/repositories/:id/issues/:n                    the same, by the repository's id
  *   GET  /api/v3/repos/:owner/:name/installation               the install that holds it, or 404
  *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
  *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
@@ -127,6 +128,15 @@ function installationRoute(method, rest) {
   return null;
 }
 
+/** An item as the signed-in user sees it, who may not see number 404. A pull request reads so too. */
+function itemRoute(host, number, token) {
+  if (token !== USER_TOKEN || number === '404') {
+    return [404, { message: 'Not Found' }];
+  }
+  const page = `https://${host}/${REPOSITORY.name}/pull/${number}`;
+  return [200, { number: Number(number), html_url: page }];
+}
+
 function repositoryRoute(host, rest, token) {
   if (rest === '/installation') {
     return [
@@ -149,16 +159,7 @@ function repositoryRoute(host, rest, token) {
   }
   const item = /^\/issues\/(\d+)$/.exec(rest);
   if (item != null) {
-    // GitHub answers for a pull request here too. The account may not see number 404.
-    return token !== USER_TOKEN || item[1] === '404'
-      ? [404, { message: 'Not Found' }]
-      : [
-          200,
-          {
-            number: Number(item[1]),
-            html_url: `https://${host}/${REPOSITORY.name}/pull/${item[1]}`,
-          },
-        ];
+    return itemRoute(host, item[1], token);
   }
   const who = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
   if (who == null) {
@@ -219,6 +220,11 @@ function appRoute({ host, method, url, form, json, raw, token }) {
     return null;
   }
   const rest = path.slice(API.length);
+  // By the repository's id, as a followed item is asked about before each turn.
+  const byId = `/repositories/${REPOSITORY.id}/issues/`;
+  if (rest.startsWith(byId) && method === 'GET') {
+    return itemRoute(host, rest.slice(byId.length), token);
+  }
   if (rest.startsWith('/repositories/') && method === 'POST') {
     return commentRoute(rest, raw);
   }

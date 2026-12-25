@@ -61,14 +61,19 @@ function setup(
   };
   const config = { endpoints: { agents: { events, pullRequests } } } as unknown as AppConfig;
   const getAppConfig = jest.fn(async () => config);
-  const token = options.token ?? Object.assign(async () => 'gho_person', { reject: jest.fn() });
+  const token =
+    options.token ??
+    Object.assign(async (userId: string) => (userId ? 'gho_person' : null), {
+      reject: jest.fn(),
+    });
   const accounts = createGitHubAccounts({ getAppConfig, env, token });
   const people = createPeople({
     getAppConfig,
     env,
     providers: createProviders({ fetch }),
     accounts: { github: accounts },
-    person: async (id) => (id === 'gone' ? null : { ...PERSON, id }),
+    // As the database returns it: a stored user has no `id` of its own.
+    person: async (id) => (id === 'gone' ? null : { role: PERSON.role }),
     now: () => clock,
   });
   return {

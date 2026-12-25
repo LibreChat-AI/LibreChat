@@ -4443,7 +4443,7 @@
   "com_ui_tool_name_subscribe": "Subscribe",
   "com_ui_tool_name_unsubscribe": "Unsubscribe",
   "com_ui_events_followed": "Followed from chats",
-  "com_ui_events_followed_title": "Followed from chats, set up by the agent",
+  "com_ui_events_followed_title": "Followed by the agent in chats",
   "com_ui_events_followed_info": "The agent set this up when you allowed it to follow something in a chat. Events go to that chat only.",
   "com_ui_events_followed_loading": "Loading what is followed…",
   "com_ui_events_followed_error": "What is followed could not be loaded.",
