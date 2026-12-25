@@ -1,5 +1,6 @@
 import express from 'express';
 import { createServer } from 'node:http';
+import { generateKeyPairSync } from 'node:crypto';
 import { AuthTypeEnum, ErrorTypes, PermissionBits } from 'librechat-data-provider';
 import type { IAction, IAgent, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -233,6 +234,54 @@ describe('the credentials of an action', () => {
     );
     deps.readActionToken.mockResolvedValueOnce(undefined);
     await expect(run((ask) => ask.actionToken(action))).resolves.toBeUndefined();
+  });
+});
+
+describe('a sign-in to the code service', () => {
+  const signingKey = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CODEAPI_JWT_ENABLED: 'true',
+      CODEAPI_JWT_ALGORITHM: 'EdDSA',
+      CODEAPI_JWT_PRIVATE_JWK_JSON: JSON.stringify(signingKey),
+    });
+    deps.getConfig.mockResolvedValue({
+      endpoints: {
+        agents: {
+          statefulCodeSessions: {
+            environments: [
+              { id: 'own', workerId: 'worker-own' },
+              { id: 'paired', pairing: { workerId: 'worker-paired' } },
+            ],
+          },
+        },
+      },
+    } as unknown as Awaited<ReturnType<RunSecretDependencies['getConfig']>>);
+  });
+  afterEach(() => jest.restoreAllMocks());
+  const worker = (signed: string) =>
+    JSON.parse(Buffer.from(signed.split('.')[1], 'base64url').toString('utf8')).code_worker_id;
+  const signIn = (name?: string) => {
+    const own = createRunSecrets(createRunAskerOf());
+    return run(() => own.sandbox(name));
+  };
+
+  it.each(['worker-own', 'worker-paired'])('names %s, which its user may use', async (name) => {
+    expect(worker(await signIn(name))).toBe(name);
+    expect(deps.getConfig).toHaveBeenCalledWith(expect.objectContaining({ id: 'user-1' }));
+  });
+
+  it('is refused for a worker of someone else', async () => {
+    await expect(signIn('worker-other')).rejects.toMatchObject({
+      code: 'worker_not_allowed',
+      retryable: false,
+    });
+  });
+
+  it('needs no settings when it names no worker', async () => {
+    expect(worker(await signIn())).toBeUndefined();
+    expect(deps.getConfig).not.toHaveBeenCalled();
   });
 });
 

@@ -93,8 +93,7 @@ export interface RunHandover {
   worker?: WorkerClaims;
   /** What the chat route's ingress established. Every turn has one, and no API run. */
   turn?: ChatTurnRecord;
-  /** Absent from a web process of an earlier version. */
-  grant?: RunGrantRecord;
+  grant: RunGrantRecord;
 }
 
 /** `RunGrant` as it travels, its keys in base64. */
@@ -152,7 +151,7 @@ const handoverSchema: z.ZodType<RunHandover> = z.object({
   caller: callerSchema.optional(),
   worker: workerClaimsSchema.optional(),
   turn: turnSchema.optional(),
-  grant: grantSchema.optional(),
+  grant: grantSchema,
 });
 
 export type RunHandoverRequest = ServerRequest &
@@ -223,7 +222,7 @@ export function createRunHandover(
     ...(parameters?.length ? { parameters } : {}),
     ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
     ...(turn ? { turn: createTurnRecord(req, input.hasTokens) } : {}),
-    ...(input.grant ? { grant: input.grant } : {}),
+    grant: input.grant,
   };
 }
 

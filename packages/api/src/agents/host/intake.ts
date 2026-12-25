@@ -94,8 +94,7 @@ export function createRunIntake({
     const request = req as RunHandoverRequest;
     const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
-    const grant = handover.grant && openRunGrant(handover.grant);
-    const lent = { grant, secrets: secrets?.() };
+    const lent = { grant: openRunGrant(handover.grant), secrets: secrets?.() };
     try {
       if (worker) {
         return await withRunTicket(ticket, () => admitWorker(req, res, next, worker), lent);

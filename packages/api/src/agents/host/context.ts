@@ -77,7 +77,7 @@ export function getRunSecrets(): RunSecrets | undefined {
   return runs.getStore()?.secrets;
 }
 
-/** Undefined for a run that was not handed over, or by a web process of an earlier version. */
+/** Undefined for a run that was not handed over. */
 export function getRunGrant(): RunGrant | undefined {
   return runs.getStore()?.grant;
 }

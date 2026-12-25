@@ -1,3 +1,4 @@
+import { tenantStorage } from '@librechat/data-schemas';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { RunGrant } from './context';
@@ -26,7 +27,12 @@ export function createRunGrantReader({
   return async ({ userId, tenantId, user }) => {
     const key = getKey();
     if (!key) throw new Error('A run needs CREDS_KEY in the process that hands it over');
-    const owner = user ?? withSourceIdentity(await findUser({ _id: userId }));
+    /** A queued response arrives with its token alone, before any tenant was set for it. */
+    const owner =
+      user ??
+      (await tenantStorage.run({ tenantId, userId }, async () =>
+        withSourceIdentity(await findUser({ _id: userId })),
+      ));
     const config = await getAppConfig({
       ...getAppConfigOptionsFromUser(owner && { ...owner, id: userId }, tenantId),
       skipRuntimeAugmentation: true,

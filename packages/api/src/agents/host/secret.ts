@@ -108,7 +108,7 @@ export interface RunSecretDependencies {
   readActionToken: ActionTokenReader;
   getConfig: (
     user: IUser,
-  ) => Promise<Pick<AppConfig, 'actions' | 'config' | 'filters' | 'timeouts'>>;
+  ) => Promise<Pick<AppConfig, 'actions' | 'config' | 'endpoints' | 'filters' | 'timeouts'>>;
 }
 
 /** The error `getUserKey` throws for a person who has no key says so in its text only. */
@@ -176,6 +176,14 @@ export function addRunSecretCalls(
     return action;
   }
 
+  /** The code service takes the signed name of a worker as proof that its user may use it. */
+  async function requireWorker({ run, user }: Admitted, worker: string): Promise<void> {
+    const { endpoints } = await deps.getConfig(user);
+    const environments = endpoints?.agents?.statefulCodeSessions?.environments;
+    if (environments?.some((own) => (own.workerId ?? own.pairing?.workerId) === worker)) return;
+    throw new RunRefusal('worker_not_allowed', run.runId);
+  }
+
   async function give(admitted: Admitted, want: Want): Promise<object | null> {
     const { run, user } = admitted;
     const { userId, runId } = run;
@@ -237,6 +245,7 @@ export function addRunSecretCalls(
         return token ?? null;
       }
       case 'sandbox':
+        if (want.worker) await requireWorker(admitted, want.worker);
         return signCodeApiToken({ user, authStrategy: run.authStrategy }, want.worker);
       case 'search': {
         const { entityId, project } = want;

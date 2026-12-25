@@ -14,9 +14,14 @@ import {
   readSealedPrivateText,
   requirePrivateTextAdmission,
 } from '~/protection/private/submission';
+import {
+  createRunHandover,
+  packRunGrant,
+  parseRunHandover,
+  RUN_HANDOVER_VERSION,
+} from './handover';
 import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
-import { createRunHandover, parseRunHandover, RUN_HANDOVER_VERSION } from './handover';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { digestToken, mintRunTicket, readRunTicket } from './ticket';
@@ -443,6 +448,7 @@ describe('a chat turn on a host', () => {
       body: {},
       ticket: 'ticket',
       caller: { userId: 'user-1' },
+      grant: packRunGrant(grant),
     };
     const invalid = { ok: false, error: { code: 'invalid_run_handover' } };
     expect(parseRunHandover(record)).toEqual(invalid);
@@ -776,7 +782,12 @@ describe('what a host accepts', () => {
   });
   const record = createRunHandover(
     { headers: {}, body: {}, user: { id: 'user-1' } } as unknown as RunHandoverRequest,
-    { protocol: 'chat.completions', requestId: 'request-1', ticket: 'ticket' },
+    {
+      protocol: 'chat.completions',
+      requestId: 'request-1',
+      ticket: 'ticket',
+      grant: packRunGrant(grant),
+    },
   );
   const send = async (body: unknown, authorization: string, tokens?: string[]) =>
     post(await host(run, tokens), body, {
@@ -801,6 +812,13 @@ describe('what a host accepts', () => {
       { ...record, version: RUN_HANDOVER_VERSION + 1 },
       503,
       'unsupported_run_handover',
+    ],
+    [
+      'a run without what is sent along',
+      `Bearer ${token}`,
+      { ...record, grant: undefined },
+      400,
+      'invalid_run_handover',
     ],
     [
       'both a caller and a queued response',
