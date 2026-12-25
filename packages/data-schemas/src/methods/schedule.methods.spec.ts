@@ -172,6 +172,37 @@ describe('claimDueSchedule', () => {
   });
 });
 
+describe('the line for a free place', () => {
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+  const instance = { instanceId: 'inst-a', leaseMs: 60_000 };
+
+  it('keeps a late one-time schedule and leaves a late repeating one to be given up', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const at = hoursAgo(5);
+    const once = await methods.createSchedule(
+      scheduleData({
+        user,
+        nextRunAt: at,
+        cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
+      }),
+    );
+    const late = await methods.createSchedule(scheduleData({ user, nextRunAt: hoursAgo(4) }));
+    const recent = await methods.createSchedule(scheduleData({ user, nextRunAt: hoursAgo(0.5) }));
+    const latest = hoursAgo(1);
+
+    const line = await methods.getDueSchedules(latest, 10);
+    expect(line.map(({ nextRunAt }) => nextRunAt)).toEqual([once.nextRunAt, recent.nextRunAt]);
+
+    expect((await methods.claimDueSchedule({ ...instance, before: latest }))?.id).toBe(late.id);
+    expect(await methods.claimDueSchedule({ ...instance, before: latest })).toBeNull();
+
+    const next = { ...instance, user, notBefore: latest };
+    expect((await methods.claimDueSchedule(next))?.id).toBe(once.id);
+    expect((await methods.claimDueSchedule(next))?.id).toBe(recent.id);
+    expect(await methods.claimDueSchedule(next)).toBeNull();
+  });
+});
+
 describe('insertScheduleRun idempotency', () => {
   it('returns null on a duplicate {scheduleId, scheduledFor} claim', async () => {
     const schedule = await methods.createSchedule(scheduleData());
@@ -898,6 +929,7 @@ describe('getCapacityOccupancy', () => {
     await expect(methods.getCapacityOccupancy()).resolves.toEqual({
       takenSlots: [2],
       unslotted: 1,
+      owners: [String(legacy.user), String(slotted.user)],
     });
   });
 
@@ -918,6 +950,7 @@ describe('getCapacityOccupancy', () => {
     await expect(methods.getCapacityOccupancy()).resolves.toEqual({
       takenSlots: [0],
       unslotted: 0,
+      owners: [String(schedule.user)],
     });
     await expect(methods.countActiveRuns()).resolves.toBe(1);
   });

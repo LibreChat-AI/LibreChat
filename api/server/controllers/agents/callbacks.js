@@ -1031,6 +1031,7 @@ function createToolEndCallback({
               toolName: output.name,
               provider: getProviderImage(output.artifact),
               editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1429,6 +1430,7 @@ function createResponsesToolEndCallback({
               toolName: output.name,
               provider: getProviderImage(output.artifact),
               editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;

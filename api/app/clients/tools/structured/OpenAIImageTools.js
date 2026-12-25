@@ -374,7 +374,11 @@ function createOpenAIImageTools(fields = {}) {
           },
         ];
         const artifact = { content, file_ids };
-        return [textResponse, attachArea(artifact)];
+        const signing = {
+          toolName: 'image_edit_oai',
+          setting: req?.config?.fileConfig?.imageGeneration,
+        };
+        return [textResponse, attachArea(artifact, signing)];
       } catch (error) {
         return returnValue(formatToolError(error, 'OpenAI image editing'));
       } finally {

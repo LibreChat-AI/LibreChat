@@ -27,6 +27,7 @@ import {
   withoutOpenPresentation,
 } from './presentation';
 import { PREVIEW_MAX_CHARS } from './preview';
+import { safePrivateURL } from './identity';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -974,19 +975,22 @@ function continueLabel(appTitle: string): string {
 }
 
 function continueBlock(url: string, appTitle: string): SlackBlock {
+  return linkBlock(url, continueLabel(appTitle));
+}
+
+function linkBlock(url: string, label: string): SlackBlock {
   return {
     type: 'context',
     elements: [
       {
         type: 'mrkdwn',
-        text: `<${escapeSlackText(url)}|${escapeSlackText(continueLabel(appTitle))}>`,
+        text: `<${escapeSlackText(url)}|${escapeSlackText(label)}>`,
       },
     ],
   };
 }
 
-function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: string): void {
-  const label = continueLabel(appTitle);
+function appendLink(parts: RenderedMessage[], url: string, label: string): void {
   const link = `<${escapeSlackText(url)}|${escapeSlackText(label)}>`;
   const plainLink = `${label} (${url})`;
   let last = parts[parts.length - 1];
@@ -1001,7 +1005,7 @@ function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: str
   const separator = last.text ? '\n\n' : '';
   last.plain = (last.plain ?? decodeSlackText(last.text)) + separator + plainLink;
   last.text += separator + link;
-  (last.blocks ??= []).push(continueBlock(url, appTitle));
+  (last.blocks ??= []).push(linkBlock(url, label));
 }
 
 function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
@@ -1026,6 +1030,8 @@ function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
 export interface SlackPlanOptions {
   telemetryFooter?: boolean;
   appTitle?: string;
+  /** Where the sender signs in, for a run that ended for want of it. Used in a direct chat only. */
+  signInUrl?: string;
 }
 
 const notStarted = 'This request could not be started.';
@@ -1037,6 +1043,7 @@ const PERSONAL_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
   'tool_sign_in',
   'tool_denied',
   'access_denied',
+  'background_sign_in_required',
 ]);
 /** Reasons the sender can put right in the conversation itself. */
 const FIXABLE_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
@@ -1143,12 +1150,13 @@ function leftOutText(run: ChannelRunView, appTitle: string): string | undefined 
 }
 
 /**
- * What a shared thread may not read about the sender, to be told to them alone: with a button to
- * the conversation where they can put it right there.
+ * What a shared thread may not read about the sender, to be told to them alone: with a link to
+ * sign in or to the conversation where they can put it right there.
  */
 export function privateReason(
   run: ChannelRunView,
   appTitle: string,
+  signInUrl?: string,
 ): { text: string; blocks?: SlackBlock[] } | undefined {
   const { snapshot, conversationUrl } = run;
   if (!snapshot || !shared(run)) return undefined;
@@ -1159,14 +1167,21 @@ export function privateReason(
   const sentence = failed ? FAILURE_CODE_MESSAGES[code] : LEFT_OUT_NOTICES[code];
   if (!sentence) return undefined;
   const text = named(sentence, appTitle);
-  if (!FIXABLE_FAILURES.has(code) || !conversationUrl || !safeConversationURL(conversationUrl))
-    return { text };
+  const signIn = signInUrl ?? run.signInUrl;
+  let link: SlackBlock | undefined;
+  if (code === 'background_sign_in_required') {
+    if (signIn && safePrivateURL(signIn)) link = linkBlock(signIn, 'Sign in');
+  } else if (
+    FIXABLE_FAILURES.has(code) &&
+    conversationUrl &&
+    safeConversationURL(conversationUrl)
+  ) {
+    link = continueBlock(conversationUrl, appTitle);
+  }
+  if (!link) return { text };
   return {
     text,
-    blocks: [
-      { type: 'section', text: { type: 'plain_text', text } },
-      continueBlock(conversationUrl, appTitle),
-    ],
+    blocks: [{ type: 'section', text: { type: 'plain_text', text } }, link],
   };
 }
 
@@ -1222,6 +1237,16 @@ export function makeSlackPlan(
   } else if (snapshot.status === 'cancelled' && !stopped) {
     answer = 'This request was cancelled.';
   }
+  /** The reply itself carries the sign-in link in a direct chat, so the person gets one message. */
+  const signInTarget = options.signInUrl ?? run.signInUrl;
+  const signIn =
+    !shared(run) &&
+    snapshot.status === 'failed' &&
+    snapshot.failureCode === 'background_sign_in_required' &&
+    signInTarget &&
+    safePrivateURL(signInTarget)
+      ? signInTarget
+      : undefined;
   if (empty) {
     answer =
       (incomplete || 'The Agent finished without a text reply.') +
@@ -1256,8 +1281,9 @@ export function makeSlackPlan(
   );
   const plainBeforeContinue = messages.map((message) => message.plain).join('\n\n');
   if (showContinue && continueUrl) {
-    appendContinueLink(messages, continueUrl, appTitle);
+    appendLink(messages, continueUrl, continueLabel(appTitle));
   }
+  if (signIn) appendLink(messages, signIn, 'Sign in');
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
   }

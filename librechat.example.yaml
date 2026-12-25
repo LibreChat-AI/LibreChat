@@ -539,7 +539,7 @@ interface:
   #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
-  #   # Schedules that run once. One whose time passed while the server was down still runs
+  #   # Schedules that run once. One that could not start in time still runs
   #   # up to `lateMinutes` later (0-10080), and is otherwise shown as missed. Finished
   #   # schedules leave Automations after `keepDays` (1-3650), which cannot be overridden per role or
   #   # user. They do not count toward `maxPerUser`.
@@ -550,6 +550,9 @@ interface:
   #   # Maximum occurrences concurrently passing readiness admission per replica (1-100).
   #   admissionConcurrency: 20
   #   fireConcurrency: 5
+  #   # How many minutes late a schedule may start while it waits for a free place; then it is missed (5-1440).
+  #   # A schedule that runs once goes by `once.lateMinutes` instead.
+  #   startWithinMinutes: 60
   #   # Maximum MCP readiness connections opened at once by one schedule admission (1-10).
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).

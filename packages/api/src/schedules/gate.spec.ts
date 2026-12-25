@@ -53,6 +53,7 @@ const limits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,

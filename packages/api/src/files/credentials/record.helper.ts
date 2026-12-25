@@ -20,6 +20,8 @@ export interface CredentialRecord {
   sourceType?: string;
   /** Number of records in the file, the original's included. */
   records?: number;
+  /** How the active record's ingredients relate to the image. */
+  ingredients?: string[];
   algorithm?: string;
   /** The time a time stamp server vouches for. */
   stampedAt?: string;
@@ -35,7 +37,12 @@ export function readRecord(bytes: Buffer, type = 'image/png'): Promise<Credentia
         resolve({ error: store.error });
         return;
       }
-      const { assertions, signature_info: signature } = store.manifests[store.active_manifest] as {
+      const {
+        assertions,
+        ingredients = [],
+        signature_info: signature,
+      } = store.manifests[store.active_manifest] as {
+        ingredients?: { relationship: string }[];
         signature_info: { alg?: string; time?: string };
         assertions: {
           label: string;
@@ -50,6 +57,7 @@ export function readRecord(bytes: Buffer, type = 'image/png'): Promise<Credentia
         actions: actions.map(({ action }) => action),
         sourceType: actions.find((action) => action.digitalSourceType)?.digitalSourceType,
         records: Object.keys(store.manifests).length,
+        ingredients: ingredients.map(({ relationship }) => relationship),
         algorithm: signature.alg,
         stampedAt: signature.time,
       });

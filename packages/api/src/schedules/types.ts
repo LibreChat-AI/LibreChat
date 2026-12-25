@@ -32,6 +32,8 @@ export interface ScheduleLimits {
   /** Maximum claimed occurrences concurrently passing readiness admission per replica. */
   admissionConcurrency: number;
   fireConcurrency: number;
+  /** How late an automatic occurrence may start while it waits for a place, then it is missed. */
+  startWithinMinutes: number;
   /** Maximum MCP readiness probes active during one schedule admission. */
   mcpPreflightConcurrency: number;
   /** Maximum wall-clock time for one unattended MCP readiness admission. */
@@ -60,6 +62,7 @@ export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 5 * 60_000,
   requireProject: false,

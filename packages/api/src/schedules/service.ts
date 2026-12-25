@@ -581,6 +581,7 @@ export function createScheduleLimitsResolver(
       admissionConcurrency:
         config.admissionConcurrency ?? DEFAULT_SCHEDULE_LIMITS.admissionConcurrency,
       fireConcurrency: config.fireConcurrency ?? DEFAULT_SCHEDULE_LIMITS.fireConcurrency,
+      startWithinMinutes: config.startWithinMinutes ?? DEFAULT_SCHEDULE_LIMITS.startWithinMinutes,
       mcpPreflightConcurrency:
         config.mcpPreflightConcurrency ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightConcurrency,
       mcpPreflightTimeoutMs:
@@ -1883,6 +1884,8 @@ export function createSchedulesService(
         } else {
           await methods.recordRunOutcome(outcome);
         }
+        // Ended or paused, the run has given its place back.
+        engine?.wake();
         if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
