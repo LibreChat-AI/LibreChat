@@ -36,7 +36,8 @@ Table.displayName = 'Table';
 interface TableHeaderProps extends React.HTMLAttributes<HTMLTableSectionElement> {
   sticky?: boolean;
   /**
-   * The header row's fill, on by default so column names read as a header in any theme. A table
+   * The header row's fill, on by default so column names read as a header in any theme. A sticky
+   * header takes the column-header fill instead, which hides the rows scrolling beneath it. A table
    * whose header cells paint their own opaque fill turns it off, so a translucent cell state
    * (a column being resized) still shows the surface behind the table.
    */
@@ -52,15 +53,17 @@ const tableHeaderVariants = cva('', {
       false: '',
     },
     filled: {
-      true: 'bg-surface-secondary',
+      true: '',
       false: '',
     },
   },
   compoundVariants: [
+    { sticky: false, filled: true, className: 'bg-surface-secondary' },
     {
       sticky: true,
       filled: true,
-      className: '[&_th]:bg-surface-secondary [&_th]:before:bg-surface-secondary',
+      className:
+        'bg-table-header-fill [&_th]:bg-table-header-fill [&_th]:before:bg-table-header-fill',
     },
   ],
 });
@@ -140,7 +143,7 @@ const tableHeadVariants = cva('', {
   variants: {
     size: {
       default: '',
-      sm: 'h-auto px-2 py-theme-table-cell-compact text-xs sm:px-4 [&:has([role=checkbox])]:ps-2.5 sm:[&:has([role=checkbox])]:ps-4',
+      sm: 'h-auto px-2 py-theme-table-cell-compact sm:px-4 [&:has([role=checkbox])]:ps-2.5 sm:[&:has([role=checkbox])]:ps-4',
       compact: 'h-theme-table-head-compact py-theme-table-cell-compact',
       row: 'py-theme-table-cell-dense sm:py-theme-table-cell-compact',
     },

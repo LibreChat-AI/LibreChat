@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, stoppedByPerson } from '@librechat/data-schemas';
 import {
   runMissedReasons,
   createSchedulePayloadSchema,
@@ -94,7 +94,7 @@ export type WireSchedule = Pick<
   | 'createdAt'
   | 'updatedAt'
 > &
-  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin'> & {
+  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin' | 'waiting'> & {
     lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
@@ -139,6 +139,23 @@ function missedReasonOf(status: string, error?: string): RunMissedReason | undef
   return runMissedReasons.find((reason) => reason === error);
 }
 
+/** Whether the run a schedule has due is still to start. The one before it may be going. */
+function isWaiting(
+  schedule: ISchedule,
+  inFlight: readonly IScheduleRun[],
+  limits?: Partial<Pick<ScheduleLimits, 'enabled'>>,
+): boolean {
+  const due = schedule.nextRunAt?.getTime();
+  return (
+    // Nothing starts it while schedules are off for its owner.
+    limits?.enabled !== false &&
+    schedule.enabled &&
+    due != null &&
+    due <= Date.now() &&
+    !inFlight.some((run) => run.scheduledFor.getTime() === due)
+  );
+}
+
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
   const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
   return reason ? { ...lastRun!, reason } : lastRun;
@@ -153,7 +170,7 @@ function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
  */
 export function toWireSchedule(
   schedule: ISchedule,
-  limits?: Pick<ScheduleLimits, 'projectId'>,
+  limits?: Pick<ScheduleLimits, 'projectId'> & Partial<Pick<ScheduleLimits, 'enabled'>>,
   inFlight: readonly IScheduleRun[] = [],
 ): WireSchedule {
   return {
@@ -180,6 +197,7 @@ export function toWireSchedule(
       origin: { conversationId: schedule.origin.conversationId },
     }),
     nextRunAt: schedule.nextRunAt,
+    ...(isWaiting(schedule, inFlight, limits) && { waiting: true }),
     lastRun: toWireLastRun(schedule.lastRun),
     runCount: schedule.runCount,
     failureCount: schedule.failureCount,
@@ -868,7 +886,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       const next = last != null ? encodeRunCursor(last) : undefined;
       res.json({
         runs: rows.map((run) => {
-          const reason = missedReasonOf(run.status, run.error);
+          const reason =
+            run.status === 'skipped_overlap' && run.error === 'previous_waiting'
+              ? run.error
+              : missedReasonOf(run.status, run.error);
           return {
             id: String(run._id),
             scheduleId: run.scheduleId,
@@ -876,9 +897,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
             ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
             // A run's stored `error` can hold exception text from a failed enqueue or preflight,
             // so it is never sent: the status is the code the list shows, with the reason code
-            // of a missed run.
+            // of a missed or passed over run.
             status: run.status,
             ...(reason && { reason }),
+            ...(stoppedByPerson(run) && { stopped: true }),
             ...(run.conversationId != null && { conversationId: run.conversationId }),
             ...(run.durationMs != null && { durationMs: run.durationMs }),
           };

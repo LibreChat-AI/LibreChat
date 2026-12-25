@@ -57,7 +57,7 @@ const ActionButton: React.ForwardRefExoticComponent<
           'aria-pressed:bg-surface-hover aria-pressed:text-text-primary',
           'disabled:pointer-events-none',
           disabledInkClasses,
-          'focus-visible:outline-focus-subtle focus-visible:outline focus-visible:outline-2',
+          'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:outline-hidden',
           iconOnly && (compact ? 'rounded-md p-1' : 'rounded-lg p-1.5'),
           !iconOnly && 'ms-auto gap-2 rounded-md px-2 py-1',
           className,
@@ -66,11 +66,11 @@ const ActionButton: React.ForwardRefExoticComponent<
         <span
           className={cn(
             'relative flex items-center justify-center',
-            compact ? 'size-3.5' : 'size-[1.125rem]',
+            compact ? 'size-3.5' : 'size-4',
           )}
           aria-hidden="true"
         >
-          <MorphIcon icon={isActive ? Check : icon} size={compact ? '0.875rem' : '1.125rem'} />
+          <MorphIcon icon={isActive ? Check : icon} size={compact ? '0.875rem' : '1rem'} />
         </span>
         {!iconOnly && (
           <span className="relative overflow-hidden">

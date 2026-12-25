@@ -944,7 +944,7 @@ describe('Session', () => {
       const { isRemembered } = renderSession();
       await userEvent.click(toggle());
       const sheet = await screen.findByRole('dialog', { name: 'com_ui_session' });
-      expect(sheet).toHaveClass('fixed', 'inset-0');
+      expect(sheet.closest('.fixed.inset-0')).not.toBeNull();
       expect(within(sheet).getByRole('button', { name: 'com_ui_session_close' })).toHaveFocus();
       /** A sheet is a visit, not a layout choice: it is not what the docked rail remembers. */
       expect(isRemembered()).toBe(false);

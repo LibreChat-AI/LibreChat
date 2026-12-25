@@ -71,7 +71,7 @@ export default function ArtifactVersion({
             >
               <MenuButton>
                 <History
-                  size={18}
+                  size={16}
                   className="text-text-secondary"
                   aria-hidden="true"
                   focusable="false"

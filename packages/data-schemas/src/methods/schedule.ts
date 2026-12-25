@@ -31,8 +31,13 @@ import {
   FixedScheduleConflict,
   fixedOccurrenceToken,
 } from './fixedSchedule';
+import {
+  createTriggerRuns,
+  stoppedByPerson,
+  ACTIVE_RUN_STATUSES,
+  DUPLICATE_KEY,
+} from './triggerRun';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
-import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { holdFiles, holdScope } from './fileHolds';
@@ -2450,13 +2455,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * even when a later occurrence's counting interleaves with an earlier paused one.
    */
   async function applyTerminalBookkeeping(
-    params: RecordRunOutcomeParams & { firedAt: Date; expectConfigRevision?: number },
+    params: RecordRunOutcomeParams & {
+      firedAt: Date;
+      expectConfigRevision?: number;
+      stopped?: boolean;
+    },
   ): Promise<void> {
     const lastRun = {
       conversationId: params.conversationId,
       status: params.status,
       error: params.error,
       mcp: params.mcp,
+      ...(params.stopped && { stopped: true as const }),
       firedAt: params.firedAt,
     };
     const isFailure = params.status === 'error';
@@ -2817,6 +2827,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         error: settled.error,
         mcp: settled.mcp,
         firedAt: settled.firedAt,
+        stopped: settled.stopped,
         expectConfigRevision: settled.revision,
       });
     }
@@ -2960,8 +2971,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const ref = occurrence(params.scheduleId, params.scheduledFor);
     const run = await ScheduleRun()
       .findOne({ scheduleId: params.scheduleId, scheduledFor: params.scheduledFor, kind: null })
-      .select('configRevision firedAt fixedScheduleTarget')
-      .lean<Pick<IScheduleRun, 'configRevision' | 'firedAt' | 'fixedScheduleTarget'>>();
+      .select('status error abortSource stopRequested configRevision firedAt fixedScheduleTarget')
+      .lean<IScheduleRun>();
     const firedAt = run?.firedAt ?? new Date();
     if (params.status === 'skipped_balance') {
       await applyBalanceSkipBookkeeping({
@@ -2983,6 +2994,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       await applyTerminalBookkeeping({
         ...params,
         firedAt,
+        stopped: run != null && stoppedByPerson(run),
         expectConfigRevision: run?.configRevision,
       });
     }
@@ -3100,7 +3112,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .find(filter)
       .sort({ firedAt: -1, _id: -1 })
       .limit(page.limit)
-      .select('scheduleId scheduledFor firedAt status error conversationId durationMs')
+      .select('scheduleId scheduledFor firedAt status error abortSource conversationId durationMs')
       .lean<IScheduleRun[]>();
   }
 

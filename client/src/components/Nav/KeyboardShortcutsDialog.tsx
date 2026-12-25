@@ -378,9 +378,7 @@ function KeyboardShortcutsDialog() {
         className="flex max-h-[85vh] w-11/12 max-w-3xl flex-col overflow-hidden lg:max-w-5xl"
       >
         <header className="flex shrink-0 items-center justify-between gap-4">
-          <OGDialogTitle className="text-[16px] font-semibold">
-            {localize('com_shortcut_keyboard_shortcuts')}
-          </OGDialogTitle>
+          <OGDialogTitle>{localize('com_shortcut_keyboard_shortcuts')}</OGDialogTitle>
           <OGDialogClose
             focusOutline="hidden"
             className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-text-primary dark:hover:bg-surface-secondary-alt inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2"

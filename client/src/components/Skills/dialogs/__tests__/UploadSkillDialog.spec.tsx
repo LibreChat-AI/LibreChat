@@ -52,6 +52,8 @@ jest.mock('@librechat/client', () => {
     },
     OGDialogContent: ({ children }: { children: ReactNode }) =>
       React.createElement('div', { role: 'dialog', 'data-state': 'open' }, children),
+    OGDialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
     Spinner: () => React.createElement('div', { 'data-testid': 'spinner' }),
     useToastContext: () => ({
       showToast: mockShowToast,

@@ -16,6 +16,7 @@ import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
+import { OverflowTooltip } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
 import { getModelLabel, cn } from '~/utils';
@@ -94,34 +95,38 @@ export default function AgentConfig({
   });
 
   const modelButton = (
-    <button
-      id="provider"
-      type="button"
-      onClick={() => setActivePanel(Panel.model)}
-      aria-labelledby="agent-model-label provider-value"
-      aria-describedby="agent-model-required"
-      title={modelDisplayName}
-      className={cn(
-        'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
-        model != null && model ? 'px-1' : 'px-3',
-      )}
-    >
-      <div className="flex w-full min-w-0 items-center gap-2">
-        {providerValue !== undefined && (
-          <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
-            <ResolvedProviderIcon
-              provider={providerId}
-              imageURL={imageURL}
-              size={16}
-              className="h-2/3 w-2/3"
-            />
+    <OverflowTooltip
+      description={modelDisplayName ?? ''}
+      render={
+        <button
+          id="provider"
+          type="button"
+          onClick={() => setActivePanel(Panel.model)}
+          aria-labelledby="agent-model-label provider-value"
+          aria-describedby="agent-model-required"
+          className={cn(
+            'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-focus-control relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
+            model != null && model ? 'px-1' : 'px-3',
+          )}
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            {providerValue !== undefined && (
+              <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+                <ResolvedProviderIcon
+                  provider={providerId}
+                  imageURL={imageURL}
+                  size={16}
+                  className="h-2/3 w-2/3"
+                />
+              </div>
+            )}
+            <span id="provider-value" data-overflow-target="" className="truncate">
+              {modelDisplayName || localize('com_ui_select_model')}
+            </span>
           </div>
-        )}
-        <span id="provider-value" className="truncate">
-          {modelDisplayName || localize('com_ui_select_model')}
-        </span>
-      </div>
-    </button>
+        </button>
+      }
+    />
   );
 
   const nameField = (
@@ -231,13 +236,16 @@ export default function AgentConfig({
           *
         </span>
       </Label>
-      <AgentCategorySelector
-        className="w-full rounded-lg"
-        /* On a row of its own it lines up with the field above. */
-        variant={isRemote ? 'field' : undefined}
-        labelledBy="agent-category-label"
-        required={true}
-      />
+      {/* The compact select insets itself; pulled out, it lines up with its label and Model. */}
+      <div className={isRemote ? undefined : '-mx-1'}>
+        <AgentCategorySelector
+          className="w-full rounded-lg"
+          /* On a row of its own it lines up with the field above. */
+          variant={isRemote ? 'field' : undefined}
+          labelledBy="agent-category-label"
+          required={true}
+        />
+      </div>
     </div>
   );
   const modelFields = (

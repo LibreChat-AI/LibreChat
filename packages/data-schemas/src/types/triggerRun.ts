@@ -50,6 +50,8 @@ export type TriggerRun = {
   /** When the generation job running the run was created, on a subscription's row. */
   jobCreatedAt?: Date;
   stopItem?: string;
+  /** Set when a person stopped the run, which nothing else that interrupts one does. */
+  stopped?: true;
   /** How posting the run's answer back went, on a subscription's row that replies. */
   reply?: { state: 'sending' | 'sent' | 'failed'; code?: string };
 };
@@ -202,6 +204,8 @@ export type TriggerRunOrigin = {
  */
 export type TriggerRunSettlement = TriggerRunOrigin & {
   fixedSchedule?: boolean;
+  /** Set when a person stopped it. */
+  stopped?: true;
   status: TriggerRunEnd;
   error?: string;
   mcp?: ScheduleMCPOutcome[];

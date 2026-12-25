@@ -248,7 +248,9 @@ export default function Binding({
       )}
       {(active.length > 0 || guilds.hasNextPage || selected) && (
         <>
-          <Label htmlFor={id + '-guild'}>{localize('com_ui_discord_server')}</Label>
+          <Label variant="field" htmlFor={id + '-guild'}>
+            {localize('com_ui_discord_server')}
+          </Label>
           <ControlCombobox
             containerClassName="w-fit max-w-full"
             matchTriggerWidth={false}
@@ -285,7 +287,9 @@ export default function Binding({
               {localize('com_ui_load_more')}
             </Button>
           )}
-          <Label htmlFor={id + '-channel'}>{localize('com_ui_discord_channel_link')}</Label>
+          <Label variant="field" htmlFor={id + '-channel'}>
+            {localize('com_ui_discord_channel_link')}
+          </Label>
           <Input
             id={id + '-channel'}
             aria-describedby={id + (input && !channel ? '-status' : '-help')}

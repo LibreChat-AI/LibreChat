@@ -16,16 +16,6 @@ import {
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
 } from './limits';
 import {
-  filtersConfigSchema,
-  outputProtectionSchema,
-  MAX_PII_CUSTOM_REGEX_CHARACTERS,
-  MAX_PII_CUSTOM_REGEX_INSTRUCTIONS,
-  MAX_PII_PATTERN_ID_LENGTH,
-  MAX_PII_PATTERN_LABEL_LENGTH,
-  MAX_PII_PATTERNS_PER_SOURCE,
-  MAX_PII_PATTERN_LENGTH,
-} from './filters';
-import {
   EModelEndpoint,
   eModelEndpointSchema,
   isRetiredEndpoint,
@@ -35,7 +25,18 @@ import {
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
   localizedStringSchema,
+  tConversationSchema,
 } from './schemas';
+import {
+  filtersConfigSchema,
+  outputProtectionSchema,
+  MAX_PII_CUSTOM_REGEX_CHARACTERS,
+  MAX_PII_CUSTOM_REGEX_INSTRUCTIONS,
+  MAX_PII_PATTERN_ID_LENGTH,
+  MAX_PII_PATTERN_LABEL_LENGTH,
+  MAX_PII_PATTERNS_PER_SOURCE,
+  MAX_PII_PATTERN_LENGTH,
+} from './filters';
 import {
   REFILL_INTERVAL_UNITS,
   BALANCE_DISPLAY_MODES,
@@ -1056,6 +1057,35 @@ export enum AgentCapabilities {
   schedule = 'schedule',
 }
 
+/**
+ * Model settings an admin can give the small calls beside a reply: titles, activity labels, phase
+ * summaries and reasoning labels. A fixed list: which model runs, where, and with which
+ * credentials is never set here, and an unknown or misspelled name is refused.
+ */
+export const sideCallModelParametersSchema = tConversationSchema
+  .pick({
+    temperature: true,
+    top_p: true,
+    topP: true,
+    topK: true,
+    frequency_penalty: true,
+    presence_penalty: true,
+    stop: true,
+    max_tokens: true,
+    maxTokens: true,
+    maxOutputTokens: true,
+    reasoning_effort: true,
+    verbosity: true,
+    useResponsesApi: true,
+    effort: true,
+    thinking: true,
+    thinkingBudget: true,
+    thinkingLevel: true,
+  })
+  .strict();
+
+export type TSideCallModelParameters = z.infer<typeof sideCallModelParametersSchema>;
+
 export const baseEndpointSchema = z.object({
   /**
    * Milliseconds between visible streamed chunks. Agents SDK-backed
@@ -1077,6 +1107,11 @@ export const baseEndpointSchema = z.object({
   headers: z.record(z.string(), z.string()).optional(),
   titlePrompt: z.string().optional(),
   titleModel: z.string().optional(),
+  /**
+   * Model settings for title calls. Ignored when a higher config level names the title model or
+   * endpoint, since they were written for a different model.
+   */
+  titleModelParameters: sideCallModelParametersSchema.optional(),
   titleConvo: z.boolean().optional(),
   titleMethod: z
     .union([z.literal('completion'), z.literal('functions'), z.literal('structured')])
@@ -1103,6 +1138,8 @@ export const baseEndpointSchema = z.object({
   activityLabel: z.boolean().optional(),
   /** Model used to write activity labels. Defaults to `titleModel`, then the agent's model. */
   activityModel: z.string().optional(),
+  /** Model settings for activity labels. Labels that run on `titleModel` default to its settings. */
+  activityModelParameters: sideCallModelParametersSchema.optional(),
   /** Endpoint whose credentials the label model runs on. Defaults to the agent's endpoint. */
   activityEndpoint: z.string().optional(),
   /** Overrides the system prompt used to write activity labels. */
@@ -1115,6 +1152,11 @@ export const baseEndpointSchema = z.object({
   activityPhaseLabel: z.boolean().optional(),
   /** Model used for phase summaries. Defaults to activityModel, titleModel, then the run model. */
   activityPhaseModel: z.string().optional(),
+  /**
+   * Model settings for phase summaries. Defaults to `activityModelParameters` unless phase
+   * summaries name their own model or endpoint.
+   */
+  activityPhaseModelParameters: sideCallModelParametersSchema.optional(),
   /** Endpoint whose credentials the phase summary model uses. Defaults to activityEndpoint. */
   activityPhaseEndpoint: z.string().optional(),
   /** Overrides the dedicated phase-summary system prompt. */
@@ -1125,6 +1167,11 @@ export const baseEndpointSchema = z.object({
   reasoningLabel: z.boolean().optional(),
   /** Model used for reasoning labels. Defaults to activityModel, titleModel, then run model. */
   reasoningLabelModel: z.string().optional(),
+  /**
+   * Model settings for reasoning labels. Defaults to `activityModelParameters` unless reasoning
+   * labels name their own model or endpoint.
+   */
+  reasoningLabelModelParameters: sideCallModelParametersSchema.optional(),
   /** Endpoint receiving the bounded visible-reasoning snapshot. Defaults to activityEndpoint. */
   reasoningLabelEndpoint: z.string().optional(),
   /** Overrides the dedicated reasoning-label system prompt. */
@@ -4013,22 +4060,26 @@ export const azureEndpointSchema = z
         titleConvo: true,
         titleMethod: true,
         titleModel: true,
+        titleModelParameters: true,
         titlePrompt: true,
         titleTiming: true,
         titlePromptTemplate: true,
         activityLabel: true,
         activityModel: true,
+        activityModelParameters: true,
         activityEndpoint: true,
         activityPrompt: true,
         activityMaxPerRun: true,
         activityCharLimit: true,
         activityPhaseLabel: true,
         activityPhaseModel: true,
+        activityPhaseModelParameters: true,
         activityPhaseEndpoint: true,
         activityPhasePrompt: true,
         activityPhaseMaxPerRun: true,
         reasoningLabel: true,
         reasoningLabelModel: true,
+        reasoningLabelModelParameters: true,
         reasoningLabelEndpoint: true,
         reasoningLabelPrompt: true,
         reasoningLabelMinChars: true,

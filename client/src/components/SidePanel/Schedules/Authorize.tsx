@@ -107,7 +107,9 @@ export default function Authorize({
       <p className="text-text-secondary text-sm">{localize('com_ui_schedule_consent_boundary')}</p>
       <GrantTools data={query.data} choosing state={state} busy={false} />
       <div className="space-y-1">
-        <Label htmlFor={inputId}>{localize('com_ui_schedule_consent_hours')}</Label>
+        <Label variant="field" htmlFor={inputId}>
+          {localize('com_ui_schedule_consent_hours')}
+        </Label>
         <Input
           id={inputId}
           type="number"

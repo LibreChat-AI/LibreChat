@@ -99,6 +99,7 @@ export default function SavedMemories() {
       options={partitionOptions}
       className="w-full sm:w-44 sm:shrink-0"
       triggerClassName="w-full"
+      shape="default"
       ariaLabel={localize('com_ui_memories_partition_filter')}
       testId="memory-partition-filter"
     />

@@ -158,6 +158,8 @@ function makeDeps(abort?: Partial<AbortResult>): {
       getPrivateMessageTexts: jest.fn(async () => []),
     },
     getConvo: jest.fn(async () => null),
+    runs: { abort: jest.fn(async () => true) },
+    settleEvent: jest.fn(async () => true),
     restoreEventProject: jest.fn(),
     saveConvo: jest.fn(async (_ctx: unknown, convo: unknown) => {
       calls.convos.push(convo);
@@ -205,6 +207,38 @@ describe('stopGeneration', () => {
     const result = await stopGeneration(input({ user: { id: 'intruder' } }), deps);
     expect(result).toEqual({ ok: false, error: { code: 'unauthorized' } });
     expect(deps.jobs.abortJob).not.toHaveBeenCalled();
+  });
+
+  it('stops an event run also when the mark that a person did cannot be written', async () => {
+    const { deps } = makeDeps();
+    const trigger = {
+      subject: { kind: 'subscription', id: 'sub-1' },
+      delivery: { key: 'd1', event: { id: 'e1', type: 'demo', occurredAt: CREATED } },
+    };
+    const job = makeJob({
+      metadata: { userId: 'user-1', conversationId: 'convo-1', trigger },
+    } as Partial<GenerationJob>);
+    jest.mocked(deps.runs.abort).mockRejectedValueOnce(new Error('store down'));
+    await expect(stopGeneration(input({ job }), deps)).resolves.toMatchObject({ ok: true });
+    expect(deps.runs.abort).toHaveBeenCalledWith(trigger, 'stop');
+  });
+
+  it('ends the run of an event that waited for approval, which no turn is left to do', async () => {
+    const trigger = {
+      subject: { kind: 'subscription', id: 'sub-1' },
+      delivery: { key: 'd1', event: { id: 'e1', type: 'demo', occurredAt: CREATED } },
+    };
+    const metadata = { userId: 'user-1', conversationId: 'convo-1', trigger };
+    const stopAt = async (status: string) => {
+      const { deps } = makeDeps();
+      const job = makeJob({ status, metadata } as Partial<GenerationJob>);
+      await expect(stopGeneration(input({ job }), deps)).resolves.toMatchObject({ ok: true });
+      return jest.mocked(deps.settleEvent).mock.calls;
+    };
+    expect(await stopAt('running')).toEqual([]);
+    const [[run]] = await stopAt('requires_action');
+    expect(run).toMatchObject({ status: 'interrupted', jobCreatedAt: CREATED });
+    expect(run.executionContext?.source).toMatchObject({ subject: trigger.subject });
   });
 
   it('refuses a replaced epoch before any side effect', async () => {

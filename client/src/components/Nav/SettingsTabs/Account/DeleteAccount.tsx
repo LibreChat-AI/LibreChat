@@ -80,9 +80,7 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
         </Row>
         <OGDialogContent className="w-11/12 max-w-md">
           <OGDialogHeader>
-            <OGDialogTitle className="text-lg leading-6 font-medium">
-              {localize('com_nav_delete_account_confirm')}
-            </OGDialogTitle>
+            <OGDialogTitle>{localize('com_nav_delete_account_confirm')}</OGDialogTitle>
           </OGDialogHeader>
           <div className="text-text-primary mb-8 text-sm">
             <ul className="text-text-warning font-semibold">

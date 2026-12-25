@@ -38,6 +38,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
   data,
   getRowId: getRowIdProp,
   className = '',
+  surface = 'dialog',
   isLoading = false,
   isFetching = false,
   emptyState,
@@ -694,7 +695,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                       <Button
                         type="button"
                         variant="ghost"
-                        className="group text-table-header-text hover:text-text-primary h-auto w-full justify-start gap-1 px-0 py-0 text-xs font-medium tracking-wide uppercase hover:bg-transparent md:gap-1.5"
+                        className="group text-table-header-text hover:text-text-primary h-auto w-full justify-start gap-1 px-0 py-0 text-sm font-medium hover:bg-transparent md:gap-1.5"
                         onClick={header.column.getToggleSortingHandler()}
                       >
                         {renderedHeader}
@@ -719,7 +720,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                     );
                   } else {
                     headerContent = (
-                      <div className="text-table-header-text flex items-center text-xs font-medium tracking-wide uppercase">
+                      <div className="text-table-header-text flex items-center text-sm font-medium">
                         {renderedHeader}
                       </div>
                     );
@@ -733,9 +734,10 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
                       className={cn(
                         /* Stuck per cell rather than on <thead>, which does not stay
                            put once the table uses separated borders. The fill has to
-                           be opaque or virtualized rows show through it, so it is its
-                           own role, the dialog surface by default. */
-                        'border-border-light bg-table-header-fill sticky top-0 z-10 border-b px-3 md:px-4',
+                           be opaque or virtualized rows show through it, so it matches
+                           the surface behind the table. */
+                        'sticky top-0 z-10 px-3 md:px-4',
+                        surface === 'page' ? 'bg-surface-canvas' : 'bg-table-header-fill',
                         isSelectHeader && 'px-0 text-center',
                         canSort && 'cursor-pointer',
                         meta?.className,

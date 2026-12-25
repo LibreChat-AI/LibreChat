@@ -7,6 +7,7 @@ describe('parseCommandOutput', () => {
       exitCode: 0,
       signal: null,
       timedOut: false,
+      outOfMemory: false,
       truncated: false,
       failed: false,
       head: 'stdout:\nready\n\n',
@@ -33,6 +34,28 @@ describe('parseCommandOutput', () => {
       failed: true,
       stderr: '',
     });
+  });
+
+  it.each([
+    ['[terminated by SIGKILL][timed out after 5m 0s]', { signal: 'SIGKILL', timedOut: true }],
+    ['[timed out after 850 ms][output truncated]', { timedOut: true, truncated: true }],
+    ['[killed: out of memory]', { outOfMemory: true, signal: null }],
+    [
+      '[exit code: 137][killed: out of memory, peak memory about 3.1 GB]',
+      { exitCode: 137, outOfMemory: true, timedOut: false },
+    ],
+  ])('reads what the worker measured: %s', (endings, verdict) => {
+    const guidance =
+      '\nThe machine ran out of memory and stopped this command. Reduce its memory use.' +
+      '\nCommand reached timeoutMs: 10000. Check partial side effects.';
+    for (const trailer of [endings, endings + guidance]) {
+      expect(parseCommandOutput(`stdout:\npartial\n${trailer}`)).toMatchObject({
+        ...verdict,
+        failed: true,
+        head: 'stdout:\npartial\n',
+        trailer,
+      });
+    }
   });
 
   it.each([

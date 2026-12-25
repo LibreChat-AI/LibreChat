@@ -121,7 +121,7 @@ export default function ToolCallLimitNotice({
             variant="submit"
             onClick={() => recover(localize('com_ui_tool_call_limit_continue_prompt'))}
           >
-            <FastForward className="icon-md shrink-0" aria-hidden="true" />
+            <FastForward className="size-4 shrink-0" aria-hidden="true" />
             {localize('com_ui_tool_call_limit_continue')}
           </Button>
           <Button
@@ -129,7 +129,7 @@ export default function ToolCallLimitNotice({
             variant="outline"
             onClick={() => recover(localize('com_ui_tool_call_limit_answer_prompt'))}
           >
-            <MessageSquareText className="icon-md shrink-0" aria-hidden="true" />
+            <MessageSquareText className="size-4 shrink-0" aria-hidden="true" />
             {localize('com_ui_tool_call_limit_answer')}
           </Button>
         </div>

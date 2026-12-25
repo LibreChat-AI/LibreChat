@@ -222,9 +222,14 @@ export type TUpdateSchedule = z.infer<typeof updateSchedulePayloadSchema>;
 export const runMissedReasons = ['no_capacity', 'not_started'] as const;
 export type RunMissedReason = (typeof runMissedReasons)[number];
 
+/** Why an occurrence did not run: missed, or skipped because the one before it still waited. */
+export type RunPassedReason = RunMissedReason | 'previous_waiting';
+
 export type TScheduleLastRun = {
   /** Set on a missed run. */
   reason?: RunMissedReason;
+  /** Set on an interrupted run that a person stopped. */
+  stopped?: true;
   conversationId?: string;
   status: ScheduleRunStatus;
   error?: string;
@@ -260,6 +265,8 @@ export type TSchedule = {
   /** Where the schedule was made, when an agent made it from a chat. */
   origin?: TScheduleOrigin;
   nextRunAt?: string;
+  /** Set while the run due at `nextRunAt` has not started, by the server's clock. */
+  waiting?: true;
   lastRun?: TScheduleLastRun;
   /**
    * The occurrences generating right now. Read from their own run rows, not from
@@ -289,8 +296,10 @@ export type TScheduledChat = {
 /** One fired run in an owner's history across their schedules. */
 export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
   id: string;
-  /** Set on a missed run. */
-  reason?: RunMissedReason;
+  /** Set on a missed run, and on one skipped because the one before it still waited. */
+  reason?: RunPassedReason;
+  /** Set on an interrupted run that a person stopped. */
+  stopped?: true;
 };
 
 /** A page of run history, newest first; `next` asks for the page after it. */

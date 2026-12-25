@@ -242,9 +242,7 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
         <div className="flex h-[min(80dvh,calc(90dvh-3rem))] max-h-[47.5rem] flex-col">
           <div className="border-border-light flex flex-col gap-3 border-b pb-3 md:pb-4">
             <div className="flex items-center gap-2 pe-10">
-              <OGDialogTitle className="text-base font-semibold">
-                {localize('com_ui_skills')}
-              </OGDialogTitle>
+              <OGDialogTitle>{localize('com_ui_skills')}</OGDialogTitle>
             </div>
 
             {/* DOM order is the order each breakpoint reads in, so tab order follows

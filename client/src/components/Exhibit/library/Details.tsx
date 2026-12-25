@@ -91,7 +91,9 @@ export default function Details({
               <Alert>{localize('com_ui_exhibit_edit_conflict', { 0: seen.title })}</Alert>
             )}
             <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-title`}>{localize('com_ui_exhibit_title')}</Label>
+              <Label variant="field" htmlFor={`${id}-title`}>
+                {localize('com_ui_exhibit_title')}
+              </Label>
               <Input
                 required
                 value={title}
@@ -101,7 +103,9 @@ export default function Details({
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-description`}>{localize('com_ui_exhibit_description')}</Label>
+              <Label variant="field" htmlFor={`${id}-description`}>
+                {localize('com_ui_exhibit_description')}
+              </Label>
               <Textarea
                 rows={3}
                 value={description}
@@ -121,7 +125,13 @@ export default function Details({
           </form>
         }
         buttons={
-          <Button type="submit" form={id} disabled={name === '' || isLoading} aria-busy={isLoading}>
+          <Button
+            type="submit"
+            variant="submit"
+            form={id}
+            disabled={name === '' || isLoading}
+            aria-busy={isLoading}
+          >
             {localize('com_ui_save')}
           </Button>
         }

@@ -1,7 +1,15 @@
 import { useRef, useState } from 'react';
 import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { Alert, Button, Radio, Skeleton, Spinner, TrashIcon } from '@librechat/client';
+import {
+  TooltipAnchor,
+  Alert,
+  Button,
+  Radio,
+  Skeleton,
+  Spinner,
+  TrashIcon,
+} from '@librechat/client';
 import type { TPromptGroup } from 'librechat-data-provider';
 import {
   LoadError,
@@ -322,17 +330,22 @@ function PromptEditForm({
       leftButtons={
         canDelete ? (
           <>
-            <Button
-              ref={deleteRef}
-              type="button"
-              variant="destructive-soft"
-              size="icon"
-              aria-label={localize('com_ui_prompt_delete')}
-              onClick={() => setDeleting(true)}
-              disabled={saving}
-            >
-              <TrashIcon aria-hidden="true" />
-            </Button>
+            <TooltipAnchor
+              description={localize('com_ui_prompt_delete')}
+              render={
+                <Button
+                  ref={deleteRef}
+                  type="button"
+                  variant="destructive-soft"
+                  size="icon"
+                  aria-label={localize('com_ui_prompt_delete')}
+                  onClick={() => setDeleting(true)}
+                  disabled={saving}
+                >
+                  <TrashIcon aria-hidden="true" />
+                </Button>
+              }
+            />
             {/* Inside the editor, so the confirm stacks above it and dims it. */}
             <DeleteGroup
               open={deleting}

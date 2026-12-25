@@ -335,11 +335,20 @@ function terminalFilter(prefix: string, receipt: ResponseTerminalReceipt): Recor
   );
 }
 
+/**
+ * The execution that may end a response: the admitted segment, or before admission the paused one.
+ * A decision also hands the run its next identity before that segment is admitted, so a stop
+ * that arrives in between ends the response under it.
+ */
 function terminalProviderFilter(receipt: ResponseTerminalReceipt) {
   return {
     $or: [
       {
         'resume.state': 'admitted' as const,
+        'resume.providerExecutionId': receipt.providerExecutionId,
+      },
+      {
+        'resume.state': 'reserved' as const,
         'resume.providerExecutionId': receipt.providerExecutionId,
       },
       {

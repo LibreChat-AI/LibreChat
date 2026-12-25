@@ -20,8 +20,8 @@ const framed = `${FIELD_OWN_FOCUS} rounded-xl border border-border-medium bg-tra
 const filled =
   'rounded-lg border border-border-light bg-surface-chat px-3 py-2 text-sm text-text-primary placeholder:text-text-secondary focus-visible:ring-2 focus-visible:ring-text-primary';
 
-/** The form field on the secondary surface, which is the fill `Textarea` draws by default and the
- *  one a settings panel's inputs take, so a textarea set among them reads as one of the set. */
+/** The form field on the secondary surface, the fill a settings panel's inputs take, so a
+ *  textarea set among them reads as one of the set. */
 const fieldFilled = `${fieldBase} bg-surface-secondary`;
 
 /** The chat composer's draft: no frame of its own (the composer surface draws it), the composer
@@ -40,7 +40,7 @@ const message = `message-editor-text rounded-lg border border-border-medium bg-s
 
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
  *  with its outline and focus ring, that grows with its text, `field-filled` is that field on
- *  the secondary surface, as `Textarea` draws it by default, and `field-tray` is `field` set on a
+ *  the secondary surface, as a settings panel's inputs draw it, and `field-tray` is `field` set on a
  *  tray's secondary fill. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
  *  `note` is a short text in a floating card, `embedded` fills a list or popover row edge to edge,

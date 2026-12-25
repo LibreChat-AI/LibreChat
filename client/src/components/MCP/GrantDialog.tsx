@@ -203,7 +203,9 @@ function Grant({
           <GrantTools data={data} choosing={choosing} state={state} busy={busy} />
           {canConfirm && data.offer && (
             <>
-              <Label htmlFor={inputId}>{localize('com_ui_schedule_consent_hours')}</Label>
+              <Label variant="field" htmlFor={inputId}>
+                {localize('com_ui_schedule_consent_hours')}
+              </Label>
               <Input
                 id={inputId}
                 type="number"

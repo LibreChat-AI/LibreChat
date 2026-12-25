@@ -141,19 +141,25 @@ test.describe('pinned drag rules', () => {
     unpinnedConversationIds.push(plain);
 
     await openWithPinnedSection(page);
-    await expect(pinnedConvoRow(page, pinnedTitle)).toBeVisible();
+    const pinnedRow = pinnedConvoRow(page, pinnedTitle);
+    await expect(pinnedRow).toBeVisible();
     const plainRow = chatsListRow(page, plainTitle);
     await expect(plainRow).toBeVisible();
 
-    /** Whatever else the sidebar holds, this puts the fold right above the row. */
+    /** Whatever else the sidebar holds, this puts the fold above the row, and leaves too little
+     *  room for both rows: scrolling to the one takes the other off the page. */
     const box = await plainRow.boundingBox();
+    const pinnedBox = await pinnedRow.boundingBox();
     const viewport = page.viewportSize();
-    if (!box || !viewport) {
-      throw new Error('the row and the page must both be laid out');
+    if (!box || !pinnedBox || !viewport) {
+      throw new Error('the rows and the page must all be laid out');
     }
-    await page.setViewportSize({ width: viewport.width, height: Math.floor(box.y) - 1 });
+    await page.setViewportSize({
+      width: viewport.width,
+      height: Math.floor(box.y - pinnedBox.y) - 1,
+    });
 
-    await dragRowOnto(page, plainRow, pinnedConvoRow(page, pinnedTitle), 0.5);
+    await dragRowOnto(page, plainRow, pinnedRow, 0.5);
 
     await expect(pinnedConvoRow(page, plainTitle)).toBeVisible();
     await expect.poll(() => isConversationPinned(plain)).toBe(true);

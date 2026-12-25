@@ -51,9 +51,11 @@ export function NameField({
   const localize = useLocalize();
   return (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>
+      <Label variant="field" htmlFor={id}>
         {localize('com_ui_name')}{' '}
-        <span className="text-text-secondary text-xs">{localize('com_ui_optional')}</span>
+        <span className="text-text-secondary text-xs font-normal">
+          {localize('com_ui_optional')}
+        </span>
       </Label>
       <Input
         id={id}
@@ -74,7 +76,9 @@ function Url({ label, value }: { label: string; value: string }) {
   const copy = useCopyToClipboard({ text: value });
   return (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
+      <Label variant="field" htmlFor={id}>
+        {label}
+      </Label>
       <div className="flex items-center gap-2">
         <Input id={id} readOnly value={value} onFocus={(event) => event.target.select()} />
         <CopyButton
@@ -272,7 +276,9 @@ export default function App({
           onChange={(name) => setForm({ ...values, name })}
         />
         <div className="flex flex-col gap-1">
-          <Label htmlFor={`${id}-clientId`}>{localize('com_ui_slack_apps_client_id')}</Label>
+          <Label variant="field" htmlFor={`${id}-clientId`}>
+            {localize('com_ui_slack_apps_client_id')}
+          </Label>
           <Input
             id={`${id}-clientId`}
             required
@@ -290,7 +296,9 @@ export default function App({
           ] as const
         ).map(([field, label]) => (
           <div key={field} className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-${field}`}>{localize(label)}</Label>
+            <Label variant="field" htmlFor={`${id}-${field}`}>
+              {localize(label)}
+            </Label>
             <SecretInput
               id={`${id}-${field}`}
               autoComplete="new-password"

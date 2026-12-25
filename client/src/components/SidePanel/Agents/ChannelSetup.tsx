@@ -233,7 +233,9 @@ export default function ChannelSetup({
                 </Button>
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-app`}>{localize('com_ui_channels_app_id')}</Label>
+                <Label variant="field" htmlFor={`${id}-app`}>
+                  {localize('com_ui_channels_app_id')}
+                </Label>
                 <Input
                   id={`${id}-app`}
                   placeholder={localize('com_ui_channels_app_id_example')}
@@ -244,7 +246,9 @@ export default function ChannelSetup({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-token`}>{localize('com_ui_channels_bot_token')}</Label>
+                <Label variant="field" htmlFor={`${id}-token`}>
+                  {localize('com_ui_channels_bot_token')}
+                </Label>
                 <SecretInput
                   id={`${id}-token`}
                   placeholder={localize('com_ui_channels_bot_token_example')}
@@ -257,7 +261,9 @@ export default function ChannelSetup({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-secret`}>{localize(signingLabel)}</Label>
+                <Label variant="field" htmlFor={`${id}-secret`}>
+                  {localize(signingLabel)}
+                </Label>
                 <SecretInput
                   id={`${id}-secret`}
                   placeholder={localize('com_ui_channels_signing_secret_example')}

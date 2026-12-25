@@ -1,6 +1,6 @@
 import { ShieldEllipsis } from 'lucide-react';
-import { Button, useToastContext } from '@librechat/client';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import { Button, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { PermissionConfig } from '~/components/ui';
 import { useUpdateMarketplacePermissionsMutation } from '~/data-provider';
 import { AdminSettingsDialog } from '~/components/ui';
@@ -27,14 +27,19 @@ const MarketplaceAdminSettings = () => {
   /* `outline` matches the search field it sits beside — same border token, same
      radius — and `size-9` keeps the two controls the same height. */
   const trigger = (
-    <Button
-      size="icon-sm"
-      variant="outline"
-      className="size-9 shrink-0 transition-none"
-      aria-label={localize('com_ui_admin_settings')}
-    >
-      <ShieldEllipsis className="size-4" aria-hidden="true" />
-    </Button>
+    <TooltipAnchor
+      description={localize('com_ui_admin_settings')}
+      render={
+        <Button
+          size="icon-sm"
+          variant="outline"
+          className="size-9 shrink-0 transition-none"
+          aria-label={localize('com_ui_admin_settings')}
+        >
+          <ShieldEllipsis className="size-4" aria-hidden="true" />
+        </Button>
+      }
+    />
   );
 
   return (

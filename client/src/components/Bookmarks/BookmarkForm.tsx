@@ -91,7 +91,7 @@ const BookmarkForm = ({
       <div className="space-y-4">
         {/* Tag name input */}
         <div className="space-y-2">
-          <Label htmlFor="bookmark-tag" className="text-sm font-medium">
+          <Label variant="field" htmlFor="bookmark-tag">
             {localize('com_ui_bookmarks_title')}
           </Label>
           <Input
@@ -124,11 +124,7 @@ const BookmarkForm = ({
 
         {/* Description textarea */}
         <div className="space-y-2">
-          <Label
-            id="bookmark-description-label"
-            htmlFor="bookmark-description"
-            className="text-sm font-medium"
-          >
+          <Label variant="field" id="bookmark-description-label" htmlFor="bookmark-description">
             {localize('com_ui_bookmarks_description')}
           </Label>
           <TextareaAutosize

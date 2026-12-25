@@ -25,7 +25,7 @@ export default function BookmarkTile({
       ref={ref}
       data-bookmark={bookmark._id}
       className={cn(
-        'grid cursor-move rounded-2xl',
+        'grid cursor-move grid-cols-1 rounded-2xl',
         isOver && 'ring-border-heavy ring-2',
         isDragging && 'opacity-50',
       )}
