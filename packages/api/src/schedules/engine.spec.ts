@@ -1322,6 +1322,86 @@ describe('one-time schedules', () => {
   });
 });
 
+describe('repeating schedules that end', () => {
+  const inHours = (hours: number) => new Date(Date.now() + hours * 60 * 60_000);
+  /** One that runs every hour, due a minute ago, with an end `hours` from now. */
+  const ending = (hours: number, over: Partial<FireableSchedule> = {}) =>
+    makeClaimedSchedule({
+      cadence: { frequency: 'cron', expression: '0 * * * *' },
+      endsAt: inHours(hours),
+      nextRunAt: inHours(-1 / 60),
+      ...over,
+    });
+
+  it('fires the last run and leaves nothing armed behind it', async () => {
+    const methods = makeMethods(ending(0));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).toHaveBeenCalled();
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+    for (const [, next] of methods.advanceSchedule.mock.calls as unknown[][]) {
+      expect(next).toBeNull();
+    }
+  });
+
+  it('keeps the last run due when starting it fails', async () => {
+    const methods = makeMethods(ending(0));
+    const agentAccess = jest.fn(async () => {
+      throw new Error('mongo unavailable');
+    });
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+    expect(methods.advanceSchedule).not.toHaveBeenCalled();
+  });
+
+  it('finishes one whose last run was missed, which its history says', async () => {
+    const methods = makeMethods(ending(-1, { nextRunAt: inHours(-2) }));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-1');
+    expect(methods.disableSchedule).not.toHaveBeenCalled();
+  });
+
+  it('goes on after a missed run while others are left', async () => {
+    const methods = makeMethods(ending(24, { nextRunAt: inHours(-2) }));
+    await tickOnce(makeDeps(methods));
+    expect(methods.finishSchedule).not.toHaveBeenCalled();
+    const [, next] = methods.advanceSchedule.mock.calls[0] as unknown as [string, Date];
+    const latestStart = Date.now() - LIMITS.startWithinMinutes * 60_000;
+    expect(next.getTime()).toBeGreaterThan(latestStart);
+  });
+
+  it('does not fire a run that an older replica armed past the end', async () => {
+    const methods = makeMethods(ending(-1));
+    const agentAccess = jest.fn(async () => 'ok' as const);
+    await tickOnce(makeDeps(methods, { agentAccess }));
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.recordPendingMissed).not.toHaveBeenCalled();
+  });
+
+  it('goes back to no earlier run when it gives up one past the end', async () => {
+    const cadence = { frequency: 'cron' as const, expression: '* * * * *' };
+    const late = ending(-10 / 60, { cadence, nextRunAt: inHours(-5 / 60) });
+    const methods = makeMethods(late);
+    await tickOnce(makeDeps(methods));
+    expect(methods.advanceSchedule.mock.calls.map(([, next]) => next)).toEqual([null]);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+  });
+
+  it('are finished by the sweep once no run is left, and armed where one is', async () => {
+    const over = ending(-1, { id: 'over', nextRunAt: undefined });
+    const open = ending(24, { id: 'open', nextRunAt: undefined });
+    const methods = makeMethods(makeClaimedSchedule());
+    methods.getEndedSchedules.mockResolvedValue([over, open]);
+    await reconcileOnce(makeDeps(methods));
+    expect(new Set(methods.finishSchedule.mock.calls.map(([id]) => id))).toEqual(new Set(['over']));
+    expect(methods.armSchedule).toHaveBeenCalledWith('open', expect.any(Date));
+  });
+});
+
 describe('runTick at capacity', () => {
   const held = () => ({
     ...makeMethods(makeClaimedSchedule()),

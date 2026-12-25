@@ -22,6 +22,8 @@ export type ScheduleFormValues = {
   daysOfWeek: number[];
   /** The day of a one-time run, as `YYYY-MM-DD` in the schedule's zone. */
   date: string;
+  /** The last day a repeating schedule runs, in its zone; `''` means it has none. */
+  endDate: string;
   /** Only read when `frequency` is `cron`; held across a switch away and back so a
    *  user who tries a preset does not lose the expression they typed. */
   expression: string;
@@ -73,6 +75,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
       minute: 0,
       daysOfWeek: DEFAULT_WEEKLY_DAYS,
       date,
+      endDate: '',
       expression: DEFAULT_CRON,
       timezone: localTimezone,
       mcpStrict: false,
@@ -90,6 +93,10 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
     timezone: schedule.timezone || localTimezone,
     mcpStrict: schedule.mcpStrict === true,
     date,
+    endDate:
+      schedule.endsAt == null
+        ? ''
+        : toDateValue(new Date(schedule.endsAt), schedule.timezone || localTimezone),
   };
   const cadence = schedule.cadence;
   if (isOnceCadence(cadence)) {
@@ -139,6 +146,13 @@ type CadenceFormValues = Pick<
 >;
 
 const pad = (value: number): string => String(value).padStart(2, '0');
+
+/** The end of the chosen day, so that a run on that day still happens. Null where none is chosen. */
+export const buildEnd = ({
+  endDate,
+  timezone,
+}: Pick<ScheduleFormValues, 'endDate' | 'timezone'>): string | null =>
+  endDate === '' ? null : (localInstant(`${endDate}T23:59`, timezone)?.toISOString() ?? null);
 
 /** Null only for a one-time schedule whose date is missing or not a real one. */
 export const buildCadence = (values: CadenceFormValues): TScheduleCadence | null => {

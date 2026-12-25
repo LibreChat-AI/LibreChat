@@ -541,8 +541,8 @@ interface:
   #   minIntervalMinutes: 60
   #   # Schedules that run once. One that could not start in time still runs
   #   # up to `lateMinutes` later (0-10080), and is otherwise shown as missed. Finished
-  #   # schedules leave Automations after `keepDays` (1-3650), which cannot be overridden per role or
-  #   # user. They do not count toward `maxPerUser`.
+  #   # schedules, and repeating ones that reached their last day, leave Automations after `keepDays`
+  #   # (1-3650), which cannot be overridden per role or user. They do not count toward `maxPerUser`.
   #   once:
   #     lateMinutes: 1440
   #     keepDays: 30
@@ -1467,6 +1467,8 @@ endpoints:
   #   schedule:
   #     maxPerChat: 5           # Unfinished schedules per chat (default: 5)
   #     minIntervalMinutes: 60  # Shortest time between two runs (default: none)
+  #     maxDays: 90             # Days ahead a run may be; a repeating schedule ends by then
+  #                             # (default: no limit)
   #     # Let runs started by a schedule or an event create and cancel schedules too. Creating
   #     # also needs `create_schedule` in `toolApproval.allow`. Default: false.
   #     unattended: false

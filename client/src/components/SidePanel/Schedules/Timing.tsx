@@ -241,6 +241,23 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
               />
             </div>
           </RowHead>
+          {cadence.canEnd && (
+            <RowHead
+              id="schedule-end-label"
+              label={localize('com_ui_schedule_ends')}
+              info={localize('com_ui_schedule_ends_hint')}
+            >
+              <div className="w-44 shrink-0">
+                <DateField
+                  f={f}
+                  id="schedule-end"
+                  name="endDate"
+                  labelledBy="schedule-end-label"
+                  describedBy={cadence.endError ? 'schedule-cadence-message' : undefined}
+                />
+              </div>
+            </RowHead>
+          )}
         </Rows>
       </div>
       <div className="border-border-light mt-1 flex flex-col gap-1 border-t pt-3 text-sm">

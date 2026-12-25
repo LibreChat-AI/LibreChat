@@ -11,11 +11,12 @@ import type {
   ScheduleAuthorization,
   ScheduledMCPEnrollment,
 } from 'librechat-data-provider';
-import type { ScheduleMethods, ISchedule } from '@librechat/data-schemas';
+import type { ScheduleMethods, StoredCadence, ISchedule } from '@librechat/data-schemas';
 import type { ScheduleUserContext, ScheduleMCPPreflight, ScheduleLimits } from './types';
 import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ServerRequest } from '~/types';
 import {
+  hasEnd,
   onceAt,
   storeCadence,
   isValidTimezone,
@@ -119,7 +120,7 @@ export const ABORTED: Refusal = refuse(499, 'aborted', {});
 export const FILES_NOT_KEPT: Refusal = refuse(500, 'unavailable', {
   error: 'Failed to retain schedule attachments',
 });
-/** The moment of a one-time schedule is already behind. */
+/** The moment of a one-time schedule is already behind, or no run is left before the end. */
 export const TIME_PASSED: Refusal = refuse(400, 'time_passed', {
   error: 'The schedule has no run left: its time has passed',
   code: 'time_passed',
@@ -194,6 +195,11 @@ async function compensateLateCreate(
   return marked != null;
 }
 
+/** The end a schedule is stored with. One that runs once ends with its run. */
+export function readEnd(cadence: StoredCadence, endsAt?: string | null): Date | undefined {
+  return endsAt == null || onceAt(cadence) != null ? undefined : new Date(endsAt);
+}
+
 /** Bounded attempts to extend the upload hold on a schedule's attachments. */
 const FILE_RETAIN_ATTEMPTS = 3;
 const DAY_MS = 24 * 60 * 60_000;
@@ -231,6 +237,7 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     // digest that no longer matches and be refused as key reuse.
     cadence: digestCadence(payload.cadence),
     file_ids: payload.file_ids ?? null,
+    ...(payload.endsAt !== undefined && { endsAt: payload.endsAt }),
     // `!== undefined`, NOT `!= null`: an OMITTED field still digests byte-identically
     // to a payload from before project scope existed, so an in-flight create retried
     // across the upgrade matches its own row — but an explicit `null` is a different
@@ -629,6 +636,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
           cadence: existing.cadence,
           timezone: existing.timezone,
           scheduleId: existing.id,
+          endsAt: existing.endsAt,
         });
         if (next != null) {
           try {
@@ -745,9 +753,15 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
     const untimely = checkTiming(payload.cadence, payload.timezone, limits);
     if (untimely) return { ok: false, error: untimely };
     const cadence = storeCadence(payload.cadence, payload.timezone);
-    const next = computeNextRunAt({ cadence, timezone: payload.timezone, scheduleId: id });
+    const endsAt = readEnd(cadence, payload.endsAt);
+    const next = computeNextRunAt({
+      cadence,
+      timezone: payload.timezone,
+      scheduleId: id,
+      endsAt,
+    });
     // Also for one created turned off: with its time gone it could never be turned on.
-    if (next == null && onceAt(cadence) != null) return { ok: false, error: TIME_PASSED };
+    if (next == null && hasEnd({ cadence, endsAt })) return { ok: false, error: TIME_PASSED };
     const nextRunAt = payload.enabled ? next : undefined;
     // Retain attachments BEFORE creating, so a persisted (claimable) schedule never
     // references uploads still eligible for TTL expiry: that leaves no create-then-
@@ -776,6 +790,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
           ...fields,
           ...consent,
           cadence,
+          endsAt,
           ...(source && { origin: { conversationId: source.conversationId } }),
           chatProjectId: project.value,
           id,

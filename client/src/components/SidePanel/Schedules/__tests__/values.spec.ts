@@ -1,5 +1,5 @@
 import type { TSchedule } from 'librechat-data-provider';
-import { buildCadence, getDefaultValues } from '../values';
+import { buildCadence, buildEnd, getDefaultValues } from '../values';
 
 const row = (over: Partial<TSchedule>): TSchedule => ({
   id: 'sched-1',
@@ -37,5 +37,18 @@ describe('one-time schedules in the form', () => {
   it('starts a new one on a time that is still ahead', () => {
     const cadence = buildCadence({ ...getDefaultValues(), frequency: 'once' });
     expect(cadence?.frequency === 'once' && Date.parse(cadence.at) > Date.now()).toBe(true);
+  });
+});
+
+describe('the last day of a repeating schedule', () => {
+  it('includes that whole day in the schedule zone', () => {
+    const end = buildEnd({ endDate: '2099-07-02', timezone: 'Asia/Tokyo' });
+    expect(end).toBe('2099-07-02T14:59:00.000Z');
+    expect(getDefaultValues(row({ endsAt: end ?? undefined })).endDate).toBe('2099-07-02');
+  });
+
+  it('is absent when none is chosen', () => {
+    expect(buildEnd({ endDate: '', timezone: 'UTC' })).toBeNull();
+    expect(getDefaultValues(row({})).endDate).toBe('');
   });
 });

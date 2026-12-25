@@ -1,11 +1,16 @@
 import {
   SUBSCRIBE,
+  scheduleReason,
   CREATE_SCHEDULE,
   AgentCapabilities,
-  SCHEDULE_AGENT_LABEL,
   SUBSCRIBE_AGENT_LABEL,
 } from 'librechat-data-provider';
-import type { TAgentsEndpoint, TToolApprovalPolicy } from 'librechat-data-provider';
+import type {
+  Agent,
+  TAgentsEndpoint,
+  TAutomationLimits,
+  TToolApprovalPolicy,
+} from 'librechat-data-provider';
 import type { HookCallback, LCTool } from '@librechat/agents';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
@@ -26,6 +31,7 @@ import {
 } from '~/schedules/names';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
+import { resolveScheduleToolLimits } from './settings';
 
 type Roots = readonly (ToolHolder | null | undefined)[];
 
@@ -52,8 +58,15 @@ export interface AutomationToolFamily {
   /** Every tool that changes something. */
   writes: readonly string[];
   descriptions: Readonly<Record<string, string>>;
-  /** Starts the question, before the name of the agent. */
-  label: string;
+  /** Words the question about a call of `asks`. */
+  reason: (
+    agent: string,
+    call: {
+      input: Record<string, unknown>;
+      config: RunApprovalInput['config'];
+      limits?: TAutomationLimits;
+    },
+  ) => string;
   isOwn: (definition: Pick<LCTool, 'name' | 'description'> | undefined) => boolean;
 }
 
@@ -62,7 +75,15 @@ export const SCHEDULE_FAMILY: AutomationToolFamily = {
   asks: CREATE_SCHEDULE,
   writes: SCHEDULE_WRITE_TOOL_NAMES,
   descriptions: SCHEDULE_TOOL_DESCRIPTIONS,
-  label: SCHEDULE_AGENT_LABEL,
+  /** The person approves an end that the server adds, so the question names it. It is counted
+   *  from the approval, so it is the same when a paused run asks again. */
+  reason: (agent, { input, config, limits }) =>
+    scheduleReason(
+      agent,
+      input.cron != null && input.until == null
+        ? resolveScheduleToolLimits(config?.schedule, limits).maxDays
+        : undefined,
+    ),
   isOwn: isScheduleTool,
 };
 
@@ -71,7 +92,7 @@ export const SUBSCRIBE_FAMILY: AutomationToolFamily = {
   asks: SUBSCRIBE,
   writes: SUBSCRIBE_WRITE_TOOL_NAMES,
   descriptions: SUBSCRIBE_TOOL_DESCRIPTIONS,
-  label: SUBSCRIBE_AGENT_LABEL,
+  reason: (agent) => `${SUBSCRIBE_AGENT_LABEL}${agent}`,
   isOwn: isSubscribeTool,
 };
 
@@ -131,28 +152,29 @@ export function resolveRunApproval(input: RunApprovalInput): AgentBuilderRunAppr
 
 /**
  * Words the question for a new automation, or undefined for a run that asks about none: it names
- * the agent that will run, which the call's arguments do not. It offers no edited call, so what
- * runs is what the person read; a changed request is a new call, which asks again.
+ * the agent that will run and an end that the server adds, which the call's arguments do not. It
+ * offers no edited call, so what runs is what the person read; a changed request is a new call,
+ * which asks again.
  */
 export function createAutomationReview(
   asks: readonly string[],
-  nameOf: (agentId: string | undefined) => string | null | undefined,
+  agentOf: (
+    agentId: string | undefined,
+  ) => Pick<Partial<Agent>, 'name' | 'tool_options'> | undefined,
+  config?: RunApprovalInput['config'],
 ): HookCallback<'PreToolUse'> | undefined {
-  const labels = new Map(
-    FAMILIES.filter((family) => asks.includes(family.asks)).map((family) => [
-      family.asks,
-      family.label,
-    ]),
-  );
-  if (labels.size === 0) return undefined;
-  return ({ toolName, executingAgentId }) => {
-    const label = labels.get(toolName);
-    if (label == null) return {};
-    const agent = nameOf(executingAgentId) || executingAgentId;
+  const families = FAMILIES.filter((family) => asks.includes(family.asks));
+  if (families.length === 0) return undefined;
+  return ({ toolName, toolInput: input, executingAgentId }) => {
+    const family = families.find((candidate) => candidate.asks === toolName);
+    if (family == null) return {};
+    const agent = agentOf(executingAgentId);
+    const name = agent?.name || executingAgentId;
+    const limits = agent?.tool_options?.[family.capability]?.limits;
     return {
       decision: 'ask',
       allowedDecisions: ['approve', 'reject', 'respond'],
-      ...(agent && { reason: `${label}${agent}` }),
+      ...(name && { reason: family.reason(name, { input, config, limits }) }),
     };
   };
 }

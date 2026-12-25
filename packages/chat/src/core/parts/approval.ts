@@ -1,7 +1,7 @@
 import {
   skillEditTitle,
   skillChangeTitle,
-  SCHEDULE_AGENT_LABEL,
+  readScheduleReason,
   SUBSCRIBE_AGENT_LABEL,
   SCHEDULE_APPROVAL_REASON,
   HOOK_FAILURE_APPROVAL_REASON,
@@ -32,6 +32,8 @@ export interface ApprovalPreview {
   skill?: string;
   /** When and where a proposed schedule runs; `target` is its name and `body` its prompt. */
   schedule?: ScheduleRequest;
+  /** Days after which the server ends the proposed schedule, where the call itself names no end. */
+  days?: number;
   /** What a chat would follow; `target` names it and `body` is what the agent is to do. */
   subscribe?: SubscribeRequest;
   /** The agent a proposed schedule or subscription runs. */
@@ -310,11 +312,11 @@ export function buildApprovalPreview(
     automation != null
       ? { body: revealControlCharacters(rawBody), truncated: false }
       : boundPreview(rawBody, remainingBudget);
-  const label = schedule != null ? SCHEDULE_AGENT_LABEL : SUBSCRIBE_AGENT_LABEL;
+  const reason = schedule != null ? readScheduleReason(boundedDescription?.label) : undefined;
   const agent =
-    automation != null && boundedDescription?.label.startsWith(label)
-      ? boundedDescription.label.slice(label.length)
-      : undefined;
+    subscribe != null && boundedDescription?.label.startsWith(SUBSCRIBE_AGENT_LABEL)
+      ? boundedDescription.label.slice(SUBSCRIBE_AGENT_LABEL.length)
+      : reason?.agent;
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {
@@ -325,6 +327,7 @@ export function buildApprovalPreview(
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
     ...(skill != null && { skill }),
     ...(schedule != null && { schedule }),
+    ...(reason?.days != null && { days: reason.days }),
     ...(subscribe != null && { subscribe }),
     ...(agent != null && { agent }),
     body: boundedBody.body,

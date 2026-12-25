@@ -1,4 +1,4 @@
-import { SCHEDULE_AGENT_LABEL } from 'librechat-data-provider';
+import { scheduleReason, SCHEDULE_AGENT_LABEL } from 'librechat-data-provider';
 import { buildApprovalPreview, buildApprovalPreviews } from '../approval';
 
 describe('buildApprovalPreview', () => {
@@ -299,6 +299,13 @@ describe('a proposed schedule', () => {
       });
     const named = describe(`${SCHEDULE_AGENT_LABEL}Release\u202e helper`);
     expect(named).toMatchObject({ agent: 'Release\\u202e helper', description: undefined });
+    expect(named.days).toBeUndefined();
+    for (const days of [1, 90]) {
+      expect(describe(scheduleReason('Ends within 5 days. Agent: X', days))).toMatchObject({
+        days,
+        agent: 'Ends within 5 days. Agent: X',
+      });
+    }
     expect(describe('Policy says so')).toMatchObject({ description: 'Policy says so' });
     expect(describe('Policy says so').agent).toBeUndefined();
   });

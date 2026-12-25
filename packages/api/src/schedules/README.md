@@ -468,7 +468,7 @@ remain retained until an operator can confirm termination; elapsed time or a mis
 heartbeat must never substitute for that proof. This is an activation/operations gate,
 not a new managed infrastructure requirement or an authorization bypass.
 
-# One-time schedules
+# Schedules that end
 
 A one-time schedule is stored as a yearly cron expression plus the exact moment (`cadence.at`).
 A replica from before one-time schedules reads the expression as an ordinary cron cadence, so it
@@ -491,9 +491,16 @@ After that it is finished with `disabledReason: 'missed'`, and its history shows
 A run that starts five minutes late or more is told its planned time and how late it is, at the
 end of its prompt, and Automations shows it as late.
 
+A repeating schedule with `endsAt` runs its last occurrence at or before that moment. The jitter
+is added afterwards, so that run may start up to two minutes later. The schedule is finished as
+soon as its last run settles, which can be before `endsAt`. A replica that does not know `endsAt`
+may arm a run past it; a current replica that claims the run finishes the schedule instead, and
+`getEndedSchedules` finds it once the end is behind. The list answers `limits.ends`, because an
+older server drops the field without a word.
+
 A finished schedule is turned off, has `finishedAt`, and gives its slot back. It is removed with
 its run history after `interface.schedules.once.keepDays`; the chats stay. Turning it on again
-with a new time claims a slot again.
+with a new time or a later end claims a slot again.
 
 # Schedules an agent makes
 
