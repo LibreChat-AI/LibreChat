@@ -2,7 +2,14 @@ import { memo, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { useAtom, useStore } from 'jotai';
 import { flushSync, createPortal } from 'react-dom';
 import { Mic, TextQuote, MessagesSquare } from 'lucide-react';
-import { cn, Spinner, useLocalize, useToastContext, usePortalContainer } from '@librechat/client';
+import {
+  cn,
+  Spinner,
+  useLocalize,
+  TooltipAnchor,
+  useToastContext,
+  usePortalContainer,
+} from '@librechat/client';
 import type { MouseEvent, PointerEvent, KeyboardEvent, NamedExoticComponent } from 'react';
 import type { UseReplyDictation } from './Reply';
 import type { Reading } from './range';
@@ -519,15 +526,19 @@ function SelectionMenu({
           <span className="truncate">{localize('com_ui_quote')}</span>
         </button>
         {canDictate && (
-          <button
-            type="button"
-            data-action="dictate"
-            className={cn(itemClassName, 'shrink-0')}
-            aria-label={localize('com_ui_dictate_reply')}
-            title={localize('com_ui_dictate_reply')}
-          >
-            <Mic className="size-4" aria-hidden="true" />
-          </button>
+          <TooltipAnchor
+            description={localize('com_ui_dictate_reply')}
+            render={
+              <button
+                type="button"
+                data-action="dictate"
+                className={cn(itemClassName, 'shrink-0')}
+                aria-label={localize('com_ui_dictate_reply')}
+              >
+                <Mic className="size-4" aria-hidden="true" />
+              </button>
+            }
+          />
         )}
       </div>
       {target && (

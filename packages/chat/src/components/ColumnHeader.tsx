@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { GitBranchPlus } from 'lucide-react';
-import { cn, useLocalize, disabledInkClasses } from '@librechat/client';
+import { cn, useLocalize, TooltipAnchor, disabledInkClasses } from '@librechat/client';
 import {
   getModelLabel,
   EModelEndpoint,
@@ -69,27 +69,31 @@ function BranchButton({
   const unavailable = !messageId || !agentId || isSubmitting;
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        if (!unavailable && !pending) {
-          branch({ messageId, agentId });
-        }
-      }}
-      disabled={unavailable || pending}
-      className={cn(
-        'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-        'text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors',
-        'focus:ring-border-medium focus:ring-2 focus:ring-offset-1 focus:outline-hidden',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        disabledInkClasses,
-        unavailable && 'invisible',
-      )}
-      aria-label={localize('com_ui_branch_message')}
-      title={localize('com_ui_branch_message')}
-    >
-      <GitBranchPlus className="h-4 w-4" aria-hidden="true" />
-    </button>
+    <TooltipAnchor
+      description={localize('com_ui_branch_message')}
+      render={
+        <button
+          type="button"
+          onClick={() => {
+            if (!unavailable && !pending) {
+              branch({ messageId, agentId });
+            }
+          }}
+          disabled={unavailable || pending}
+          className={cn(
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+            'text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors',
+            'focus:ring-border-medium focus:ring-2 focus:ring-offset-1 focus:outline-hidden',
+            'disabled:cursor-not-allowed disabled:opacity-50',
+            disabledInkClasses,
+            unavailable && 'invisible',
+          )}
+          aria-label={localize('com_ui_branch_message')}
+        >
+          <GitBranchPlus className="h-4 w-4" aria-hidden="true" />
+        </button>
+      }
+    />
   );
 }
 
