@@ -50,6 +50,7 @@ import type {
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
+import type { BalanceAgentLookup } from '../agents/a2a/context';
 import type { RunBalanceStore } from '../middleware/runBalance';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
@@ -165,6 +166,7 @@ export async function recordExpiredScheduleApproval(
 export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
+    getAgent?: BalanceAgentLookup;
     getRoleByName: (
       role?: string,
     ) => Promise<{ permissions?: Record<string, Record<string, boolean | undefined>> } | null>;
@@ -730,7 +732,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: createRunBalanceCheck(deps),
+    isOutOfBalance: createRunBalanceCheck({ ...deps, getAgent: deps.methods.getAgent }),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.

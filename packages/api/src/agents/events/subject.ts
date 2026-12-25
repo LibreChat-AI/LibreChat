@@ -446,7 +446,7 @@ export function createSubscriptionHost(deps: {
    * the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
-  isOutOfBalance?: (owner: IUser) => Promise<boolean>;
+  isOutOfBalance?: (owner: IUser, agentId?: string) => Promise<boolean>;
   stops?: Pick<EventStops, 'covers' | 'cutoff'>;
   /** The claims subscriptions hold on their groups' conversations. */
   watches?: Pick<Watches, 'list' | 'remove'>;
@@ -1453,7 +1453,7 @@ export function createSubscriptionHost(deps: {
       await accountSkip(existing.revision);
       return true;
     }
-    if (!(await check(owner))) return false;
+    if (!(await check(owner, subscription.agentId))) return false;
 
     const [connection, allowed] = await Promise.all([
       deps.getConnection(subscription.connection),
