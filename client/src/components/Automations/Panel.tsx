@@ -39,6 +39,7 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { TileSkeletons } from '~/components/Workspace/Skeletons';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
@@ -81,6 +82,10 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
 }
 
 function ListSkeleton() {
+  const workspace = useWorkspace();
+  if (workspace) {
+    return <TileSkeletons lines={1} />;
+  }
   return (
     <div className="flex flex-col gap-1 px-2">
       {Array.from({ length: 5 }, (_, index) => (
@@ -835,7 +840,7 @@ function AvailableAutomations({
         titleId={titleId}
         action={headerAction}
         search={
-          items.length > 0 ? (
+          loading || items.length > 0 ? (
             <div role="search">
               <FilterInput
                 inputId="automations-panel-filter"

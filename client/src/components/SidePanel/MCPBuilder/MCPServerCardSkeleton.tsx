@@ -1,7 +1,14 @@
 import { Skeleton } from '@librechat/client';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { TileSkeletons } from '~/components/Workspace/Skeletons';
 
-/** Mirrors MCPServerCard: square icon, then name over description */
+/** Mirrors MCPServerCard: tiles on the page; in the side panel a square icon, then name over
+ *  description */
 export default function MCPServerCardSkeleton({ count = 5 }: { count?: number }) {
+  const workspace = useWorkspace();
+  if (workspace) {
+    return <TileSkeletons lines={1} />;
+  }
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">
       {Array.from({ length: count }, (_, i) => (

@@ -14,6 +14,7 @@ jest.mock('@librechat/client', () => ({
     </div>
   ),
   Spinner: () => <div data-testid="spinner" />,
+  Skeleton: () => <div data-testid="skeleton" />,
   Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   SectionIcons: { chats: () => null },
 }));
@@ -171,7 +172,7 @@ describe('workspace chat list', () => {
 
   it('asks again when a page held no chats, and not while suspended or failed', () => {
     const waiting = renderList({ conversations: [] });
-    expect(screen.getByTestId('spinner')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
     expect(waiting.props.onLoadMore).toHaveBeenCalled();
     waiting.unmount();
     for (const over of [{ suspended: true }, { isError: true }, { isLoading: true }]) {

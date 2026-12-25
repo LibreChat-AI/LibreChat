@@ -351,6 +351,12 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     return (
       <>
         {back(localize('com_ui_project'))}
+        {/* As wide as the page's actions, so on a phone the row they take is there from the start. */}
+        {!panel && (
+          <WorkspaceActions>
+            <Skeleton className="h-9 w-48 rounded-lg" aria-hidden="true" />
+          </WorkspaceActions>
+        )}
         <ProjectWorkspaceSkeleton panel={Boolean(panel)} label={localize('com_ui_loading')} />
       </>
     );

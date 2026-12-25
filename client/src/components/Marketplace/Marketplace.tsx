@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Button, Skeleton, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
+import { Button, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -23,6 +23,7 @@ import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/M
 import { WorkspaceActions, WorkspaceSearch } from '~/components/Workspace/presentation';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
+import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import SearchBar from '~/components/Agents/SearchBar';
@@ -67,18 +68,15 @@ function ReviewDot() {
 /** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
 const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
 
-/** The list's shape while it loads: a header row and listing rows, announced once. */
+/** The list's shape while it loads, announced once. */
 function Skeletons() {
   const localize = useLocalize();
   return (
-    <div className="flex flex-col gap-2" aria-busy="true">
+    <div aria-busy="true">
       <span className="sr-only" role="status">
         {localize('com_ui_loading')}
       </span>
-      <Skeleton className="h-8 w-full" />
-      {Array.from({ length: 6 }, (_, index) => (
-        <Skeleton key={index} className="h-12" />
-      ))}
+      <TableSkeletons listing />
     </div>
   );
 }

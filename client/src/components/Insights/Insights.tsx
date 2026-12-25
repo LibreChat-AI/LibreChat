@@ -41,7 +41,7 @@ function Loading({ panel }: { panel: boolean }) {
           <Skeleton key={index} className="h-28 rounded-xl @xl/insights:h-40" />
         ))}
       </div>
-      <Skeleton className="h-72 rounded-xl @xl/insights:h-96" />
+      <Skeleton className="h-72 rounded-xl @xl/insights:h-84" />
       <div className="grid gap-3 @4xl/insights:grid-cols-3">
         {Array.from({ length: 3 }, (_, index) => (
           <Skeleton key={index} className="h-80 rounded-xl" />
@@ -167,7 +167,17 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
+  const loading = access.isLoading || (scopes.length > 0 && insights.isLoading);
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
+  /** Its place in the bar is held while the names load; on a phone it has a row of its own. */
+  const scopeSlot =
+    scope ??
+    (loading ? (
+      <Skeleton
+        className={cn('rounded-lg', narrow ? 'h-11 w-full' : 'h-9 w-60')}
+        aria-hidden="true"
+      />
+    ) : null);
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
@@ -293,7 +303,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         title={localize('com_insights_title')}
         titleId={headingId}
         action={workspace && !mobile ? <Period locale={locale} /> : undefined}
-        search={workspace ? scope : undefined}
+        search={workspace ? scopeSlot : undefined}
         className={workspace ? '-mb-4' : undefined}
       >
         {narrow && (
@@ -303,10 +313,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
           </div>
         )}
       </PanelHeader>
-      <PanelContent
-        isLoading={access.isLoading || (scopes.length > 0 && insights.isLoading)}
-        skeleton={<Loading panel={panel} />}
-      >
+      <PanelContent isLoading={loading} skeleton={<Loading panel={panel} />}>
         {renderContent()}
       </PanelContent>
     </div>

@@ -7,6 +7,7 @@ import {
   Spinner,
   Skeleton,
   TableRow,
+  TableCell,
   TableBody,
   TableHead,
   TableHeader,
@@ -25,6 +26,8 @@ import { cn } from '~/utils';
 import Jobs from './Jobs';
 import Item from './Item';
 
+const blank = <Skeleton className="h-3 w-14 rounded" />;
+
 function Queue() {
   const localize = useLocalize();
   const query = useReviewQueueQuery(true);
@@ -33,15 +36,75 @@ function Queue() {
   /** A minute bucket, so a row's memo holds between renders. */
   const now = Math.floor(Date.now() / 60000) * 60000;
 
+  const head = (
+    <TableHeader filled={false}>
+      <TableRow interactive={false}>
+        <TableHead size="compact">{localize('com_ui_name')}</TableHead>
+        <TableHead size="compact" className="hidden w-32 md:table-cell">
+          {localize('com_marketplace_kind_filter')}
+        </TableHead>
+        <TableHead size="compact" className="hidden w-32 lg:table-cell">
+          {localize('com_marketplace_author')}
+        </TableHead>
+        <TableHead size="compact" className="hidden w-24 sm:table-cell">
+          {localize('com_marketplace_version')}
+        </TableHead>
+        <TableHead size="compact" className="hidden w-32 md:table-cell">
+          {localize('com_marketplace_submitted')}
+        </TableHead>
+        <TableHead size="compact" className="hidden w-40 lg:table-cell">
+          {localize('com_marketplace_status')}
+        </TableHead>
+        <TableHead size="compact" className="w-28">
+          <span className="sr-only">{localize('com_marketplace_actions')}</span>
+        </TableHead>
+      </TableRow>
+    </TableHeader>
+  );
+
   if (query.isLoading) {
     return (
-      <div className="flex flex-col gap-2" aria-busy="true">
-        <Skeleton className="h-8 w-full" />
+      <div aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-12 w-full" />
-        <Skeleton className="h-12 w-full" />
+        <Table unwrapped className="w-full table-fixed" aria-hidden="true">
+          {head}
+          <TableBody>
+            {Array.from({ length: 3 }, (_, index) => (
+              <TableRow key={index} interactive={false}>
+                <TableCell size="compact">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="size-9 shrink-0 rounded-lg" />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <Skeleton className="h-3.5 w-40 max-w-[70%] rounded" />
+                      <Skeleton className="h-3 w-56 max-w-[90%] rounded" />
+                      <Skeleton className="h-3 w-24 rounded sm:hidden" />
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell size="compact" className="hidden md:table-cell">
+                  {blank}
+                </TableCell>
+                <TableCell size="compact" className="hidden lg:table-cell">
+                  {blank}
+                </TableCell>
+                <TableCell size="compact" className="hidden sm:table-cell">
+                  {blank}
+                </TableCell>
+                <TableCell size="compact" className="hidden md:table-cell">
+                  {blank}
+                </TableCell>
+                <TableCell size="compact" className="hidden lg:table-cell">
+                  {blank}
+                </TableCell>
+                <TableCell size="compact">
+                  <Skeleton className="ms-auto h-9 w-20 rounded-lg" />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </div>
     );
   }
@@ -65,29 +128,7 @@ function Queue() {
   return (
     <>
       <Table unwrapped className="w-full table-fixed">
-        <TableHeader filled={false}>
-          <TableRow interactive={false}>
-            <TableHead size="compact">{localize('com_ui_name')}</TableHead>
-            <TableHead size="compact" className="hidden w-32 md:table-cell">
-              {localize('com_marketplace_kind_filter')}
-            </TableHead>
-            <TableHead size="compact" className="hidden w-32 lg:table-cell">
-              {localize('com_marketplace_author')}
-            </TableHead>
-            <TableHead size="compact" className="hidden w-24 sm:table-cell">
-              {localize('com_marketplace_version')}
-            </TableHead>
-            <TableHead size="compact" className="hidden w-32 md:table-cell">
-              {localize('com_marketplace_submitted')}
-            </TableHead>
-            <TableHead size="compact" className="hidden w-40 lg:table-cell">
-              {localize('com_marketplace_status')}
-            </TableHead>
-            <TableHead size="compact" className="w-28">
-              <span className="sr-only">{localize('com_marketplace_actions')}</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
+        {head}
         <TableBody>
           {items.map((item) => (
             <Item key={item.versionId} item={item} now={now} />

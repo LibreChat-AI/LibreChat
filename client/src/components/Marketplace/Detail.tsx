@@ -386,7 +386,7 @@ export default function Detail() {
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-5 w-16" />
+        <Back />
         <div className="flex items-center gap-3">
           <Skeleton className="size-12 rounded-xl" />
           <Skeleton className="h-7 w-1/2" />
