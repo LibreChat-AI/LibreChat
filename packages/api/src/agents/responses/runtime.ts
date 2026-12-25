@@ -85,6 +85,7 @@ import { createResponseRetirement } from './retirement';
 import { isNothingToSendError } from '../remote/empty';
 import { collectReachableAgents } from '../traversal';
 import { copySubagentBuffers } from '../aggregation';
+import { cancelPausedA2ATasks } from '../a2a/run';
 import { readChatTurnState } from '../chat/state';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
@@ -265,6 +266,7 @@ export async function retireWorkerResponse(
     storage,
     getFileCipher,
     cleanupCheckpoint: cleanupResponseCheckpoint,
+    cancelPausedA2A: (tasks) => cancelPausedA2ATasks(tasks, (req as ServerRequest).config),
   });
   if ((await retire(record, record.responseId)) !== 'stopped')
     throw new Error('Background response retirement is pending');
@@ -521,6 +523,7 @@ export function createResponseExecutionRuntime(
             recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
+            cancelPausedA2A: (tasks) => cancelPausedA2ATasks(tasks, (req as ServerRequest).config),
           })(admission.record, admission.record.responseId);
           if (stopped !== 'stopped')
             throw new Error('Background response pause retirement is pending');

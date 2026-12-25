@@ -6,6 +6,7 @@ import { captureRunToolApprovalBindings, describeRememberedToolApprovals } from 
 import { captureCodeExecutionApprovalBinding } from '../execution';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { collectAllowAlwaysAliases } from './allow';
+import { getA2APausedTasks } from '../a2a/run';
 import { buildPendingAction } from './policy';
 
 export interface CaptureRunPendingActionInput {
@@ -56,6 +57,7 @@ export function captureRunPendingAction({
         payload.type === 'tool_approval' ? payload : undefined,
         aliases,
       ),
+      a2aPausedTasks: getA2APausedTasks(run),
     },
   );
   action.toolApprovalBindings = toolApprovalBindings;

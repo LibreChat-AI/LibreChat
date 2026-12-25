@@ -31,6 +31,12 @@ export interface A2ATurn {
   contextId?: string;
 }
 
+/** A remote A2A task waiting for an answer, kept server-side so Stop or expiry can cancel it. */
+export interface A2APausedTask {
+  runtimeId: string;
+  taskId: string;
+}
+
 export interface A2AModelInput {
   runtimeId: string;
   options: A2ARuntimeOptions;
@@ -46,6 +52,10 @@ export interface A2AModelInput {
   onContext?: (contextId: string) => void;
   /** Called when a new turn begins, and not when a paused one goes on. */
   onStart?: () => void;
+  /** Called when the remote task pauses for a user question or sign-in. */
+  onPause?: (task: A2APausedTask) => void;
+  /** Called when a previously paused remote task is resumed or withdrawn. */
+  onResume?: (task: A2APausedTask) => void;
 }
 
 /** How many runs this process has with each remote agent. */
@@ -215,6 +225,7 @@ export class A2AChatModel extends BaseChatModel {
     const { options, host } = this.input;
     const pause = readPause(messages);
     if (pause) {
+      this.input.onResume?.({ runtimeId: pause.runtimeId, taskId: pause.taskId });
       cancelA2ATask(await connectA2AAgent(options, host), pause.taskId, options.rpcTimeoutMs);
     }
     throw new A2ARunError(ErrorTypes.A2A_QUESTION_UNSUPPORTED);
@@ -245,6 +256,7 @@ export class A2AChatModel extends BaseChatModel {
     if (last?.getType() !== 'tool' || pause?.runtimeId !== runtimeId) {
       throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
     }
+    this.input.onResume?.({ runtimeId: pause.runtimeId, taskId: pause.taskId });
     this.input.onContext?.(pause.contextId);
     const answer = readAnswer(last.content);
     if (pause.auth && answer === DONE) return { type: 'attach', pause };
@@ -285,6 +297,7 @@ export class A2AChatModel extends BaseChatModel {
     if (text.length > MAX_QUESTION_CHARS) yield new AIMessageChunk({ content: `\n\n${text}` });
     const call = createCall(createCallId(), ASK_USER_QUESTION_TOOL_NAME, { questions: [card] });
     call.additional_kwargs = { a2a: pause };
+    this.input.onPause?.({ runtimeId: pause.runtimeId, taskId: pause.taskId });
     this.question = call;
   }
 

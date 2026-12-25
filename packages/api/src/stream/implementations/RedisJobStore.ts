@@ -96,6 +96,7 @@ import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
+import { parseA2APausedTasks } from '~/agents/a2a/run';
 import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
@@ -6483,6 +6484,7 @@ export class RedisJobStore implements IJobStoreV2 {
       contextUsage: data.contextUsage || undefined,
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
+      a2aPausedTasks: parseA2APausedTasks(data.a2aPausedTasks),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
       resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,

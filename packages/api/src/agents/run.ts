@@ -70,8 +70,8 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { AppConfig, IAgentFadingTier } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
+import type { A2ABinding, A2AChildHost, A2AFileHost, A2AParent, A2APausedTask, A2ATurn } from './a2a';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from '~/agents/hitl/hooks';
-import type { A2ABinding, A2AChildHost, A2AFileHost, A2AParent, A2ATurn } from './a2a';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
@@ -155,6 +155,15 @@ import {
   stripBackgroundFromToolDefinitions,
 } from '~/agents/background';
 import {
+  createA2ARun,
+  canA2AChildAsk,
+  describeA2AChild,
+  collectA2AChildren,
+  wrapSubagentContext,
+  createA2AChildInputs,
+  registerA2APausedTasks,
+} from './a2a';
+import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
   usesSubagentCompletionWakeups,
@@ -173,14 +182,6 @@ import {
   createContextPressure,
   resolveCompactionPolicy,
 } from './overflow';
-import {
-  createA2ARun,
-  canA2AChildAsk,
-  describeA2AChild,
-  collectA2AChildren,
-  wrapSubagentContext,
-  createA2AChildInputs,
-} from './a2a';
 import {
   resolveStreamLimits,
   resolveModelTransportTimeouts,
@@ -4318,6 +4319,7 @@ export async function createRun({
         })
       : [];
   const a2aChildren = collectA2AChildren(agents);
+  const a2aChildPauses = new Map<string, A2APausedTask>();
   /** Read when a call sets its child up, by which time the run knows whether it can wait. */
   const a2aChildHost: A2AChildHost = {
     canAsk: false,
@@ -4328,6 +4330,12 @@ export async function createRun({
     toolEnd: customHandlers?.[GraphEvents.TOOL_END],
     conversationId: conversationId ?? requestBody?.conversationId,
     onStart: (agentId) => agentUsage?.sdk(agentId, true),
+    onPause: (task) => {
+      a2aChildPauses.set(`${task.runtimeId}\0${task.taskId}`, task);
+    },
+    onResume: (task) => {
+      a2aChildPauses.delete(`${task.runtimeId}\0${task.taskId}`);
+    },
   };
   /** Read here, since the agent inputs below are built synchronously. */
   const summaryServiceKey = await loadSummaryServiceKey({
@@ -5521,6 +5529,7 @@ export async function createRun({
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
+  registerA2APausedTasks(run, a2aChildPauses);
 
   if (compactionControl != null) {
     try {

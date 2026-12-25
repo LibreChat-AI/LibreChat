@@ -1,20 +1,22 @@
 import { logger } from '@librechat/data-schemas';
 import { Providers, Run } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
+import type { A2ARuntimeOptions, TAgentsEndpoint } from 'librechat-data-provider';
 import type { AgentInputs, GenericTool, RunConfig } from '@librechat/agents';
-import type { A2ARuntimeOptions } from 'librechat-data-provider';
 import type { IAgentA2AContext } from '@librechat/data-schemas';
 import type { ToolInputValidationError } from '../toolValidation';
+import type { A2APausedTask, A2ATurn } from './model';
 import type { A2AFileHost } from './files';
-import type { A2ATurn } from './model';
 import type { A2AHost } from './card';
 import { createAskUserQuestionTool } from '../hitl/askUserQuestionTool';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { SdkAgentRuntimeError } from '../sdk';
 import { readA2AContext } from './context';
 import { createA2AFetch } from './fetch';
+import { connectA2AAgent } from './card';
 import { A2ARunError } from './errors';
 import { A2AChatModel } from './model';
+import { cancelA2ATask } from './task';
 import { StepCards } from './steps';
 import { A2AFiles } from './files';
 
@@ -50,6 +52,83 @@ export const a2aHost: A2AHost = {
 
 const models = new WeakMap<object, A2AChatModel>();
 const contexts = new WeakMap<object, IAgentA2AContext>();
+const pausedTasks = new WeakMap<object, Map<string, A2APausedTask>>();
+
+const pauseKey = ({ runtimeId, taskId }: A2APausedTask): string => `${runtimeId}\0${taskId}`;
+
+/** Tracks paused remote A2A tasks of a run (primary or subagent) so Stop or expiry can cancel them. */
+export function registerA2APausedTasks(run: object, tasks: Map<string, A2APausedTask>): void {
+  pausedTasks.set(run, tasks);
+}
+
+/** The paused remote A2A tasks waiting for an answer on this run, if any. */
+export function getA2APausedTasks(run: object | null | undefined): A2APausedTask[] | undefined {
+  if (run == null) return undefined;
+  const tasks = pausedTasks.get(run);
+  if (!tasks || tasks.size === 0) return undefined;
+  return [...tasks.values()];
+}
+
+/** Validates stored paused remote task references (from Redis or Mongo JSON). */
+export function parseA2APausedTasks(raw: unknown): A2APausedTask[] | undefined {
+  let value = raw;
+  if (typeof value === 'string') {
+    if (!value) return undefined;
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(value)) return undefined;
+  const tasks: A2APausedTask[] = [];
+  for (const item of value) {
+    if (
+      item != null &&
+      typeof item === 'object' &&
+      'runtimeId' in item &&
+      'taskId' in item &&
+      typeof item.runtimeId === 'string' &&
+      typeof item.taskId === 'string' &&
+      item.runtimeId.length > 0 &&
+      item.taskId.length > 0
+    ) {
+      tasks.push({ runtimeId: item.runtimeId, taskId: item.taskId });
+    }
+  }
+  return tasks.length > 0 ? tasks : undefined;
+}
+
+/**
+ * Tells each paused remote A2A agent to cancel its task. Fire-and-forget: returns immediately
+ * without waiting for the remote server, so an unresponsive agent never holds up Stop or expiry.
+ */
+export function cancelPausedA2ATasks(
+  tasks: readonly A2APausedTask[] | undefined,
+  appConfig:
+    | { endpoints?: { agents?: Pick<NonNullable<TAgentsEndpoint>, 'sdkRuntimes'> } }
+    | null
+    | undefined,
+  host: A2AHost = a2aHost,
+): void {
+  if (!tasks?.length) return;
+  const runtimes = appConfig?.endpoints?.agents?.sdkRuntimes;
+  if (!runtimes) return;
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    const key = pauseKey(task);
+    if (!task.runtimeId || !task.taskId || seen.has(key)) continue;
+    seen.add(key);
+    if (!Object.prototype.hasOwnProperty.call(runtimes, task.runtimeId)) continue;
+    const configured = runtimes[task.runtimeId];
+    if (!configured || !('a2a' in configured)) continue;
+    const { a2a: options } = configured;
+    void connectA2AAgent(options, host).then(
+      (agent) => cancelA2ATask(agent, task.taskId, options.rpcTimeoutMs),
+      (error) => host.log('debug', 'The paused remote task could not be canceled', error),
+    );
+  }
+}
 
 /** The remote context of a run, known from the first event on. It outlives a Stop or a failure. */
 export function getA2ARunContext(run: object | null | undefined): IAgentA2AContext | undefined {
@@ -126,6 +205,8 @@ export async function createA2ARun({
     if (context) contexts.set(run, context);
   };
   if (turn?.contextId) learn(turn.contextId);
+  const pauses = new Map<string, A2APausedTask>();
+  pausedTasks.set(run, pauses);
   const model = new A2AChatModel({
     host: a2aHost,
     turn,
@@ -136,6 +217,12 @@ export async function createA2ARun({
     runtimeId,
     files: exchange,
     steps: showSteps && options.showSteps ? new StepCards(run.Graph, options) : undefined,
+    onPause: (task) => {
+      pauses.set(pauseKey(task), task);
+    },
+    onResume: (task) => {
+      pauses.delete(pauseKey(task));
+    },
     onContext: (contextId) => {
       learn(contextId);
       onContext?.();

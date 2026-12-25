@@ -5,7 +5,7 @@ import type {
   FixedScheduleStopTarget,
   TriggerRuns,
 } from '@librechat/data-schemas';
-import type { TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
+import type { TAgentsEndpoint, TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
@@ -28,6 +28,7 @@ import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { cancelPausedA2ATasks } from './a2a/run';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -51,6 +52,7 @@ export interface StopGenerationInput {
   agents?: {
     toolApproval?: Parameters<typeof isHITLEnabled>[0];
     checkpointer?: Parameters<typeof captureAgentCheckpointGeneration>[1];
+    sdkRuntimes?: NonNullable<TAgentsEndpoint>['sdkRuntimes'];
   };
   interfaceConfig?: Parameters<MessageMethods['saveMessage']>[0]['interfaceConfig'];
   appConfig?: AssistantConfig;
@@ -429,6 +431,14 @@ export async function stopGeneration(
     abortResultUserMessageId: abortResult.jobData?.userMessage?.messageId,
     abortResultResponseMessageId: abortResult.jobData?.responseMessageId,
   });
+
+  cancelPausedA2ATasks(
+    abortResult.jobData?.a2aPausedTasks ??
+      abortResult.jobData?.pendingAction?.a2aPausedTasks ??
+      job.metadata?.a2aPausedTasks ??
+      job.metadata?.pendingAction?.a2aPausedTasks,
+    { endpoints: { agents } },
+  );
 
   // `beforePublish` has run: its partial-message and checkpoint writes have either landed
   // or failed. Acknowledge the Stop ONLY on success — that releases the owner's settlement

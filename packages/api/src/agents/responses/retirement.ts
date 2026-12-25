@@ -3,6 +3,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseCheckpointIdentity } from './checkpoint';
 import type { ResponseCompletionRecord } from './completion';
+import type { A2APausedTask } from '../a2a/model';
 import type { ResponseError } from './types';
 import {
   createResponseCompletion,
@@ -11,6 +12,7 @@ import {
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
 import { isReviewExpired, REVIEW_EXPIRED } from './expiry';
+import { parseA2APausedTasks } from '../a2a/run';
 import { responseTenantId } from './scope';
 import { pausedOutput } from './segments';
 
@@ -29,7 +31,24 @@ export interface ResponseRetirementDependencies {
   recoverTerminal?: (record: StoredResponseRecord) => Promise<ResponseCompletionRecord>;
   /** Frees what a saved decision holds for a worker that may never come. Must not throw. */
   releaseDecision?: (record: StoredResponseRecord) => Promise<void>;
+  /** Tells paused remote A2A agents to cancel their task when a review stops or expires. */
+  cancelPausedA2A?: (tasks: readonly A2APausedTask[], record: StoredResponseRecord) => void;
   now?: () => number;
+}
+
+function readReviewA2APausedTasks(
+  review: StoredResponseRecord['review'],
+): A2APausedTask[] | undefined {
+  if (!review?.pendingActionJSON) return undefined;
+  try {
+    const action: unknown = JSON.parse(review.pendingActionJSON);
+    if (action == null || typeof action !== 'object' || !('a2aPausedTasks' in action)) {
+      return undefined;
+    }
+    return parseA2APausedTasks((action as { a2aPausedTasks?: unknown }).a2aPausedTasks);
+  } catch {
+    return undefined;
+  }
 }
 
 /** A delivery the queue gave up: why, and the response as it was when that was decided. */
@@ -174,6 +193,18 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     return 'stopped';
   }
   return async (owner, responseId, confirmRestartOrphan, refusal) => {
+    let canceledA2A = false;
+    const cancelPaused = (current: StoredResponseRecord | null | undefined) => {
+      if (canceledA2A || !current?.review || !deps.cancelPausedA2A) return;
+      const tasks = readReviewA2APausedTasks(current.review);
+      if (!tasks?.length) return;
+      canceledA2A = true;
+      try {
+        deps.cancelPausedA2A(tasks, current);
+      } catch {
+        // Best-effort remote cancellation must never hold up or fail retirement.
+      }
+    };
     const outcome = ({ cancellationRequestedAt }: StoredResponseRecord) =>
       refusal && cancellationRequestedAt == null
         ? { status: 'failed' as const, error: refusal.error }
@@ -212,7 +243,11 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         { execution: current, unstopped: receipt.status === 'failed' },
         receipt,
       );
-      return staged.ok && terminal(await recover(staged.record)) ? 'stopped' : 'pending';
+      if (staged.ok && terminal(await recover(staged.record))) {
+        cancelPaused(current);
+        return 'stopped';
+      }
+      return 'pending';
     }
     // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
     let record = refusal
@@ -222,7 +257,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     const decided = refusal?.record ?? record;
     if (decided?.resume) await deps.releaseDecision?.(decided);
     const retired = await finishRetired(owner, responseId);
-    if (retired) return retired;
+    if (retired) {
+      if (retired === 'stopped') cancelPaused(record);
+      return retired;
+    }
     if (!record) throw new Error('Response retirement identity unavailable');
     if (terminal(record)) {
       await recover(record);
@@ -412,20 +450,34 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     // Closure can win while the outer abort drains. Reuse cleanup authority,
     // without attempting to publish into the now-closed canonical scope.
     const retiredAfterDrain = await finishRetired(owner, responseId, true);
-    if (retiredAfterDrain) return retiredAfterDrain;
+    if (retiredAfterDrain) {
+      if (retiredAfterDrain === 'stopped') cancelPaused(record);
+      return retiredAfterDrain;
+    }
     // Runtime publication includes provider drain and trailing writes; a missing job alone is not proof.
     let settled = await deps.storage.read(owner, responseId);
     if (settled && terminal(settled)) {
       await recover(settled);
+      if (settled.status === 'cancelled' || settled.status === 'failed') cancelPaused(record);
       return 'stopped';
     }
-    if (settled?.pendingTerminal || settled?.preparedTerminal)
-      return terminal(await recover(settled)) ? 'stopped' : 'pending';
+    if (settled?.pendingTerminal || settled?.preparedTerminal) {
+      const recovered = await recover(settled);
+      if (terminal(recovered)) {
+        if (recovered.status === 'cancelled' || recovered.status === 'failed') cancelPaused(record);
+        return 'stopped';
+      }
+      return 'pending';
+    }
     // A repeated Stop can recover a failed runtime receipt only from the exact retained,
     // aborted and drained provider. Completed jobs and absent jobs are not cancellation proof.
     await stageCancellation();
     settled = await deps.storage.read(owner, responseId);
     if (settled?.pendingTerminal || settled?.preparedTerminal) settled = await recover(settled);
-    return settled && terminal(settled) ? 'stopped' : 'pending';
+    if (settled && terminal(settled)) {
+      if (settled.status === 'cancelled' || settled.status === 'failed') cancelPaused(record);
+      return 'stopped';
+    }
+    return 'pending';
   };
 }

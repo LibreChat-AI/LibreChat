@@ -43,6 +43,7 @@ import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveResponseContinuation } from './persistence';
+import { a2aHost, cancelPausedA2ATasks } from '../a2a/run';
 import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
@@ -161,6 +162,22 @@ export function createBackgroundResponsesHost(
         { userId: record.userId, tenantId: responseTenantId(record.tenantId) },
         () => deps.balance.releaseDecision(record),
       ),
+    cancelPausedA2A: (tasks, record) => {
+      const resolveConfig = async () => {
+        const user = await deps.findUser(record.userId);
+        if (user && responseTenantId(user.tenantId) === responseTenantId(record.tenantId)) {
+          return deps.getConfig(user);
+        }
+        return deps.getDeploymentConfig?.({ baseOnly: true, failClosed: true });
+      };
+      void tenantStorage
+        .run({ userId: record.userId, tenantId: responseTenantId(record.tenantId) }, resolveConfig)
+        .then(
+          (config) => cancelPausedA2ATasks(tasks, config),
+          (error) =>
+            a2aHost.log('debug', 'Could not load config to cancel paused remote task', error),
+        );
+    },
   });
   const refuse = createResponseRefusal({
     retire,

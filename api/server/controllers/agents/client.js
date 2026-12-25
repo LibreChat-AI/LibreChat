@@ -247,6 +247,7 @@ const {
   generateRunTitle,
   settleA2AAnswer,
   getA2ARunContext,
+  getA2APausedTasks,
   createA2ARunOptions,
   resolveRunSeeds: resolveContextSeeds,
   captureRunContextMeta: captureContextMeta,
@@ -3806,6 +3807,7 @@ class AgentClient extends BaseClient {
         heldCredits: readHeldCredits(this.options),
         codeExecutionBinding,
         toolApprovalAliases: collectAllowAlwaysAliases(interruptPayload, getRunMCPToolAliases(run)),
+        a2aPausedTasks: getA2APausedTasks(run),
       },
     );
     pendingAction.toolApprovalBindings = toolApprovalBindings;

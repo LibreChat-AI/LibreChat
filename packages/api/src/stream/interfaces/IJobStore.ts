@@ -462,6 +462,8 @@ export interface SerializableJobData {
    * run is waiting on. Cleared by the resume path before the job returns to `running`.
    */
   pendingAction?: Agents.PendingAction;
+  /** Server-only paused remote A2A tasks retained across approval expiry so they can be canceled. */
+  a2aPausedTasks?: Agents.PendingAction['a2aPausedTasks'];
 
   /** Durable bridge between the resume claim and content reconstruction. An
    * abort can win while the resume controller is still rebuilding the client;
@@ -668,6 +670,7 @@ export type JobMetadataPatch = Partial<
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
     | 'resolvedToolApprovals'
+    | 'a2aPausedTasks'
   >
 >;
 
