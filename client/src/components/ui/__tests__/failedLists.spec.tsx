@@ -22,6 +22,7 @@ import MCPServerPage from '~/components/SidePanel/MCPBuilder/Page/Page';
 import { PromptGroupsProvider } from '~/Providers/PromptGroupsContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
+import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
 import { useStaleFailure } from '~/hooks/useLoadFailure';
 import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
@@ -73,12 +74,6 @@ jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () =
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
   __esModule: true,
   default: () => ({ loaded: true, canUse: false, canCreate: false }),
-}));
-
-jest.mock('~/hooks/useCatalogWarmup', () => ({
-  ...jest.requireActual('~/hooks/useCatalogWarmup'),
-  useCatalogReady: () => true,
-  activateCatalog: () => undefined,
 }));
 
 const httpError = (status: number) =>
@@ -137,6 +132,8 @@ function open(Panel: React.ComponentType) {
 }
 
 beforeEach(() => {
+  /* Every test starts with the catalogs held back, as after signing in. */
+  resetCatalogWarmup();
   global.ResizeObserver = class {
     observe() {}
     unobserve() {}
