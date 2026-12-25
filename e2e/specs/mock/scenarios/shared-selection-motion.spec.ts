@@ -351,7 +351,7 @@ test('Radio animates without transition-all or width/height CSS transitions acro
     .filter({ visible: true })
     .first()
     .click();
-  const keyDialog = page.getByRole('dialog', { name: 'Create API Key' });
+  const keyDialog = page.getByRole('dialog', { name: 'Create API key' });
   const expiryGroup = keyDialog.getByRole('radiogroup', { name: 'Expiration' });
   await expect(expiryGroup).toBeVisible({ timeout: 15000 });
   const neverRadio = expiryGroup.getByRole('radio', { name: 'Never', exact: true });

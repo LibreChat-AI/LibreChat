@@ -94,7 +94,7 @@ it('lists specs, endpoints, agents, presets and models in that order', () => {
     'Opus helper',
     'gateway',
     'OpenAI',
-    'My Agents',
+    'My agents',
     'Opus reviewer',
     expect.stringContaining('My opus preset'),
     'Opus 4.8',
@@ -127,7 +127,7 @@ it('lists the models of an endpoint by their labels and switches to the model pi
 });
 
 it('lists the agents behind their endpoint and switches to the agent picked', () => {
-  fireEvent.click(screen.getByText('My Agents'));
+  fireEvent.click(screen.getByText('My agents'));
   expect(rows()).toEqual(['Opus reviewer']);
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
   expect(mockSelect.mock.calls[0][0]).toMatchObject({ type: 'agents', value: 'agent_1' });
@@ -135,7 +135,7 @@ it('lists the agents behind their endpoint and switches to the agent picked', ()
 
 it.each([
   {
-    endpoint: 'My Agents',
+    endpoint: 'My agents',
     label: 'Opus reviewer',
     value: 'agent_1',
     unload: () => (mockAgents = undefined),

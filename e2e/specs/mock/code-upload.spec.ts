@@ -70,7 +70,7 @@ async function createCodeAgent(page: Page, name: string): Promise<AgentResponse>
 
 async function selectAgent(page: Page, agentName: string) {
   await modelTrigger(page).click();
-  await page.getByRole('treeitem', { name: 'My Agents' }).click();
+  await page.getByRole('treeitem', { name: 'My agents' }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(modelTrigger(page)).toContainText(agentName);
 }
@@ -78,7 +78,7 @@ async function selectAgent(page: Page, agentName: string) {
 /** Attaches a CSV through the palette's Code Environment destination row,
  *  which uploads it to the live Code API before the message is ever sent. */
 async function attachCodeFile(page: Page) {
-  const upload = await uploadViaLegacyOption(page, 'Upload to Code Environment', {
+  const upload = await uploadViaLegacyOption(page, 'Upload to code environment', {
     name: FILE_NAME,
     mimeType: 'text/csv',
     content: FILE_CONTENT,

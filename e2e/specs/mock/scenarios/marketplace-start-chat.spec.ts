@@ -65,7 +65,7 @@ test.describe('marketplace start chat', () => {
        *  takes its accessible name from that heading. */
       await page.getByRole('button', { name, exact: true }).click();
 
-      await page.getByRole('button', { name: 'Start Chat' }).click();
+      await page.getByRole('button', { name: 'Start chat' }).click();
       /** The chat route applies `agent_id` on its query-param poll and then drops it from the
        *  URL, so waiting for it to go is waiting for the agent to be selected. The turn's request
        *  body is what proves which agent the chat started with. */

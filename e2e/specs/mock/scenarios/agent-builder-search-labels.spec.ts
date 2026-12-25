@@ -97,7 +97,7 @@ test.describe('Agent Builder search input accessible labels', () => {
     const modelTrigger = form.locator('#provider');
     await modelTrigger.scrollIntoViewIfNeeded();
     await modelTrigger.click();
-    const modelPanelHeading = form.getByRole('heading', { name: 'Model Parameters', exact: true });
+    const modelPanelHeading = form.getByRole('heading', { name: 'Model parameters', exact: true });
     if (await modelPanelHeading.isVisible()) {
       await form.locator('#provider').click();
     }
@@ -129,7 +129,7 @@ test.describe('Agent Builder search input accessible labels', () => {
     await addTools.scrollIntoViewIfNeeded();
     await addTools.click();
 
-    const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+    const library = page.getByRole('dialog', { name: 'Tool library', exact: true });
     await expect(library).toBeVisible();
 
     const toolsSearch = library.getByRole('textbox', { name: 'Search tools…', exact: true });

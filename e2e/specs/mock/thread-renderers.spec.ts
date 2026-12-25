@@ -123,7 +123,7 @@ async function sendAndExpectReply(page: Page, prompt: string, expectedReply: str
 async function uploadProviderFile(page: Page) {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
-  const uploadOption = palette.getByRole('button', { name: 'Upload to Provider', exact: true });
+  const uploadOption = palette.getByRole('button', { name: 'Upload to provider', exact: true });
   await expect(uploadOption).toBeVisible();
   const fileChooserPromise = page.waitForEvent('filechooser');
   await uploadOption.click();
@@ -166,7 +166,7 @@ async function selectAgent(page: Page, name: string): Promise<void> {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
   await closeMobileDrawer(page);
 }
 

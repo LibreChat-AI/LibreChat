@@ -2969,7 +2969,7 @@ describe('SubagentThreadPanel', () => {
 
       expect(screen.getByTestId('subagent-conversation')).toHaveAttribute('data-state', 'error');
       expect(screen.queryByText('Shortened final ans…')).not.toBeInTheDocument();
-      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the full tool call.");
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the full tool call");
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       expect(refetch).toHaveBeenCalledTimes(1);
     });

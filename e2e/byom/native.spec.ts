@@ -389,7 +389,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await page.getByRole('option', { name: 'Lia', exact: true }).click();
       await expect(builder.getByLabel('Agent name')).toHaveValue('Lia');
       const code = builder
-        .getByText('Run Code', { exact: true })
+        .getByText('Run code', { exact: true })
         .first()
         .locator('xpath=ancestor::div[contains(@class,"group")][1]');
       await code.hover();

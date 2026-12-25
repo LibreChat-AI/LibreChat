@@ -76,7 +76,7 @@ async function marketplaceToolbarRadii(page: Page, theme: ThemeChoice) {
     page.getByRole('button', { name: 'My agents' }),
     page.getByRole('textbox', { name: 'Search agents' }),
   ];
-  const admin = page.getByRole('button', { name: 'Admin Settings' });
+  const admin = page.getByRole('button', { name: 'Admin settings' });
   if (await admin.isVisible()) {
     controls.push(admin);
   }

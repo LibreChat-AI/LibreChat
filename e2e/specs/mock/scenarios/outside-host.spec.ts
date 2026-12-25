@@ -80,8 +80,8 @@ const GAPS: Gap[] = [
     why: 'A code block runs code only through the parts host slot `renderCodeBlock`. LibreChat supplies the run button and its output; without it the block copies and downloads. A capability of the host, listed so the check notices if the default changes.',
     matches: elements('prose', {
       missing: [
-        'button:Run Code',
-        'span:Run Code',
+        'button:Run code',
+        'span:Run code',
         'span:Running...',
         'span:Complete!',
         'span:Failed',

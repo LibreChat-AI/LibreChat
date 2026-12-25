@@ -11,7 +11,7 @@ test('the Admin Settings box holds nothing to scroll @scenario:admin-dialog-keep
 }) => {
   await page.goto('/c/new', { timeout: 15000 });
   await openPanel(page, 'prompts', 'Prompts');
-  await page.getByRole('button', { name: 'Admin Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Admin settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Admin Settings - Prompts' });
   await expect(dialog).toBeVisible({ timeout: 15000 });
 

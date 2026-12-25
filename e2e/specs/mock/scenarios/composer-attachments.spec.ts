@@ -69,7 +69,7 @@ async function attachHeldFile(page: Page, prefix: string) {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   const source = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(source).toBeVisible();
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), source.click()]);

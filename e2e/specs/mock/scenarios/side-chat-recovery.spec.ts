@@ -276,7 +276,7 @@ test('a queue behind a reply the panel was closed on is sent when that reply is 
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   await expect(page.getByRole('region', { name: 'Side chat' })).toBeVisible();
 

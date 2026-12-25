@@ -2,20 +2,20 @@ import { expect, test } from '@playwright/test';
 
 /** No stored item has this id, so the server answers as for one that cannot be opened. */
 const MISSING = '000000000000000000000000';
-const GONE = 'It may have been deleted, or it is no longer shared with you.';
+const GONE = 'It may have been deleted, or it is no longer shared with you';
 
 const resources = [
   {
     kind: 'prompt',
     page: `/prompts/${MISSING}`,
     api: `/api/prompts/groups/${MISSING}`,
-    failed: "Couldn't load this prompt.",
+    failed: "Couldn't load this prompt",
   },
   {
     kind: 'skill',
     page: `/skills/${MISSING}`,
     api: `/api/skills/${MISSING}`,
-    failed: "Couldn't load this skill.",
+    failed: "Couldn't load this skill",
   },
 ];
 

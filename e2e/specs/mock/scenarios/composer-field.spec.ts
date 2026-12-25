@@ -42,13 +42,13 @@ test.describe('composer field', () => {
     const height = () => input.evaluate((node) => node.getBoundingClientRect().height);
     const expanded = await height();
 
-    await page.getByRole('button', { name: 'Collapse Chat' }).click();
-    await expect(page.getByRole('button', { name: 'Expand Chat' })).toBeVisible();
+    await page.getByRole('button', { name: 'Collapse chat' }).click();
+    await expect(page.getByRole('button', { name: 'Expand chat' })).toBeVisible();
     /* The max height eases over 200ms, so wait for the draft to settle at one line. */
     await expect.poll(height).toBeLessThan(80);
 
     await input.click();
-    await expect(page.getByRole('button', { name: 'Collapse Chat' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Collapse chat' })).toBeVisible();
     await expect.poll(height).toBe(expanded);
     await expect(input).toHaveAttribute('data-e2e-marker', 'kept');
     await expect(input).toHaveValue(/line 8$/);

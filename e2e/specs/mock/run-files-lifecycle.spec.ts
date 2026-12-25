@@ -59,7 +59,7 @@ async function selectAgent(page: Page, name: string) {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }
 
 async function uploadInput(page: Page, label: string): Promise<TFile> {

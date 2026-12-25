@@ -4,7 +4,7 @@ import { openAgentBuilder } from '../agents.helpers';
 import { expect, test } from '../fixtures';
 
 async function assertSupportContactGroup(page: Page, form: Locator) {
-  const supportGroup = form.getByRole('group', { name: 'Support Contact', exact: true });
+  const supportGroup = form.getByRole('group', { name: 'Support contact', exact: true });
   await expect(supportGroup).toBeVisible();
   await expect(supportGroup.getByLabel('Name', { exact: true })).toBeVisible();
   await expect(supportGroup.getByLabel('Email', { exact: true })).toBeVisible();
@@ -49,7 +49,7 @@ async function assertAgentFormLabels(
   await expect(form.getByRole('heading', { name: 'Instructions', exact: true })).toBeVisible();
   await expect(form.getByRole('heading', { name: 'Tools', exact: true })).toBeVisible();
 
-  const fileContextHeading = form.getByRole('heading', { name: 'File Context', exact: true });
+  const fileContextHeading = form.getByRole('heading', { name: 'File context', exact: true });
   if ((await fileContextHeading.count()) > 0) {
     await expect(fileContextHeading).toBeVisible();
   }
@@ -58,7 +58,7 @@ async function assertAgentFormLabels(
     await assertSupportContactGroup(page, form);
   } else {
     await expect(
-      form.getByRole('group', { name: 'Support Contact', exact: true }),
+      form.getByRole('group', { name: 'Support contact', exact: true }),
     ).not.toBeVisible();
     const axeResults = await new AxeBuilder({ page })
       .include('form[aria-label="Agent configuration form"]')

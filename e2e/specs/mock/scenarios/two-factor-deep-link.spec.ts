@@ -296,7 +296,7 @@ test.describe('ordinary 2FA challenge · deep links', () => {
       await expect(page.getByRole('textbox', { name: 'Email' })).toBeVisible({ timeout: 15000 });
       await signInThroughChallenge(page);
       await expect(page).toHaveURL(new RegExp(`${destination}$`));
-      await expect(page.getByRole('heading', { name: 'Approve Machine Setup' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Approve machine setup' })).toBeVisible();
       await expect(page.getByText(attempt.machineName, { exact: true })).toBeVisible();
       await expect(page.getByText(ENROLLED_USER.email, { exact: false })).toBeVisible();
       await expect(page.getByText(attempt.verificationCode, { exact: true })).toBeVisible();

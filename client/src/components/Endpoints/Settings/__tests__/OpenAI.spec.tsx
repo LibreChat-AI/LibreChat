@@ -47,7 +47,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
           </QueryClientProvider>
         );
         const { rerender } = render(view('gpt-5.6'));
-        const slider = () => screen.getByRole('slider', { name: 'Reasoning Effort' });
+        const slider = () => screen.getByRole('slider', { name: 'Reasoning effort' });
         expect(slider()).toHaveAttribute('aria-valuemax', '7');
         rerender(view(model));
         expect(slider()).toHaveAttribute('aria-valuemax', '6');
@@ -123,7 +123,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
         </QueryClientProvider>,
       );
       const responses = screen.getByRole('switch', { name: 'Use Responses API' });
-      const search = screen.getByRole('switch', { name: 'Web Search' });
+      const search = screen.getByRole('switch', { name: 'Web search' });
       expect(responses).not.toBeChecked();
       expect(responses).toBeEnabled();
       fireEvent.click(search);
@@ -223,7 +223,7 @@ describe('OpenRouter custom endpoint effort list', () => {
         </ChatContext.Provider>
       </QueryClientProvider>,
     );
-    return screen.queryByRole('slider', { name: 'Reasoning Effort' });
+    return screen.queryByRole('slider', { name: 'Reasoning effort' });
   };
 
   it('offers only the efforts the selected model supports', () => {
@@ -267,15 +267,15 @@ it('shows the Responses API note for custom OpenAI-compatible presets only when 
   );
 
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  const search = screen.getByRole('switch', { name: 'Web Search' });
+  const search = screen.getByRole('switch', { name: 'Web search' });
   search.focus();
   fireEvent.click(search);
   expect(screen.getByRole('status')).toHaveTextContent(
     'Web Search switches this endpoint to the Responses API instead of Chat Completions.',
   );
-  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
+  expect(screen.getByRole('switch', { name: 'Web search' })).toBe(search);
   expect(document.activeElement).toBe(search);
   fireEvent.click(screen.getByRole('switch', { name: 'Use Responses API' }));
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
+  expect(screen.getByRole('switch', { name: 'Web search' })).toBe(search);
 });

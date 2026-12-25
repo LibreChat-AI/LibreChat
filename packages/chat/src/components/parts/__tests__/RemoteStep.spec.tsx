@@ -135,7 +135,7 @@ describe('RemoteStep', () => {
 
   it('has a name of ours without one, and no host on a shared page', () => {
     const { container } = show({ tool: '', host: undefined }, { output: 'found' });
-    expect(container).toHaveTextContent('Ran Agent Step');
+    expect(container).toHaveTextContent('Ran Agent step');
     expect(container).not.toHaveTextContent('from');
   });
 

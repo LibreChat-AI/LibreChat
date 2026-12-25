@@ -213,11 +213,11 @@ test.describe('welcome screen heading and footer', () => {
     await expect(main.locator(HEADING_ICON)).toHaveCount(0);
 
     /** The chat route resets temporary mode on load, so it is turned on the way a user does. */
-    const toggle = page.locator('button[aria-label="Temporary Chat"]');
+    const toggle = page.locator('button[aria-label="Temporary chat"]');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 
-    await expect(main.getByText('Temporary Chat', { exact: true }).first()).toBeVisible();
+    await expect(main.getByText('Temporary chat', { exact: true }).first()).toBeVisible();
     await expect(main.locator(`${HEADING_ICON} svg.lucide-hat-glasses`)).toBeVisible();
   });
 

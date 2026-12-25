@@ -59,9 +59,9 @@ describe('ChipModes', () => {
 describe('Bar tool chip order', () => {
   const widthByLabel: Record<string, number> = {
     'MCP Servers': 130,
-    'Web Search': 115,
-    'Run Code': 95,
-    'File Search': 110,
+    'Web search': 115,
+    'Run code': 95,
+    'File search': 110,
     Skills: 75,
     Memory: 85,
     Artifacts: 95,
@@ -374,9 +374,9 @@ describe('Bar tool chip order', () => {
 
     const expected = [
       'MCP Servers',
-      'Web Search',
-      'Run Code',
-      'File Search',
+      'Web search',
+      'Run code',
+      'File search',
       'Skills',
       'Memory',
       'Artifacts',
@@ -395,7 +395,7 @@ describe('Bar tool chip order', () => {
     expect(chipOrder()).toEqual(expected);
 
     /* Toggling every other pinned built-in tool on and off keeps every chip in its slot. */
-    for (const label of ['Web Search', 'Run Code', 'File Search', 'Skills', 'Memory']) {
+    for (const label of ['Web search', 'Run code', 'File search', 'Skills', 'Memory']) {
       const btn = screen.getByRole('button', { name: label });
       await user.click(btn);
       await waitFor(() => expect(btn).toHaveAttribute('aria-pressed', 'true'));
@@ -419,15 +419,15 @@ describe('Bar tool chip order', () => {
       AgentCapabilities.artifacts,
     ]);
 
-    const pinned = ['MCP Servers', 'File Search', 'Skills', 'Artifacts'];
+    const pinned = ['MCP Servers', 'File search', 'Skills', 'Artifacts'];
     await waitFor(() => expect(chipOrder()).toEqual(pinned));
 
     /* Open the real palette and toggle unpinned Web Search on. */
     await user.click(screen.getByRole('button', { name: 'Attach and tools' }));
-    const webSearchRow = await screen.findByRole('button', { name: 'Web Search' });
+    const webSearchRow = await screen.findByRole('button', { name: 'Web search' });
     await user.click(webSearchRow);
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(chipOrder()).toEqual([...pinned, 'Web Search']));
+    await waitFor(() => expect(chipOrder()).toEqual([...pinned, 'Web search']));
 
     /* Open the real MCP Servers dialog and select a server wider than every pinned badge. */
     await user.click(screen.getByRole('button', { name: 'MCP Servers' }));
@@ -435,17 +435,17 @@ describe('Bar tool chip order', () => {
     await user.click(mcpCard);
     await user.keyboard('{Escape}');
     await waitFor(() =>
-      expect(chipOrder()).toEqual([...pinned, 'Web Search', 'GitHub Enterprise MCP']),
+      expect(chipOrder()).toEqual([...pinned, 'Web search', 'GitHub Enterprise MCP']),
     );
 
     /* Turning on pinned Artifacts keeps it in its pinned slot ahead of unpinned chips. */
     const artifactsBtn = screen.getByRole('button', { name: 'Artifacts' });
     await user.click(artifactsBtn);
     await waitFor(() => expect(artifactsBtn).toHaveAttribute('aria-pressed', 'true'));
-    expect(chipOrder()).toEqual([...pinned, 'Web Search', 'GitHub Enterprise MCP']);
+    expect(chipOrder()).toEqual([...pinned, 'Web search', 'GitHub Enterprise MCP']);
 
     /* Turning off unpinned chips leaves pinned badges untouched. */
-    await user.click(screen.getByRole('button', { name: 'Web Search' }));
+    await user.click(screen.getByRole('button', { name: 'Web search' }));
     await user.click(screen.getByRole('button', { name: 'GitHub Enterprise MCP' }));
     await waitFor(() => expect(chipOrder()).toEqual(pinned));
   });
@@ -456,20 +456,20 @@ describe('Bar tool chip order', () => {
     localStorage.setItem(`${LocalStorageKeys.LAST_ARTIFACTS_TOGGLE_}new`, '"default"');
     renderRealBar([]);
 
-    await waitFor(() => expect(chipOrder()).toEqual(['Web Search', 'Artifacts']));
+    await waitFor(() => expect(chipOrder()).toEqual(['Web search', 'Artifacts']));
 
     await user.click(screen.getByRole('button', { name: /Mode/i }));
     await user.click(screen.getByRole('menuitemradio', { name: /Custom/i }));
-    expect(chipOrder()).toEqual(['Web Search', 'Artifacts']);
+    expect(chipOrder()).toEqual(['Web search', 'Artifacts']);
 
     /* Turn Artifacts off, then back on through the real palette: stays after Web Search. */
     await user.click(screen.getByRole('button', { name: 'Artifacts' }));
-    await waitFor(() => expect(chipOrder()).toEqual(['Web Search']));
+    await waitFor(() => expect(chipOrder()).toEqual(['Web search']));
 
     await user.click(screen.getByRole('button', { name: 'Attach and tools' }));
     const artifactsRow = await screen.findByRole('button', { name: 'Artifacts' });
     await user.click(artifactsRow);
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(chipOrder()).toEqual(['Web Search', 'Artifacts']));
+    await waitFor(() => expect(chipOrder()).toEqual(['Web search', 'Artifacts']));
   });
 });

@@ -16,7 +16,7 @@ import { openSidebar } from './sidebar';
  * mount only once that menu is used. These check the menu still opens and acts from each
  * input: a mouse that swept the section first, the keyboard alone, and a touch tap.
  */
-const MENU_LABEL = 'Conversation Menu Options';
+const MENU_LABEL = 'Conversation menu options';
 
 const pinnedRow = (page: Page, title: string): Locator =>
   page

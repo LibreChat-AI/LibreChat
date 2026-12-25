@@ -67,7 +67,7 @@ async function attachComposerFile(
   await page.getByRole('button', { name: 'Attach and tools' }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools' });
   const localUpload = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(localUpload).toBeVisible();
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), localUpload.click()]);
