@@ -253,34 +253,40 @@ export function createChatGptLineage(
   };
 
   const findThinkingText = (startId: string | null | undefined): string => {
+    const path: string[] = [];
     const walked = new Set<string>();
-    let text = '';
+    let baseText = '';
     let nodeId = startId;
     while (nodeId) {
       const known = thinkingTexts.get(nodeId);
       if (known !== undefined) {
-        text = known;
+        baseText = known;
         break;
       }
       const node = mapping[nodeId];
       if (walked.has(nodeId) || !node?.message) {
         break;
       }
+      if (!skip(nodeId, node.message)) {
+        break;
+      }
       walked.add(nodeId);
-      const content = node.message.content;
-      if (content?.content_type === THOUGHTS) {
-        text = joinThoughts(content.thoughts);
-        break;
-      }
-      if (content?.content_type !== REASONING_RECAP) {
-        break;
-      }
+      path.push(nodeId);
       nodeId = node.parent;
     }
-    for (const id of walked) {
-      thinkingTexts.set(id, text);
+    let acc = baseText;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const id = path[i];
+      const content = mapping[id]?.message?.content;
+      if (content?.content_type === THOUGHTS) {
+        const own = joinThoughts(content.thoughts);
+        if (own) {
+          acc = acc ? `${acc}\n\n${own}` : own;
+        }
+      }
+      thinkingTexts.set(id, acc);
     }
-    return text;
+    return acc;
   };
 
   return {

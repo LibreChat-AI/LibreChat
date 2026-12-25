@@ -48,6 +48,7 @@ const {
   createGetConversationHandler,
   createSavedSpecTargetResolver,
   resolveImportMaxFileSize,
+  createLegacyImportUploadMiddleware,
   restoreTenantContextFromReq,
   deleteAllSharedLinksWithCleanup,
   deleteConvoSharedLinksWithCleanup,
@@ -807,17 +808,7 @@ const upload = multer({
 });
 const uploadSingle = upload.single('file');
 
-function handleUpload(req, res, next) {
-  uploadSingle(req, res, (err) => {
-    if (err && err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(413).json({ message: 'File exceeds the maximum allowed size' });
-    }
-    if (err) {
-      return next(err);
-    }
-    next();
-  });
-}
+const handleUpload = createLegacyImportUploadMiddleware(uploadSingle);
 
 /**
  * Imports a conversation from a JSON file and saves it to the database.

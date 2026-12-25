@@ -124,7 +124,8 @@ const toDate = (value: LineageSource['createdAt']): Date => {
   if (!value) {
     return new Date();
   }
-  return value instanceof Date ? value : new Date(value);
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : new Date();
 };
 
 /**

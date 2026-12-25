@@ -161,6 +161,151 @@ describe('createChatGptLineage', () => {
       }
       expect(performance.now() - startedAt).toBeLessThan(1000);
     });
+
+    it('collects reasoning across tool calls, multiple reasoning blocks, and branches without losing or duplicating thoughts', () => {
+      const mapping: ChatGptMapping = {
+        root: { parent: null, message: null },
+        u1: node('root', 'user', 'text', { parts: ['Run calculations'] }),
+        th1: node('u1', 'assistant', 'thoughts', { thoughts: [{ content: 'Plan step 1' }] }),
+        recap1: node('th1', 'assistant', 'reasoning_recap'),
+        tool1: {
+          parent: 'recap1',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'python',
+            content: { content_type: 'code', text: '1+1' },
+          },
+        },
+        exec1: node('tool1', 'tool', 'execution_output', { text: '2' }),
+        tool2: {
+          parent: 'exec1',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'web',
+            content: { content_type: 'code', text: 'search()' },
+          },
+        },
+        exec2: node('tool2', 'tool', 'execution_output', { text: 'ok' }),
+        th2: node('exec2', 'assistant', 'thoughts', { thoughts: [{ summary: 'Plan step 2' }] }),
+        recap2: node('th2', 'assistant', 'reasoning_recap'),
+        a1: {
+          parent: 'recap2',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'all',
+            content: { content_type: 'text', parts: ['Answer A'] },
+          },
+        },
+        // Branch diverging after exec2 with its own second reasoning block
+        th2b: node('exec2', 'assistant', 'thoughts', { thoughts: [{ content: 'Alt step 2' }] }),
+        a1b: {
+          parent: 'th2b',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'all',
+            content: { content_type: 'text', parts: ['Answer B'] },
+          },
+        },
+        // Second turn after a1 must not inherit a1's reasoning
+        u2: node('a1', 'user', 'text', { parts: ['Follow up'] }),
+        th3: node('u2', 'assistant', 'thoughts', { thoughts: [{ content: 'Turn 2 thought' }] }),
+        a2: {
+          parent: 'th3',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'all',
+            content: { content_type: 'text', parts: ['Answer 2'] },
+          },
+        },
+        // Unanswered reasoning followed by a new user turn must not leak into the next turn
+        thOrphan: node('a2', 'assistant', 'thoughts', {
+          thoughts: [{ content: 'Abandoned reasoning' }],
+        }),
+        u3: node('thOrphan', 'user', 'text', { parts: ['New topic'] }),
+        a3: {
+          parent: 'u3',
+          message: {
+            author: { role: 'assistant' },
+            recipient: 'all',
+            content: { content_type: 'text', parts: ['Plain answer'] },
+          },
+        },
+      };
+
+      const built = buildChatGptConversation(
+        { title: 'Tool Reasoning', mapping },
+        { requestUserId: 'u-1', defaultModel: 'gpt-4o' },
+      );
+
+      const byText = new Map(built.messages.map((m) => [m.text, m]));
+      expect(byText.get('Answer A')?.content).toEqual([
+        { type: ContentTypes.THINK, think: 'Plan step 1\n\nPlan step 2' },
+        { type: 'text', text: 'Answer A' },
+      ]);
+      expect(byText.get('Answer B')?.content).toEqual([
+        { type: ContentTypes.THINK, think: 'Plan step 1\n\nAlt step 2' },
+        { type: 'text', text: 'Answer B' },
+      ]);
+      expect(byText.get('Answer 2')?.content).toEqual([
+        { type: ContentTypes.THINK, think: 'Turn 2 thought' },
+        { type: 'text', text: 'Answer 2' },
+      ]);
+      expect(byText.get('Plain answer')?.content).toBeUndefined();
+    });
+
+    it('preserves reasoning when only tool calls sit between thoughts and the answer, and drops unanswered reasoning', () => {
+      const withTool = buildChatGptConversation(
+        {
+          title: 'Single thought before tool',
+          mapping: {
+            root: { parent: null, message: null },
+            u1: node('root', 'user', 'text', { parts: ['Compute'] }),
+            th1: node('u1', 'assistant', 'thoughts', {
+              thoughts: [{ content: 'Step 1' }, { summary: 'Step 2' }],
+            }),
+            recap1: node('th1', 'assistant', 'reasoning_recap'),
+            tool1: {
+              parent: 'recap1',
+              message: {
+                author: { role: 'assistant' },
+                recipient: 'python',
+                content: { content_type: 'code', text: 'print(2)' },
+              },
+            },
+            exec1: node('tool1', 'tool', 'execution_output', { text: '2' }),
+            a1: {
+              parent: 'exec1',
+              message: {
+                author: { role: 'assistant' },
+                recipient: 'all',
+                content: { content_type: 'text', parts: ['Result is 2'] },
+              },
+            },
+          },
+        },
+        { requestUserId: 'u-1', defaultModel: 'gpt-4o' },
+      );
+      expect(withTool.messages).toHaveLength(2);
+      expect(withTool.messages[1].content).toEqual([
+        { type: ContentTypes.THINK, think: 'Step 1\n\nStep 2' },
+        { type: 'text', text: 'Result is 2' },
+      ]);
+
+      const withoutAnswer = buildChatGptConversation(
+        {
+          title: 'Reasoning without answer',
+          mapping: {
+            root: { parent: null, message: null },
+            th1: node('root', 'assistant', 'thoughts', {
+              thoughts: [{ content: 'Only thinking' }],
+            }),
+            exec1: node('th1', 'tool', 'execution_output', { text: 'done' }),
+          },
+        },
+        { requestUserId: 'u-1', defaultModel: 'gpt-4o' },
+      );
+      expect(withoutAnswer.messages).toHaveLength(0);
+    });
   });
 });
 
