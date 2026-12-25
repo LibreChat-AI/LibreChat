@@ -2,7 +2,17 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Clock, Eye, History, UserRound, Users, Workflow } from 'lucide-react';
+import {
+  CircleCheck,
+  Clock,
+  Eye,
+  History,
+  OctagonAlert,
+  TriangleAlert,
+  UserRound,
+  Users,
+  Workflow,
+} from 'lucide-react';
 import {
   Alert,
   Button,
@@ -39,6 +49,15 @@ import { resultWords } from './results';
 import Line from './Line';
 
 type ActivityScope = 'mine' | 'everyone';
+
+/** The icons toasts show for the tone of each result's chip. */
+const resultIcons: Record<ActivityResultFilter, React.ReactNode> = {
+  all: <Eye />,
+  success: <CircleCheck />,
+  failed: <OctagonAlert />,
+  skipped: <TriangleAlert />,
+  missed: <TriangleAlert />,
+};
 
 /**
  * Automations Activity page (`/workspace/automations/activity`).
@@ -234,10 +253,10 @@ export default function Activity() {
     { value: 'mine', label: localize('com_ui_automations_scope_mine') },
     { value: 'everyone', label: localize('com_ui_automations_scope_everyone') },
   ];
-  const resultOptions = [
+  const resultOptions: Array<{ value: ActivityResultFilter; label: string }> = [
     { value: 'all', label: localize('com_ui_automations_all_results') },
-    { value: 'success', label: localize('com_ui_automations_result_succeeded') },
-    { value: 'failed', label: localize('com_ui_automations_result_failed') },
+    { value: 'success', label: localize(resultWords.ran) },
+    { value: 'failed', label: localize(resultWords.failed) },
     { value: 'skipped', label: localize(resultWords.skipped) },
     { value: 'missed', label: localize(resultWords.missed) },
   ];
@@ -269,7 +288,7 @@ export default function Activity() {
       id: 'result',
       label: localize('com_ui_automations_col_result'),
       value: resultFilter,
-      options: resultOptions.map((option) => ({ ...option, icon: <History /> })),
+      options: resultOptions.map((option) => ({ ...option, icon: resultIcons[option.value] })),
       onChange: setResult,
     });
     /** Last, as the one group that can be long. */

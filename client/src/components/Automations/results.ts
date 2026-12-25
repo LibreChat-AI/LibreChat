@@ -3,6 +3,8 @@ import type { TranslationKeys } from '~/hooks';
 
 /** The words a run's result is called by, the same for schedules and events. */
 export const resultWords = {
+  ran: 'com_ui_events_activity_run_success',
+  failed: 'com_ui_automations_result_failed',
   skipped: 'com_ui_automations_result_skipped',
   missed: 'com_ui_automations_result_missed',
   withoutTools: 'com_ui_automations_result_without_tools',

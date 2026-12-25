@@ -360,6 +360,10 @@ describe('EventPanelEditor', () => {
 
     // Recent runs + reply status + View all
     expect(await screen.findByTestId('event-last-run')).toHaveTextContent('Ran');
+    expect(screen.getByRole('link', { name: 'com_ui_automations_open_chat' })).toHaveAttribute(
+      'href',
+      '/c/convo-evt-1',
+    );
     expect(screen.getByTestId('event-last-reply')).toHaveTextContent('The answer was posted back.');
     expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute(
       'href',

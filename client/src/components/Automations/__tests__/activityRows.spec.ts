@@ -203,7 +203,7 @@ describe('an event run that went without its tools', () => {
 
   it('keeps the result of a run that failed, and no code it has no words for', () => {
     const row = rowFor({ status: 'error', withheld: 'something_new' });
-    expect(row.statusLabel).toBe('com_ui_events_activity_run_error');
+    expect(row.statusLabel).toBe('com_ui_automations_result_failed');
     expect(row.extraNote).toBeUndefined();
   });
 });

@@ -204,8 +204,8 @@ export function grantWarning({ state, targets, tools }: RunGrantView): Translati
 export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   started: 'com_ui_events_activity_run_started',
   requires_action: 'com_ui_events_activity_run_waiting',
-  success: 'com_ui_events_activity_run_success',
-  error: 'com_ui_events_activity_run_error',
+  success: resultWords.ran,
+  error: resultWords.failed,
   interrupted: 'com_ui_events_activity_run_interrupted',
   skipped_overlap: resultWords.skipped,
   skipped_balance: resultWords.skipped,
