@@ -184,7 +184,7 @@ test(
 );
 
 test('asks once for each place, whatever the page does', REAL, async ({ page: tab }) => {
-  /** Two hundred pages in one, which takes a slow machine a while. */
+  /** A hundred pages in one, which takes a slow machine a while. */
   test.slow();
   const asked = await open(tab, 'greedy');
   await expect(page(tab).getByRole('heading', { name: 'done' })).toBeVisible({ timeout: 60_000 });

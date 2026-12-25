@@ -293,13 +293,13 @@ async function stopProcess(child) {
   });
 }
 
-async function register(page, user, timeout) {
+async function register(page, user, landing, timeout) {
   await page.getByRole('link', { name: 'Sign up' }).click({ timeout });
   await page.getByLabel('Full name').fill(user.name);
   await page.getByLabel('Email').fill(user.email);
   await page.getByTestId('password').fill(user.password);
   await page.getByTestId('confirm_password').fill(user.password);
-  await sendRegistration(page, timeout);
+  await sendRegistration(page, timeout, landing);
 }
 
 async function login(page, user) {
@@ -324,8 +324,7 @@ async function writeStorageState(env, storagePath) {
     });
 
     await page.goto(baseURL, { timeout });
-    await register(page, user, timeout);
-    await page.waitForURL(conversationURL, { timeout });
+    await register(page, user, conversationURL, timeout);
     /** Registering opens no session, so the state to save comes from signing in. */
     await page.goto(loginURL, { timeout });
     await login(page, user);
