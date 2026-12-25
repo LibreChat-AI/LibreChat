@@ -39,6 +39,8 @@ export interface RunIngressDependencies {
   readGrant: (owner: RunOwner) => Promise<RunStart>;
   /** Tells which event run a chat turn belongs to. */
   readEventRow?: (req: RunHandoverRequest) => Promise<EventRow | undefined>;
+  /** Tells what the person approved for later calls as they let a paused run go on. */
+  readApproved?: (req: RunHandoverRequest, worker?: WorkerClaims) => Promise<string[] | undefined>;
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
@@ -72,6 +74,7 @@ export function createRunIngress({
   readTurnSignIn,
   readGrant,
   readEventRow,
+  readApproved,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
   let target: RunHostTarget | undefined;
@@ -139,6 +142,7 @@ export function createRunIngress({
       }
     }
     const event = turn ? await readEventRow?.(request) : undefined;
+    const approved = turn ? await readApproved?.(request) : undefined;
     const { balance, ...grant } = await granted;
     const ip = getBanIp(request);
     const claims = {
@@ -152,6 +156,7 @@ export function createRunIngress({
       ...(turn ? { turn } : {}),
       ...(event ? { event } : {}),
       ...(balance ? { balance } : {}),
+      ...(approved ? { approved } : {}),
     };
     return send(to, request, res, { protocol, grant: packRunGrant(grant) }, claims);
   }
@@ -172,7 +177,10 @@ export function createRunIngress({
       const request = req as RunHandoverRequest;
       const { userId, tenantId, responseId: runId, sourceKeyId: keyId } = claims;
       const to = target;
-      const { balance, ...grant } = await readGrant({ userId, tenantId });
+      const [{ balance, ...grant }, approved] = await Promise.all([
+        readGrant({ userId, tenantId }),
+        readApproved?.(request, claims),
+      ]);
       await send(
         to,
         request,
@@ -186,6 +194,7 @@ export function createRunIngress({
           signIn: { kind: 'key', keyId },
           queued: true,
           ...(balance ? { balance } : {}),
+          ...(approved ? { approved } : {}),
         },
       );
       return true;

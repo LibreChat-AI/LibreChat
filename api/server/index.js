@@ -437,6 +437,8 @@ const startServer = async () => {
       service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
       signIn: require('./services/Agents/signin'),
       secrets: require('./services/Agents/secrets'),
+      approvals: require('./services/Agents/secrets'),
+      owners: require('./services/Agents/secrets'),
       servers: require('./services/Agents/servers'),
       events: {
         takeAnswer: (...run) => require('./services/Events/subject').takeAnswer(...run),

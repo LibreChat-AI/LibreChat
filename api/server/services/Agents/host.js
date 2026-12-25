@@ -1,3 +1,5 @@
+const mongoose = require('mongoose');
+const { createResponseStorage } = require('@librechat/data-schemas');
 const {
   createRunIngress,
   buildRunHostStorage,
@@ -6,6 +8,7 @@ const {
   createRunSignInSwitch,
   createTurnSignInReader,
   createRunGrantReader,
+  createApprovalReader,
   createEventRowReader,
   createQueuedSessionReader,
 } = require('@librechat/api');
@@ -26,6 +29,10 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  readApproved: createApprovalReader({
+    jobs: GenerationJobManager,
+    responses: createResponseStorage(mongoose),
+  }),
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
       getQueuedOpenIDSession: db.getQueuedOpenIDSession,

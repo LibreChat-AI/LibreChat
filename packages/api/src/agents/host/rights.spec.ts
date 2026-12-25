@@ -25,7 +25,6 @@ import { logRefusals } from './refusals';
  */
 const web = new Mongoose();
 const user = new Types.ObjectId().toString();
-const scope = { userId: user, conversationId: 'chat' };
 const day = 24 * 60 * 60 * 1000;
 let mongo: MongoMemoryReplSet;
 type Projection = { $project: Record<string, 0> };
@@ -110,22 +109,6 @@ describe('with the rights of the run process', () => {
     expect(await rows('memoryentries').findOne({ key: 'colour' })).toMatchObject({ value: 'blue' });
     await run.deleteMemory({ userId: user, key: 'colour' });
     expect(await rows('memoryentries').countDocuments()).toBe(0);
-  });
-
-  it('an approval for later calls is remembered', async () => {
-    const grant = {
-      agentId: 'agent',
-      binding: 'binding',
-      toolName: 'echo_mcp_plain',
-      instanceName: 'echo_mcp_plain',
-      serverName: 'plain',
-      scope: 'always' as const,
-    };
-    const [before] = await run.getToolApprovalGrants(scope, [grant]);
-    expect(before).toMatchObject({ approved: false, oauthEpoch: null });
-    await run.rememberToolApprovalGrants(scope, [{ ...grant, oauthEpoch: null }]);
-    const [remembered] = await run.getToolApprovalGrants(scope, [grant]);
-    expect(remembered).toMatchObject({ approved: true });
   });
 
   it('usage is counted, also under a shorter retention', async () => {
@@ -214,7 +197,7 @@ describe('with the rights of the run process', () => {
     expect(changed?.name).toBe('Rebuilt');
   });
 
-  it('a skill is written, changed with a revision, and deleted', async () => {
+  it('a skill is written, and changed with a revision', async () => {
     const { skill } = await run.createSkill({
       name: 'written',
       description: 'A skill under test.',
@@ -243,9 +226,6 @@ describe('with the rights of the run process', () => {
     expect(updated.status).toBe('updated');
     expect(await run.commitSkillRevision({ skillId: id, attemptId, toVersion: 2 })).toBe(true);
     await run.trimSkillRevisions({ skillId: id, keep: 1 });
-    await run.deleteSkill(id);
-    const finished = await run.finalizeSkillDeletion(id);
-    expect(finished).toMatchObject({ deleted: true, failedCleanupSteps: [] });
   });
 
   it('an artifact is published again until its oldest version goes', async () => {
@@ -337,29 +317,6 @@ describe('with the rights of the run process', () => {
     expect(await keys.admitRunGrant({ ...use, identity: key })).toBe(false);
   });
 
-  it('an approval is remembered for the sign-in that it was given under', async () => {
-    const token = { userId: user, type: 'mcp_oauth', identifier: 'mcp:signed', token: 'sealed' };
-    const signIn = (id: string) => ({ credential_set_id: id, authorization_id: id });
-    await all.createToken({ ...token, expiresIn: 60, metadata: signIn('first') });
-    const grant = {
-      agentId: 'agent',
-      binding: 'signed',
-      toolName: 'echo_mcp_signed',
-      instanceName: 'echo_mcp_signed',
-      serverName: 'signed',
-      scope: 'always' as const,
-    };
-    await run.rememberToolApprovalGrants(scope, [{ ...grant, oauthEpoch: 'first' }]);
-    const [remembered] = await run.getToolApprovalGrants(scope, [grant]);
-    expect(remembered).toMatchObject({ approved: true, oauthEpoch: 'first' });
-    await all.updateToken(
-      { userId: user, identifier: 'mcp:signed' },
-      { metadata: signIn('second') },
-    );
-    const [later] = await run.getToolApprovalGrants(scope, [grant]);
-    expect(later).toMatchObject({ approved: false, oauthEpoch: 'second' });
-  });
-
   it('changes of roles are followed', async () => {
     const cursor = createRoleChangeSource(mongoose)({ maxAwaitTimeMs: 100 });
     try {
@@ -423,13 +380,54 @@ describe('the view of the users', () => {
 });
 
 describe('a command without a right', () => {
-  it('is any change of a stored sign-in', async () => {
+  it('is one that changes who may use something', async () => {
+    const entries = mongoose.connection.collection('aclentries');
+    const resourceId = new Types.ObjectId();
+    const entry = { principalType: 'public', resourceType: 'agent', resourceId, permBits: 1 };
+    await expect(entries.insertOne(entry)).rejects.toThrow('not authorized');
+    await expect(
+      entries.updateOne({ resourceId }, { $set: entry }, { upsert: true }),
+    ).rejects.toThrow('not authorized');
+    await expect(entries.deleteMany({ resourceId })).rejects.toThrow('not authorized');
+  });
+
+  it('leaves a skill that a run takes back hidden, for the web process to finish', async () => {
+    const { skill } = await run.createSkill({
+      name: 'taken-back',
+      description: 'A skill under test.',
+      body: 'Body',
+      author: user,
+      authorName: 'Author',
+    });
+    const id = String(skill._id);
+    await run.deleteSkill(id);
+    expect(await run.finalizeSkillDeletion(id)).toMatchObject({
+      deleted: false,
+      failedCleanupSteps: ['permissions'],
+    });
+    expect(await run.getSkillById(id)).toBeNull();
+    expect(await all.finalizeSkillDeletion(id)).toMatchObject({
+      deleted: true,
+      failedCleanupSteps: [],
+    });
+  });
+
+  it('is one that reads or stores an approval', async () => {
+    const grants = mongoose.connection.collection('toolapprovalgrants');
+    const grant = { user, agentId: 'agent', toolName: 'echo_mcp_plain', conversationId: '' };
+    await expect(grants.findOne({ user })).rejects.toThrow('not authorized');
+    await expect(grants.insertOne(grant)).rejects.toThrow('not authorized');
+    await expect(grants.updateOne({ user }, { $set: grant })).rejects.toThrow('not authorized');
+  });
+
+  it('is every look at a stored sign-in and every change of it', async () => {
     const token = { userId: user, type: 'mcp_oauth', identifier: 'mcp:other', token: 'sealed' };
     const row = { userId: user, identifier: 'mcp:other' };
     await all.createToken({ ...token, expiresIn: 60 });
     await expect(run.createToken({ ...token, expiresIn: 60 })).rejects.toThrow('not authorized');
     await expect(run.updateToken(row, { token: 'mine' })).rejects.toThrow('not authorized');
     await expect(run.deleteTokens(row)).rejects.toThrow('not authorized');
+    await expect(run.findToken(row)).rejects.toThrow('not authorized');
     expect(await rows('tokens').findOne({ identifier: 'mcp:other' })).toMatchObject({
       token: 'sealed',
     });
