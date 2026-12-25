@@ -21,6 +21,7 @@ import {
   replaceSpecialVars,
   providerEndpointMap,
   normalizeEndpointName,
+  isActionTool,
 } from 'librechat-data-provider';
 import type {
   AgentToolResources,
@@ -82,6 +83,7 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
 import type { MCPSignIn } from '~/mcp/signin';
@@ -178,6 +180,7 @@ import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { ContextPartKeys, contributeContext } from './systemParts';
+import { filterDirectMcpToolAttachments } from './authorizeTools';
 import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
@@ -1190,6 +1193,11 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
    * operator-config names.
    */
   getAccessibleMcpServerNames?: (userId?: string, role?: string) => Promise<string[]>;
+  /** Current account's registry entries, including consume-only access through shared agents. */
+  getAccessibleMCPServers?: (
+    userId: string,
+    role?: string,
+  ) => Promise<Record<string, ParsedServerConfig>>;
   /** Record usage without rehydrating the inspected file snapshot. */
   recordFilesUsage: (files: readonly { file_id: string }[], owner: FileOwnerScope) => Promise<void>;
   /** Get owner-scoped project files with optional content. */
@@ -1691,7 +1699,21 @@ export async function initializeAgent(
         primes: primesForUnion,
         agentToolNames: baseToolNames,
       });
-      extraAllowedToolNames = union.extraToolNames;
+      const skillMcpTools = union.extraToolNames.filter(
+        (name) => name.includes(Constants.mcp_delimiter) && !isActionTool(name),
+      );
+      if (skillMcpTools.length === 0) {
+        extraAllowedToolNames = union.extraToolNames;
+      } else {
+        const configs = user?.id
+          ? await db.getAccessibleMCPServers?.(user.id, user.role)
+          : undefined;
+        const candidates = new Set(skillMcpTools);
+        const allowed = new Set(filterDirectMcpToolAttachments(skillMcpTools, configs ?? {}));
+        extraAllowedToolNames = union.extraToolNames.filter(
+          (name) => !candidates.has(name) || allowed.has(name),
+        );
+      }
       perSkillExtras = union.perSkillExtras;
     }
   }

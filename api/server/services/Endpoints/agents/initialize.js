@@ -41,6 +41,7 @@ const {
   loadToolsForExecution,
   getAccessibleMcpServerNames,
 } = require('~/server/services/ToolService');
+const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const {
   getSkillToolDeps,
@@ -153,6 +154,7 @@ const initializeClientWithProvider = async ({
     getConvoFiles: db.getConvoFiles,
     getConvoExcludedFiles: db.getConvoExcludedFiles,
     getAccessibleMcpServerNames,
+    getAccessibleMCPServers,
     recordFilesUsage: db.recordFilesUsage,
     getUserKeyValues: db.getUserKeyValues,
     getUserCodeFiles: db.getUserCodeFiles,
