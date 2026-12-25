@@ -40,7 +40,7 @@ export interface ChannelIdentityRecord {
   scope?: ChannelIdentityScope;
   /** Originating AgentChannel ID for workspace-scoped link callbacks and routing. */
   originChannelId?: string;
-  /** The Slack installation was verified when this workspace link was created. */
+  /** Slack vouched for the app of the originating channel. Decides once that channel is deleted. */
   originAppVerified?: boolean;
   /** Originating Slack channel/DM ID for deep-linking back to Slack. */
   originExternalChannelId?: string;

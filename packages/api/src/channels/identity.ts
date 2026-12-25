@@ -45,8 +45,11 @@ export interface ChannelIdentityDependencies {
   storage: ChannelIdentityStorage;
   /** Must check current active channel, supported mode, agent, team and exact revision. */
   channelIsCurrent: (identity: ChannelExternalIdentity) => Promise<boolean>;
-  /** Checks the installation that originally proved a portable workspace link. */
-  isTrustedLinkOrigin?: (identity: ChannelExternalIdentity) => Promise<boolean>;
+  /**
+   * Whether the channel that issued a workspace link is one whose app Slack vouches for. The channel
+   * itself decides; `verified`, kept on the link, only counts once that channel is deleted.
+   */
+  isTrustedLinkOrigin?: (identity: ChannelExternalIdentity, verified?: boolean) => Promise<boolean>;
   /** Current principal existence, tenant membership, agent USE permission and deployment eligibility.
    * Shared owner-only mode additionally requires userId === channel.createdBy. */
   canUse: (identity: ChannelExternalIdentity, userId: string) => Promise<boolean>;
@@ -177,9 +180,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
   }
   async function hasTrustedOrigin(record: ChannelIdentityRecord): Promise<boolean> {
     return (
-      record.originAppVerified === true ||
       deps.isTrustedLinkOrigin == null ||
-      (await deps.isTrustedLinkOrigin(originIdentity(record)))
+      (await deps.isTrustedLinkOrigin(originIdentity(record), record.originAppVerified))
     );
   }
   async function workspaceAvailable(
@@ -767,15 +769,15 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       const record = lookup.record;
       if (record.state === 'revoked') return failure('revoked');
       if (record.state !== 'active' || !record.userId) return failure('confirmation_required');
-      if (
-        record.scope === 'workspace' &&
-        record.originChannelId !== identity.channelId &&
-        !(await hasTrustedOrigin(record))
-      )
-        return failure('forbidden');
       if (expectedRevision && record.revision !== expectedRevision) return failure('changed');
       if (record.expiresAtMs <= currentTime) return failure('expired');
-      if (!(await permittedForIdentity(identity, record.userId))) return failure('forbidden');
+      const elsewhere =
+        record.scope === 'workspace' && record.originChannelId !== identity.channelId;
+      const [allowed, trusted] = await Promise.all([
+        permittedForIdentity(identity, record.userId),
+        !elsewhere || hasTrustedOrigin(record),
+      ]);
+      if (!allowed || !trusted) return failure('forbidden');
       // Only direct user-initiated Slack activity slides expiration; background checks stay read-only.
       const slid =
         options?.slide === true

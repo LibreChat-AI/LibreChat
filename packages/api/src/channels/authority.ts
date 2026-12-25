@@ -2,6 +2,7 @@ import {
   Permissions,
   PermissionTypes,
   PermissionBits,
+  isSlackAppVerified,
   channelConfigSchema,
   channelActorMatchesChannel,
 } from 'librechat-data-provider';
@@ -100,14 +101,18 @@ export interface ChannelAuthority {
 
 export function createChannelAuthority(deps: ChannelAuthorityDependencies): ChannelAuthority {
   const defaults = channelConfigSchema.parse({});
-  async function isTrustedLinkOrigin(actor: ChannelExternalIdentity): Promise<boolean> {
+  async function isTrustedLinkOrigin(
+    actor: ChannelExternalIdentity,
+    verified = false,
+  ): Promise<boolean> {
     const channel = await deps.channels.getAgentChannelMetadata(actor.channelId);
-    return Boolean(
-      channel?.type === 'slack' &&
-        (channel.workspaceId || channel.slack?.appIdVerified === true) &&
-        (channel.tenantId || '_') === actor.tenantId &&
-        channel.slack?.teamId === actor.teamId &&
-        channel.slack?.appId === actor.appId,
+    if (!channel) return verified;
+    return (
+      channel.type === 'slack' &&
+      isSlackAppVerified(channel) &&
+      (channel.tenantId || '_') === actor.tenantId &&
+      channel.slack?.teamId === actor.teamId &&
+      channel.slack?.appId === actor.appId
     );
   }
   async function current(identity: ChannelExternalIdentity) {
@@ -116,7 +121,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
     return channel &&
       channel.type === 'slack' &&
       channel.status === 'active' &&
-      (channel.workspaceId || channel.slack?.appIdVerified === true) &&
+      isSlackAppVerified(channel) &&
       (channel.tenantId || '_') === identity.tenantId &&
       channel.agentId === identity.agentId &&
       channel.slack?.teamId === identity.teamId &&
@@ -305,11 +310,10 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       return null;
     if (
       record.scope === 'workspace' &&
-      record.originAppVerified !== true &&
-      !(await isTrustedLinkOrigin({
-        ...record.identity,
-        channelId: record.originChannelId ?? record.identity.channelId,
-      }))
+      !(await isTrustedLinkOrigin(
+        { ...record.identity, channelId: record.originChannelId ?? record.identity.channelId },
+        record.originAppVerified,
+      ))
     )
       return null;
     const eligible = await resolveEligibleUser(input.tenantId, record.userId);

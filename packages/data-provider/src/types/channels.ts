@@ -323,7 +323,20 @@ export interface SlackAgentChannel extends AgentChannelBase {
   installationId?: never;
   /** Shared app installation; credentials remain owned by the workspace. */
   workspaceId?: string;
-  slack?: { teamId: string; appId: string; botUserId: string; appIdVerified?: boolean };
+  slack?: {
+    teamId: string;
+    appId: string;
+    botUserId: string;
+    /** For a channel with its own token: whether Slack names this app for it. Absent until it answers. */
+    appIdVerified?: boolean;
+  };
+}
+
+/** Whether Slack vouches for the channel's app: an installed shared app, or its own bot token. */
+export function isSlackAppVerified(
+  channel: Pick<SlackAgentChannel, 'workspaceId' | 'slack'>,
+): boolean {
+  return Boolean(channel.slack && (channel.workspaceId || channel.slack.appIdVerified === true));
 }
 
 export interface DiscordDestination {

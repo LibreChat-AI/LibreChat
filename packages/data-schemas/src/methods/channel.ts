@@ -54,6 +54,16 @@ export interface AgentChannelMethods {
    * connection has no bound gateway and is left as it is. Returns whether the connection matched.
    */
   recordAgentChannelStart(channelId: string, at: number): Promise<boolean>;
+  /**
+   * Takes one active channel with its own bot token whose app Slack has not named yet, with that
+   * token. Nobody else gets it before `retryAt`.
+   */
+  claimSlackAppCheck(now: number, retryAt: number): Promise<AgentChannelRecord | null>;
+  /**
+   * Stores Slack's answer for the claimed token, unless the channel changed since. The revision
+   * stays: account links and runs are bound to it.
+   */
+  settleSlackAppCheck(channel: AgentChannelRecord, appIdVerified: boolean): Promise<boolean>;
   listAgentChannelTenants(
     cursor: string | undefined,
     limit: number,
@@ -91,6 +101,13 @@ export function createAgentChannelMethods(
   const channel = () => mongoose.model<AgentChannelRecord>('AgentChannel');
   const ensureIndexes = createChannelIndexGate(() => [channel()]);
   const secrets = '+encryptedBotToken +encryptedSigningSecret';
+  const uncheckedApp = {
+    type: 'slack' as const,
+    status: 'active' as const,
+    workspaceId: { $exists: false },
+    'slack.appId': { $exists: true },
+    'slack.appIdVerified': { $exists: false },
+  };
 
   function withInstallation(
     record: AgentChannelRecord,
@@ -284,6 +301,28 @@ export function createAgentChannelMethods(
         { timestamps: false },
       );
       return result.matchedCount > 0;
+    },
+    async claimSlackAppCheck(now, retryAt) {
+      return channel()
+        .findOneAndUpdate(
+          {
+            ...uncheckedApp,
+            encryptedBotToken: { $exists: true },
+            $or: [{ appCheckAt: { $exists: false } }, { appCheckAt: { $lte: now } }],
+          },
+          { $set: { appCheckAt: retryAt } },
+          { returnDocument: 'after', timestamps: false },
+        )
+        .select('+encryptedBotToken')
+        .lean();
+    },
+    async settleSlackAppCheck({ channelId, revision, encryptedBotToken }, appIdVerified) {
+      const result = await channel().updateOne(
+        { ...uncheckedApp, channelId, revision: revision ?? null, encryptedBotToken },
+        { $set: { 'slack.appIdVerified': appIdVerified }, $unset: { appCheckAt: 1 } },
+        { timestamps: false },
+      );
+      return result.modifiedCount > 0;
     },
     async listAgentChannelTenants(cursor, limit) {
       await validateMetadataPage(cursor, limit);

@@ -10,6 +10,8 @@ export interface AgentChannelRecord extends AgentChannel {
   /** Stored, and not yet compared with the deletion of its creator or the channel. Also set by an
    * activation that can still be undone. */
   unchecked?: boolean;
+  /** When Slack may next be asked for the app of the stored bot token, in epoch milliseconds. */
+  appCheckAt?: number;
 }
 
 export function createAgentChannelModel(
@@ -35,6 +37,7 @@ export function createAgentChannelModel(
       encryptedBotToken: { type: String, select: false },
       encryptedSigningSecret: { type: String, select: false },
       unchecked: Boolean,
+      appCheckAt: Number,
       gatewayStartedAt: Number,
     },
     { timestamps: true },

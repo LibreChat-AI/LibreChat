@@ -47,6 +47,7 @@ import { createChannelArtifactService } from './artifacts';
 import { ChannelExecutionError } from './execution';
 import { createChannelHandlers } from './service';
 import { createChannelRunHandlers } from './runs';
+import { createSlackAppCheck } from './appCheck';
 
 let mongo: MongoMemoryReplSet;
 let db: ReturnType<typeof createMethods>;
@@ -104,6 +105,7 @@ beforeEach(async () => {
       models.ChannelRun.deleteMany({}),
       models.ChannelLane.deleteMany({}),
       models.AgentChannel.deleteMany({}),
+      mongoose.models.ChannelScope.deleteMany({}),
       models.User.deleteMany({}),
       models.Role.deleteMany({}),
       models.File.deleteMany({}),
@@ -307,27 +309,110 @@ it(
 );
 
 it(
-  'preserves a verified workspace link after removing the channel that issued it',
+  'admits an existing link again once Slack names the stored app, without a new activation',
   scoped(async () => {
     const linked = await link('U1', users[0]);
-    const origin = (await db.getAgentChannel('channel'))!;
-    const remaining = await db.createAgentChannel({
-      tenantId,
-      agentId: origin.agentId,
-      createdBy: origin.createdBy,
-      type: 'slack',
-      status: 'active',
-      credentialMode: 'per_user',
-      slack: origin.slack,
-      channelId: 'remaining',
-      revision: 'remaining-revision',
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 }, $set: { encryptedBotToken: 'stored' } },
+    );
+    await post('runs').send(event()).expect(403, { error: 'channel_link_required' });
+    const check = createSlackAppCheck({
+      channels: db,
+      decrypt: async (stored) => stored,
+      verify: async () => ({ teamId: 'T1', appId: 'A1', botUserId: 'UBOT' }),
+      onError: jest.fn(),
     });
-    await models.AgentChannel.deleteOne({ channelId: 'channel' });
+    await check(10, 30_000);
+    await post('runs').send(event()).expect(201);
+    await expect(
+      authority.resolvePrincipal((await db.getAgentChannel('channel'))!, event().actor),
+    ).resolves.toMatchObject({ linkId: linked.linkId, channelRevision: 'revision-1' });
+  }),
+);
 
+/** Another active channel of the same Slack app and team. */
+async function sibling(): Promise<AgentChannelRecord> {
+  const origin = (await db.getAgentChannel('channel'))!;
+  return db.createAgentChannel({
+    tenantId,
+    agentId: origin.agentId,
+    createdBy: origin.createdBy,
+    type: 'slack',
+    status: 'active',
+    credentialMode: 'per_user',
+    slack: origin.slack,
+    channelId: 'remaining',
+    revision: 'remaining-revision',
+  });
+}
+const forgetProof = () =>
+  models.ChannelIdentity.updateMany({}, { $unset: { originAppVerified: 1 } });
+
+it(
+  'keeps a workspace link in other channels after the channel that issued it is deleted',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    const remaining = await sibling();
+    await db.deleteAgentChannel('channel', users[0].id);
+    expect(await db.getAgentChannel('channel')).toBeNull();
     await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
       userId: users[0].id,
       linkId: linked.linkId,
     });
+  }),
+);
+
+it(
+  'keeps a workspace link without a stored proof when its verified channel is deleted',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    const remaining = await sibling();
+    await forgetProof();
+    await db.deleteAgentChannel('channel', users[0].id);
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      linkId: linked.linkId,
+    });
+  }),
+);
+
+it(
+  'offers a new link when nothing proves a workspace link whose channel is gone',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const remaining = await sibling();
+    await forgetProof();
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 } },
+    );
+    await db.deleteAgentChannel('channel', users[0].id);
+    const identity = channelExternalIdentity(remaining, 'U1');
+
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toBeNull();
+    // The stored link is still active and unexpired, which must not count as `already_linked`.
+    const old = await models.ChannelIdentity.findOne({ scope: 'workspace' }).lean();
+    expect(old).toMatchObject({ state: 'active', originChannelId: 'channel' });
+    // The gateway asks for a new link in every state but `active` and `accepted`.
+    expect(value(await authority.identity.inspectActor(identity))?.state).toBe('unavailable');
+    await link('U1', users[0], undefined, 'remaining');
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      userId: users[0].id,
+    });
+  }),
+);
+
+it.each([
+  ['Slack named another app', { $set: { 'slack.appIdVerified': false } }],
+  ['Slack has not answered', { $unset: { 'slack.appIdVerified': 1 } }],
+  ['it moved to another app', { $set: { 'slack.appId': 'AOTHER' } }],
+])('refuses a workspace link in other channels while its channel exists and %s', (_name, change) =>
+  tenantStorage.run({ tenantId }, async () => {
+    await link('U1', users[0]);
+    const remaining = await sibling();
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.not.toBeNull();
+    await models.AgentChannel.updateOne({ channelId: 'channel' }, change);
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toBeNull();
   }),
 );
 
@@ -1401,8 +1486,13 @@ it(
     expect(lane?.activeRunId).toBe(run.runId);
   }),
 );
-async function link(actor: string, user: IUser, options?: ChannelLinkIssueOptions) {
-  const channel = (await db.getAgentChannel('channel'))!;
+async function link(
+  actor: string,
+  user: IUser,
+  options?: ChannelLinkIssueOptions,
+  channelId = 'channel',
+) {
+  const channel = (await db.getAgentChannel(channelId))!;
   const identity = channelExternalIdentity(channel, actor);
   const issued = value(await authority.identity.issue(identity, options));
   const ticket = new URL(issued.url).hash.slice(1);

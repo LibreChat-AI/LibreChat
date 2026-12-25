@@ -609,6 +609,8 @@
   "com_ui_channels_activate": "Activate channel",
   "com_ui_channels_list_error": "Couldn't load channels.",
   "com_ui_channels_add": "Add channel",
+  "com_ui_channels_app_mismatch": "The saved bot token belongs to a different Slack app than this connection, so nobody can use it. Disable the connection, then set it up again with the App ID and bot token of the same app.",
+  "com_ui_channels_app_unconfirmed": "Slack hasn't confirmed this connection's app yet, so nobody can use it for now. LibreChat keeps asking. If this message stays, check that the Slack app is still installed and has the users:read bot scope.",
   "com_ui_close_added_conversation": "Close added conversation",
   "com_ui_playground_placeholder": "Edit or add messages above. Exit playground to chat.",
   "com_ui_playground": "Playground mode",

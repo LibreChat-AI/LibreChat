@@ -357,6 +357,51 @@ it('retires every linked identity before completing direct channel deletion', ()
     ).toBe(false);
   }));
 
+it('gives an unanswered Slack app to one caller until its retry time', () =>
+  scope(async () => {
+    await methods.createAgentChannel({ ...channel(), encryptedBotToken: 'token' });
+    const claims = await Promise.all([
+      methods.claimSlackAppCheck(100, 200),
+      methods.claimSlackAppCheck(100, 200),
+    ]);
+    const claimed = claims.filter((claim) => claim !== null);
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]).toMatchObject({ channelId: 'channel', encryptedBotToken: 'token' });
+    expect(await methods.claimSlackAppCheck(199, 300)).toBeNull();
+    expect(await methods.claimSlackAppCheck(200, 300)).toMatchObject({ channelId: 'channel' });
+
+    expect(await methods.settleSlackAppCheck(claimed[0], true)).toBe(true);
+    expect(await methods.settleSlackAppCheck(claimed[0], false)).toBe(false);
+    expect((await methods.getAgentChannel('channel'))?.slack?.appIdVerified).toBe(true);
+    expect(await methods.claimSlackAppCheck(1000, 2000)).toBeNull();
+  }));
+
+it('keeps on workspace links what a deleted channel proved, and only for its own app', () =>
+  scope(async () => {
+    const link = (linkId: string, appId: string, originChannelId: string) => ({
+      ...linkRecord(tenantId, `workspace-${linkId}`, linkId),
+      scope: 'workspace',
+      originChannelId,
+      identity: {
+        ...linkRecord(tenantId, `workspace-${linkId}`, linkId).identity,
+        appId,
+      },
+    });
+    const slack = { teamId: 'T1', appId: 'A1', botUserId: 'B1' };
+    await methods.createAgentChannel({ ...channel(), slack: { ...slack, appIdVerified: true } });
+    await methods.createAgentChannel({ ...channel(), channelId: 'unanswered' });
+    await mongoose.models.ChannelIdentity.create([
+      link('proven', 'A1', 'channel'),
+      link('other-app', 'A2', 'channel'),
+      link('unproven', 'A1', 'unanswered'),
+    ]);
+    await methods.deleteAgentChannel('channel', 'owner');
+    await methods.deleteAgentChannel('unanswered', 'owner');
+    const links = await mongoose.models.ChannelIdentity.find({ originAppVerified: true }).lean();
+    expect(links.map(({ linkId }) => linkId)).toEqual(['proven']);
+    expect(await mongoose.models.ChannelIdentity.countDocuments({ tenantId })).toBe(3);
+  }));
+
 it('keeps identity retirement failure retryable without reopening admission', () =>
   scope(async () => {
     await methods.createAgentChannel(channel());
