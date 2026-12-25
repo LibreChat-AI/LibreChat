@@ -7,17 +7,15 @@ import type {
   TPrincipalSearchResult,
 } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
-import type { OIDCTokens } from '@librechat/data-schemas';
+import type { DirectoryAuthUser } from './principals';
+import { getDirectoryAuthContext } from './principals';
 
 export type SearchablePrincipalType = PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE;
 
 export type EntraPrincipalSearchType = 'all' | 'users' | 'groups';
 
-export type PrincipalSearchUser = Partial<Pick<TUser, 'id' | 'role' | 'provider'>> & {
-  openidId?: string;
-  /** Resolved by the OpenID JWT strategy; the access token is the on-behalf-of assertion. */
-  federatedTokens?: OIDCTokens;
-};
+export type PrincipalSearchUser = Partial<Pick<TUser, 'id' | 'role' | 'provider'>> &
+  DirectoryAuthUser;
 
 export type PrincipalSearchRequest = Pick<Request, 'query'> & {
   user?: PrincipalSearchUser;
@@ -202,29 +200,19 @@ async function findEntraPrincipals({
   deps: Pick<PrincipalSearchDeps, 'entraIdPrincipalFeatureEnabled' | 'searchEntraIdPrincipals'>;
 }): Promise<TPrincipalSearchResult[]> {
   const graphType = getEntraPrincipalSearchType(types);
-  if (remaining <= 0 || !graphType || !deps.entraIdPrincipalFeatureEnabled(req.user)) {
+  if (remaining <= 0 || !graphType) {
     return [];
   }
 
-  /**
-   * The on-behalf-of assertion must be the federated *access* token, which the OpenID JWT
-   * strategy resolves and deliberately leaves unset when the request bearer is not identifiable
-   * as one. Under `OPENID_REUSE_TOKENS` that bearer is the ID token, and Entra rejects an ID
-   * token used as a jwt-bearer assertion with `AADSTS240002`.
-   */
-  const accessToken = req.user?.federatedTokens?.access_token;
-  if (!accessToken) {
-    logger.warn(
-      'Entra ID principal search skipped: no federated access token on the request. ' +
-        'The people picker falls back to locally known principals only.',
-    );
+  const auth = getDirectoryAuthContext(req.user, deps.entraIdPrincipalFeatureEnabled);
+  if (!auth) {
     return [];
   }
 
   try {
     const graphResults = await deps.searchEntraIdPrincipals(
-      accessToken,
-      req.user?.openidId,
+      auth.accessToken,
+      auth.sub,
       query,
       graphType,
       remaining,
