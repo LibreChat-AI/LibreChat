@@ -1,4 +1,22 @@
-import { isValidMemoryKey, MEMORY_KEY_REGEX, MEMORY_KEY_ERROR_MESSAGE } from './memory';
+import {
+  isValidMemoryKey,
+  MEMORY_KEY_REGEX,
+  isMemoryFailureOutput,
+  MEMORY_KEY_ERROR_MESSAGE,
+} from './memory';
+
+describe('isMemoryFailureOutput', () => {
+  it.each([
+    ['set_memory', 'Memory set for key "city" (3 tokens)', false],
+    ['set_memory', 'Invalid key "town". Must be one of: city', true],
+    ['set_memory', 'Failed to set memory for key "city"', true],
+    ['delete_memory', 'Memory deleted for key "city"', false],
+    ['delete_memory', 'Error deleting memory for key "city"', true],
+    ['set_memory', ' ', false],
+  ] as const)('%s: %s', (name, output, expected) => {
+    expect(isMemoryFailureOutput(name, output)).toBe(expected);
+  });
+});
 
 describe('memory key validation', () => {
   it.each([

@@ -4932,6 +4932,7 @@ export class RedisJobStore implements IJobStoreV2 {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     frontier?: ChunkFrontier;
@@ -5241,15 +5242,18 @@ export class RedisJobStore implements IJobStoreV2 {
 
     // Filter out undefined entries
     const filtered: Agents.MessageContentComplex[] = [];
-    for (const part of contentParts) {
+    const slots: Agents.MessageContentComplex[] = [];
+    contentParts.forEach((part, index) => {
       if (part !== undefined) {
         filtered.push(part);
+        slots[index] = part;
       }
-    }
+    });
 
     const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      slots,
       attachments,
       ...(argsStamped && { writtenArgs: callArgs.written }),
       ...(frontier != null && { frontier }),

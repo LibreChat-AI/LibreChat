@@ -16,6 +16,7 @@ import {
 import type { ToolApprovalGrantStorage, Agents } from 'librechat-data-provider';
 import type { ContentAggregatorResult } from '@librechat/agents';
 import type { AgentApprovalSource, ReviewedToolApprovals, AgentToolApprovalSession } from './modes';
+import type { TurnUsage } from '~/insights/record';
 import type { ToolApprovalHook } from './hooks';
 import {
   createAgentToolApprovalSession,
@@ -36,6 +37,7 @@ import { bindToolReviewAuthority } from '~/tools/approval';
 import { createToolExecuteHandler } from '../handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
 import { markMCPToolResultError } from '~/mcp/status';
+import { createTurnUsage } from '~/insights/record';
 import { captureRunPendingAction } from './capture';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { formatToolContent } from '~/mcp/parsers';
@@ -143,6 +145,7 @@ async function build({
   background = false,
   reviewHook,
   beforeExecution,
+  turnUsage,
 }: {
   source: AgentApprovalSource;
   chat: string;
@@ -159,6 +162,7 @@ async function build({
   background?: boolean;
   reviewHook?: ToolApprovalHook;
   beforeExecution?: () => Promise<void>;
+  turnUsage?: TurnUsage;
 }) {
   const session =
     sharedSession ??
@@ -217,6 +221,7 @@ async function build({
     returnContent: true,
     customHandlers: {
       on_tool_execute: createToolExecuteHandler({
+        turnUsage,
         loadTools: async () => {
           await beforeLoad?.();
           return {
@@ -263,6 +268,53 @@ async function build({
   );
   return run;
 }
+it('counts a call that waited for an approval once, after it ran', async () => {
+  const source: AgentApprovalSource = {
+    id: 'agent-a',
+    tool_options: {
+      [name]: {
+        approval_mode: 'always',
+        approval_revision: 'c09e8bb4-00fa-41be-90ca-f53f1a0c1f05',
+      },
+    },
+    toolDefinitions: [definition()],
+  };
+  const write = jest.fn().mockResolvedValue(undefined);
+  const usage = (isResume: boolean) =>
+    createTurnUsage({ enabled: true, isResume, user: { id: 'user' }, secret: 'key', write });
+  const shared = { source, chat: 'counted', saver: new MemorySaver(), eventDriven: true };
+  const first = await build({ ...shared, callId: 'call', turnUsage: usage(false) });
+  await first.processStream({ messages: [new HumanMessage('run')] }, config('counted'));
+  const { toolApprovalBindings: bindings = {} } = captureRunPendingAction({
+    run: first,
+    resumeAgentIds: [source.id],
+    payload: first.getInterrupt()!.payload,
+    agents: [source],
+    aliases: [],
+    context: {
+      streamId: 'stream',
+      responseMessageId: 'response',
+      conversationId: 'counted',
+      actionId: 'action',
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(write).not.toHaveBeenCalled();
+
+  const resumed = await build({
+    ...shared,
+    reviewed: { bindings, decisions: [{ tool_call_id: 'call', decision: 'approve' }] },
+    turnUsage: usage(true),
+  });
+  await resumed.resume({ call: { type: 'approve' } }, config('counted'));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(executions).toBe(1);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]).toEqual([
+    expect.objectContaining({ kind: 'tool', itemId: name, cause: undefined }),
+  ]);
+});
+
 const config = (chat: string) => ({
   configurable: {
     thread_id: chat,

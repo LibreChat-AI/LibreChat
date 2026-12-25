@@ -10454,6 +10454,11 @@ class GenerationJobManagerClass {
     options?: {
       durableOnly?: boolean;
       validateEarlyBufferRecovery?: boolean;
+      /**
+       * Keeps the empty slots of rebuilt content. A run that resumes numbers its new parts after
+       * this content, so without them a new part can get an index that an open page already uses.
+       */
+      keepSlots?: boolean;
       /** Synchronous eligibility guard on both canonical reads; false means no snapshot. */
       readIf?: (job: Readonly<SerializableJobData>) => boolean;
       onContentSnapshot?: (snapshot: Awaited<ReturnType<IJobStore['getContentParts']>>) => void;
@@ -10577,11 +10582,12 @@ class GenerationJobManagerClass {
       }
     }
     const reconstructedContent = result?.content ?? [];
+    const slots = options?.keepSlots === true ? result?.slots : undefined;
     const effectiveRunSteps = this.withBufferedRunSteps(
       streamId,
       jobData.createdAt,
       runSteps,
-      reconstructedContent,
+      slots ?? reconstructedContent,
       remotePause,
     );
     let titleEvent: t.ResumeState['titleEvent'];
@@ -10644,7 +10650,10 @@ class GenerationJobManagerClass {
     /** Redis reconstruction has no completion event for ask_user_question or an approval.
      * Apply their stamps from the generation-fenced job read so reload,
      * status, resume, and abort all expose the same authoritative content. */
-    const aggregatedContent = attachResolvedDecisions(reconstructedContent, verifiedJob);
+    const decidedContent = attachResolvedDecisions(reconstructedContent, verifiedJob);
+    /** `map` skips the empty slots and leaves them empty. */
+    let position = 0;
+    const aggregatedContent = slots?.map(() => decidedContent[position++]) ?? decidedContent;
 
     logger.debug(`[GenerationJobManager] getResumeState:`, {
       streamId,

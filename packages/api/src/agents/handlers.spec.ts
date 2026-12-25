@@ -12025,7 +12025,7 @@ describe('createToolExecuteHandler', () => {
         ]);
 
         expect(result.status).toBe('error');
-        expect(result.errorMessage).toContain('content_filter_block');
+        expect(result.errorMessage).toContain('could not be read from the code-execution sandbox');
         expect(result.errorMessage).not.toContain(protectedValue);
         expect(warnSpy).toHaveBeenCalledWith('[handleReadFileCall] Sandbox fallback failed', {
           type: 'Error',
@@ -12469,7 +12469,8 @@ describe('createToolExecuteHandler', () => {
         ]);
 
         expect(result.status).toBe('error');
-        expect(result.errorMessage).toContain('python3: not found');
+        expect(result.errorMessage).toContain('could not be read from the code-execution sandbox');
+        expect(result.errorMessage).not.toContain('python3: not found');
         expect(result.errorMessage).not.toContain('was not found in the code-execution sandbox');
         expect(result.errorMessage).not.toContain('ls /mnt/data');
       });
@@ -12493,7 +12494,8 @@ describe('createToolExecuteHandler', () => {
         ]);
 
         expect(result.status).toBe('error');
-        expect(result.errorMessage).toContain('codeapi unreachable');
+        expect(result.errorMessage).toContain('could not be read from the code-execution sandbox');
+        expect(result.errorMessage).not.toContain('codeapi unreachable');
         expect(result.errorMessage).toContain('Retry the read');
         expect(result.errorMessage).not.toContain('cannot be read as text');
       });
@@ -12861,5 +12863,183 @@ describe('attached-workspace command provenance', () => {
     stampCommandExecutor(sandboxSteps, sandboxEvent, sandboxPart);
     expect(sandboxEvent.tool_call.executor).toBeUndefined();
     expect(sandboxPart.executor).toBeUndefined();
+  });
+});
+
+describe('read_file safe error messages', () => {
+  async function invokeReadFile(
+    handler: ReturnType<typeof createToolExecuteHandler>,
+    id: string,
+    path: string,
+  ): Promise<ToolExecuteResult> {
+    const [result] = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      handler.handle(
+        'on_tool_execute',
+        {
+          toolCalls: [{ id, name: Constants.READ_FILE, args: { path } }],
+          agentId: 'agent-1',
+          resolve,
+          reject,
+        } as ToolExecuteBatchRequest,
+        {} as never,
+      );
+    });
+    return result;
+  }
+
+  it('returns fixed messages and logs safe metadata when a skill file read fails', async () => {
+    const skillId = '507f1f77bcf86cd799439011';
+    const warnSpy = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+    try {
+      const enoent = Object.assign(
+        new Error("ENOENT: no such file or directory, open '/srv/uploads/u1/file-1__guide.md'"),
+        { code: 'ENOENT' },
+      );
+      const storageErr = Object.assign(new Error('S3 endpoint http://10.0.0.5:9000 timed out'), {
+        response: { status: 503 },
+      });
+      const getDownloadStream = jest
+        .fn()
+        .mockRejectedValueOnce(enoent)
+        .mockRejectedValueOnce(storageErr);
+
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({
+          loadedTools: [],
+          configurable: {
+            req: { user: { id: 'u1' } } as ServerRequest,
+            codeEnvAvailable: false,
+            accessibleSkillIds: [skillId],
+            activeSkillNames: new Set(['demo-skill']),
+          },
+        }),
+        getSkillByName: async () =>
+          ({
+            _id: skillId,
+            name: 'demo-skill',
+            description: 'Demo skill',
+            body: '# Demo',
+          }) as never,
+        getSkillFileByPath: async () =>
+          ({
+            file_id: 'file-1',
+            filename: 'guide.md',
+            relativePath: 'references/guide.md',
+            filepath: '/srv/uploads/u1/file-1__guide.md',
+            source: 'local',
+            mimeType: 'text/markdown',
+            bytes: 120,
+            isBinary: false,
+            content: null,
+          }) as never,
+        getStrategyFunctions: (() => ({ getDownloadStream })) as never,
+      });
+
+      const missing = await invokeReadFile(
+        handler,
+        'call-skill-missing',
+        'demo-skill/references/guide.md',
+      );
+      expect(missing.status).toBe('error');
+      expect(missing.errorMessage).toBe(
+        'File not found: "references/guide.md" in skill "demo-skill"',
+      );
+      expect(missing.errorMessage).not.toContain('/srv/uploads');
+      expect(warnSpy).toHaveBeenCalledWith('[handleReadFileCall] Skill file read failed', {
+        type: 'Error',
+      });
+
+      const failed = await invokeReadFile(
+        handler,
+        'call-skill-failed',
+        'demo-skill/references/guide.md',
+      );
+      expect(failed.status).toBe('error');
+      expect(failed.errorMessage).toBe(
+        '"demo-skill/references/guide.md" could not be read from skill storage.',
+      );
+      expect(failed.errorMessage).not.toContain('10.0.0.5');
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[handleReadFileCall] Skill file read failed',
+        expect.objectContaining({ type: 'Error', status: 503 }),
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('/srv/uploads');
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('10.0.0.5');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('returns fixed sentences with bash_tool hints and logs safe metadata when sandbox text fallback fails', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+    try {
+      const readSandboxFile = jest
+        .fn()
+        .mockRejectedValueOnce(
+          new Error("[Errno 2] No such file or directory: '/mnt/data/missing.txt'"),
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error('ECONNREFUSED 10.42.0.19:8443 internal-host'), {
+            code: 'ECONNREFUSED',
+          }),
+        );
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({
+          loadedTools: [],
+          configurable: { codeEnvAvailable: true, accessibleSkillIds: [] },
+        }),
+        readSandboxFile,
+      });
+
+      const missing = await invokeReadFile(handler, 'call-sb-missing', '/mnt/data/missing.txt');
+      expect(missing.status).toBe('error');
+      expect(missing.errorMessage).toContain('was not found in the code-execution sandbox');
+      expect(missing.errorMessage).toContain('bash_tool');
+      expect(missing.errorMessage).not.toContain('Errno 2');
+
+      const failed = await invokeReadFile(handler, 'call-sb-failed', '/mnt/data/output.txt');
+      expect(failed.status).toBe('error');
+      expect(failed.errorMessage).toBe(
+        '"/mnt/data/output.txt" could not be read from the code-execution sandbox. Try `bash_tool` (e.g. `cat /mnt/data/output.txt`).',
+      );
+      expect(failed.errorMessage).not.toContain('10.42.0.19');
+      expect(warnSpy).toHaveBeenCalledWith('[handleReadFileCall] Sandbox fallback failed', {
+        type: 'Error',
+      });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('10.42.0.19');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('returns fixed sentences and logs only safe metadata when sandbox image read fails', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+    try {
+      const imageErr = Object.assign(
+        new Error('Request failed with status 502 from http://10.42.0.19:8443/exec'),
+        { response: { status: 502 } },
+      );
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({
+          loadedTools: [],
+          configurable: { codeEnvAvailable: true, accessibleSkillIds: [] },
+        }),
+        readSandboxImage: jest.fn().mockRejectedValue(imageErr),
+      });
+
+      const result = await invokeReadFile(handler, 'call-sb-img', '/mnt/data/chart.png');
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toContain('could not be read from the code-execution sandbox');
+      expect(result.errorMessage).toContain('Retry the read');
+      expect(result.errorMessage).toContain('bash_tool');
+      expect(result.errorMessage).not.toContain('10.42.0.19');
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[handleReadFileCall] Sandbox image read failed',
+        expect.objectContaining({ type: 'Error', status: 502 }),
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('10.42.0.19');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

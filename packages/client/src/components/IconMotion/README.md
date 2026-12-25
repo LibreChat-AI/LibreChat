@@ -12,8 +12,8 @@ hover colors, focus indicators, loading feedback and panel transitions.
 - For example, the chat bubbles answer each other, the robot blinks and the store door
   swings inward. Transform only the artwork so the control and label never move.
 - Recipes target the installed Lucide 0.528 SVG parts. Check their order when updating
-  Lucide. The custom gear names its own recipe. The account and usage buttons name
-  theirs so a photo, initials or a gauge can respond without changing the shared components.
+  Lucide. The custom gear names its own recipe. The usage button names its own
+  recipe so the gauge can respond without changing the shared component.
   Unknown graphics get no fallback animation.
 - Leaving mid-gesture reverses the current playhead. Re-entry during reversal reuses it.
   Completion releases the animations and observer. Pressing a hovered control never

@@ -25,7 +25,44 @@ interface MemoryRequestConfig {
   filters?: FiltersConfig;
   memory?: {
     charLimit?: number;
+    tokenLimit?: number;
   };
+}
+
+export interface MemoryTokenLimitParams {
+  memories: ReadonlyArray<{ tokenCount?: number | null }>;
+  tokenLimit?: number | null;
+  nextTokens: number;
+  previousTokens?: number;
+}
+
+export function getMemoryTokenLimitError({
+  memories,
+  tokenLimit,
+  nextTokens,
+  previousTokens,
+}: MemoryTokenLimitParams): string | null {
+  if (!tokenLimit || tokenLimit <= 0) {
+    return null;
+  }
+  if (previousTokens !== undefined && nextTokens <= previousTokens) {
+    return null;
+  }
+  const currentTotalTokens = memories.reduce((sum, memory) => sum + (memory.tokenCount || 0), 0);
+  const projectedTotal = currentTotalTokens - (previousTokens ?? 0) + nextTokens;
+  if (projectedTotal > tokenLimit) {
+    return `Adding this memory would exceed the token limit of ${tokenLimit}. Current usage: ${currentTotalTokens} tokens.`;
+  }
+  return null;
+}
+
+export function blockMemoryTokenLimit(res: Response, params: MemoryTokenLimitParams): boolean {
+  const error = getMemoryTokenLimitError(params);
+  if (error == null) {
+    return false;
+  }
+  res.status(400).json({ error });
+  return true;
 }
 
 type MemoryRequest = Request<{ id: string }, object, MemoryUpdateBody, MemoryQuery> & {
@@ -39,7 +76,7 @@ type ProjectStoredMemories = <T extends MemoryContentInput>(
 ) => ProjectedStoredMemory<T>[];
 
 export interface MemoryManagementHandlersDeps
-  extends Pick<MemoryMethods, 'setMemoryById' | 'deleteMemoryById'> {
+  extends Pick<MemoryMethods, 'getUserMemories' | 'setMemoryById' | 'deleteMemoryById'> {
   countTokens: (value: string) => number | Promise<number>;
   projectStoredMemories: ProjectStoredMemories;
 }
@@ -108,13 +145,34 @@ export function createMemoryManagementHandlers(deps: MemoryManagementHandlersDep
     }
 
     try {
+      const agentId = getAgentId(req.query.agentId);
+      const tokenCount = await deps.countTokens(value);
+      const tokenLimit = req.config?.memory?.tokenLimit;
+      if (tokenLimit && tokenLimit > 0) {
+        const memories = await deps.getUserMemories({ userId, agentId });
+        const existingMemory = memories.find((m) => m._id?.toString() === req.params.id);
+        if (!existingMemory) {
+          return res.status(404).json({ error: 'Memory not found.' });
+        }
+        if (
+          blockMemoryTokenLimit(res, {
+            memories,
+            tokenLimit,
+            nextTokens: tokenCount,
+            previousTokens: existingMemory.tokenCount || 0,
+          })
+        ) {
+          return res;
+        }
+      }
+
       const result = await deps.setMemoryById({
         userId,
         id: req.params.id,
         key,
         value,
-        tokenCount: await deps.countTokens(value),
-        agentId: getAgentId(req.query.agentId),
+        tokenCount,
+        agentId,
       });
       if (result.conflict) {
         return res.status(409).json({ error: 'Memory with this key already exists.' });

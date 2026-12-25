@@ -3,7 +3,7 @@ import type { RunGrantView, TSchedule } from 'librechat-data-provider';
 import type { Page, Route } from '@playwright/test';
 import type { AgentSummary } from '../agents.helpers';
 import { getAccessToken, requestJson, uniqueName } from '../helpers';
-import { openAutomations, newAutomation } from '../automations.helpers';
+import { openAutomations, startSchedule } from '../automations.helpers';
 import { cleanupAgent } from '../agents.helpers';
 import { expect, test } from '../fixtures';
 
@@ -119,9 +119,7 @@ test.describe('schedule editor (panel and full page)', () => {
         listAgain.locator(`[data-automation-id="${fixture.schedule.id}"]`),
       ).toContainText(renamed, { timeout: 15_000 });
 
-      await newAutomation(page).click();
-      await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
-      await expect(page.getByRole('form', { name: 'New schedule' })).toBeVisible();
+      await startSchedule(page);
       await page.getByRole('button', { name: 'Back to automations' }).click();
       await expect(page.getByRole('form', { name: 'New schedule' })).toBeHidden();
     } finally {

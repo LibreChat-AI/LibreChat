@@ -81,6 +81,7 @@ const {
   getAllEffectivePermissions,
 } = require('../PermissionsController');
 const permissionService = require('~/server/services/PermissionService');
+const graphService = require('~/server/services/GraphApiService');
 
 const createMockReq = (overrides = {}) => ({
   params: { resourceType: ResourceType.AGENT, resourceId: '507f1f77bcf86cd799439011' },
@@ -268,6 +269,81 @@ describe('PermissionsController', () => {
           email: 'current-group@example.com',
         }),
       ]);
+    });
+  });
+
+  describe('updateResourcePermissions — directory credentials', () => {
+    const group = {
+      type: PrincipalType.GROUP,
+      id: '507f1f77bcf86cd799439012',
+      accessRoleId: AccessRoleIds.AGENT_VIEWER,
+    };
+
+    beforeEach(() => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(true);
+      mockBulkUpdateResourcePermissions.mockResolvedValue({
+        granted: [group],
+        updated: [],
+        revoked: [],
+        errors: [],
+      });
+      db.getAgent.mockResolvedValue({ _id: 'agent-1', id: 'agent-a', name: 'Agent A' });
+      mockRecordAuditEntry.mockResolvedValue({});
+    });
+
+    afterEach(() => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(false);
+    });
+
+    const save = async (federatedTokens) => {
+      const req = createMockReq({
+        body: { updated: [group], removed: [] },
+        headers: { authorization: 'Bearer id-token' },
+        user: { id: 'user-1', role: 'USER', openidId: 'subject-1', federatedTokens },
+      });
+      const res = createMockRes();
+      await updateResourcePermissions(req, res);
+      return res;
+    };
+
+    it('passes the federated access token, not the ID token in the header', async () => {
+      const res = await save({ access_token: 'access-token', id_token: 'id-token' });
+
+      expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+        [group],
+        { accessToken: 'access-token', sub: 'subject-1' },
+        undefined,
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it.each([[undefined], [{ id_token: 'id-token' }]])(
+      'saves with local principals only when the federated tokens are %j',
+      async (federatedTokens) => {
+        const res = await save(federatedTokens);
+
+        expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+          [group],
+          null,
+          undefined,
+        );
+        expect(mockBulkUpdateResourcePermissions).toHaveBeenCalledWith(
+          expect.objectContaining({ updatedPrincipals: [group] }),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
+
+    it('passes no credentials when the directory integration is off', async () => {
+      graphService.entraIdPrincipalFeatureEnabled.mockReturnValue(false);
+      const res = await save({ access_token: 'access-token' });
+
+      expect(permissionService.preparePermissionPrincipals).toHaveBeenCalledWith(
+        [group],
+        null,
+        undefined,
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 

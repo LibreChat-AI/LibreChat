@@ -15,6 +15,7 @@ const {
   validateInsightsPermissionUpdates,
   runPermissionUpdate,
   refuseOwnerChange,
+  getDirectoryAuthContext,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -104,22 +105,9 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
-    // Prepare authentication context for enhanced group member fetching
-    const useEntraId = entraIdPrincipalFeatureEnabled(req.user);
-    const authHeader = req.headers.authorization;
-    const accessToken =
-      authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7) : null;
-    const authContext =
-      useEntraId && accessToken
-        ? {
-            accessToken,
-            sub: req.user.openidId,
-          }
-        : null;
-
     const validatedPrincipals = await preparePermissionPrincipals(
       updatedPrincipals,
-      authContext,
+      getDirectoryAuthContext(req.user, entraIdPrincipalFeatureEnabled),
       req.config,
     );
 

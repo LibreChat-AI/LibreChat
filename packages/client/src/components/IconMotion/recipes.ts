@@ -87,7 +87,6 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
   'arrow-right-to-line': [pulse(p(1, 2), 'scaleX(0.8)', '3px 12px')],
 
   usage: [pulse(':scope > svg > circle', 'scale(0.86)', '10px 10px')],
-  avatar: [pulse(p(1), 'translateY(-1px) scale(1.06)')],
   'circle-question-mark': [
     pulse(p(2), 'translateY(-1.5px)'),
     pulse(p(3), 'translateY(-2px)', undefined, [0.2, 1]),

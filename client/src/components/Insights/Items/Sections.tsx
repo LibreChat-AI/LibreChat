@@ -24,6 +24,7 @@ import { definitions, Metric } from './Item';
 import Daily, { chartPeriod } from './Daily';
 import Comparison from './Comparison';
 import { exact } from '../format';
+import Tools from './Tools';
 import Card from '../Card';
 
 const labels: Record<UsageKind, TranslationKeys> = {
@@ -78,6 +79,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
     );
   }
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
+  const scope = JSON.stringify([user.tenantId, user.id, user.role, selection]);
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>
@@ -121,11 +123,8 @@ export default function Sections({ range, period, locale, fallback }: Props) {
           </Card>
         ))}
       </div>
-      <Comparison
-        key={JSON.stringify([user.tenantId, user.id, user.role, selection])}
-        period={selection}
-        locale={locale}
-      />
+      <Comparison key={scope} period={selection} locale={locale} />
+      <Tools key={scope + ':tools'} period={selection} locale={locale} />
     </section>
   );
 }

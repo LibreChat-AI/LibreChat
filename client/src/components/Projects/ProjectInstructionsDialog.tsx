@@ -60,25 +60,51 @@ export default function ProjectInstructionsDialog({
   const { showToast } = useToastContext();
   const dialogSessionRef = useRef(0);
   const wasOpenRef = useRef(open);
-  const keepDraftRef = useRef(false);
-  const { register, handleSubmit, reset, watch, setFocus } = useForm<InstructionsForm>({
+  const shownRef = useRef(project._id);
+  /* What the draft was started from, which is what a save claims to replace. */
+  const baseRef = useRef({
+    text: project.instructions ?? '',
+    revision: project.contextRevision,
+  });
+  const revisionRef = useRef(project.contextRevision);
+  const conflictRef = useRef(false);
+  revisionRef.current = project.contextRevision;
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    setFocus,
+    getValues,
+    /* Read so the form tracks which fields were typed in, which `keepDirtyValues` relies on. */
+    formState: { dirtyFields: _dirtyFields },
+  } = useForm<InstructionsForm>({
     defaultValues: { instructions: project.instructions ?? '' },
   });
   const instructions = watch('instructions');
   const isBusy = updateProject.isLoading;
 
+  /* Opening, or moving to another project, starts from the stored text. While open, a newer copy
+   * of the same project replaces it only if nothing was typed. A typed draft keeps the revision it
+   * started from, so saving over a change made elsewhere is refused once before it can go through. */
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    const opening = open && (!wasOpenRef.current || shownRef.current !== project._id);
+    if (opening) {
       dialogSessionRef.current += 1;
     }
     wasOpenRef.current = open;
+    shownRef.current = project._id;
     if (!open) {
-      keepDraftRef.current = false;
+      return;
     }
-    if (open && !keepDraftRef.current) {
-      reset({ instructions: project.instructions ?? '' });
+    const text = project.instructions ?? '';
+    const { text: base } = baseRef.current;
+    if (opening || conflictRef.current || text === base || getValues('instructions') === base) {
+      baseRef.current = { text, revision: project.contextRevision };
+      conflictRef.current = false;
     }
-  }, [open, project.instructions, reset]);
+    reset({ instructions: text }, opening ? undefined : { keepDirtyValues: true });
+  }, [open, project._id, project.instructions, project.contextRevision, getValues, reset]);
 
   const onSubmit = ({ instructions: value }: InstructionsForm) => {
     if (isBusy) {
@@ -86,11 +112,12 @@ export default function ProjectInstructionsDialog({
     }
 
     const submittedSession = dialogSessionRef.current;
+    const { revision } = baseRef.current;
     updateProject.mutate(
       {
         projectId: project._id,
         instructions: value.trim(),
-        contextRevision: project.contextRevision,
+        contextRevision: revision,
       },
       {
         onSuccess: () => {
@@ -100,7 +127,12 @@ export default function ProjectInstructionsDialog({
         },
         onError: (error) => {
           if (isProjectConflict(error)) {
-            keepDraftRef.current = true;
+            /* The person is told now, so the next save is made against the newer copy. */
+            if (revisionRef.current === revision) {
+              conflictRef.current = true;
+            } else {
+              baseRef.current = { ...baseRef.current, revision: revisionRef.current };
+            }
             void queryClient.invalidateQueries({
               queryKey: [QueryKeys.project, project._id],
               refetchType: 'all',

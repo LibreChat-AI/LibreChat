@@ -30,7 +30,7 @@ describe('CreateSkillMenu', () => {
       </MemoryRouter>,
     );
 
-    const trigger = screen.getByRole('button', { name: 'com_ui_create_skill' });
+    const trigger = screen.getByRole('button', { name: 'com_ui_skill_new' });
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(trigger).toHaveClass('popup-open:bg-surface-hover');
@@ -59,7 +59,7 @@ describe('CreateSkillMenu', () => {
         <CreateSkillMenu />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_create_skill' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_skill_new' }));
     await screen.findByRole('menu');
     expect(screen.queryByRole('menuitem', { name: 'com_ui_skill_github' }) != null).toBe(offered);
   });

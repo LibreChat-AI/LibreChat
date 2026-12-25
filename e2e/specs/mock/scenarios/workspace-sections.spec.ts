@@ -524,7 +524,7 @@ test.describe('sidebar editor dialogs', () => {
       /** A new prompt cannot be created until it has a name and a text. */
       await page.goto('/c/new', { timeout: 10000 });
       await openPanel(page, 'prompts', 'Prompts');
-      await page.getByRole('button', { name: 'Create Prompt', exact: true }).click();
+      await page.getByRole('button', { name: 'New prompt', exact: true }).click();
       const creating = page.getByRole('dialog', { name: 'New prompt' });
       await expect(creating).toBeVisible();
       const create = creating.getByRole('button', { name: 'Create', exact: true });

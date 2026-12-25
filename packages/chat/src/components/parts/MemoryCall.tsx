@@ -1,13 +1,16 @@
 import { useMemo } from 'react';
 import { Brain } from 'lucide-react';
-import { Tools } from 'librechat-data-provider';
 import { cn, useLocalize } from '@librechat/client';
-import type { PartMetadata, TAttachment, MemoryArtifact } from 'librechat-data-provider';
+import { Tools, isMemoryFailureOutput } from 'librechat-data-provider';
+import type {
+  PartMetadata,
+  TAttachment,
+  MemoryArtifact,
+  MemoryToolName,
+} from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
-import type { MemoryToolName } from '../../core/parts/memory';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import { parseJsonField } from '../../core/parts/parseJsonField';
-import { isMemoryFailureOutput } from '../../core/parts/memory';
 import useToolCallState from './useToolCallState';
 import { AttachmentGroup } from './Attachment';
 import ProgressText from './ProgressText';

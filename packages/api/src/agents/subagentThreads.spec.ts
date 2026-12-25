@@ -61,6 +61,7 @@ import { SubagentActivityStream } from './subagentActivity';
 import { executeWorkspaceTool } from '~/code/workspace';
 import { runCheckBackgroundTask } from './background';
 import { SUBAGENT_ACTIVITY_LIMITS } from './activity';
+import { createTurnUsage } from '~/insights/record';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { InMemoryEventTransport } from '~/stream';
 import { createSubagentUsageSink } from './usage';
@@ -310,6 +311,34 @@ beforeEach(async () => {
 });
 
 describe('SubagentThreadTaskStore', () => {
+  it.each<[string, SubagentTaskStartRequest['run'], string | undefined]>([
+    ['an answer', async () => ({ content: 'The report is ready.' }), undefined],
+    ['no answer', async () => ({ content: 'Task completed' }), 'empty'],
+    ['a failure', () => Promise.reject(new Error('Provider unavailable')), 'failed'],
+    [
+      'an unknown agent',
+      () => Promise.reject(new SubagentResolutionError('identity', 'agent_unavailable')),
+      'unstarted',
+    ],
+  ])('records only the cause of a background run that ends with %s', async (_name, run, cause) => {
+    const userId = randomUUID();
+    const parentConversationId = randomUUID();
+    await saveParent(userId, parentConversationId);
+    const write = jest.fn().mockResolvedValue(undefined);
+    const store = new SubagentThreadTaskStore(methods);
+    const { scopeId, store: tasks } = buildSubagentThreadTaskConfig(
+      store,
+      { userId, parentConversationId },
+      { turnUsage: createTurnUsage({ enabled: true, user: { id: userId }, secret: 'key', write }) },
+    );
+    await waitForSettled(store, scopeId, tasks.start(taskRequest(scopeId, { run })));
+    await new Promise((resolve) => setImmediate(resolve));
+    const expected = cause
+      ? [[expect.objectContaining({ itemId: 'subagent', uses: 0, cause })]]
+      : [];
+    expect(write.mock.calls).toEqual(expected);
+  });
+
   it.each(['drain', 'abort', 'release', 'parent loss'] as const)(
     'checks detached workspace ownership after %s',
     async (event) => {

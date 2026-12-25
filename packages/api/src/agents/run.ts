@@ -276,6 +276,7 @@ import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
+import { countSubagents } from '~/insights/tools';
 import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
 import { skillPrimeBody } from './skills';
@@ -5316,6 +5317,7 @@ export async function createRun({
       ),
     };
   }
+  runHandlers = countSubagents(runHandlers, toolHandler, signal);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

@@ -51,6 +51,7 @@ export enum QueryKeys {
   itemUsage = 'itemUsage',
   usageComparison = 'usageComparison',
   usageSections = 'usageSections',
+  toolResults = 'toolResults',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
   insightsConversations = 'insightsConversations',
@@ -134,6 +135,7 @@ export enum QueryKeys {
   mcpServer = 'mcpServer',
   /* Active Jobs */
   activeJobs = 'activeJobs',
+  scheduledChat = 'scheduledChat',
   /** A running chat's sidebar row, for chats no loaded conversation list holds. */
   runningConversation = 'runningConversation',
   /* Agent API Keys */

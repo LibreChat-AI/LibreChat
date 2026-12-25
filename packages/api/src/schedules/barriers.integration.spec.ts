@@ -3,6 +3,7 @@ import { Keyv } from 'keyv';
 import Redis from 'ioredis';
 import mongoose from 'mongoose';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { ToolNode } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -50,13 +51,25 @@ import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
+let mongo: MongoMemoryServer;
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create({
+    instance: { args: ['--nounixsocket'], launchTimeout: 60_000 },
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await mongo?.stop();
+});
+
+/** One server for the file and a database for each case: a server start takes seconds under load. */
 async function fixture(
   store: IJobStoreV2 = new InMemoryJobStore({ ttlAfterComplete: 0 }),
   retainInitially = false,
 ) {
-  const mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   const database = new mongoose.Mongoose();
-  await database.connect(mongo.getUri(), { autoIndex: false });
+  await database.connect(mongo.getUri(randomUUID()), { autoIndex: false });
   createModels(database);
   const methods = createMethods(database);
   const storage = createScheduleMCPConsentStorage(database);
@@ -136,7 +149,6 @@ async function fixture(
     GenerationJobManager.setApprovalExpiredHandler(undefined);
     await GenerationJobManager.destroy({ settlementBudgetMs: 0 });
     await database.disconnect();
-    await mongo.stop();
   };
   return {
     database,
@@ -1301,17 +1313,11 @@ it.each(['connect', 'SSE retry'] as const)(
         f.job.createdAt,
       );
       const writes = jest.spyOn(f.service.engineDeps.methods, 'recordRunOutcome');
-      const settlement = f.service.recordScheduleOutcome(f.outcome);
-      const early = await Promise.race([
-        settlement,
-        new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 100)),
-      ]);
-      const abortedBeforeRelease = captured?.aborted;
+      // The bearer work is still held here, so this settles only once that work is cancelled.
+      await expect(f.service.recordScheduleOutcome(f.outcome)).resolves.toBe(true);
+      expect(captured?.aborted).toBe(true);
       released();
       await rejected;
-      await settlement;
-      expect(abortedBeforeRelease).toBe(true);
-      expect(early).toBe(true);
       expect(writes).toHaveBeenCalledTimes(1);
       expect(dispatched).toBe(before);
       expect(failures).not.toHaveBeenCalled();
@@ -1418,16 +1424,12 @@ it.each(['cooperative', 'ignores abort'] as const)(
     let sibling: MCPConnection | undefined;
     try {
       await started;
-      const outcome = await Promise.race([
-        pending,
-        new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 250)),
-      ]);
-      const abortedBeforeRelease = waiterSignal?.aborted;
+      // The credential is still held here, so only the initialize timeout can end this.
+      await expect(pending).resolves.toMatchObject({
+        message: expect.stringContaining('timeout'),
+      });
+      expect(waiterSignal?.aborted).toBe(true);
       release();
-      await pending;
-      expect(outcome).not.toBe('still waiting');
-      expect(outcome).toMatchObject({ message: expect.stringContaining('timeout') });
-      expect(abortedBeforeRelease).toBe(true);
       expect(ownerSignal?.aborted).toBe(false);
       expect(close).toHaveBeenCalled();
       expect(disposed).toHaveLength(1);
@@ -1491,6 +1493,42 @@ it.each(['cooperative', 'ignores abort'] as const)(
   30_000,
 );
 
+const DEADLINE_MS = 40;
+
+/**
+ * Lets deadlines of `DEADLINE_MS` run out only once `seen` is true. The cases below need the denial
+ * first and the deadline second, and on a busy machine the denial can take longer than the deadline.
+ */
+function holdDeadlines(seen: () => boolean) {
+  const { setTimeout: start } = global;
+  const abortAfter = AbortSignal.timeout.bind(AbortSignal);
+  const hold = (expire: () => void) => {
+    const timer = setInterval(() => {
+      if (!seen()) return;
+      clearInterval(timer);
+      expire();
+    }, DEADLINE_MS);
+    return timer;
+  };
+  const timers = jest
+    .spyOn(global, 'setTimeout')
+    .mockImplementation((expire, ms, ...args) =>
+      ms === DEADLINE_MS ? hold(() => expire(...args)) : start(expire, ms, ...args),
+    );
+  const signals = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    if (ms !== DEADLINE_MS) return abortAfter(ms);
+    const controller = new AbortController();
+    hold(() => controller.abort(new DOMException('The operation timed out', 'TimeoutError')));
+    return controller.signal;
+  });
+  return {
+    restore: () => {
+      timers.mockRestore();
+      signals.mockRestore();
+    },
+  };
+}
+
 describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admission', (phase) => {
   it.each(['authority denial', 'HTTP rejection', 'HTTP forbidden'] as const)(
     'keeps a known %s behind durable admission after the real SDK deadline',
@@ -1547,6 +1585,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
         }),
       } as unknown as MCPServersRegistry);
       let outcome: Promise<unknown> | undefined;
+      let deadlines: ReturnType<typeof holdDeadlines> | undefined;
       try {
         const persist = f.service.engineDeps.methods.recordMCPToolAuthFailure;
         jest
@@ -1591,13 +1630,17 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
           ...(phase !== 'tool' && { capabilityProfile: MCP_APPS_CAPABILITY_PROFILE }),
         });
         await connection.fetchToolsSnapshot();
-        if (phase === 'App SDK read') connection.timeout = 40;
-        let sdkTimeout: unknown;
+        if (phase === 'App SDK read') connection.timeout = DEADLINE_MS;
+        deadlines = holdDeadlines(() => record.mock.calls.length > 0);
+        let expire: (error: unknown) => void = () => undefined;
+        const expired = new Promise<unknown>((resolve) => {
+          expire = resolve;
+        });
         const request = connection.client.request.bind(connection.client);
         jest.spyOn(connection.client, 'request').mockImplementation((...args) => {
           if (phase !== 'tool' && args[0].method === 'resources/read') rejectTransport = true;
           return request(...args).catch((error) => {
-            sdkTimeout = error;
+            expire(error);
             throw error;
           });
         });
@@ -1622,13 +1665,13 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
                   'root',
                   'echo',
                 ),
-                options: { timeout: phase === 'tool' ? 40 : 2000, maxTotalTimeout: 2000 },
+                options: { timeout: phase === 'tool' ? DEADLINE_MS : 2000, maxTotalTimeout: 2000 },
                 mcpApps: {
                   enabled: phase !== 'tool',
                   legacyHtmlEnabled: true,
                   operationLimits: {
                     ...DEFAULT_MCP_APP_OPERATION_LIMITS,
-                    timeoutMs: phase === 'App budget read' ? 40 : 200,
+                    ...(phase === 'App budget read' && { timeoutMs: DEADLINE_MS }),
                   },
                 },
               });
@@ -1658,10 +1701,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
             modelReturned = true;
             return result;
           });
-        const deadline = Date.now() + 2000;
-        while (!sdkTimeout && Date.now() < deadline)
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(sdkTimeout).toMatchObject({ code: -32001 });
+        expect(await expired).toMatchObject({ code: -32001 });
         expect(record).toHaveBeenCalledWith(expect.objectContaining({ failure: failure.failure }));
         expect(modelReturned).toBe(false);
         expect((await f.store.getJob(f.job.streamId))?.scheduleMCPFailure).toMatchObject({
@@ -1682,6 +1722,7 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
         available = true;
         await outcome?.catch(() => undefined);
         await cleanupMCPRequestContext(context);
+        deadlines?.restore();
         registry.mockRestore();
         MCPConnection.clearCooldown('Files');
         await server.close();
@@ -2007,12 +2048,8 @@ describe.each(['preparation', 'initialization'] as const)('%s ownership', (phase
         expect(context.pending.size).toBe(1);
         const cancelled = cancelledCaller === 'creator' ? first : second;
         (cancelledCaller === 'creator' ? creator : follower).abort();
-        const cancellationResult = await Promise.race([
-          cancelled,
-          new Promise((r) => setTimeout(() => r('still waiting'), 100)),
-        ]);
-        expect(cancellationResult).not.toBe('still waiting');
-        expect(Reflect.get(cancellationResult as object, 'name')).toBe('AbortError');
+        // The shared connection is still held here, so only the caller's own abort can end this.
+        expect(Reflect.get((await cancelled) as object, 'name')).toBe('AbortError');
         expect(sharedSignal?.aborted).toBe(false);
         expect(context.pending.size).toBe(1);
         release();

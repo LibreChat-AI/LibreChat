@@ -500,7 +500,7 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
 
         /** Prompts open on their own page only from inside the app, and creating
          *  one is the path that lands there. */
-        await page.getByRole('button', { name: 'Create Prompt' }).click();
+        await page.getByRole('button', { name: 'New prompt' }).click();
         const dialog = page.getByRole('dialog');
         await expect(dialog).toBeVisible();
         await dialog

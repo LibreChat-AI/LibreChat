@@ -1,9 +1,8 @@
 import { useState, useRef, useMemo, useEffect, useId } from 'react';
-import { Plus } from 'lucide-react';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useSearchParams } from 'react-router-dom';
+import { FilterInput, OGDialogTrigger } from '@librechat/client';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
 import {
   useLocalize,
   useMCPServerManager,
@@ -15,6 +14,7 @@ import { PanelFooter, PanelContent, PanelHeader, LoadError } from '~/components/
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
+import CreateButton from '~/components/Workspace/CreateButton';
 import MCPServerCardSkeleton from './MCPServerCardSkeleton';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import MCPAdminSettings from './MCPAdminSettings';
@@ -128,21 +128,7 @@ export default function MCPBuilderPanel() {
         action={
           hasCreateAccess &&
           (workspace ? (
-            <TooltipAnchor
-              description={localize('com_ui_add_mcp')}
-              side="bottom"
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  onClick={startCreate}
-                  aria-label={localize('com_ui_add_mcp')}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
+            <CreateButton label={localize('com_ui_mcp_new')} onClick={startCreate} />
           ) : (
             <MCPServerDialog
               open={showDialog}
@@ -150,21 +136,10 @@ export default function MCPBuilderPanel() {
               triggerRef={addButtonRef}
             >
               <OGDialogTrigger asChild>
-                <TooltipAnchor
-                  description={localize('com_ui_add_mcp')}
-                  side="bottom"
-                  render={
-                    <Button
-                      ref={addButtonRef}
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0"
-                      onClick={() => setShowDialog(true)}
-                      aria-label={localize('com_ui_add_mcp')}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
+                <CreateButton
+                  ref={addButtonRef}
+                  label={localize('com_ui_mcp_new')}
+                  onClick={() => setShowDialog(true)}
                 />
               </OGDialogTrigger>
             </MCPServerDialog>

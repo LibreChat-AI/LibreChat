@@ -24,6 +24,7 @@ import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { formatRecentChatDate } from '../dates';
 import { exact } from '../format';
+import Pager from './Pager';
 import Card from '../Card';
 import Item from './Item';
 
@@ -78,27 +79,12 @@ export default function Comparison({ period, locale }: Props) {
       }
       footer={
         page > 1 || hasMore ? (
-          <div className="flex items-center justify-between gap-2">
-            <span>{localize('com_ui_usage_page', { page })}</span>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={query.isFetching || page <= 1}
-                onClick={() => setFilters({ kind, order, page: page - 1 })}
-              >
-                {localize('com_ui_prev')}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={query.isFetching || !hasMore}
-                onClick={() => setFilters({ kind, order, page: page + 1 })}
-              >
-                {localize('com_ui_next')}
-              </Button>
-            </div>
-          </div>
+          <Pager
+            page={page}
+            hasMore={hasMore}
+            busy={query.isFetching}
+            onChange={(next) => setFilters({ kind, order, page: next })}
+          />
         ) : null
       }
     >

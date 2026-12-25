@@ -138,7 +138,7 @@ test.describe('prompt manager', () => {
       await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
       await openPromptsPanel(page);
 
-      await page.getByRole('button', { name: 'Create Prompt' }).click();
+      await page.getByRole('button', { name: 'New prompt' }).click();
 
       /** Prompts are created from a dialog rather than a dedicated page */
       const createDialog = page.getByRole('dialog');

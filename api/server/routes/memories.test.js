@@ -22,6 +22,8 @@ jest.mock('@librechat/api', () => ({
   extractMemoryContent: jest.fn(() => []),
   projectStoredMemories: (...args) => mockProjectStoredMemories(...args),
   blockFilteredMemoryContent: jest.fn(() => false),
+  blockMemoryTokenLimit: (...args) =>
+    jest.requireActual('@librechat/api').blockMemoryTokenLimit(...args),
   getMemoryAgentIdParam: (value) =>
     typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined,
   createAgentMemoryPartitionMiddleware:

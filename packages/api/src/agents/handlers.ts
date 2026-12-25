@@ -49,6 +49,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
+import type { ToolCause } from 'librechat-data-provider';
 import type {
   WorkspaceAdmissionOptions,
   WorkspaceEditResult,
@@ -133,6 +134,7 @@ import {
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceCause,
   workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
@@ -149,6 +151,15 @@ import {
   markAutomaticWriteApplied,
 } from '~/skills/learning';
 import {
+  createCodeApiRateLimitBudget,
+  isAbortError,
+  isOwnedAbortError,
+  logAxiosError,
+  truncateMiddle,
+  runOutsideTracing,
+  getSafeErrorMetadata,
+} from '~/utils';
+import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
   finishToolApprovalDispatch,
@@ -159,14 +170,6 @@ import {
   BACKGROUND_TASK_SHUTDOWN_MESSAGE,
   BACKGROUND_TOOL_PRODUCER_HEARTBEAT_MS,
 } from './backgroundCompletion';
-import {
-  createCodeApiRateLimitBudget,
-  isAbortError,
-  logAxiosError,
-  truncateMiddle,
-  runOutsideTracing,
-  getSafeErrorMetadata,
-} from '~/utils';
 import {
   isAttachedWorkspaceBashTool,
   resolveAttachedWorkspaceQueueWaitMs,
@@ -198,6 +201,7 @@ import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities'
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { bindToolUsage, createCallUsage } from '~/insights/tools';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -1022,7 +1026,7 @@ function toolFailureResult(
   errorMessage: string,
   error: unknown,
 ): ToolExecuteResult {
-  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind; cause?: ToolCause } = {
     toolCallId: tc.id,
     status: 'error',
     content: '',
@@ -1030,6 +1034,8 @@ function toolFailureResult(
   };
   const kind = workspaceErrorKind(error);
   if (kind != null) result.errorKind = kind;
+  const cause = workspaceCause(error);
+  if (cause != null) result.cause = cause;
   return result;
 }
 
@@ -1343,6 +1349,16 @@ const MIME_MAP: Readonly<Record<string, string>> = Object.freeze({
   '.ini': 'text/ini',
   '.svg': 'image/svg+xml',
 });
+
+/** The file tools this handler runs itself, so their names are not in a loaded tool map. */
+const HOST_FILE_TOOLS = [
+  Constants.SKILL_TOOL,
+  Constants.READ_FILE,
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+];
 
 function errorResult(tc: ToolCallRequest, errorMessage: string): ToolExecuteResult {
   return {
@@ -2257,15 +2273,49 @@ function looksBinary(content: string): boolean {
  * sandbox failures; the rate-limit wording is the one `readSandboxImage`
  * throws when the Code API limiter turns a chunk away.
  */
-function buildImageReadError(filePath: string, reason: string): string {
-  const detail = reason.replace(/\.$/, '');
+type ImageReadFailureKind = 'missing' | 'rate_limit' | 'truncated' | 'failed';
+
+function classifyImageReadFailure(reason: string): ImageReadFailureKind {
   if (isMissingSandboxPathError(reason)) {
-    return `"${filePath}" was not found in the code-execution sandbox (${detail}). List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`;
+    return 'missing';
   }
   if (/rate limit/i.test(reason)) {
-    return `Could not read image "${filePath}": ${detail}. Wait for the sandbox to accept requests again, then read it once more.`;
+    return 'rate_limit';
   }
-  return `Could not read image "${filePath}" from the code-execution sandbox: ${detail}. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
+  return 'failed';
+}
+
+function isMissingStorageFileError(error: unknown): boolean {
+  if (error != null && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'ENOENT' || code === 'NoSuchKey' || code === 'NotFound') {
+      return true;
+    }
+    const status =
+      (error as { status?: unknown; statusCode?: unknown }).status ??
+      (error as { statusCode?: unknown }).statusCode;
+    if (status === 404) {
+      return true;
+    }
+  }
+  return isMissingSandboxPathError(getThrownValueMessage(error));
+}
+
+function buildImageReadError(
+  filePath: string,
+  kind: ImageReadFailureKind,
+  detail?: string,
+): string {
+  if (kind === 'missing') {
+    return `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`;
+  }
+  if (kind === 'rate_limit') {
+    return `Could not read image "${filePath}": sandbox rate limit reached. Wait for the sandbox to accept requests again, then read it once more.`;
+  }
+  if (kind === 'truncated' && detail) {
+    return `Could not read image "${filePath}" from the code-execution sandbox: ${detail}. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
+  }
+  return `Image "${filePath}" could not be read from the code-execution sandbox. Retry the read; if it keeps failing, inspect the file with \`bash_tool\` (e.g. \`file ${filePath}\`).`;
 }
 
 /**
@@ -2300,11 +2350,11 @@ async function handleSandboxImageRead(
     content: '',
     errorMessage: buildBinaryFileError(filePath, ext),
   });
-  const readFailure = (reason: string): ToolExecuteResult => ({
+  const readFailure = (kind: ImageReadFailureKind, detail?: string): ToolExecuteResult => ({
     toolCallId: tc.id,
     status: 'error',
     content: '',
-    errorMessage: buildImageReadError(filePath, reason),
+    errorMessage: buildImageReadError(filePath, kind, detail),
   });
   if (!readSandboxImage) {
     return binaryHint();
@@ -2327,8 +2377,8 @@ async function handleSandboxImageRead(
     });
   } catch (error) {
     const message = getThrownValueMessage(error);
-    logger.warn(`[handleReadFileCall] Sandbox image read failed for "${filePath}": ${message}`);
-    return readFailure(message);
+    logger.warn('[handleReadFileCall] Sandbox image read failed', getSafeErrorMetadata(error));
+    return readFailure(classifyImageReadFailure(message));
   }
 
   if (!read) {
@@ -2361,6 +2411,7 @@ async function handleSandboxImageRead(
       `[handleReadFileCall] Sandbox image byte mismatch for "${filePath}" (decoded ${buffer.length} != reported ${read.bytes})`,
     );
     return readFailure(
+      'truncated',
       `the sandbox returned ${buffer.length} of ${read.bytes} bytes (truncated transfer)`,
     );
   }
@@ -2524,13 +2575,15 @@ async function handleSandboxFileFallback(
     };
   } catch (error) {
     if (signal?.aborted === true && isAbortError(error)) throw error;
-    const message = error instanceof Error ? error.message : String(error);
     logger.warn('[handleReadFileCall] Sandbox fallback failed', getSafeErrorMetadata(error));
+    const errorMessage = isMissingSandboxPathError(getThrownValueMessage(error))
+      ? `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`
+      : `"${filePath}" could not be read from the code-execution sandbox. Try \`bash_tool\` (e.g. \`cat ${filePath}\`).`;
     return {
       toolCallId: tc.id,
       status: 'error',
       content: '',
-      errorMessage: `Error reading "${filePath}" from the code-execution sandbox: ${message}. Try \`bash_tool\` (e.g. \`cat ${filePath}\`).`,
+      errorMessage,
     };
   }
 }
@@ -5638,11 +5691,14 @@ async function handleReadFileCall(
       `File: ${args.path} (${buffer.length} bytes)\n\n`,
     );
   } catch (error) {
+    logger.warn('[handleReadFileCall] Skill file read failed', getSafeErrorMetadata(error));
     return {
       toolCallId: tc.id,
       status: 'error',
       content: '',
-      errorMessage: `Failed to read file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      errorMessage: isMissingStorageFileError(error)
+        ? `File not found: "${relativePath}" in skill "${skillName}"`
+        : `"${args.path}" could not be read from skill storage.`,
     };
   }
 }
@@ -6213,6 +6269,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
        * {@link createSkillFilesHandoff}); `undefined` leaves every other batch
        * fully concurrent. */
       let skillFilesHandoff: SkillFilesHandoff | undefined;
+      const calls = createCallUsage(options.turnUsage, toolCalls, runSignal);
       /** Reports a settled result so the agent graph can emit that call's
        * completion immediately instead of waiting for the whole batch;
        * `resolve` below remains the authoritative batch outcome. */
@@ -6221,6 +6278,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
          * the one place that observes a `skill` call settling whatever path
          * produced its result, including the filtered and error paths. */
         skillFilesHandoff?.record(result);
+        calls?.report(result);
         try {
           onResult?.(result);
         } catch (callbackError) {
@@ -6256,6 +6314,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               return;
             }
             const toolNames = [...new Set(allowedToolCalls.map((tc) => tc.name))];
+            calls?.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
             const runFileSharingActive = runFiles?.isActive() === true;
             if (runFileSharingActive) {
@@ -6342,6 +6401,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               );
             }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
+            calls?.know([...toolMap.keys(), ...(mcpSignIns?.keys() ?? []), ...HOST_FILE_TOOLS]);
             const loadedConfigurable = toolConfigurable as Record<string, unknown> | undefined;
             const authoredScopeKey = JSON.stringify(authoredScope);
             let resumedSkillConfigurable = resumedSkillConfigurables.get(authoredScopeKey);
@@ -6519,9 +6579,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             };
             /** Provenance is the resolved tool instance, never the output. */
             const recordAttachedCommand = (tc: ToolCallRequest, tool: unknown): void => {
-              if (tc.stepId && isAttachedWorkspaceBashTool(tool)) {
-                attachedCommandStepIds?.add(tc.stepId);
-              }
+              if (!isAttachedWorkspaceBashTool(tool)) return;
+              calls?.command(tc.id);
+              if (tc.stepId) attachedCommandStepIds?.add(tc.stepId);
             };
             const authoringQueues = new Map<string, Promise<void>>();
             const sandboxAuthoringContexts = new Map<string, SandboxSessionContext>();
@@ -6621,6 +6681,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   ? undefined
                   : backgroundTaskRegistry.reserveCapacity(registration);
               if (capacityAdmission != null && 'atCapacity' in capacityAdmission) {
+                calls?.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6659,6 +6720,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               if (detachedReservation?.status === 'terminal') {
+                calls?.skip(tc.id);
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
@@ -6681,6 +6743,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
+                calls?.skip(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6714,6 +6777,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (detachedReservation?.status === 'reserved') {
                   throw new Error('Detached Event Actor lost its pre-admitted background capacity');
                 }
+                calls?.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6721,6 +6785,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               const { task, isNew } = created;
+              if (!isNew) calls?.skip(tc.id);
               let completionPreregistered = task.completionWakeup === true;
               let completionAdmission: BackgroundToolWakeupAdmission | undefined;
               if (isNew) {
@@ -7188,6 +7253,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 invokePromise = invokePromise.finally(() =>
                   finishToolApprovalDispatch(approvalDispatch),
                 );
+                calls?.settle(tc.id, invokePromise, () => backgroundAbortSource);
                 const persistDetachedTerminal = async (
                   input:
                     | { status: 'succeeded'; result: unknown }
@@ -7942,6 +8008,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   const signIn = mcpSignIns?.get(tc.name);
                   if (signIn) {
                     try {
+                      calls?.start(tc.id);
                       const { content, toolAdditions } = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         () =>
@@ -7955,6 +8022,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return { toolCallId: tc.id, status: 'success', content, toolAdditions };
                     } catch {
                       /** It only rejects when the run was stopped while the user was asked. */
+                      calls?.stop(tc.id);
                       return runSignal?.reason instanceof SteerToolInterrupt
                         ? interruptedToolResult(tc.id)
                         : errorResult(tc, 'The sign-in was stopped.');
@@ -8006,6 +8074,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     let handlerResult: ToolExecuteResult;
                     try {
+                      calls?.start(tc.id);
                       handlerResult = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         async () => {
@@ -8072,6 +8141,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         { signal: runSignal },
                       );
                     } catch (toolError) {
+                      if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
                       if (toolError instanceof ContentFilterError) {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                           name: toolError.name,
@@ -8374,6 +8444,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    calls?.start(tc.id);
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
                       () =>
@@ -8490,6 +8561,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       }),
                     };
                   } catch (toolError) {
+                    if (isOwnedAbortError(toolError, runSignal)) calls?.stop(tc.id);
                     if (toolError instanceof ContentFilterError) {
                       logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
                         name: toolError.name,
@@ -8590,6 +8662,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             resolve(results);
           } catch (error) {
             logger.error('[ON_TOOL_EXECUTE] Fatal error:', error);
+            calls?.drop();
             reject(error as Error);
           }
         });
@@ -8600,6 +8673,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  bindToolUsage(handler, handlerOptions.turnUsage);
   bindCalculatorLoader(handler, loadTools, (call, req, content) =>
     content === undefined
       ? filteredToolArgumentsResult(call, req, call.args) != null

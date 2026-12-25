@@ -155,8 +155,8 @@ describe('prepareChatRun', () => {
       enabled: true,
       user,
       secret: 'test',
-      write: async ({ itemId }) => {
-        recorded.push(itemId);
+      write: async (...uses) => {
+        recorded.push(...uses.map(({ itemId }) => itemId));
       },
     });
     deps.processAddedConvo = async ({ turnUsage }) => {
