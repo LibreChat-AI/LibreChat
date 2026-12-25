@@ -15,7 +15,7 @@ import type {
   WatchPause,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { missedReasonLabels, passedReason, resultWords } from '~/components/Automations/results';
+import { passedReason, passedReasonLabels, resultWords } from '~/components/Automations/results';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
 
 /**
@@ -257,7 +257,7 @@ export const CHAT_RUNS: ReadonlySet<ScheduleRunStatus> = new Set([
 /** What happened to an event, as its subscription's activity names it. */
 export const outcomeLabels: Record<EventActivityOutcome, TranslationKeys> = {
   pending: 'com_ui_events_activity_pending',
-  queued: 'com_ui_events_activity_queued',
+  queued: resultWords.waiting,
   duplicate: 'com_ui_events_activity_duplicate',
   skipped: 'com_ui_events_activity_skipped',
   failed: 'com_ui_events_activity_failed',
@@ -288,7 +288,7 @@ export const skipLabels: Record<string, TranslationKeys> = {
 export const reasonLabels: Record<string, TranslationKeys> = {
   binding_mismatch: 'com_ui_events_reason_changed',
   changed: 'com_ui_events_reason_edited',
-  ...missedReasonLabels,
+  ...passedReasonLabels,
   project_unavailable: 'com_ui_events_project_unavailable',
   provider_missing: 'com_ui_events_reason_connection',
   rbac_denied: 'com_ui_events_reason_access',
@@ -308,19 +308,32 @@ const withheldLabels: Record<string, TranslationKeys> = {
   rbac_denied: 'com_ui_events_withheld_access',
 };
 
-type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'withheld'>;
+type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'stopped' | 'withheld'>;
+
+/** Whether a run was passed over with nothing wrong: its automation was edited after the event,
+ *  or the run before it was still waiting. */
+export const wasSkipped = ({ status, reason }: RanRun): boolean =>
+  (status === 'refused' && reason === 'changed') || reason === 'previous_waiting';
 
 /** Whether a run finished, but without tools its agent has: never shown as one that just ran. */
 export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
   status === 'success' && withheld != null;
 
-/** An event run's result, in the words every list of runs uses. */
-export const runLabel = (run: RanRun): TranslationKeys =>
-  ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
+/** A run's result, in the words every list of runs uses. */
+export const runLabel = (run: RanRun): TranslationKeys => {
+  if (run.stopped) return resultWords.stopped;
+  if (wasSkipped(run)) return resultWords.skipped;
+  return ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
+};
 
 /** Why a run ended as it did, or went without tools, where the server's code has words. */
-export const runReason = ({ status, reason, withheld }: RanRun): TranslationKeys | undefined =>
-  (reason != null ? reasonLabels[reason] : undefined) ??
+export const runReason = ({
+  status,
+  reason,
+  stopped,
+  withheld,
+}: RanRun): TranslationKeys | undefined =>
+  (reason != null && !stopped ? reasonLabels[reason] : undefined) ??
   (withheld != null ? withheldLabels[withheld] : undefined) ??
   passedReason({ status });
 

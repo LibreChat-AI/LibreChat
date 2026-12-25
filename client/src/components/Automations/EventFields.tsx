@@ -39,8 +39,8 @@ import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { eventLabelOf, replyNote } from './eventForm';
-import { classifyRunStatus } from './activityRows';
 import { getMessageTimestamp } from '~/utils';
+import { classifyRun } from './activityRows';
 
 export type EventFormModel = ReturnType<typeof useEventForm>;
 
@@ -470,7 +470,7 @@ export function EventRecentRuns({
             const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
             const statusText = localize(runLabel(run));
             const conversation = CHAT_RUNS.has(run.status) ? run.conversationId : undefined;
-            const { tone } = classifyRunStatus(run.status);
+            const { tone } = classifyRun(run);
             return (
               <li
                 key={run.key}

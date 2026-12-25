@@ -44,7 +44,7 @@ export function ChatPanelNew(): ReactElement {
           aria-label={localize('com_ui_new_chat')}
           onClick={() => link.open(null)}
         >
-          <SectionIcons.newChat className="icon-md" aria-hidden="true" />
+          <SectionIcons.newChat className="size-4" aria-hidden="true" />
         </Button>
       }
     />

@@ -31,7 +31,7 @@ export default function FilterPrompts({
   const localize = useLocalize();
   const { user } = useAuthContext();
   const workspace = useWorkspace();
-  const { name, setName, hasAccess, promptGroups } = usePromptGroupsContext() ?? {};
+  const { name, setName, hasAccess, promptGroups, groupsQuery } = usePromptGroupsContext() ?? {};
   const { categories } = useCategories({ className: 'h-4 w-4', hasAccess });
   const [searchTerm, setSearchTerm] = useState(name || '');
   const [categoryFilter, setCategory] = useAtom(promptsCategoryAtom);
@@ -101,14 +101,16 @@ export default function FilterPrompts({
   }, []);
 
   const resultCount = promptGroups?.length ?? 0;
+  /** A search that has no answer has no count to announce. */
+  const unanswered = groupsQuery?.isLoading === true || groupsQuery?.isError === true;
   const searchResultsAnnouncement = useMemo(() => {
-    if (!debouncedSearchTerm.trim()) {
+    if (!debouncedSearchTerm.trim() || unanswered) {
       return '';
     }
     return resultCount === 1
       ? localize('com_ui_search_result_count', { count: resultCount })
       : localize('com_ui_search_results_count', { count: resultCount });
-  }, [debouncedSearchTerm, resultCount, localize]);
+  }, [debouncedSearchTerm, unanswered, resultCount, localize]);
 
   return (
     <PanelHeader

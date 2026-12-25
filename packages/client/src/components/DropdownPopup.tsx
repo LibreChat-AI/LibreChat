@@ -9,6 +9,8 @@ import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+/** A row of a dropdown, for a menu that has to build its rows itself. */
+export const dropdownRowClasses: string = `group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden ${dropdownItemSpacing}`;
 export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
@@ -28,6 +30,8 @@ interface DropdownProps {
   minWidth?: string;
   anchor?: { x: string; y: string };
   gutter?: number;
+  /** The side of the trigger the menu opens on, and the edge it lines up with. */
+  placement?: Ariakit.MenuStoreProps['placement'];
   modal?: boolean;
   portal?: boolean;
   portalElement?: Ariakit.MenuProps['portalElement'];
@@ -43,7 +47,7 @@ interface DropdownProps {
 
 type MenuProps = Omit<
   DropdownProps,
-  'trigger' | 'isOpen' | 'setIsOpen' | 'focusLoop' | 'mountByState'
+  'trigger' | 'isOpen' | 'setIsOpen' | 'focusLoop' | 'mountByState' | 'placement'
 > &
   Ariakit.MenuProps & {
     /** Closes the outermost menu, so a pick made inside a submenu does not leave its parent open. */
@@ -56,10 +60,11 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   setIsOpen,
   focusLoop,
   mountByState,
+  placement,
   autoFocusOnShow,
   ...props
 }) => {
-  const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen, focusLoop });
+  const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen, focusLoop, placement });
   /** A menu that mounts as it opens withdraws the focus its trigger asked for, so it is asked for
    *  again once the menu is there. */
   const takesFocus = autoFocusOnShow ?? mountByState;
@@ -171,13 +176,7 @@ const Menu: React.FC<MenuProps> = ({
       <Ariakit.MenuItem
         key={itemKey(item, index)}
         id={item.id}
-        className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
-          dropdownItemSpacing,
-          disabledInkClasses,
-          itemClassName,
-          item.className,
-        )}
+        className={cn(dropdownRowClasses, disabledInkClasses, itemClassName, item.className)}
         disabled={item.disabled}
         render={
           item.render ??
@@ -207,7 +206,7 @@ const Menu: React.FC<MenuProps> = ({
       >
         {item.icon != null && (
           <span
-            className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+            className={cn('size-theme-icon me-2 shrink-0 [&>svg]:size-full', iconClassName)}
             aria-hidden="true"
           >
             {item.icon}
@@ -318,7 +317,7 @@ const SubMenuItem: React.FC<{
         <span className="flex items-center gap-2">
           {item.icon != null && (
             <span
-              className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+              className={cn('size-theme-icon me-2 shrink-0 [&>svg]:size-full', iconClassName)}
               aria-hidden="true"
             >
               {item.icon}

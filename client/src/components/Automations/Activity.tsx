@@ -57,6 +57,7 @@ const resultIcons: Record<ActivityResultFilter, React.ReactNode> = {
   progress: <Info />,
   success: <CircleCheck />,
   failed: <OctagonAlert />,
+  stopped: <Info />,
   skipped: <TriangleAlert />,
   missed: <TriangleAlert />,
 };
@@ -139,7 +140,7 @@ export default function Activity() {
       : [];
     return buildActivityRows({
       scheduleRuns,
-      schedulesById,
+      schedulesById: includeScheduleRuns ? schedulesById : new Map(),
       eventEntries,
       nameOf,
       localize,
@@ -262,6 +263,7 @@ export default function Activity() {
     { value: 'progress', label: localize(resultWords.progress) },
     { value: 'success', label: localize(resultWords.ran) },
     { value: 'failed', label: localize(resultWords.failed) },
+    { value: 'stopped', label: localize(resultWords.stopped) },
     { value: 'skipped', label: localize(resultWords.skipped) },
     { value: 'missed', label: localize(resultWords.missed) },
   ];
@@ -436,6 +438,8 @@ export default function Activity() {
         </Button>
       );
     };
+    const startOf = (item: ActivityRow) =>
+      item.waits ? null : getMessageTimestamp(item.at, i18n.language, hour12);
     const all: TableColumn<ActivityRow, unknown>[] = [
       {
         accessorKey: 'name',
@@ -446,7 +450,7 @@ export default function Activity() {
           : { isRowHeader: true, width: 42 },
         cell: ({ row }) => {
           const item = row.original;
-          const ts = getMessageTimestamp(item.at, i18n.language, hour12);
+          const ts = startOf(item);
           return (
             <div
               data-testid="event-activity-entry"
@@ -502,7 +506,7 @@ export default function Activity() {
         enableSorting: false,
         meta: { width: 18, desktopOnly: true },
         cell: ({ row }) => {
-          const ts = getMessageTimestamp(row.original.at, i18n.language, hour12);
+          const ts = startOf(row.original);
           if (ts == null) {
             return null;
           }
@@ -592,6 +596,7 @@ export default function Activity() {
             columns={columns}
             data={rows}
             className="max-h-none"
+            surface="page"
             isLoading={loading}
             getRowId={(row) => row.id}
             hasNextPage={hasNextPage}

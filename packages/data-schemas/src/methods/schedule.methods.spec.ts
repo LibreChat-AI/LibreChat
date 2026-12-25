@@ -553,6 +553,22 @@ describe('recordRunOutcome', () => {
     expect(updated.lastRun?.firedAt).toBeInstanceOf(Date);
   });
 
+  it.each([true, false])('says on the card whether a person stopped it: %s', async (person) => {
+    const schedule = await methods.createSchedule(scheduleData({ failureCount: 2 }));
+    await methods.insertScheduleRun(runData(schedule, { scheduledFor }));
+    await methods.requestRunAbort(schedule.id, scheduledFor, person ? 'stop' : 'deletion');
+    await methods.recordRunOutcome({
+      scheduleId: schedule.id,
+      scheduledFor,
+      status: 'interrupted',
+      autoDisableAfterFailures: 3,
+    });
+    const updated = await getSchedule(schedule.id);
+    expect(updated.lastRun?.status).toBe('interrupted');
+    expect(updated.lastRun?.stopped).toBe(person || undefined);
+    expect(updated).toMatchObject({ enabled: true, failureCount: 2 });
+  });
+
   it('error increments failureCount without disabling below the threshold', async () => {
     const schedule = await methods.createSchedule(scheduleData());
     await methods.insertScheduleRun(runData(schedule, { scheduledFor }));

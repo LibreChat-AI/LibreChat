@@ -1405,7 +1405,17 @@ describe("a schedule's own step, between the row write and the mark", () => {
         method: 'findOne',
         args: [
           { ...key, kind: null },
-          { projection: { configRevision: 1, firedAt: 1, fixedScheduleTarget: 1 } },
+          {
+            projection: {
+              status: 1,
+              error: 1,
+              abortSource: 1,
+              stopRequested: 1,
+              configRevision: 1,
+              firedAt: 1,
+              fixedScheduleTarget: 1,
+            },
+          },
         ],
       }),
     );

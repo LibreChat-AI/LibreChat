@@ -120,7 +120,6 @@ export default function MCPServerDialog({
             }
           }}
           main={<MCPServerForm formHook={formHook} />}
-          footerClassName="sm:justify-between"
           headerAction={
             isEditMode && shouldShowShareButton && server ? (
               <GenericGrantAccessDialog
@@ -150,7 +149,7 @@ export default function MCPServerDialog({
               type="button"
               variant={isEditMode ? 'default' : 'submit'}
               onClick={onSubmit}
-              disabled={isSubmitting}
+              disabled={isSubmitting || !formHook.filled}
               aria-live="polite"
               aria-label={
                 isSubmitting

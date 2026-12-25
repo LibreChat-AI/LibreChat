@@ -1,3 +1,5 @@
+const mongoose = require('mongoose');
+const { createTriggerRuns } = require('@librechat/data-schemas');
 const { deleteAgentCheckpoint, captureAgentCheckpointGeneration } = require('@librechat/api');
 const {
   getConvo,
@@ -21,6 +23,8 @@ module.exports = {
   messages: { getMessages, saveMessage, getPersistedPrivateTextId, getPrivateMessageTexts },
   getConvo,
   saveConvo,
+  runs: createTriggerRuns(mongoose),
+  settleEvent: (run) => require('~/server/services/Events/subject').settle(run),
   restoreEventProject: (job) =>
     require('~/server/services/Events/subject').restoreEventProject(job),
   checkpoints: { capture: captureAgentCheckpointGeneration, remove: deleteAgentCheckpoint },

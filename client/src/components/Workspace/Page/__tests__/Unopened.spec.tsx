@@ -66,7 +66,11 @@ describe('an item that cannot be opened', () => {
     await userEvent.click(retry);
 
     expect(screen.getByText('load error')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveFocus();
   });
 
   it('asks again when it is opened after a refusal, so restored access shows', async () => {

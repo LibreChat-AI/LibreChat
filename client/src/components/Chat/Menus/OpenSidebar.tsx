@@ -61,7 +61,7 @@ export default function OpenSidebar({
           <SidebarIcon
             icon={Sidebar}
             animation="panel-left-open"
-            className="icon-md rtl:-scale-x-100"
+            className="size-4 rtl:-scale-x-100"
           />
         </Button>
       }

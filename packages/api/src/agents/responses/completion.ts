@@ -65,6 +65,19 @@ type ExecutionReleaseIdentity = Pick<
   review?: Pick<NonNullable<StoredResponseRecord['review']>, 'providerExecutionId'>;
 };
 
+/** Matches `terminalProviderFilter` in data-schemas: null when no review or resume constrains execution. */
+function acceptedExecutionIds(
+  record: Pick<ExecutionReleaseIdentity, 'resume' | 'review'>,
+): readonly string[] | null {
+  if (!record.resume && !record.review) return null;
+  if (record.resume?.state === 'admitted')
+    return record.resume.providerExecutionId ? [record.resume.providerExecutionId] : [];
+  return [
+    ...(record.resume?.state === 'reserved' ? [record.resume.providerExecutionId] : []),
+    ...(record.review ? [record.review.providerExecutionId] : []),
+  ].filter(Boolean);
+}
+
 async function readExecutionJob(
   jobs: Pick<GenerationJobManagerClass, 'getJob'>,
   record: ExecutionReleaseIdentity,
@@ -73,11 +86,7 @@ async function readExecutionJob(
   if (record.generationCreatedAt == null) return null;
   const job = await jobs.getJob(record.responseId);
   if (!job) return null;
-  const expectedProvider =
-    receipt?.providerExecutionId ??
-    (record.resume?.state === 'admitted'
-      ? record.resume.providerExecutionId
-      : record.review?.providerExecutionId);
+  const accepted = acceptedExecutionIds(record);
   if (
     job.createdAt !== record.generationCreatedAt ||
     job.metadata.userId !== record.userId ||
@@ -87,7 +96,8 @@ async function readExecutionJob(
     job.metadata.responseMessageId !== record.responseId ||
     job.metadata.conversationId !== record.conversationId ||
     !job.metadata.providerExecutionId ||
-    (expectedProvider != null && job.metadata.providerExecutionId !== expectedProvider) ||
+    (receipt != null && job.metadata.providerExecutionId !== receipt.providerExecutionId) ||
+    (accepted != null && !accepted.includes(job.metadata.providerExecutionId)) ||
     (receipt != null && job.metadata.providerExecutionOwnerId !== receipt.ownerId)
   )
     throw new Error('Response terminal execution identity changed');
@@ -182,10 +192,7 @@ function sameExecution(
   current: StoredResponseRecord,
   receipt: ResponseTerminalReceipt,
 ): boolean {
-  const provider =
-    current.resume?.state === 'admitted'
-      ? current.resume.providerExecutionId
-      : current.review?.providerExecutionId;
+  const accepted = acceptedExecutionIds(current);
   return (
     current.userId === previous.userId &&
     responseTenantId(current.tenantId) === responseTenantId(previous.tenantId) &&
@@ -194,7 +201,8 @@ function sameExecution(
     current.sourceKeyId === previous.sourceKeyId &&
     current.conversationId === previous.conversationId &&
     current.generationCreatedAt === receipt.generationCreatedAt &&
-    (provider == null || provider === receipt.providerExecutionId) &&
+    Boolean(receipt.providerExecutionId) &&
+    (accepted == null || accepted.includes(receipt.providerExecutionId)) &&
     isDeepStrictEqual(current.review, previous.review) &&
     isDeepStrictEqual(current.resume, previous.resume)
   );

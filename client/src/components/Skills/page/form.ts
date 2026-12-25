@@ -57,7 +57,8 @@ export default function useSkillForm({
     setError,
     formState: { isDirty, isValid, isSubmitted, errors },
   } = methods;
-  const name = useWatch({ control, name: 'name' });
+  const [name, description] = useWatch({ control, name: ['name', 'description'] });
+  const filled = name.trim() !== '' && description.trim() !== '';
 
   const create = useCreateSkillMutation();
   const update = useUpdateSkillMutation();
@@ -203,7 +204,7 @@ export default function useSkillForm({
       update.reset();
     },
     saveLabel: localize(isNew ? 'com_ui_create' : 'com_ui_save'),
-    saveDisabled: !isNew && !isDirty,
+    saveDisabled: !filled || (!isNew && !isDirty),
     valid: isValid,
     canShare: skill != null && hasShareAccess && permissions.canShare,
   };

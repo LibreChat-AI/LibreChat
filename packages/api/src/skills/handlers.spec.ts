@@ -189,6 +189,9 @@ describe.each([
       const deleteSkillFile = jest.fn().mockResolvedValue({ deleted: true });
       const storageDeleteSpy = jest.fn(storageDelete);
       const handlers = createSkillsHandlers({
+        getSkillById: jest
+          .fn()
+          .mockResolvedValue({ _id: new Types.ObjectId(skillId), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue(file),
         getStrategyFunctions: jest.fn(() => ({ deleteFile: storageDeleteSpy })),
         deleteSkillFile,
@@ -238,6 +241,7 @@ describe('Skill file storage ownership', () => {
         logger: { warn: jest.fn(), error: jest.fn() },
       });
       const handlers = createSkillsHandlers({
+        getSkillById: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue(file),
         getStrategyFunctions: () => ({ deleteFile: storageDelete }),
         deleteSkillFile: jest.fn().mockResolvedValue({ deleted: true }),
@@ -269,6 +273,7 @@ describe('Skill file storage ownership', () => {
       const deleteBlob = jest.fn();
       const deleteSkillFile = jest.fn();
       const handlers = createSkillsHandlers({
+        getSkillById: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue({
           file_id: 'file-1',
           filepath: '/uploads/manager-1/file.txt',
@@ -373,14 +378,20 @@ describe('skill file delete handler', () => {
 
   it('waits for blob cleanup before conditionally deleting the file record', async () => {
     let releaseBlob!: () => void;
+    let markBlobStarted!: () => void;
+    const blobStarted = new Promise<void>((resolve) => {
+      markBlobStarted = resolve;
+    });
     const deleteBlob = jest.fn(
       () =>
         new Promise<void>((resolve) => {
           releaseBlob = resolve;
+          markBlobStarted();
         }),
     );
     const deleteSkillFile = jest.fn(async () => ({ deleted: true }));
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile,
       getStrategyFunctions: jest.fn(() => ({ deleteFile: deleteBlob })),
@@ -388,7 +399,7 @@ describe('skill file delete handler', () => {
     const res = mockResponse();
 
     const pending = handlers.deleteFile(req, res);
-    await Promise.resolve();
+    await blobStarted;
     expect(deleteSkillFile).not.toHaveBeenCalled();
     releaseBlob();
     await pending;
@@ -400,6 +411,7 @@ describe('skill file delete handler', () => {
   it('keeps the file record retryable when blob cleanup fails', async () => {
     const deleteSkillFile = jest.fn();
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile,
       getStrategyFunctions: jest.fn(() => ({
@@ -418,6 +430,7 @@ describe('skill file delete handler', () => {
 
   it('reports a conflict when a concurrent writer replaces the path', async () => {
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile: jest.fn(async () => ({ deleted: false })),
       getStrategyFunctions: jest.fn(() => ({ deleteFile: jest.fn(async () => undefined) })),
@@ -432,6 +445,7 @@ describe('skill file delete handler', () => {
   it('reports a conflict when whole-Skill deletion starts before the file row is removed', async () => {
     const deleteBlob = jest.fn(async () => undefined);
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile: jest.fn(async () => {
         throw Object.assign(new Error('Skill is being deleted'), { code: 'SKILL_DELETING' });
@@ -446,6 +460,34 @@ describe('skill file delete handler', () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({ error: 'SKILL_DELETING' });
   });
+
+  it.each(['github', 'notion'] as const)(
+    'rejects deleting a file from a %s-managed skill',
+    async (source) => {
+      const deleteBlob = jest.fn();
+      const deleteSkillFile = jest.fn();
+      const handlers = createSkillsHandlers({
+        getSkillById: jest.fn(async () => ({
+          _id: new Types.ObjectId(id),
+          name: 'managed',
+          source,
+        })),
+        getSkillFileByPath: jest.fn(async () => file),
+        deleteSkillFile,
+        getStrategyFunctions: jest.fn(() => ({ deleteFile: deleteBlob })),
+      } as unknown as SkillsHandlersDeps);
+      const res = mockResponse();
+
+      await handlers.deleteFile(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Externally managed skill files are read-only',
+      });
+      expect(deleteBlob).not.toHaveBeenCalled();
+      expect(deleteSkillFile).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('skill patch handler learning mode', () => {

@@ -67,7 +67,7 @@ function Sidebar({
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >
-            <SidePanelNav links={links} />
+            <SidePanelNav links={links} expanded={expanded} />
           </nav>
         )}
       </div>

@@ -36,8 +36,8 @@ import {
   formatScheduleDay,
   formatScheduleDayNarrow,
 } from '~/components/SidePanel/Schedules/cadence';
-import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import ScheduleMCPRecovery from '~/components/SidePanel/Schedules/ScheduleMCPRecovery';
+import { CHAT_RUNS, runLabel } from '~/components/SidePanel/Agents/Events/labels';
 import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
 import { useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
@@ -317,7 +317,7 @@ function SchedulePanelBody({
   const watchedName = watch('name');
   const invalid = isSubmitted && Object.keys(errors).length > 0;
   const pending = isDirty || (authorization.enabled && authorization.unsaved);
-  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
+  const saveDisabled = !f.filled || !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const headerTitle = base?.name || watchedName || localize('com_ui_schedule_new');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
@@ -886,7 +886,9 @@ function SchedulePanelBody({
                   </Label>
                   {current.enabled && view.nextRun != null && (
                     <span className="text-text-secondary text-xs">
-                      {localize('com_ui_automations_next_run_in', { 0: view.nextRun.relative })}
+                      {current.waiting
+                        ? view.nextRun.full
+                        : localize('com_ui_automations_next_run_in', { 0: view.nextRun.relative })}
                     </span>
                   )}
                 </div>
@@ -1003,9 +1005,10 @@ function SchedulePanelBody({
                           : describeLateness(run, localize, i18n.language);
                       const isOk = run.status === 'success';
                       const isErr =
-                        run.status === 'error' ||
-                        run.status === 'interrupted' ||
-                        run.status === 'refused';
+                        !run.stopped &&
+                        (run.status === 'error' ||
+                          run.status === 'interrupted' ||
+                          run.status === 'refused');
                       return (
                         <li key={run.id} className="flex flex-col gap-0.5 py-0.5 text-xs">
                           <div className="flex items-center gap-2">
@@ -1015,11 +1018,12 @@ function SchedulePanelBody({
                                 'size-2 shrink-0 rounded-full',
                                 isOk && 'bg-status-success',
                                 isErr && 'bg-status-error',
-                                !isOk && !isErr && 'bg-status-warning',
+                                run.stopped && 'bg-text-tertiary',
+                                !isOk && !isErr && !run.stopped && 'bg-status-warning',
                               )}
                             />
                             <span className="text-text-primary truncate font-medium">
-                              {localize(activityRunLabels[run.status])}
+                              {localize(runLabel(run))}
                             </span>
                             {run.conversationId != null && CHAT_RUNS.has(run.status) && (
                               <Button

@@ -352,7 +352,7 @@ for (const theme of THEMES) {
       page,
     }) => {
       const { Input, Textarea, TextareaAutosize, SecretInput } = await primitives();
-      type Fill = 'field' | 'secondary' | 'transparent' | 'embedded';
+      type Fill = 'field' | 'transparent' | 'embedded';
       type Cell = {
         id: string;
         node: (props: Record<string, unknown>) => React.ReactElement;
@@ -392,7 +392,7 @@ for (const theme of THEMES) {
         lcField('secret-default', secret('default'), 'field', 'edged'),
         lcField('secret-flush', secret('flush'), 'transparent', 'flush'),
         lcField('secret-embedded', secret('embedded'), 'embedded', 'embedded'),
-        lcField('textarea-default', area('default'), 'secondary', 'edged'),
+        lcField('textarea-default', area('default'), 'field', 'edged'),
         lcField('textarea-transparent', area('transparent'), 'transparent', 'edged'),
         lcField('textarea-document', area('document'), 'transparent', 'edged'),
         lcField('textarea-flush', area('flush'), 'transparent', 'flush'),
@@ -470,10 +470,6 @@ for (const theme of THEMES) {
           theme === 'clickhouse'
             ? await probeStyle(page, 'theme-field-fill:bg-field-fill', 'background-color')
             : transparent,
-        secondary:
-          theme === 'clickhouse'
-            ? await probeStyle(page, 'theme-field-fill:bg-field-fill', 'background-color')
-            : await probeStyle(page, 'bg-surface-secondary', 'background-color'),
         transparent,
         embedded: await probeStyle(page, 'bg-surface-tertiary-alt', 'background-color'),
       };

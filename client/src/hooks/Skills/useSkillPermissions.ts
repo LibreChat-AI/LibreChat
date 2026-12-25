@@ -1,7 +1,14 @@
 import { useMemo } from 'react';
-import { ResourceType, PermissionBits, SystemRoles } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PermissionBits,
+  PermissionTypes,
+  Permissions,
+  SystemRoles,
+} from 'librechat-data-provider';
 import type { TSkill, TSkillSummary } from 'librechat-data-provider';
 import useResourcePermissions from '~/hooks/useResourcePermissions';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 
 export interface SkillPermissions {
@@ -23,13 +30,18 @@ export interface SkillPermissions {
  * Single source of truth for per-skill permission checks. Used by every
  * edit/delete/share/file-tree UI so the permission model stays consistent.
  *
- * Precedence: owner or admin → full control. Otherwise falls back to the
- * ACL bits returned by `useResourcePermissions`.
+ * Precedence: role SKILLS.CREATE is required to edit or delete a skill or its
+ * files; within that, owner or admin has full control and otherwise ACL bits
+ * from `useResourcePermissions` apply.
  */
 export default function useSkillPermissions(
   skill: TSkill | TSkillSummary | undefined,
 ): SkillPermissions {
   const { user } = useAuthContext();
+  const hasCreateAccess = useHasAccess({
+    permissionType: PermissionTypes.SKILLS,
+    permission: Permissions.CREATE,
+  });
   const { hasPermission, isLoading } = useResourcePermissions(ResourceType.SKILL, skill?._id ?? '');
 
   return useMemo<SkillPermissions>(() => {
@@ -41,9 +53,9 @@ export default function useSkillPermissions(
       isLoading,
       isOwner,
       isAdmin,
-      canEdit: privileged || hasPermission(PermissionBits.EDIT),
-      canDelete: privileged || hasPermission(PermissionBits.DELETE),
+      canEdit: hasCreateAccess && (privileged || hasPermission(PermissionBits.EDIT)),
+      canDelete: hasCreateAccess && (privileged || hasPermission(PermissionBits.DELETE)),
       canShare: privileged || hasPermission(PermissionBits.SHARE),
     };
-  }, [skill, user?.id, user?.role, hasPermission, isLoading]);
+  }, [skill, user?.id, user?.role, hasCreateAccess, hasPermission, isLoading]);
 }

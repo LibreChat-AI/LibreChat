@@ -3,6 +3,7 @@ import cloneDeep from 'lodash/cloneDeep';
 import { FormProvider } from 'react-hook-form';
 import type { MCPServerFormData } from '../MCPServerDialog/hooks/useMCPServerForm';
 import type { SaveState } from '~/components/Workspace/Page/Status';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { MCPServerDefinition } from '~/hooks';
 import ConnectionSection from '../MCPServerDialog/sections/ConnectionSection';
 import { useMCPServerForm } from '../MCPServerDialog/hooks/useMCPServerForm';
@@ -21,8 +22,8 @@ import { Section } from '~/components/Workspace/Page/Section';
 import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
+import { ErrorCard, LoadError } from '~/components/ui';
 import Back from '~/components/Workspace/Page/Back';
-import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Loading from './Loading';
 import Menu from './Menu';
@@ -35,6 +36,8 @@ interface MCPServerPageProps {
   /** Every server the viewer can see; the page looks its own up by name. */
   servers: MCPServerDefinition[];
   isLoading: boolean;
+  /** Set when the server list could not be loaded, so a missing server proves nothing. */
+  loadError?: LoadFailure | null;
   /** Returns to the servers list. */
   onLeave: () => void;
 }
@@ -45,6 +48,7 @@ export default function MCPServerPage({
   serverName,
   servers,
   isLoading,
+  loadError,
   onLeave,
 }: MCPServerPageProps) {
   const localize = useLocalize();
@@ -54,7 +58,23 @@ export default function MCPServerPage({
     : servers.find((candidate) => candidate.serverName === serverName);
 
   let content = <ServerForm key={serverName ?? ''} server={server} onLeave={onLeave} />;
-  if (!isNew && isLoading) {
+  if (!isNew && loadError) {
+    content = (
+      <>
+        <Back
+          parent={localize('com_ui_mcp_servers')}
+          backLabel={localize('com_ui_mcp_back')}
+          name={serverName}
+          unsaved={false}
+          onLeave={onLeave}
+          onSaveAndLeave={(leave) => leave()}
+        />
+        <div data-page-banner="">
+          <LoadError beside title={localize('com_ui_mcp_servers_load_error')} failure={loadError} />
+        </div>
+      </>
+    );
+  } else if (!isNew && isLoading) {
     content = (
       <div data-page-panes="">
         <div data-page-form="">
@@ -164,7 +184,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   } else if (!isEditMode) {
     state = 'new';
   }
-  const saveDisabled = isEditMode && !isDirty;
+  const saveDisabled = !formHook.filled || (isEditMode && !isDirty);
   const creating = isSubmitting && !isEditMode;
 
   return (

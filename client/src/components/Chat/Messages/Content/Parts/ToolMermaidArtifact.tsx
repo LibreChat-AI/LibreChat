@@ -121,11 +121,10 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
               type="button"
               onClick={handleDownload}
               aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
-              title={localize('com_ui_download')}
               className={cn(
                 'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs',
                 'text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors',
-                'focus-visible:ring-focus-subtle focus-visible:ring-2 focus-visible:outline-hidden',
+                'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:outline-hidden',
               )}
             >
               <Download className="size-3" aria-hidden="true" />

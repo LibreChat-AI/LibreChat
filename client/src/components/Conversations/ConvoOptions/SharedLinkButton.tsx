@@ -461,7 +461,7 @@ export default function SharedLinkButton({
                 </Label>
               </div>
             </div>
-            <div className="flex justify-end gap-4 pt-4">
+            <div className="flex justify-end gap-2 pt-4">
               <OGDialogClose asChild>
                 <Button variant="outline">{localize('com_ui_cancel')}</Button>
               </OGDialogClose>

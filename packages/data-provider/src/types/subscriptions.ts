@@ -492,6 +492,8 @@ export interface SubscriptionRun {
   firedAt: string;
   /** A stable code for why it ended as it did, where one was kept. */
   reason?: string;
+  /** Set when a person stopped it, in its chat or on the item it answers. */
+  stopped?: true;
   /** A stable code for why it ran without tools its agent has, where it did. */
   withheld?: string;
   /** The conversation it ran in, when one was created. */
@@ -538,7 +540,10 @@ export interface EventActivity {
   /** For an event a condition turned away: the index of the rule it failed. */
   rule?: number;
   /** The run it started, once one is on record. */
-  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'withheld' | 'conversationId' | 'reply'>;
+  run?: Pick<
+    SubscriptionRun,
+    'status' | 'reason' | 'stopped' | 'withheld' | 'conversationId' | 'reply'
+  >;
   /** In a list across subscriptions: the subscription the event was for. */
   subscription?: string;
   /** In a list across subscriptions: that subscription's agent. */

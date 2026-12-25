@@ -76,7 +76,7 @@ export default function MCPToolItem({
           aria-label={tool.metadata.name}
           className={cn(
             'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 text-start',
-            'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:ring-2',
+            'focus-visible:ring-focus-control focus:outline-hidden focus-visible:ring-2',
           )}
         >
           <span

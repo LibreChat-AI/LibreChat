@@ -81,6 +81,28 @@ describe('Automations items', () => {
     expect(attention(undefined, 'missing')).toBeDefined();
   });
 
+  it('keeps a failed schedule under Needs attention while its next run waits', () => {
+    const waiting: TSchedule = {
+      ...baseSchedule,
+      waiting: true,
+      nextRunAt: '2026-12-01T08:00:00Z',
+    };
+    const failed = scheduleItem(
+      { ...waiting, lastRun: { status: 'error', firedAt: '2026-11-30T08:00:00Z' } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+
+    expect(groupItems([failed]).attention).toHaveLength(1);
+    expect(failed.attention?.label).toBe('com_ui_automations_result_failed');
+    expect(scheduleItem(waiting, localize, 'en', true, 0)).toMatchObject({
+      attention: undefined,
+      next: 'com_ui_automations_result_waiting',
+    });
+  });
+
   it('places failed schedules and suspended subscriptions into Needs attention', () => {
     const healthySchedule = scheduleItem(baseSchedule, localize, 'en', true, 0);
     const failedSchedule = scheduleItem(

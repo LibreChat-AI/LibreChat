@@ -163,7 +163,8 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
   const { reset, watch, setValue, getValues } = methods;
 
   // Watch URL for auto-fill
-  const watchedUrl = watch('url');
+  const [watchedUrl, title, trust] = watch(['url', 'title', 'trust']);
+  const filled = title.trim() !== '' && watchedUrl.trim() !== '' && trust;
 
   // Auto-fill title from URL when title is empty
   const handleUrlChange = useCallback(
@@ -318,6 +319,8 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
   return {
     methods,
     isEditMode,
+    /** Whether every field the form always asks for holds something. */
+    filled,
     isSubmitting,
     isDeleting,
     failed,

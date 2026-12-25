@@ -218,12 +218,12 @@ export default function SettingsDialog({
                     aria-label={localize('com_ui_back')}
                   >
                     <ChevronLeft className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true" />
-                    <span className="text-lg font-medium">
+                    <span className="text-lg font-semibold">
                       {activeMeta ? localize(activeMeta.labelKey) : localize('com_nav_settings')}
                     </span>
                   </Button>
                 ) : (
-                  <h2 className="text-lg font-medium">{localize('com_nav_settings')}</h2>
+                  <h2 className="text-lg font-semibold">{localize('com_nav_settings')}</h2>
                 )}
                 <Button
                   variant="quiet"

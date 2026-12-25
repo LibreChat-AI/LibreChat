@@ -2,9 +2,9 @@ import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
-import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
+import { CHAT_RUNS, runLabel } from '~/components/SidePanel/Agents/Events/labels';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
-import { classifyRunStatus } from '~/components/Automations/activityRows';
+import { classifyRun } from '~/components/Automations/activityRows';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { passedReason } from '~/components/Automations/results';
@@ -79,9 +79,7 @@ export default function Overview({
         )}
         {lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            <Chip tone={classifyRunStatus(lastRun.status).tone}>
-              {localize(activityRunLabels[lastRun.status])}
-            </Chip>
+            <Chip tone={classifyRun(lastRun).tone}>{localize(runLabel(lastRun))}</Chip>
             {CHAT_RUNS.has(lastRun.status) && conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>

@@ -149,6 +149,7 @@ export function AddButton({
       variant="section-add"
       className="shrink-0"
       aria-label={label}
+      data-return-focus
       disabled={disabled}
       onClick={onClick}
     >

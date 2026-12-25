@@ -34,19 +34,19 @@ export default function CreateSkillMenu() {
         label: localize('com_ui_skill_new'),
         onClick: () =>
           navigate(skillHref(workspace, NEW_SKILL, null, search), { replace: !workspace }),
-        icon: <PenLine className="icon-md" aria-hidden="true" />,
+        icon: <PenLine className="size-4" aria-hidden="true" />,
       },
       {
         label: localize('com_ui_skill_upload'),
         onClick: () => setUploadOpen(true),
-        icon: <Upload className="icon-md" aria-hidden="true" />,
+        icon: <Upload className="size-4" aria-hidden="true" />,
       },
     ];
     if (enabled) {
       actions.push({
         label: localize('com_ui_skill_github'),
         onClick: () => setGithubOpen(true),
-        icon: <Github className="icon-md" aria-hidden="true" />,
+        icon: <Github className="size-4" aria-hidden="true" />,
         hideOnClick: false,
         ref: githubRef,
         render: (props) => <button {...props} />,
@@ -61,6 +61,7 @@ export default function CreateSkillMenu() {
         portal={true}
         focusLoop={true}
         gutter={2}
+        placement="bottom-end"
         menuId="create-skill-menu"
         isOpen={isOpen}
         setIsOpen={setIsOpen}

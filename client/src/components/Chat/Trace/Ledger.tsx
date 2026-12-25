@@ -29,7 +29,7 @@ const INDENT_PX = 14;
 const STEP_TOOL_NAMES = 3;
 /** Shown only while the tree itself has keyboard focus, so a pointer user sees just the selection. */
 const ACTIVE_RING =
-  'group-focus-visible/tree:ring-2 group-focus-visible/tree:ring-inset group-focus-visible/tree:ring-ring-primary';
+  'group-focus-visible/tree:ring-2 group-focus-visible/tree:ring-inset group-focus-visible/tree:ring-focus-control';
 const GRID =
   'grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(5rem,1fr)] md:grid-cols-[minmax(14rem,2fr)_5rem_4.5rem_minmax(10rem,3fr)]';
 /** With a cost column beside the tokens; both are wide-screen columns. */
@@ -617,7 +617,7 @@ function Ledger({
         aria-hidden="true"
         className={cn(
           grid,
-          'border-border-light bg-presentation text-text-secondary text-2xs sticky top-0 z-10 h-7 items-center gap-2 border-b px-2 font-medium tracking-wide uppercase',
+          'bg-presentation text-table-header-text sticky top-0 z-10 h-7 items-center gap-2 px-2 text-xs font-medium',
         )}
       >
         <span>{localize('com_ui_trace_column_name')}</span>
@@ -627,7 +627,7 @@ function Ledger({
           <span className="hidden text-end md:block">{localize('com_ui_trace_summary_cost')}</span>
         )}
         {viewDomain ? (
-          <span dir="ltr" className="flex justify-between tracking-normal normal-case tabular-nums">
+          <span dir="ltr" className="flex justify-between tabular-nums">
             <span>{position(viewDomain.start)}</span>
             <span>{position(viewDomain.start + viewDomain.span)}</span>
           </span>

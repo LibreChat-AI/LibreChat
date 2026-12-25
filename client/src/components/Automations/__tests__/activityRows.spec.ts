@@ -305,3 +305,85 @@ describe('a run that is not over', () => {
     expect(found('skipped')).toEqual(['handled']);
   });
 });
+
+describe('a run a person stopped', () => {
+  const run = {
+    id: 'run-10',
+    scheduleId: 'sched-1',
+    scheduledFor: '2026-12-02T08:00:00Z',
+    firedAt: '2026-12-02T08:00:00Z',
+    status: 'interrupted',
+  } as const;
+  const event = { status: 'interrupted', reason: 'stopped' } as const;
+  const rowsFor = (stopped?: true) =>
+    buildActivityRows({
+      scheduleRuns: [{ ...run, stopped }],
+      schedulesById,
+      eventEntries: [{ ...eventEntries[0], run: { ...event, stopped } }],
+      nameOf: () => undefined,
+      localize,
+    });
+
+  it('reads the same for a schedule and an event, and is no failure', () => {
+    const rows = rowsFor(true);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        statusLabel: 'com_ui_automations_result_stopped',
+        tone: 'neutral',
+        bucket: 'stopped',
+        extraNote: undefined,
+      });
+    }
+  });
+
+  it('is not claimed of one the server cut off', () => {
+    for (const row of rowsFor()) {
+      expect(row).toMatchObject({
+        statusLabel: 'com_ui_events_activity_run_interrupted',
+        tone: 'error',
+        bucket: 'failed',
+      });
+    }
+  });
+});
+
+describe('a run that waits or was passed over', () => {
+  const due = '2026-12-02T08:00:00Z';
+  const waiting = new Map([
+    ['sched-1', { ...schedulesById.get('sched-1')!, nextRunAt: due, waiting: true as const }],
+  ]);
+  const build = (scheduleRuns: TScheduleRunEntry[] = [], event?: EventActivity['run']) =>
+    buildActivityRows({
+      scheduleRuns,
+      schedulesById: waiting,
+      eventEntries: event ? [{ ...eventEntries[0], run: event }] : [],
+      nameOf: () => undefined,
+      localize,
+    });
+
+  it('lists a due schedule as waiting until its run is on record', () => {
+    expect(build()).toEqual([
+      expect.objectContaining({
+        statusLabel: 'com_ui_automations_result_waiting',
+        automationKey: 'schedule:sched-1',
+        tone: 'neutral',
+        bucket: 'progress',
+        at: due,
+      }),
+    ]);
+    const started = build([
+      { id: 'run-11', scheduleId: 'sched-1', scheduledFor: due, firedAt: due, status: 'started' },
+    ]);
+    expect(started.map((row) => row.id)).toEqual(['schedule:run-11']);
+  });
+
+  it('shows an event from before an edit as skipped, with why', () => {
+    const rows = build([], { status: 'refused', reason: 'changed' });
+    expect(rows.find((row) => row.kind === 'event')).toMatchObject({
+      statusLabel: 'com_ui_automations_result_skipped',
+      extraNote: 'com_ui_events_reason_edited',
+      bucket: 'skipped',
+    });
+  });
+});

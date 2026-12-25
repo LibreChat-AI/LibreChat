@@ -21,7 +21,7 @@ export default function Application({
   verified,
   callback,
   principal,
-  onDirty,
+  onReady,
   onSaved,
   onConflict,
 }: {
@@ -31,8 +31,8 @@ export default function Application({
   /** The OAuth redirect URL field, which leads the Add form. */
   callback?: ReactNode;
   principal: string;
-  /** Whether anything differs from the stored app, so the dialog's Save waits for a change. */
-  onDirty: (dirty: boolean) => void;
+  /** Whether something changed and nothing required is missing, so the dialog's Save waits. */
+  onReady: (ready: boolean) => void;
   onSaved: () => Promise<void>;
   onConflict: () => Promise<void>;
 }) {
@@ -43,6 +43,7 @@ export default function Application({
     register,
     handleSubmit,
     setFocus,
+    watch,
     formState: { isDirty },
   } = useForm<Fields>({
     defaultValues: {
@@ -59,7 +60,10 @@ export default function Application({
   useEffect(() => {
     if (verified) setFocus(initial);
   }, [initial, setFocus, verified]);
-  useEffect(() => onDirty(isDirty), [isDirty, onDirty]);
+  const missing =
+    !app && watch(['applicationId', 'botToken', 'clientSecret']).some((v) => !v.trim());
+  const ready = isDirty && !missing;
+  useEffect(() => onReady(ready), [ready, onReady]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],
     mutationFn: async () => {
@@ -110,7 +114,9 @@ export default function Application({
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
+          <Label variant="field" htmlFor={id + '-app'}>
+            {localize('com_ui_discord_app_id')}
+          </Label>
           <Input
             id={id + '-app'}
             {...register('applicationId')}
@@ -122,7 +128,7 @@ export default function Application({
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={id + '-name'}>
+        <Label variant="field" htmlFor={id + '-name'}>
           {localize('com_ui_name')}{' '}
           <span className="text-text-secondary font-normal">{localize('com_ui_optional')}</span>
         </Label>
@@ -135,7 +141,7 @@ export default function Application({
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
-          <Label htmlFor={id + '-token'} className="w-fit">
+          <Label variant="field" htmlFor={id + '-token'} className="w-fit">
             {localize('com_ui_discord_bot_token')}
           </Label>
           {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
@@ -154,7 +160,7 @@ export default function Application({
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
-          <Label htmlFor={id + '-secret'} className="w-fit">
+          <Label variant="field" htmlFor={id + '-secret'} className="w-fit">
             {localize('com_ui_slack_apps_client_secret')}
           </Label>
           {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}

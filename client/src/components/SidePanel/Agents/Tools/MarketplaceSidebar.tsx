@@ -201,7 +201,7 @@ export default function MarketplaceSidebar(props: MarketplaceSidebarProps) {
 
   return (
     <aside className="border-border-light bg-surface-primary-alt flex w-[min(14rem,35%)] shrink-0 flex-col gap-0.5 border-e p-3">
-      <h2 className="text-text-primary px-2.5 pt-1 pb-1 text-base font-bold">
+      <h2 className="text-text-primary px-2.5 pt-1 pb-1 text-lg leading-6 font-semibold">
         {localize('com_ui_tools_marketplace')}
       </h2>
 

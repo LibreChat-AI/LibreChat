@@ -267,6 +267,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         status: { type: String, required: true },
         error: { type: String },
         mcp: { type: [mcpOutcomeSchema], default: undefined },
+        stopped: { type: Boolean },
         firedAt: { type: Date, required: true },
         scheduledFor: { type: Date },
       },

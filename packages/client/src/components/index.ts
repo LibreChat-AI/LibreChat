@@ -69,6 +69,7 @@ export { default as MultiSelect } from './MultiSelect';
 export {
   default as DropdownPopup,
   dropdownItemSpacing,
+  dropdownRowClasses,
   dropdownPanelClasses,
 } from './DropdownPopup';
 export { default as DelayedRender } from './DelayedRender';

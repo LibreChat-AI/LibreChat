@@ -1352,6 +1352,10 @@ endpoints:
   #   activityLabel: true
   #   activityEndpoint: openAI
   #   activityModel: gpt-4.1-nano
+  #   # Model settings for labels; same names as titleModelParameters. Without a length setting
+  #   # a label is limited to 256 tokens, unless `thinking` is on.
+  #   # activityModelParameters:
+  #   #   reasoning_effort: none
   #   # activityPrompt: 'Write a short activity label...'
   #   # activityMaxPerRun: 20
   #   # activityCharLimit: 600
@@ -1364,6 +1368,8 @@ endpoints:
   #   # reasoningLabel: true
   #   # reasoningLabelModel: gpt-4.1-nano # falls back to activity/title/run model
   #   # reasoningLabelEndpoint: openAI    # falls back to activity/run endpoint
+  #   # reasoningLabelModelParameters:    # falls back to activityModelParameters, unless
+  #   #   reasoning_effort: none          # reasoning labels name their own model or endpoint
   #   # reasoningLabelPrompt: 'Describe the current reasoning direction...'
   #   # reasoningLabelMinChars: 500       # text required before the first label
   #   # reasoningLabelUpdateChars: 400    # new text between streaming revisions
@@ -1856,6 +1862,15 @@ endpoints:
   # all:
   #   titleConvo: true
   #   titleMethod: completion
+  #   # (optional) Model settings for title calls, with the same names used everywhere else.
+  #   # Allowed: temperature, top_p, topP, topK, frequency_penalty, presence_penalty, stop,
+  #   # max_tokens, maxTokens, maxOutputTokens, reasoning_effort, verbosity, useResponsesApi,
+  #   # effort, thinking, thinkingBudget, thinkingLevel. Any other name is refused.
+  #   # The whole block comes from one place and is never merged. A block set lower than the
+  #   # place that picks `titleModel` or `titleEndpoint` is ignored.
+  #   titleModelParameters:
+  #     temperature: 0.2
+  #     reasoning_effort: none
 
   # (optional) Longest tool name sent to the provider, 64 by default because most providers
   # reject longer ones. MCP tools with a longer name reach the provider under a shortened name
@@ -2062,11 +2077,18 @@ endpoints:
         fetch: false
       titleConvo: true
       titleModel: 'claude-sonnet-4-5'
+      # titleModelParameters:           # model settings for title calls
+      #   temperature: 0.2
       # Agent activity groups: collapse each block of reasoning + tool calls
       # under a generated one-line header. Same shape as the title options.
       activityLabel: true
       activityModel: 'claude-3-5-haiku'
       # activityEndpoint: 'anthropic'   # run labels on another endpoint's credentials
+      # Model settings for labels. Labels that run on `titleModel` because no `activityModel`
+      # is set use `titleModelParameters` when they have no settings of their own.
+      # activityModelParameters:
+      #   thinking: false
+      #   maxTokens: 200                # replaces the 256-token limit for labels
       # activityPrompt: 'Write a 5-9 word past-tense label...'
       # activityMaxPerRun: 20           # cost cap per response
       # activityCharLimit: 600          # per-entry prompt truncation
@@ -2075,6 +2097,8 @@ endpoints:
       # activityPhaseLabel: true
       # activityPhaseModel: 'claude-3-5-haiku' # falls back to activity/title/run model
       # activityPhaseEndpoint: 'anthropic'     # falls back to activity/run endpoint
+      # activityPhaseModelParameters:          # falls back to activityModelParameters, unless
+      #   temperature: 0.2                     # phase summaries name their own model or endpoint
       # activityPhasePrompt: 'Summarize the completed agent phase...'
       # activityPhaseMaxPerRun: 5               # cost cap per response
       # Live reasoning labels are also independent. They update one top-level
@@ -2086,6 +2110,8 @@ endpoints:
       # reasoningLabel: true
       # reasoningLabelModel: 'claude-3-5-haiku' # falls back to activity/title/run model
       # reasoningLabelEndpoint: 'anthropic'     # falls back to activity/run endpoint
+      # reasoningLabelModelParameters:          # falls back to activityModelParameters, unless
+      #   temperature: 0.2                      # reasoning labels name their own model or endpoint
       # reasoningLabelPrompt: 'Describe the current reasoning direction...'
       # reasoningLabelMinChars: 500
       # reasoningLabelUpdateChars: 400

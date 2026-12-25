@@ -91,10 +91,12 @@ export function scheduleItem(
     };
   }
 
-  const next =
-    schedule.enabled && schedule.nextRunAt != null
-      ? getMessageTimestamp(schedule.nextRunAt, locale, hour12)?.relative
-      : undefined;
+  let next: string | undefined;
+  if (schedule.waiting) {
+    next = localize(resultWords.waiting);
+  } else if (schedule.enabled && schedule.nextRunAt != null) {
+    next = getMessageTimestamp(schedule.nextRunAt, locale, hour12)?.relative;
+  }
 
   return {
     id: schedule.id,

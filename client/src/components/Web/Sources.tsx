@@ -407,9 +407,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
         )}
         <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
           <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
-            <OGDialogTitle className="text-base font-medium">
-              {localize('com_sources_title')}
-            </OGDialogTitle>
+            <OGDialogTitle>{localize('com_sources_title')}</OGDialogTitle>
             <OGDialogClose
               className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary rounded-full p-1"
               aria-label={localize('com_ui_close')}
@@ -505,9 +503,7 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
         )}
         <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
           <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
-            <OGDialogTitle className="text-base font-medium">
-              {localize('com_sources_agent_files')}
-            </OGDialogTitle>
+            <OGDialogTitle>{localize('com_sources_agent_files')}</OGDialogTitle>
             <OGDialogClose
               className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary rounded-full p-1"
               aria-label={localize('com_ui_close')}
@@ -709,7 +705,7 @@ function SourcesComponent({ messageId, conversationId }: SourcesProps = {}) {
         containerClassName="flex min-w-full mb-4"
         tabListClassName="flex items-center mb-2 border-b border-border-light overflow-x-auto"
         tabPanelClassName="w-full overflow-x-auto md:mx-0 md:px-0"
-        tabClassName="flex items-center whitespace-nowrap text-xs font-medium px-1 pt-2 pb-1 border-b-2 border-transparent focus:ring-2 focus:ring-text-primary focus:ring-offset-2"
+        tabClassName="flex items-center whitespace-nowrap text-xs font-medium px-1 pt-2 pb-1 border-b-2 border-transparent"
       />
     </div>
   );

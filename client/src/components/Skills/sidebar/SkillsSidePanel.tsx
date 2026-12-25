@@ -2,11 +2,12 @@ import { useState, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useSearchParams } from 'react-router-dom';
 import type { TSkillListResponse } from 'librechat-data-provider';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
+import { PanelContent, ListLoading, LoadError } from '~/components/ui';
+import { useDebounce, useLocalize, useNavScrolling } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { PanelContent, ListLoading } from '~/components/ui';
 import SkillListSkeleton from '../lists/SkillListSkeleton';
 import { useSkillsInfiniteQuery } from '~/data-provider';
-import { useDebounce, useNavScrolling } from '~/hooks';
 import SkillListPanel from '../lists/SkillList';
 import FilterSkills from './FilterSkills';
 import { cn } from '~/utils';
@@ -25,6 +26,7 @@ interface SkillsSidePanelProps {
  */
 
 export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
+  const localize = useLocalize();
   const [params] = useSearchParams();
   const activeSkillId = params.get('skill') ?? undefined;
   const [searchTerm, setSearchTerm] = useState('');
@@ -34,6 +36,10 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
     search: debouncedSearch || undefined,
     limit: PAGE_SIZE,
   });
+
+  const loadError = useLoadFailure(listQuery);
+  const staleError = useStaleFailure(listQuery);
+  const failed = loadError != null;
 
   const pages = useMemo(() => listQuery.data?.pages ?? [], [listQuery.data]);
   const skills = useMemo(() => pages.flatMap((page) => page.skills), [pages]);
@@ -76,17 +82,28 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
       {/* Only the list scrolls */}
       <PanelContent
         ref={containerRef}
-        isLoading={listQuery.isLoading}
+        isLoading={listQuery.isLoading && !failed}
         skeleton={<SkillListSkeleton />}
         className="px-3 pb-3"
       >
-        <SkillListPanel
-          skills={skills}
-          activeSkillId={activeSkillId}
-          isFiltered={debouncedSearch.trim().length > 0}
-        />
+        {failed ? (
+          <LoadError title={localize('com_ui_skills_list_load_error')} failure={loadError} />
+        ) : (
+          <SkillListPanel
+            skills={skills}
+            activeSkillId={activeSkillId}
+            isFiltered={debouncedSearch.trim().length > 0}
+          />
+        )}
         {/* Appending the next page, so the loaded rows stay put */}
         {listQuery.isFetchingNextPage && <ListLoading />}
+        {staleError != null && (
+          <LoadError
+            beside
+            title={localize('com_ui_skills_list_load_error')}
+            failure={staleError}
+          />
+        )}
       </PanelContent>
     </div>
   );

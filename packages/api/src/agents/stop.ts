@@ -3,6 +3,7 @@ import type {
   ConversationMethods,
   MessageMethods,
   FixedScheduleStopTarget,
+  TriggerRuns,
 } from '@librechat/data-schemas';
 import type { TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
@@ -14,6 +15,7 @@ import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
+import type { Settle } from './authority/subject';
 import { attachResolvedDecisions, attachAskUserQuestionArgs } from './hitl/resume';
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
@@ -22,8 +24,10 @@ import { authorizeAssistantPersistence } from '~/protection/assistant';
 import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
+import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -83,6 +87,10 @@ export interface StopGenerationDeps {
     | 'acknowledgeFixedScheduleStop'
   > &
     Partial<Pick<SchedulesService, 'releaseFixedScheduleStop'>>;
+  /** Marks the run of an event as stopped by a person. */
+  runs: Pick<TriggerRuns, 'abort'>;
+  /** Records how an event's run ended. */
+  settleEvent: (run: Settle) => Promise<boolean>;
 }
 
 export type StopGenerationResult =
@@ -275,6 +283,16 @@ export async function stopGeneration(
       return { ok: false, error: { code: 'stop_in_progress' } };
     }
     scheduledStopStamped = stopStamp === true;
+  }
+
+  const { subject, delivery } = job.metadata?.trigger ?? {};
+  if (subject?.kind === 'subscription' && delivery != null) {
+    // Only how the run is shown depends on it, so a failed write does not hold up the stop.
+    await deps.runs
+      .abort({ subject, delivery }, 'stop')
+      .catch((error: unknown) =>
+        logger.warn('[events] a stop was not put on record', getSafeErrorMetadata(error)),
+      );
   }
 
   let fixedPersisted = false;
@@ -485,6 +503,25 @@ export async function stopGeneration(
       clearConversationId: abortResult.jobData?.createdEventEmitted !== true,
       error: 'Scheduled run was stopped while awaiting approval',
     });
+  }
+
+  // The same for an event's run, which would else read as waiting for its owner until the sweep.
+  if (
+    subject?.kind === 'subscription' &&
+    job.status === 'requires_action' &&
+    !abortResult.persistenceFailed
+  ) {
+    try {
+      await deps.settleEvent({
+        executionContext: restoreExecutionContext({ user }, job.metadata),
+        status: 'interrupted',
+        error: 'Scheduled run was stopped',
+        conversationId: job.metadata.conversationId ?? streamId,
+        jobCreatedAt: job.createdAt,
+      });
+    } catch (error) {
+      logger.warn('[events] a stopped run was left to the sweep', getSafeErrorMetadata(error));
+    }
   }
 
   return {

@@ -510,6 +510,8 @@ export default function useScheduleForm({
   } else if (belowFloor && minIntervalMinutes != null) {
     cadenceError = localize('com_ui_schedule_min_interval', { minutes: minIntervalMinutes });
   }
+  const [name, prompt] = watch(['name', 'prompt']);
+  const filled = name.trim() !== '' && prompt.trim() !== '' && selectedAgentId !== '';
   const canSubmit =
     cronIsValid &&
     daysAreValid &&
@@ -564,6 +566,8 @@ export default function useScheduleForm({
     failed,
     dismissFailure,
     canSubmit,
+    /** Whether every field the form always asks for holds something. */
+    filled,
     mcpRecoveryOutcomes,
     workspaces: {
       visible: supportsWorkspaces || schedule?.codeWorkspaces != null,

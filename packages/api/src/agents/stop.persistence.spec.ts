@@ -9,6 +9,7 @@ import {
   createSubscriptions,
   tenantStorage,
   fixedOccurrenceToken,
+  createTriggerRuns,
 } from '@librechat/data-schemas';
 import type { IConversation, IScheduleRun } from '@librechat/data-schemas';
 import type { EventProjectDeps, EventProjectRequest } from './events/project';
@@ -197,6 +198,8 @@ async function fixture(
       messages: methods,
       getConvo: methods.getConvo,
       saveConvo: methods.saveConvo,
+      runs: createTriggerRuns(mongoose),
+      settleEvent: jest.fn(),
       restoreEventProject: (saved) => restoreEventProject(saved, verification),
       checkpoints: { capture: jest.fn(), remove: jest.fn() },
       schedules: {
@@ -500,6 +503,8 @@ async function fixedFixture(tenantId: string) {
     messages: methods,
     getConvo: methods.getConvo,
     saveConvo: methods.saveConvo,
+    runs: { abort: jest.fn() },
+    settleEvent: jest.fn(),
     restoreEventProject: jest.fn(),
     checkpoints: { capture: jest.fn(), remove: jest.fn() },
     schedules: service,

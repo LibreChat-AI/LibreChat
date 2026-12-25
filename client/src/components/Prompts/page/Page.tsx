@@ -282,7 +282,7 @@ function PromptForm({
             label={localize('com_ui_save')}
             formId={formId}
             saving={saving}
-            disabled={!isDirty}
+            disabled={!isDirty || !f.valid}
           />
         )}
       </WorkspaceActions>
@@ -374,7 +374,7 @@ function PromptForm({
             label={localize('com_ui_save')}
             formId={formId}
             saving={saving}
-            disabled={!isDirty}
+            disabled={!isDirty || !f.valid}
             thumb={true}
           />
         </SaveBar>

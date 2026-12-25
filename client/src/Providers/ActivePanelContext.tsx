@@ -16,6 +16,11 @@ export const activePanelAtom = atom<string>(DEFAULT_PANEL);
  */
 export const retainedPanelAtom = atom<string | null>(null);
 
+/** Whether the sidebar panel a view sits in is on screen; a view outside a panel always is. */
+export const PanelShownContext = createContext(true);
+
+export const usePanelShown = () => useContext(PanelShownContext);
+
 interface ActivePanelContextType {
   active: string;
   setActive: (id: string) => void;

@@ -301,4 +301,19 @@ describe('Ariakit popovers inside a dialog', () => {
     act(() => screen.getByRole('button', { name: 'Connect' }).focus());
     await expectDialogClosesNext(user);
   });
+
+  /** "Show all files" and the like keep the focus after unfolding, and declare no popup. */
+  it('leaves Escape to the dialog while focus is on a button that unfolded a list', async () => {
+    const user = userEvent.setup();
+    render(
+      <InDialog>
+        <button type="button" aria-expanded={true}>
+          Show less
+        </button>
+      </InDialog>,
+    );
+    act(() => screen.getByRole('button', { name: 'Show less' }).focus());
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveFocus();
+    await expectDialogClosesNext(user);
+  });
 });

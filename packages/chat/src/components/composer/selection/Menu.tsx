@@ -2,7 +2,14 @@ import { memo, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { useAtom, useStore } from 'jotai';
 import { flushSync, createPortal } from 'react-dom';
 import { Mic, TextQuote, MessagesSquare } from 'lucide-react';
-import { cn, Spinner, useLocalize, useToastContext, usePortalContainer } from '@librechat/client';
+import {
+  cn,
+  Spinner,
+  useLocalize,
+  TooltipAnchor,
+  useToastContext,
+  usePortalContainer,
+} from '@librechat/client';
 import type { MouseEvent, PointerEvent, KeyboardEvent, NamedExoticComponent } from 'react';
 import type { UseReplyDictation } from './Reply';
 import type { Reading } from './range';
@@ -60,7 +67,7 @@ const actionButtons = (menu: HTMLElement): HTMLElement[] => [
 
 /** With comfortable tap targets when the selection came from a finger. */
 const itemClassName =
-  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-border-xheavy inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
+  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-focus-control inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
 
 /**
  * The floating menu for text selected inside chat messages: write a reply to it, ask about it in
@@ -519,15 +526,19 @@ function SelectionMenu({
           <span className="truncate">{localize('com_ui_quote')}</span>
         </button>
         {canDictate && (
-          <button
-            type="button"
-            data-action="dictate"
-            className={cn(itemClassName, 'shrink-0')}
-            aria-label={localize('com_ui_dictate_reply')}
-            title={localize('com_ui_dictate_reply')}
-          >
-            <Mic className="size-4" aria-hidden="true" />
-          </button>
+          <TooltipAnchor
+            description={localize('com_ui_dictate_reply')}
+            render={
+              <button
+                type="button"
+                data-action="dictate"
+                className={cn(itemClassName, 'shrink-0')}
+                aria-label={localize('com_ui_dictate_reply')}
+              >
+                <Mic className="size-4" aria-hidden="true" />
+              </button>
+            }
+          />
         )}
       </div>
       {target && (

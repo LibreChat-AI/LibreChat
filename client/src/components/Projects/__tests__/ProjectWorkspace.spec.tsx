@@ -1,5 +1,6 @@
 import { RecoilRoot } from 'recoil';
 import { request } from 'librechat-data-provider';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -368,5 +369,30 @@ describe('ProjectWorkspace', () => {
     expect(await screen.findByText('Epoch Chat')).toBeInTheDocument();
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+  });
+
+  it('gives Tab to the chats and not to the list that scrolls them', async () => {
+    handleConvosRequest = async () => ({
+      conversations: [
+        { conversationId: 'c-tab', title: 'Reachable Chat', endpoint: 'openAI' } as TConversation,
+      ],
+      nextCursor: null,
+    });
+    const user = userEvent.setup();
+
+    renderWorkspace();
+
+    const row = await screen.findByRole('button', { name: /Reachable Chat/ });
+    const list = screen.getByRole('grid', { name: 'com_ui_chats' });
+    const reached: Element[] = [];
+    for (let stop = 0; stop < 30 && !reached.includes(row); stop++) {
+      await user.tab();
+      if (document.activeElement) {
+        reached.push(document.activeElement);
+      }
+    }
+
+    expect(reached).toContain(row);
+    expect(reached).not.toContain(list);
   });
 });
