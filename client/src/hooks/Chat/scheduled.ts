@@ -15,6 +15,11 @@ import { invalidateConversationLists } from '~/utils';
 /** The longest delay a timer takes; a later time is reached in steps. */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
+/** How often, and how many times in a row, a failed read of the messages is tried again without
+ *  anything else happening. An active-jobs answer, as on return to the tab, always tries. */
+export const READ_RETRY_MS = 15_000;
+export const READ_RETRY_LIMIT = 4;
+
 /** A run is over once it is gone, or once its planned time moved on without it: the server
  *  records a run as started before it plans the next one. */
 function hasEnded(before: TScheduledChat, next: TScheduledChat): boolean {
@@ -44,11 +49,14 @@ export default function useScheduledAnswer(
     fixedSchedulesEnabled(config?.interface?.schedules)
       ? conversationId
       : null;
-  const { data: jobs } = useActiveJobs(id != null);
+  const { data: jobs, dataUpdatedAt } = useActiveJobs(id != null);
   const plan = useScheduledChat(id);
   const nextRunAt = plan?.nextRunAt;
   /** The chat whose messages are older than its last scheduled run. */
   const [stale, setStale] = useState<string | null>(null);
+  /** Counts the times the read is tried again. */
+  const [attempt, setAttempt] = useState(0);
+  const failures = useRef({ inARow: 0, waiting: false });
   const seen = useRef<{ id: string; plan: TScheduledChat } | null>(null);
 
   /** The page's first request has asked already; a chat opened later asks for itself. */
@@ -105,6 +113,12 @@ export default function useScheduledAnswer(
     return () => clearTimeout(timer);
   }, [id, nextRunAt, queryClient]);
 
+  useEffect(() => {
+    if (failures.current.waiting) {
+      setAttempt((count) => count + 1);
+    }
+  }, [dataUpdatedAt]);
+
   /** An answer this page is receiving writes the end of the history itself, so the read waits
    *  for it. The mark is cleared only by a read nothing else wrote over in the meantime. */
   useEffect(() => {
@@ -112,6 +126,8 @@ export default function useScheduledAnswer(
       return;
     }
     let current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const failed = failures.current;
     const messages = [QueryKeys.messages, id];
     const writes = () => queryClient.getQueryState(messages)?.dataUpdateCount ?? 0;
     const reload = async () => {
@@ -124,15 +140,24 @@ export default function useScheduledAnswer(
       if (!current) {
         return;
       }
-      if (extra === 0) {
-        setStale(null);
+      if (extra < 0) {
+        failed.waiting = true;
+        failed.inARow += 1;
+        if (failed.inARow <= READ_RETRY_LIMIT) {
+          timer = setTimeout(() => setAttempt((count) => count + 1), READ_RETRY_MS);
+        }
+        return;
       }
+      failed.inARow = 0;
+      setStale(null);
       /** After the messages, so that a list which names the new answer finds it on screen. */
       await invalidateConversationLists(queryClient);
     };
     reload().catch(() => undefined);
     return () => {
       current = false;
+      failed.waiting = false;
+      clearTimeout(timer);
     };
-  }, [id, stale, isSubmitting, queryClient]);
+  }, [id, stale, attempt, isSubmitting, queryClient]);
 }

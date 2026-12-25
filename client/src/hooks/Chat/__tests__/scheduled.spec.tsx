@@ -12,8 +12,8 @@ import {
   SCHEDULED_START_WAIT_MS,
   ACTIVE_JOBS_SUCCESSOR_GRACE_MS,
 } from '~/data-provider/SSE/queries';
+import useScheduledAnswer, { READ_RETRY_LIMIT, READ_RETRY_MS } from '../scheduled';
 import { useGetMessagesByConvoId } from '~/data-provider/Messages/queries';
-import useScheduledAnswer from '../scheduled';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -352,4 +352,47 @@ it('keeps the plan it knew when the server cannot say', async () => {
   scheduled = {};
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
+});
+
+describe('when the messages cannot be read after a run', () => {
+  const endWithFailedRead = async () => {
+    scheduled = { running: true };
+    await open();
+    reads.mockRejectedValue(new Error('offline'));
+    stored = [...stored, message('answer')];
+    scheduled = {};
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(texts()).toEqual(['question']);
+  };
+  const recover = () => reads.mockImplementation(async () => [...stored]);
+
+  it('reads them again after a pause', async () => {
+    await endWithFailedRead();
+    recover();
+    await pass(READ_RETRY_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+    await pass(MINUTE);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after a few tries, and tries again on return to the tab', async () => {
+    await endWithFailedRead();
+    await pass((READ_RETRY_LIMIT + 5) * READ_RETRY_MS);
+    expect(reads).toHaveBeenCalledTimes(2 + READ_RETRY_LIMIT);
+
+    recover();
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await pass(0);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('reads them again on the next poll of a running job', async () => {
+    running = ['another-chat'];
+    await endWithFailedRead();
+    recover();
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
 });

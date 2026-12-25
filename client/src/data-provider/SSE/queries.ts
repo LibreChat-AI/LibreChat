@@ -523,6 +523,22 @@ export async function askScheduledChat(
 }
 
 /**
+ * After a schedule was changed or started here, asks anew if it continues the open chat. A
+ * request already on its way may carry the earlier plan, so it is replaced.
+ */
+export function refreshScheduledChat(
+  queryClient: QueryClient,
+  targets: Array<string | undefined>,
+): void {
+  const chat = openChat();
+  if (chat == null || !targets.includes(chat)) {
+    return;
+  }
+  expireScheduledChats(queryClient);
+  void queryClient.refetchQueries([QueryKeys.activeJobs]);
+}
+
+/**
  * The running generations. The question about the open chat goes along only when its answer is
  * not known, may have changed, or a run is due, so that an ordinary poll costs what it did.
  */
