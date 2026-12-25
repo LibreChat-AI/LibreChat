@@ -47,3 +47,27 @@ export const REDIS_STREAM_INTERRUPTED: Error = new Error('Generation interrupted
 export function isRedisStreamInterrupted(signal: AbortSignal): boolean {
   return signal.reason === REDIS_STREAM_INTERRUPTED;
 }
+
+/**
+ * Whether a failed terminal claim means Redis lost the job (empty restart) or is unreachable,
+ * rather than another owner (Stop, replacement, approval takeover, or prior completion) holding
+ * or having ended it.
+ */
+export async function isGenerationJobLost(
+  jobs: {
+    isRedis?: boolean;
+    getJobStore?: () => { getJob: (streamId: string) => Promise<unknown> } | undefined;
+  },
+  streamId: string,
+  error?: unknown,
+): Promise<boolean> {
+  if (!jobs.isRedis) return false;
+  if (error != null) return isRedisOutage(error);
+  try {
+    const store = jobs.getJobStore?.();
+    if (!store) return false;
+    return (await store.getJob(streamId)) == null;
+  } catch (readError) {
+    return isRedisOutage(readError);
+  }
+}

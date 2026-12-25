@@ -237,6 +237,7 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     error,
     conversationId,
     jobCreatedAt,
+    onlyStarted,
   }: Settle): Promise<boolean> {
     const run = request ? runs.get(request) : undefined;
     const source = executionContext?.source;
@@ -255,6 +256,7 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           ...(reason ? { reason } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
+          ...(onlyStarted && { onlyStarted: true }),
           turn: (request && turns.get(request)) ?? 0,
           // What this turn's tool load went without; a turn that knows clears an earlier list.
           ...(request != null && { mcp: getMCPLoad(request) ?? [] }),
