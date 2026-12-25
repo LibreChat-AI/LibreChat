@@ -473,13 +473,25 @@ const BaseOptionsSchema = z.object({
     .optional(),
 });
 
+/**
+ * The protocol of an address. A failed `url()` check does not stop the `refine` after it, and the
+ * error `new URL` throws there carries the whole address, so one without it is thrown instead.
+ */
+const protocolOf = (value: string): string => {
+  try {
+    return new URL(value).protocol;
+  } catch {
+    throw new TypeError('Invalid URL');
+  }
+};
+
 const ProxyUrlSchema = z
   .string()
   .transform((val: string) => extractEnvVariable(val))
   .pipe(z.string().url())
   .refine(
     (val: string) => {
-      const protocol = new URL(val).protocol;
+      const protocol = protocolOf(val);
       return (
         protocol === 'http:' ||
         protocol === 'https:' ||
@@ -582,7 +594,7 @@ export const WebSocketOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol === 'ws:' || protocol === 'wss:';
       },
       {
@@ -617,7 +629,7 @@ export const SSEOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol !== 'ws:' && protocol !== 'wss:';
       },
       {
@@ -652,7 +664,7 @@ export const StreamableHTTPOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol !== 'ws:' && protocol !== 'wss:';
       },
       {
