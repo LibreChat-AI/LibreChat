@@ -48,7 +48,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from '~/types/triggerDelivery';
-import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { tenantPartitionFilter, tenantRows } from '~/models/plugins/tenantIsolation';
 import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
@@ -839,17 +839,9 @@ type DeadLetterRow = Pick<
   };
 };
 
-/** Rows of one tenant partition: the tenant's own, or the tenantless ones when none is named. */
-function tenantPartition(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
-  if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
-    return { tenantId };
-  }
-  return { $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }] };
-}
-
 /** Dead roots of one tenant partition. A batch member is reached through its root. */
 function deadLetterFilter(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
-  return { $and: [DEAD_SCOPE, tenantPartition(tenantId)], batchRootId: { $exists: false } };
+  return { $and: [DEAD_SCOPE, tenantRows(tenantId)], batchRootId: { $exists: false } };
 }
 
 function text(value: unknown): string | undefined {
@@ -5752,7 +5744,7 @@ export function createAgentTriggerDeliveryMethods(
         _id: id,
         $and: [
           DEAD_SCOPE,
-          tenantPartition(tenantId),
+          tenantRows(tenantId),
           {
             $or: [
               { batchMemberIds: { $exists: false } },
@@ -5803,7 +5795,7 @@ export function createAgentTriggerDeliveryMethods(
       scope == null
         ? {}
         : {
-            $and: [tenantPartition(scope.tenantId)],
+            $and: [tenantRows(scope.tenantId)],
             ...(scope.except != null &&
               scope.except.length > 0 && {
                 'envelope.event.source.type': { $nin: [...scope.except] },

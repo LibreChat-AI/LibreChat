@@ -1949,6 +1949,18 @@ describe('an event that was queued and never gets a run', () => {
     expect(await runOf(subscription, envelope)).toMatchObject({ status: 'missed', error });
   });
 
+  it.each([
+    ['START_CHANGED', 'changed'],
+    ['START_OFF', 'binding_mismatch'],
+    ['START_DENIED', 'rbac_denied'],
+  ])('is on record as refused when what it waited under changed (%s)', async (code, error) => {
+    const subscription = await made();
+    const envelope = queued(subscription, `ended-${error}`);
+    await host.giveUp(envelope, { code });
+
+    expect(await runOf(subscription, envelope)).toMatchObject({ status: 'refused', error });
+  });
+
   it('still owes a waiting item its answer when the post could not be claimed', async () => {
     const subscription = await made();
     const post = jest.fn(async () => ({ ok: true }) as const);

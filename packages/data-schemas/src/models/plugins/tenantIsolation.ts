@@ -34,16 +34,22 @@ export type TenantPartitionFilter =
   | { $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }] };
 
 /**
- * Mongoose binding of `tenantPartition`, for reads that merge several rows into one answer. The
- * tenantless form spells out `$exists: false` so it does not lean on `null` also matching a
- * missing field. Strict mode still refuses a read with no tenant context, as every query does.
+ * The rows of a named tenant, or the tenantless ones when none is named. The tenantless form
+ * spells out `$exists: false` so it does not lean on `null` also matching a missing field.
  */
-export function tenantPartitionFilter(operation: string): TenantPartitionFilter {
-  const tenantId = tenantPartition(resolveTenantScope(operation));
-  if (tenantId != null) {
+export function tenantRows(tenantId: string | null | undefined): TenantPartitionFilter {
+  if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
     return { tenantId };
   }
   return { $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }] };
+}
+
+/**
+ * Mongoose binding of `tenantPartition`, for reads that merge several rows into one answer.
+ * Strict mode still refuses a read with no tenant context, as every query does.
+ */
+export function tenantPartitionFilter(operation: string): TenantPartitionFilter {
+  return tenantRows(tenantPartition(resolveTenantScope(operation)));
 }
 
 const TENANT_ISOLATION_APPLIED = Symbol.for('librechat:tenantIsolation');

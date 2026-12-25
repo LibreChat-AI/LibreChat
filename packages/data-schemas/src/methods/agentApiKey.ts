@@ -10,6 +10,7 @@ import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIndexGate } from './channelIndexes';
 import { hashToken, getRandomValues } from '~/crypto';
+import { endWaitingRuns } from './waitingRuns';
 import logger from '~/config/winston';
 
 const API_KEY_PREFIX = 'sk-';
@@ -210,7 +211,10 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
     try {
       const AgentApiKey = mongoose.models.AgentApiKey;
       const result = await AgentApiKey.deleteOne({ _id: keyId, userId });
-      return result.deletedCount > 0;
+      if (result.deletedCount === 0) return false;
+      const scope = { user: String(userId), source: String(keyId) };
+      await endWaitingRuns(mongoose, scope, 'API_KEY_GONE');
+      return true;
     } catch (error) {
       logger.error('[deleteAgentApiKey] Error deleting API key:', error);
       throw error;

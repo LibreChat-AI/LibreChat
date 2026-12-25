@@ -338,6 +338,14 @@ triggerDeliverySchema.index(
     partialFilterExpression: { 'wait.parkedUntil': { $exists: true } },
   },
 );
+/** The deliveries put aside for an agent, whoever owns them: they end when the agent goes. */
+triggerDeliverySchema.index(
+  { 'envelope.target.agentId': 1, tenantId: 1 },
+  {
+    name: 'trigger_delivery_parked_agent',
+    partialFilterExpression: { 'wait.parkedUntil': { $exists: true } },
+  },
+);
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
 /** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads
  *  with the field the whole `$or` ran as a collection scan on every maintenance pass. Partial,
