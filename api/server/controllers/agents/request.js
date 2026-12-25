@@ -1792,10 +1792,12 @@ async function continueRequest({
   const scheduleOwner = () => ({ streamId, jobCreatedAt, providerExecutionId });
   const {
     settle: settleScheduledRun,
-    terminalRecorded,
+    settleUnclaimed,
+    settleFailure,
     shouldSettleInitialization,
   } = dispatch.outcome({
     scheduled: isScheduledFire,
+    triggered: isTriggered(req),
     isNew: isNewConvo,
     read: () => ({
       ...scheduleOwner(),
@@ -3229,20 +3231,16 @@ async function continueRequest({
               reconciliationError,
             );
           }
-          if ((isScheduledFire || isTriggered(req)) && (await finalization.jobLost())) {
-            await settleScheduledRun({
-              status: 'interrupted',
-              error: 'Generation interrupted',
-              onlyStarted: true,
-            });
-          } else {
-            await settleStoppedTurn(settleTriggeredRun, req, {
-              aborted: job.abortController.signal.aborted,
-              current: () => GenerationJobManager.getJob(streamId),
-              conversationId,
-              jobCreatedAt,
-            });
-          }
+          await settleUnclaimed(
+            () => finalization.jobLost(),
+            () =>
+              settleStoppedTurn(settleTriggeredRun, req, {
+                aborted: job.abortController.signal.aborted,
+                current: () => GenerationJobManager.getJob(streamId),
+                conversationId,
+                jobCreatedAt,
+              }),
+          );
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume
@@ -3625,19 +3623,14 @@ async function continueRequest({
           await eventActorTurn?.historyPersisted();
         }
 
-        if (!terminalRecorded()) {
-          if (ownsScheduledFailure) {
-            const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
-            await settleScheduledRun(scheduledFailure);
-          } else if (
-            !pausePersistenceFailed &&
-            (isScheduledFire || isTriggered(req)) &&
-            (await finalization.jobLost(finalizationError))
-          ) {
-            const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
-            await settleScheduledRun({ ...scheduledFailure, onlyStarted: true });
-          }
-        }
+        await settleFailure({
+          finalized: ownsScheduledFailure,
+          pausePersistenceFailed,
+          error,
+          finalizationError,
+          aborted: abortedBeforeFailure,
+          jobLost: (err) => finalization.jobLost(err),
+        });
 
         try {
           await finishResumableRequest(req);
@@ -3686,17 +3679,13 @@ async function continueRequest({
               );
               return false;
             })) === true;
-        if (!terminalRecorded()) {
-          if (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) {
-            await settleScheduledRun(classifyTurnFailure(err));
-          } else if (
-            !pausePersistenceFailed &&
-            (isScheduledFire || isTriggered(req)) &&
-            (await finalization.jobLost(bgFinalizationError))
-          ) {
-            await settleScheduledRun({ ...classifyTurnFailure(err), onlyStarted: true });
-          }
-        }
+        await settleFailure({
+          finalized: errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized),
+          pausePersistenceFailed,
+          error: err,
+          finalizationError: bgFinalizationError,
+          jobLost: (e) => finalization.jobLost(e),
+        });
         try {
           await finishResumableRequest(req);
         } finally {

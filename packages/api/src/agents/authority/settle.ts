@@ -4,7 +4,6 @@ import type { SubjectAdapter, SubjectInput, Settle } from './subject';
 import type { SavedRun } from './context';
 import { createTriggerExecutionContext, restoreExecutionContext } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isRedisOutage } from '~/stream/redisOutage';
 import { isTriggered } from '~/agents/chat/origin';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
@@ -27,9 +26,6 @@ export function classifyTurnFailure(error: unknown, aborted = false): TurnFailur
     error != null && typeof error === 'object' ? error : {};
   const message = typeof fields.message === 'string' ? fields.message : undefined;
   const { code } = fields;
-  if (isRedisOutage(error)) {
-    return { status: 'interrupted', error: 'Generation interrupted' };
-  }
   if (aborted || code === 'SCHEDULE_NO_LONGER_ACTIVE') {
     return { status: 'interrupted', error: message };
   }

@@ -81,6 +81,7 @@ const {
   sendScheduleResumeRejection,
   GENERIC_RESUME_ERROR,
   recordPublicScheduleResumeOutcome,
+  settleLostResumedTurn,
   resumedTokenCount,
   resumedTerminalOptions,
   resumedTerminalOutcome,
@@ -90,9 +91,6 @@ const {
   updateChatTurnState,
   bindViolationReporter,
   restoreImageArea,
-  classifyTurnFailure,
-  isGenerationJobLost,
-  isRedisStreamInterrupted,
 } = require('@librechat/api');
 const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
@@ -512,37 +510,20 @@ async function finalizeResumedTurn({
   // now would emit `done` to / complete / delete the NEWER turn's job. Skip all terminal
   // side effects when the job we paused is no longer the live one; the caller's `finally`
   // still disposes the client + releases the slot.
-  const hasAutomationRun = meta.scheduleId != null || meta.trigger != null;
-  const settleLostResumedTurn = async () => {
-    await recordPublicScheduleResumeOutcome(recordScheduleOutcome, fixedProvider, {
-      scheduleId: meta.scheduleId,
-      scheduledFor: meta.scheduledFor,
-      streamId,
-      jobCreatedAt: job.createdAt,
-      conversationId,
-      status: 'interrupted',
-      error: 'Generation interrupted',
-      onlyStarted: true,
-    });
-    await settleResumedRun(req, job, {
-      conversationId,
-      status: 'interrupted',
-      error: 'Generation interrupted',
-      onlyStarted: true,
-    });
-  };
-
   if (!jobData || jobData.createdAt !== job.createdAt) {
     logger.warn(
       `[ResumeAgentController] Skipping resumed finalization — job ${streamId} was replaced`,
     );
-    if (
-      !jobData &&
-      hasAutomationRun &&
-      (await isGenerationJobLost(GenerationJobManager, streamId))
-    ) {
-      await settleLostResumedTurn();
-    }
+    await settleLostResumedTurn({
+      jobs: GenerationJobManager,
+      streamId,
+      job,
+      observedJob: jobData,
+      conversationId,
+      fixedProvider,
+      recordSchedule: recordScheduleOutcome,
+      settleRun: (outcome) => settleResumedRun(req, job, outcome),
+    });
     return;
   }
   // Prefer the resumed run's live content: it's complete (seeded with the pre-pause
@@ -671,9 +652,15 @@ async function finalizeResumedTurn({
     logger.warn(
       `[ResumeAgentController] Skipping resumed FINAL — another terminal/pause transition won for ${streamId}`,
     );
-    if (hasAutomationRun && (await isGenerationJobLost(GenerationJobManager, streamId))) {
-      await settleLostResumedTurn();
-    }
+    await settleLostResumedTurn({
+      jobs: GenerationJobManager,
+      streamId,
+      job,
+      conversationId,
+      fixedProvider,
+      recordSchedule: recordScheduleOutcome,
+      settleRun: (outcome) => settleResumedRun(req, job, outcome),
+    });
     return;
   }
   let terminalPublicationStarted = false;
@@ -1780,7 +1767,6 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
      * failed pause may have lost ownership to a newer action or generation. */
     let pausePersistenceFailed = false;
     let pausePersistenceFailureFinalized = false;
-    let lostResumedOutcome = null;
     try {
       job = await refreshResumedSignal(GenerationJobManager, job);
       execution.attachClaim(job.abortController);
@@ -2225,8 +2211,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         }
         return;
       }
-      if (await execution.finalizeFailure(getUserFacingResumeError(err, req.config))) {
-        await deleteFailedResumeCheckpoint(
+      await execution.handleFailure(err, getUserFacingResumeError(err, req.config), () =>
+        deleteFailedResumeCheckpoint(
           {
             conversationId,
             checkpointerCfg,
@@ -2234,31 +2220,19 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             checkpointGeneration,
           },
           'failed resume finalization',
-        );
-        const settlement = execution.settleFailure(err);
-        if (settlement) await settlement;
-      } else if (
-        (scheduleId != null || job.metadata?.trigger != null) &&
-        (await execution.jobLost())
-      ) {
-        const settlement = execution.settleFailure(err, { onlyStarted: true });
-        if (settlement) await settlement;
-        lostResumedOutcome = {
-          ...classifyTurnFailure(err, isRedisStreamInterrupted(job.abortController.signal)),
-          onlyStarted: true,
-        };
-      }
+        ),
+      );
       if (!resumeAcknowledged && !res.headersSent) {
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
       }
     } finally {
       // However the resumed turn ended, a triggered run that is not a schedule's is recorded
       // as its generation was left: paused again, failed or stopped.
-      await settleResumedRun(req, job, {
-        conversationId,
-        checkpointNamespace: client?.checkpointNamespace,
-        ...(lostResumedOutcome ?? {}),
-      });
+      await settleResumedRun(
+        req,
+        job,
+        execution.resumedOutcome(conversationId, client?.checkpointNamespace),
+      );
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with
         // request.js's finishResumableRequest). No-op if it was never seeded.
