@@ -2395,6 +2395,7 @@ endpoints:
 #   jinaApiUrl: '${JINA_API_URL}'  # Custom Jina API URL (optional, defaults to https://api.jina.ai/v1/rerank)
 #   # Other rerankers
 #   cohereApiKey: '${COHERE_API_KEY}'
+#   cohereApiUrl: '${COHERE_API_URL}'  # Custom Cohere-compatible API URL (optional, defaults to https://api.cohere.com/v2/rerank)
 #   # Rerank request timeout in milliseconds, applied per page (default: 10000)
 #   rerankerTimeout: 10000
 #   # Search providers
