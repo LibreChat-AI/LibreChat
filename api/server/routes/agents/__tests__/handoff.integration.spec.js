@@ -87,7 +87,7 @@ beforeAll(async () => {
   process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${provider.address().port}/v1`;
 
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = require('~/models');
   const { createMCPServersRegistry, createMCPManager } = require('~/config');

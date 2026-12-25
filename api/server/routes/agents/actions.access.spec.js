@@ -77,7 +77,7 @@ const postAction = (domain, agentId = agent.id) =>
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   await db.seedDefaultRoles();
   await db.initializeRoles();
   await mongoose.models.Role.updateOne(

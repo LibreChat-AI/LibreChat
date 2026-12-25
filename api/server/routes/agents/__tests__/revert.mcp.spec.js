@@ -39,7 +39,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
     Object.assign(mongoose.models, createModels(mongoose));
     methods = createMethods(mongoose);
     await methods.seedDefaultRoles();

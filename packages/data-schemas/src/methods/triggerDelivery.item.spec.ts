@@ -31,11 +31,11 @@ let counter = 0;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   Delivery = mongoose.models.AgentTriggerDelivery as Model<IAgentTriggerDeliveryDocument>;
   ScheduleRun = mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
-  await Promise.all([Delivery.init(), ScheduleRun.init()]);
+  await Promise.all([Delivery.createIndexes(), ScheduleRun.createIndexes()]);
   await ScheduleRun.collection.dropIndex('scheduleId_1').catch(() => undefined);
   await ScheduleRun.collection.dropIndex('scheduleId_1_scheduledFor_1').catch(() => undefined);
   deliveries = createAgentTriggerDeliveryMethods(mongoose);

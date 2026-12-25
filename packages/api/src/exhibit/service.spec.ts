@@ -118,7 +118,7 @@ beforeAll(async () => {
   logger.silent = true;
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'exhibit-'));
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   config = await AppService({ config: {} });

@@ -20,9 +20,9 @@ describe('schedule places while event runs are going', () => {
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
     database = new mongoose.Mongoose();
-    await database.connect(mongo.getUri());
+    await database.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(database);
-    await database.models.ScheduleRun.init();
+    await database.models.ScheduleRun.createIndexes();
     methods = createMethods(database);
   });
 

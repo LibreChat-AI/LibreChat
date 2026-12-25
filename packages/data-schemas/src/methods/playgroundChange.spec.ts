@@ -29,7 +29,7 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       topology === 'standalone'
         ? await MongoMemoryServer.create()
         : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await mongoose.connect(server.getUri());
+    await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
   }, 60000);
   afterAll(async () => {

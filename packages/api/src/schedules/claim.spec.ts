@@ -35,10 +35,11 @@ beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(db);
   createModels(peer);
-  await Promise.all([db.connect(mongo.getUri()), peer.connect(mongo.getUri())]);
+  const options = { autoIndex: false, autoCreate: false };
+  await Promise.all([db.connect(mongo.getUri(), options), peer.connect(mongo.getUri(), options)]);
   // The race targets lease ownership, not the cold unique-index build deadline.
-  await db.models.ResourceLock.init();
-  await peer.models.ResourceLock.init();
+  await db.models.ResourceLock.createIndexes();
+  await peer.models.ResourceLock.createIndexes();
 });
 
 afterAll(async () => {

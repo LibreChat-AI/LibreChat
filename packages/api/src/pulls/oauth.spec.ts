@@ -37,7 +37,7 @@ let store: PullRequestOAuthStore;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   store = createMethods(mongoose) as unknown as PullRequestOAuthStore;
 });

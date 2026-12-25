@@ -115,8 +115,10 @@ const draft = (subscription: Subscription, key: string, at: number) => ({
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
+  /** A subscription's run is refused until these are built. */
+  await mongoose.models.ScheduleRun.createIndexes();
   methods = createMethods(mongoose);
   await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
 }, DB_SETUP_TIMEOUT_MS);

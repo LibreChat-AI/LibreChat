@@ -277,7 +277,7 @@ describe('provider Stop persistence', () => {
   beforeAll(async () => {
     process.env.TENANT_ISOLATION_STRICT = 'true';
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     GenerationJobManager.configure({
       jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
@@ -304,7 +304,11 @@ describe('provider Stop persistence', () => {
       AgentTriggerDelivery: Delivery,
       ScheduleRun,
     } = mongoose.models;
-    await Promise.all([ScheduleRun.init(), Subscription.init(), Delivery.init()]);
+    await Promise.all([
+      ScheduleRun.createIndexes(),
+      Subscription.createIndexes(),
+      Delivery.createIndexes(),
+    ]);
     await expect(Subscription.distinct('id').exec()).rejects.toThrow('without tenant context');
     await expect(Delivery.find().exec()).rejects.toThrow('without tenant context');
 
