@@ -3102,6 +3102,16 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 525600
+                    },
+                    "maxDays": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 90
+                    },
+                    "maxPerHour": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000
                     }
                   },
                   "additionalProperties": false
@@ -3661,6 +3671,16 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 525600
+                    },
+                    "maxDays": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 90
+                    },
+                    "maxPerHour": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000
                     }
                   },
                   "additionalProperties": false
@@ -4244,6 +4264,16 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 525600
+                    },
+                    "maxDays": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 90
+                    },
+                    "maxPerHour": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000
                     }
                   },
                   "additionalProperties": false
