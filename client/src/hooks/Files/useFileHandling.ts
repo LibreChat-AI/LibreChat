@@ -203,6 +203,22 @@ export const cancelUploads = (fileIds: string[]): void => {
   for (const fileId of fileIds) clearUploadRecovery(fileId);
 };
 
+/** Aborts and drops every staged or in-flight upload on a session boundary without writing
+ *  discard markers into shared browser storage. */
+export const cancelAllUploads = (): void => {
+  for (const [fileId, recovery] of [...uploadErrorCallbacks.entries()]) {
+    uploadErrorCallbacks.delete(fileId);
+    recovery.status = 'canceled';
+    if (recovery.body) {
+      canceledUploadBodies.add(recovery.body);
+    }
+    dismissUploadWarning(recovery);
+    recovery.controller?.abort();
+    recovery.dispose?.();
+    cancelFileSearchUpload(fileId);
+  }
+};
+
 export const hasInFlightUpload = (fileId: string, conversationId?: string): boolean => {
   const recovery = uploadErrorCallbacks.get(fileId);
   return (

@@ -1,9 +1,9 @@
-import { useResetRecoilState, useSetRecoilState } from 'recoil';
+import { useSetRecoilState } from 'recoil';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService, request } from 'librechat-data-provider';
 import type { UseMutationOptions, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
-import useClearStates from '~/hooks/Config/useClearStates';
+import { useClearSessionState } from '~/hooks/Auth/useClearSessionState';
 import { clearAllConversationStorage } from '~/utils';
 import store from '~/store';
 
@@ -11,20 +11,18 @@ import store from '~/store';
 export const useLogoutUserMutation = (
   options?: t.LogoutOptions,
 ): UseMutationResult<t.TLogoutResponse, unknown, undefined, unknown> => {
-  const queryClient = useQueryClient();
-  const clearStates = useClearStates();
-  const resetDefaultPreset = useResetRecoilState(store.defaultPreset);
-  const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
+  const clearSessionState = useClearSessionState();
 
   return useMutation([MutationKeys.logoutUser], {
     mutationFn: () => dataService.logout(),
     ...(options || {}),
     onSuccess: (...args) => {
-      setQueriesEnabled(false);
-      resetDefaultPreset();
-      clearStates();
-      queryClient.removeQueries();
+      clearSessionState();
       options?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      clearSessionState();
+      options?.onError?.(...args);
     },
   });
 };
@@ -32,18 +30,13 @@ export const useLogoutUserMutation = (
 export const useLoginUserMutation = (
   options?: t.MutationOptions<t.TLoginResponse, t.TLoginUser, unknown, unknown>,
 ): UseMutationResult<t.TLoginResponse, unknown, t.TLoginUser, unknown> => {
-  const queryClient = useQueryClient();
-  const clearStates = useClearStates();
-  const resetDefaultPreset = useResetRecoilState(store.defaultPreset);
+  const clearSessionState = useClearSessionState();
   const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
   return useMutation([MutationKeys.loginUser], {
     mutationFn: (payload: t.TLoginUser) => dataService.login(payload),
     ...(options || {}),
     onMutate: (vars) => {
-      setQueriesEnabled(false);
-      resetDefaultPreset();
-      clearStates();
-      queryClient.removeQueries();
+      clearSessionState();
       options?.onMutate?.(vars);
     },
     // Queries re-enabled in setUserContext (AuthContext) after setTokenHeader runs
@@ -75,18 +68,14 @@ export const useRefreshTokenMutation = (
 export const useDeleteUserMutation = (
   options?: t.MutationOptions<unknown, t.TDeleteUserRequest | undefined>,
 ): UseMutationResult<unknown, unknown, t.TDeleteUserRequest | undefined, unknown> => {
-  const queryClient = useQueryClient();
-  const clearStates = useClearStates();
-  const resetDefaultPreset = useResetRecoilState(store.defaultPreset);
+  const clearSessionState = useClearSessionState();
 
   return useMutation([MutationKeys.deleteUser], {
     mutationFn: (payload?: t.TDeleteUserRequest) => dataService.deleteUser(payload),
     ...(options || {}),
     onSuccess: (...args) => {
-      resetDefaultPreset();
-      clearStates();
+      clearSessionState();
       clearAllConversationStorage();
-      queryClient.removeQueries();
       options?.onSuccess?.(...args);
     },
   });

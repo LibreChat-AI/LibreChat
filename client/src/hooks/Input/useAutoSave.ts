@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import debounce from 'lodash/debounce';
 import { useSetRecoilState } from 'recoil';
-import { Constants } from 'librechat-data-provider';
+import { Constants, request } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { SetterOrUpdater } from 'recoil';
 import type { PendingTextAttachmentDraft } from '~/utils';
@@ -354,6 +354,7 @@ export const useAutoSave = ({
     }
 
     const textArea = textAreaRef?.current;
+    const sessionGeneration = request.getAuthGeneration();
 
     /** Saves the composer's value AT FLUSH TIME rather than the value captured
      * when the event fired. A during-run steer/queue consumes the text and
@@ -361,6 +362,9 @@ export const useAutoSave = ({
      * otherwise land after the submit and restore the just-sent text. A temporary
      * chat's words are not kept, but emptying one still clears an earlier record. */
     const saveLatest = () => {
+      if (request.getAuthGeneration() !== sessionGeneration) {
+        return;
+      }
       /** A composer going away has its ref detached before this flushes: the field it listened
        * to still holds the words, and reading none would remove the draft. */
       const value = readTextToSave(draftStorageId, textAreaRef?.current ?? textArea);
@@ -401,6 +405,11 @@ export const useAutoSave = ({
     }
 
     const flush = () => {
+      if (request.getAuthGeneration() !== sessionGeneration) {
+        handleInputFast.cancel();
+        handleInputSlow.cancel();
+        return;
+      }
       handleInputFast.flush();
       handleInputSlow.flush();
     };

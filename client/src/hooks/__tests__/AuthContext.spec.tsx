@@ -76,11 +76,21 @@ let mockCapturedLogoutOptions: {
 };
 
 const mockEndPullRequestSession = jest.fn();
+const mockSetPullRequestSessionOwner = jest.fn();
 const mockClearTitleGenerationState = jest.fn();
 const mockRefreshMutate = jest.fn();
 const mockLoginMutate = jest.fn();
 const mockLogoutMutate = jest.fn();
 let capturedAuthContext: ReturnType<typeof useAuthContext> | undefined;
+
+jest.mock('~/data-provider/PullRequest/queries', () => ({
+  endPullRequestSession: jest.fn(() => mockEndPullRequestSession()),
+  setPullRequestSessionOwner: jest.fn((userId?: string) => mockSetPullRequestSessionOwner(userId)),
+}));
+
+jest.mock('~/data-provider/SSE/queries', () => ({
+  clearTitleGenerationState: jest.fn(() => mockClearTitleGenerationState()),
+}));
 
 jest.mock('~/data-provider', () => ({
   useLoginUserMutation: jest.fn(
@@ -110,7 +120,7 @@ jest.mock('~/data-provider', () => ({
   useGetRole: jest.fn(() => ({ data: null })),
   endPullRequestSession: jest.fn(() => mockEndPullRequestSession()),
   clearTitleGenerationState: jest.fn(() => mockClearTitleGenerationState()),
-  setPullRequestSessionOwner: jest.fn(),
+  setPullRequestSessionOwner: jest.fn((userId?: string) => mockSetPullRequestSessionOwner(userId)),
   useListRoles: jest.fn(() => ({ data: undefined })),
 }));
 
@@ -2739,5 +2749,157 @@ describe('AuthContextProvider — stale auth generation', () => {
       screen.queryByRole('heading', { name: 'Couldn’t check your session' }),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('consumer')).toBeInTheDocument();
+  });
+});
+
+describe('AuthContextProvider: unified session clearing and account switch handling', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+    capturedAuthContext = undefined;
+  });
+
+  it('removes cached queries when sign-out fails on the server', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData([QueryKeys.messages, 'new'], [{ text: 'unsent turn' }]);
+    queryClient.setQueryData([QueryKeys.allConversations], { pages: [{ conversations: [] }] });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={authConfig}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      mockCapturedLogoutOptions.onError(new Error('Network error'));
+    });
+
+    expect(queryClient.getQueryData([QueryKeys.messages, 'new'])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.allConversations])).toBeUndefined();
+  });
+
+  it('clears cached queries before completeAuthentication opens the new session', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData([QueryKeys.messages, 'new'], [{ text: 'previous turn' }]);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={authConfig}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('next-token', {
+        id: 'user-2',
+        role: 'USER',
+      } as TUser);
+    });
+
+    expect(queryClient.getQueryData([QueryKeys.messages, 'new'])).toBeUndefined();
+    expect(capturedAuthContext?.isAuthenticated).toBe(true);
+    expect(capturedAuthContext?.user?.id).toBe('user-2');
+  });
+
+  it('clears tab state on authSessionMismatch without logging out or wiping another account storage', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData([QueryKeys.messages, 'convo-a'], [{ text: 'account A message' }]);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('alice-token', {
+        id: 'alice-id',
+        role: 'USER',
+      } as TUser);
+    });
+
+    // Simulate another tab having signed in as Bob and writing Bob's draft to shared storage.
+    localStorage.setItem('librechat-storage-owner', 'bob-id');
+    localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}new`, JSON.stringify('bob draft'));
+    mockRefreshMutate.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('authSessionMismatch', {
+          cancelable: true,
+          detail: { userId: 'bob-id', tenantId: null },
+        }),
+      );
+    });
+
+    expect(queryClient.getQueryData([QueryKeys.messages, 'convo-a'])).toBeUndefined();
+    expect(capturedAuthContext?.isAuthenticated).toBe(false);
+    expect(capturedAuthContext?.user).toBeUndefined();
+    expect(mockLogoutMutate).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBe(
+      JSON.stringify('bob draft'),
+    );
+  });
+
+  it('clears shared storage on authSessionMismatch when the departing account still owns it', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={authConfig}>
+              <TestConsumer />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('alice-token', {
+        id: 'alice-id',
+        role: 'USER',
+      } as TUser);
+    });
+
+    localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}new`, JSON.stringify('alice draft'));
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('authSessionMismatch', {
+          cancelable: true,
+          detail: { userId: 'bob-id', tenantId: null },
+        }),
+      );
+    });
+
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBeNull();
   });
 });

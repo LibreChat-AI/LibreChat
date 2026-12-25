@@ -1,6 +1,6 @@
 import { atom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
-import type { Atom, PrimitiveAtom } from 'jotai';
+import type { Atom, PrimitiveAtom, useStore } from 'jotai';
 import type { GenerationProtocolVersion } from '../../core/protocol';
 import type { Family } from './family';
 import { escalatingSteerFamily, revealedQueuedTurnFamily, pendingSteersByConvoId } from './rows';
@@ -82,4 +82,36 @@ export function resetSteerFamilies(): void {
   clearFamily(acceptedSteerClientIdsByConvoId);
   clearFamily(activeGenerationCreatedAtByConvoId);
   clearFamily(activeGenerationProtocolVersionByConvoId);
+}
+
+type SteerStore = ReturnType<typeof useStore>;
+
+/** Clears every steer atom from the given store and drops per-conversation family entries. */
+export function clearSteerState(store: SteerStore): void {
+  store.set(liveAppliedSteerIdsAtom, []);
+  for (const param of [...escalatingSteerFamily.getParams()]) {
+    store.set(escalatingSteerFamily(param), false);
+  }
+  for (const param of [...revealedQueuedTurnFamily.getParams()]) {
+    store.set(revealedQueuedTurnFamily(param), null);
+  }
+  for (const param of [...pendingSteerCancelClientIdsFamily.getParams()]) {
+    store.set(pendingSteerCancelClientIdsFamily(param), []);
+  }
+  for (const param of [...pendingSteersByConvoId.getParams()]) {
+    store.set(pendingSteersByConvoId(param), []);
+  }
+  for (const param of [...appliedSteerIdsByConvoId.getParams()]) {
+    store.set(appliedSteerIdsByConvoId(param), []);
+  }
+  for (const param of [...acceptedSteerClientIdsByConvoId.getParams()]) {
+    store.set(acceptedSteerClientIdsByConvoId(param), []);
+  }
+  for (const param of [...activeGenerationCreatedAtByConvoId.getParams()]) {
+    store.set(activeGenerationCreatedAtByConvoId(param), null);
+  }
+  for (const param of [...activeGenerationProtocolVersionByConvoId.getParams()]) {
+    store.set(activeGenerationProtocolVersionByConvoId(param), 1);
+  }
+  resetSteerFamilies();
 }

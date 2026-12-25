@@ -188,10 +188,37 @@ const showPromptsPopoverFamily = atomFamily<boolean, string | number | null>({
  * user has not sent should be written to storage they asked not to use, and
  * draft restoration is itself gated on the Save Drafts preference.
  */
+const pendingComposerTextKeys = new Set<string>();
+
 const pendingComposerTextByConvoId = atomFamily<string | undefined, string>({
   key: 'pendingComposerTextByConvoId',
   default: undefined,
+  effects: (conversationId) => [
+    ({ onSet }) => {
+      pendingComposerTextKeys.add(conversationId);
+      onSet((newValue, _oldValue, isReset) => {
+        if (isReset || newValue === undefined) {
+          pendingComposerTextKeys.delete(conversationId);
+        } else {
+          pendingComposerTextKeys.add(conversationId);
+        }
+      });
+    },
+  ],
 });
+
+function useClearPendingComposerText() {
+  return useRecoilCallback(
+    ({ reset }) =>
+      () => {
+        for (const conversationId of [...pendingComposerTextKeys]) {
+          reset(pendingComposerTextByConvoId(conversationId));
+        }
+        pendingComposerTextKeys.clear();
+      },
+    [],
+  );
+}
 
 const globalAudioURLFamily = atomFamily<string | null, string | number | null>({
   key: 'globalAudioURLByIndex',
@@ -246,7 +273,7 @@ function useClearConvoState() {
   const clearAllConversations = useRecoilCallback(
     ({ reset, snapshot }) =>
       async (skipFirst?: boolean) => {
-        const conversationKeys = await snapshot.getPromise(conversationKeysAtom);
+        const conversationKeys = snapshot.getLoadable(conversationKeysAtom).valueMaybe() ?? [];
 
         for (const conversationKey of conversationKeys) {
           if (skipFirst === true && conversationKey == 0) {
@@ -256,7 +283,9 @@ function useClearConvoState() {
           reset(conversationByIndex(conversationKey));
         }
 
-        reset(conversationKeysAtom);
+        if (conversationKeys.length > 0) {
+          reset(conversationKeysAtom);
+        }
       },
     [],
   );
@@ -313,5 +342,6 @@ export default {
   activePromptByIndex,
   showPromptsPopoverFamily,
   pendingComposerTextByConvoId,
+  useClearPendingComposerText,
   updateConversationSelector,
 };

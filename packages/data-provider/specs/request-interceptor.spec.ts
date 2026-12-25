@@ -1975,3 +1975,310 @@ describe('proactive refresh — share pages', () => {
     expect(dataRequest.getAuthGeneration()).toBe(startingGeneration);
   });
 });
+
+describe('session identity checks on refresh and tab-scoped redirect tracking', () => {
+  function createJwtWithClaims(claims: Record<string, unknown>) {
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    return `header.${payload}.signature`;
+  }
+
+  function setSwitchLocation(overrides: Partial<Location>) {
+    const reload = jest.fn();
+    const replace = jest.fn();
+    const hrefWrites: string[] = [];
+    let href = overrides.href ?? window.location.href;
+    Object.defineProperty(window, 'location', {
+      value: {
+        ...window.location,
+        ...overrides,
+        reload,
+        replace,
+        get href() {
+          return href;
+        },
+        set href(value: string) {
+          hrefWrites.push(value);
+          href = value;
+        },
+      },
+      writable: true,
+      configurable: true,
+    });
+    return { reload, replace, hrefWrites };
+  }
+
+  it('stops replaying a 401 axios request and reloads to /c/new when refresh returns another account', async () => {
+    setTokenHeader('alice-expired-token');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id', tenantId: undefined });
+    const { reload, replace, hrefWrites } = setSwitchLocation({
+      href: 'http://localhost/c/alice-convo-1',
+      pathname: '/c/alice-convo-1',
+      search: '',
+      hash: '',
+    });
+    const tokenEvents: string[] = [];
+    const mismatchEvents: Array<{ userId: string; tenantId: string | null }> = [];
+    const onToken = (e: Event) => tokenEvents.push((e as CustomEvent<string>).detail);
+    const onMismatch = (e: Event) =>
+      mismatchEvents.push((e as CustomEvent<{ userId: string; tenantId: string | null }>).detail);
+    window.addEventListener('tokenUpdated', onToken);
+    window.addEventListener('authSessionMismatch', onMismatch);
+
+    const generationBefore = dataRequest.getAuthGeneration();
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'bob-token',
+          user: { _id: 'bob-id', id: 'bob-id', email: 'bob@example.com' },
+        });
+      }
+      return create401Error(config);
+    });
+
+    try {
+      await expect(axios.post('/api/files', { name: 'note.txt' })).rejects.toBeDefined();
+    } finally {
+      window.removeEventListener('tokenUpdated', onToken);
+      window.removeEventListener('authSessionMismatch', onMismatch);
+    }
+
+    expect(getCallsForUrl('/api/files')).toHaveLength(1);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    expect(tokenEvents).toEqual([]);
+    expect(mismatchEvents).toEqual([{ userId: 'bob-id', tenantId: null }]);
+    expect(axios.defaults.headers.common['Authorization']).toBeUndefined();
+    expect(dataRequest.getAuthGeneration()).toBe(generationBefore + 1);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+    expect(reload).not.toHaveBeenCalled();
+    expect(hrefWrites).toEqual([]);
+  });
+
+  it('reloads the current page when another account signs in while viewing a non-chat route', async () => {
+    setTokenHeader('alice-expired-token');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id' });
+    const { reload, replace } = setSwitchLocation({
+      href: 'http://localhost/share/shared-123',
+      pathname: '/share/shared-123',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'bob-token',
+          user: { _id: 'bob-id' },
+        });
+      }
+      return create401Error(config);
+    });
+
+    await expect(axios.get('/api/share/shared-123')).rejects.toBeDefined();
+
+    expect(getCallsForUrl('/api/share/shared-123')).toHaveLength(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('does not send a proactive axios request when refresh returns another account', async () => {
+    const nearExpiry = createJwtWithClaims({
+      id: 'alice-id',
+      exp: Math.floor((Date.now() + 60_000) / 1000),
+    });
+    setTokenHeader(nearExpiry);
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id' });
+    const { replace } = setSwitchLocation({
+      href: 'http://localhost/c/new',
+      pathname: '/c/new',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'bob-token',
+          user: { id: 'bob-id' },
+        });
+      }
+      return createAdapterResponse(config, { ok: true });
+    });
+
+    await expect(axios.post('/api/messages', { text: 'draft' })).rejects.toMatchObject({
+      code: 'AUTH_SESSION_ENDED',
+    });
+
+    expect(getCallsForUrl('/api/messages')).toHaveLength(0);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+  });
+
+  it('does not retry authenticatedFetch on 401 when refresh returns another account', async () => {
+    setTokenHeader('alice-expired-token');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id' });
+    const { replace } = setSwitchLocation({
+      href: 'http://localhost/c/alice-convo-2',
+      pathname: '/c/alice-convo-2',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'bob-token',
+          user: { id: 'bob-id' },
+        });
+      }
+      return createAdapterResponse(config, {});
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    const response = await dataRequest.authenticatedFetch('/api/files', { method: 'POST' });
+
+    expect(response.status).toBe(401);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+  });
+
+  it('switches the tab when the refreshed account has a different tenant id', async () => {
+    setTokenHeader('tenant-a-expired');
+    dataRequest.setAuthSessionIdentity({ id: 'user-1', tenantId: 'tenant-a' });
+    const { replace } = setSwitchLocation({
+      href: 'http://localhost/c/new',
+      pathname: '/c/new',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'tenant-b-token',
+          user: { id: 'user-1', tenantId: 'tenant-b' },
+        });
+      }
+      return create401Error(config);
+    });
+
+    await expect(axios.get('/api/convos')).rejects.toBeDefined();
+
+    expect(getCallsForUrl('/api/convos')).toHaveLength(1);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+  });
+
+  it('keeps the session and replays when refresh returns the same user id even if display fields changed', async () => {
+    setTokenHeader('alice-expired');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id', tenantId: 'tenant-a' });
+    const { reload, replace } = setSwitchLocation({
+      href: 'http://localhost/c/alice-convo-1',
+      pathname: '/c/alice-convo-1',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: RetryableAdapterConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, {
+          token: 'alice-fresh',
+          user: {
+            _id: 'alice-id',
+            tenantId: 'tenant-a',
+            name: 'Updated Name',
+            email: 'updated@example.com',
+          },
+        });
+      }
+      if (config._retry === true) {
+        return createAdapterResponse(config, { ok: true });
+      }
+      return create401Error(config);
+    });
+
+    const response = await axios.get('/api/convos');
+
+    expect(response.data).toEqual({ ok: true });
+    expect(getCallsForUrl('/api/convos')).toHaveLength(2);
+    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('checks the JWT id claim when an older server omits user from the refresh response', async () => {
+    setTokenHeader('alice-expired');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id', tenantId: 'tenant-a' });
+    const { replace } = setSwitchLocation({
+      href: 'http://localhost/c/new',
+      pathname: '/c/new',
+      search: '',
+      hash: '',
+    });
+
+    const bobJwt = createJwtWithClaims({
+      id: 'bob-id',
+      exp: Math.floor((Date.now() + 300_000) / 1000),
+    });
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, { token: bobJwt });
+      }
+      return create401Error(config);
+    });
+
+    await expect(axios.get('/api/convos')).rejects.toBeDefined();
+
+    expect(getCallsForUrl('/api/convos')).toHaveLength(1);
+    expect(replace).toHaveBeenCalledWith('/c/new');
+  });
+
+  it('keeps the session when an older server returns an opaque token without a user object', async () => {
+    setTokenHeader('alice-expired');
+    dataRequest.setAuthSessionIdentity({ id: 'alice-id', tenantId: 'tenant-a' });
+    const { reload, replace } = setSwitchLocation({
+      href: 'http://localhost/c/new',
+      pathname: '/c/new',
+      search: '',
+      hash: '',
+    });
+
+    mockAdapter.mockImplementation((config: RetryableAdapterConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return createAdapterResponse(config, { token: 'opaque-idp-token' });
+      }
+      if (config._retry === true) {
+        return createAdapterResponse(config, { ok: true });
+      }
+      return create401Error(config);
+    });
+
+    const response = await axios.get('/api/convos');
+
+    expect(response.data).toEqual({ ok: true });
+    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('still redirects this tab to login on 401 even when another tab wrote the legacy redirect marker', async () => {
+    window.localStorage.setItem('librechat.auth.redirect.startedAt', String(Date.now()));
+    setTokenHeader('expired-token');
+    const hrefWrites = setTrackedWindowLocation({
+      href: 'http://localhost/c/tab-two',
+      pathname: '/c/tab-two',
+      search: '',
+      hash: '',
+    } as Partial<Location>);
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return Promise.reject({ response: { status: 401, data: {} }, config });
+      }
+      return create401Error(config);
+    });
+
+    await expect(axios.get('/api/messages')).rejects.toBeDefined();
+
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    expect(hrefWrites).toEqual(['/login?redirect_to=%2Fc%2Ftab-two']);
+  });
+});

@@ -134,6 +134,19 @@ export function claimLocalStorage(userId?: string | null): boolean {
   }
 }
 
+/** Returns whether shared browser storage is already claimed by a different account. */
+export function isLocalStorageOwnedByAnotherUser(userId?: string | null): boolean {
+  if (!userId) {
+    return false;
+  }
+  try {
+    const owner = localStorage.getItem(STORAGE_OWNER_KEY);
+    return owner != null && owner !== userId;
+  } catch {
+    return false;
+  }
+}
+
 export function clearAllConversationStorage() {
   const keys = Object.keys(localStorage);
   keys.forEach((key) => {

@@ -347,3 +347,34 @@ export function resetQueueFamilies(): void {
   clearFamily(detachedRunByConvoId);
   clearFamily(stopRequestedByConvoId);
 }
+
+/** Clears every queued message, pending first-turn queue, and run-end marker from the given store
+ *  and removes per-key family atoms so mounted and future readers both start clean. */
+export function clearQueueState(store: QueueStore): void {
+  store.set(firstQueues, new Map());
+  for (const param of [...queuedMessagesByConvoId.getParams()]) {
+    store.set(queuedMessagesByConvoId(param), []);
+  }
+  for (const param of [...settledQueuedTurnReceiptsByConvoId.getParams()]) {
+    store.set(settledQueuedTurnReceiptsByConvoId(param), []);
+  }
+  for (const param of [...pendingQueuedTurnEnqueueIdsByConvoId.getParams()]) {
+    store.set(pendingQueuedTurnEnqueueIdsByConvoId(param), []);
+  }
+  for (const param of [...pendingRunEndsByConvoId.getParams()]) {
+    store.set(pendingRunEndsByConvoId(param), []);
+  }
+  for (const param of [...drainAfterAbortByIndex.getParams()]) {
+    store.set(drainAfterAbortByIndex(param), false);
+  }
+  for (const param of [...runEndsByIndex.getParams()]) {
+    store.set(runEndsByIndex(param), []);
+  }
+  for (const param of [...detachedRunByConvoId.getParams()]) {
+    store.set(detachedRunByConvoId(param), null);
+  }
+  for (const param of [...stopRequestedByConvoId.getParams()]) {
+    store.set(stopRequestedByConvoId(param), null);
+  }
+  resetQueueFamilies();
+}
