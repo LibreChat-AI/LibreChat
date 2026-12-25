@@ -27,8 +27,17 @@ the sandbox. The other `CODEAPI_JWT_*` settings go to both processes.
 `CREDS_KEY` and `CREDS_IV`, which open stored keys, also stay in the web process. The run process
 asks it for the keys of a run and does not start with either of the two.
 
-The shared secrets are `AGENT_HOST_TOKEN` and `AGENT_SIGNING_KEY`. Both database logins can read
-and write the whole LibreChat database.
+The shared secrets are `AGENT_HOST_TOKEN` and `AGENT_SIGNING_KEY`.
+
+The database login of the web process can read and write the whole LibreChat database. The one of
+the run process has only the rights that runs need, by collection. It reads users without their
+passwords, second factors and sessions, and creates or drops no collection and no index. What a run
+costs is booked by the web process.
+
+The run process starts from a copy of `node` that its user can start but not read. Linux then does
+not let other programs of the same user, such as MCP servers of type `stdio`, read its environment
+or memory. A program that you start yourself with `docker compose exec` gets the same environment
+without that.
 
 ## Set up
 
@@ -81,11 +90,43 @@ folder layout and does not work with it. The release has to contain
 changed passwords of the last two. The password of `root` stays the first one; change it in
 MongoDB, then in `.env`.
 
+It also gives `agent-host` the rights that this release needs, so an update needs no step of its
+own. They are for the default names of the checkpoint collections: leave
+`checkpointCollectionName` and `checkpointWritesCollectionName` out of `librechat.yaml`.
+
+When MongoDB refuses the run process a command, its log names the command and the collection once.
+
 To go back to one process, remove `host` from `librechat.yaml` and start without the overlay. The
 data stays; `docker-compose.yml` alone runs MongoDB without a login again.
 
 `docker-compose.mongo-replica.yml` cannot be combined with this overlay, because a replica set with
 logins also needs a key file.
+
+### With another MongoDB
+
+For a MongoDB outside these Compose files, create the login yourself. This prints its rights:
+
+```sh
+docker run --rm ghcr.io/librechat-ai/librechat:<tag> npm run --silent agent-host:rights -- LibreChat > rights.json
+```
+
+`LibreChat` is the name of the database. If `librechat.yaml` renames the checkpoint collections,
+replace `agent_checkpoints` and `agent_checkpoint_writes` in the file with those names. Then, in
+`mongosh` as an administrator, in the directory of the file:
+
+```js
+use admin
+const privileges = JSON.parse(fs.readFileSync("rights.json", "utf8"))
+db.createRole({ role: "agent-host", privileges, roles: [] })
+db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
+```
+
+Before each update, print the rights with the new tag and apply them with
+`db.updateRole("agent-host", { privileges })`, before the new run process starts.
+
+**Amazon DocumentDB 5 and older** have no views, through which the run process otherwise reads
+users. The login then also needs `find` on `users`, and the run process can read password hashes
+and second factors. Use a database with views if it should not.
 
 ## Stopping and updating
 
@@ -96,6 +137,7 @@ new web process knows only the old servers until the web process is up.
 
 ## Health and metrics
 
-`/livez` answers as soon as the run process listens. `/readyz` also needs Redis, and returns 503
-during shutdown. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
+`/livez` answers as soon as the run process listens. `/readyz` also needs Redis and the indexes that
+the web process builds, and returns 503 during shutdown. While an index is missing, the log of the
+run process names it. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
 `agents` network that sends it as a bearer token.

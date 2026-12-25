@@ -1,47 +1,91 @@
-/* global connect */
+/**
+ * Creates the database logins of docker-compose.agent-host.yml and brings their passwords and
+ * rights up to date. It runs in the LibreChat image, so that the process that executes agent runs
+ * gets the rights its own release needs. All logins live in `admin`.
+ */
+const { MongoClient } = require('mongoose').mongo;
+const { createRunPrivileges } = require('@librechat/api');
 
-/** The databases' owner, then one login for each LibreChat process. All live in `admin`. */
+const DATABASE = 'LibreChat';
+const RUN_ROLE = 'agent-host';
+
 const LOGINS = [
   { user: 'root', variable: 'MONGO_ROOT_PASSWORD', roles: ['root'] },
   {
     user: 'librechat',
     variable: 'MONGO_APP_PASSWORD',
-    roles: [{ role: 'readWrite', db: 'LibreChat' }],
+    roles: [{ role: 'readWrite', db: DATABASE }],
   },
-  {
-    user: 'agent-host',
-    variable: 'MONGO_AGENT_HOST_PASSWORD',
-    roles: [{ role: 'readWrite', db: 'LibreChat' }],
-  },
+  { user: 'agent-host', variable: 'MONGO_AGENT_HOST_PASSWORD', roles: [RUN_ROLE] },
 ];
 
+const AUTHENTICATION_FAILED = 18;
+
 /* They become part of a connection string, where other characters would have to be escaped. */
-const logins = LOGINS.map(({ variable, ...login }) => {
-  const pwd = process.env[variable] ?? '';
-  if (!/^[A-Za-z0-9_-]{16,}$/.test(pwd)) {
-    throw new Error(`${variable} needs 16 or more letters, digits, "_" or "-"`);
+function readLogins() {
+  const logins = LOGINS.map(({ variable, ...login }) => {
+    const pwd = process.env[variable] ?? '';
+    if (!/^[A-Za-z0-9_-]{16,}$/.test(pwd)) {
+      throw new Error(`${variable} needs 16 or more letters, digits, "_" or "-"`);
+    }
+    return { ...login, pwd };
+  });
+  if (new Set(logins.map(({ pwd }) => pwd)).size < logins.length) {
+    throw new Error('Each MongoDB login needs a password of its own');
   }
-  return { ...login, pwd };
-});
-if (new Set(logins.map(({ pwd }) => pwd)).size < logins.length) {
-  throw new Error('Each MongoDB login needs a password of its own');
+  return logins;
 }
 
-const [root, ...others] = logins;
-const db = connect(`mongodb://${process.env.MONGO_ADDRESS ?? '127.0.0.1:27017'}/admin`);
-try {
-  db.auth(root.user, root.pwd);
-} catch {
+const connect = (auth) =>
+  new MongoClient(`mongodb://${process.env.MONGO_ADDRESS ?? '127.0.0.1:27017'}/admin`, {
+    auth,
+    directConnection: true,
+    serverSelectionTimeoutMS: 10000,
+  }).connect();
+
+async function connectAsRoot({ user, pwd, roles }) {
+  const auth = { username: user, password: pwd };
+  try {
+    return await connect(auth);
+  } catch (error) {
+    if (error.code !== AUTHENTICATION_FAILED) throw error;
+  }
+  const guest = await connect();
   try {
     /* Allowed without a login only from this address, and only while there is no login at all. */
-    db.createUser(root);
+    await guest.db().command({ createUser: user, pwd, roles });
   } catch {
     throw new Error('MONGO_ROOT_PASSWORD is not the one that this database was set up with');
+  } finally {
+    await guest.close();
   }
-  db.auth(root.user, root.pwd);
+  return connect(auth);
 }
-for (const { user, ...login } of others) {
-  if (db.getUser(user)) db.updateUser(user, login);
-  else db.createUser({ user, ...login });
+
+async function setUp() {
+  const [root, ...others] = readLogins();
+  const client = await connectAsRoot(root);
+  const db = client.db();
+  const { roles } = await db.command({ rolesInfo: RUN_ROLE });
+  await db.command({
+    [roles.length ? 'updateRole' : 'createRole']: RUN_ROLE,
+    privileges: createRunPrivileges(DATABASE),
+    roles: [],
+  });
+  for (const { user, ...login } of others) {
+    const { users } = await db.command({ usersInfo: user });
+    await db.command({ [users.length ? 'updateUser' : 'createUser']: user, ...login });
+  }
+  await client.close();
 }
-print('MongoDB logins are ready');
+
+setUp().then(
+  () => {
+    console.log('MongoDB logins are ready');
+    process.exit(0);
+  },
+  (error) => {
+    console.error(error.message);
+    process.exit(1);
+  },
+);

@@ -155,16 +155,30 @@ What each process gets:
 
 Both processes need the same `AGENT_SIGNING_KEY`, a new value from `openssl rand -hex 32`. It signs what a run hands out and the web process checks later, such as the sign-in links of actions.
 
-The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `CREDS_KEY`, `RAG_JWT_SECRET`, `CODEAPI_JWT_PRIVATE_KEY` or `OPENID_CLIENT_SECRET`. It asks the web process for the stored keys of a run. The other `CODEAPI_JWT_*` settings go to both. Both database logins can read and write the whole LibreChat database.
+The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `CREDS_KEY`, `RAG_JWT_SECRET`, `CODEAPI_JWT_PRIVATE_KEY` or `OPENID_CLIENT_SECRET`. It asks the web process for the stored keys of a run. The other `CODEAPI_JWT_*` settings go to both.
+
+The run process has a database login with only the rights that runs need, by collection. It reads users without their passwords, second factors and sessions, and creates or drops no collection and no index. It starts from a copy of `node` that its user can start but not read, so Linux does not let other programs of the same user, such as MCP servers of type `stdio`, read its environment or memory.
 
 Setup:
 
 1. Redis is required: `redis.enabled=true`, or your own with `USE_REDIS=true`. `image.tag` has to be a release that contains `api/server/agent-host.js`; both Deployments use the same tag.
-2. Create a database login for the run process. For the bundled MongoDB, open `kubectl exec -it deployment/<release>-mongodb -- mongosh admin -u root -p` and enter:
+2. Create a database login for the run process. The image prints the rights that its release needs. For the bundled MongoDB:
 
    ```
-   db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: [{ role: "readWrite", db: "LibreChat" }] })
+   docker run --rm registry.librechat.ai/librechat-ai/librechat:<tag> npm run --silent agent-host:rights -- LibreChat > rights.json
+   kubectl exec -i deployment/<release>-mongodb -- sh -c 'cat > /tmp/rights.json' < rights.json
+   kubectl exec -it deployment/<release>-mongodb -- mongosh admin -u root -p
    ```
+
+   Then enter:
+
+   ```
+   const privileges = JSON.parse(fs.readFileSync("/tmp/rights.json", "utf8"))
+   db.createRole({ role: "agent-host", privileges, roles: [] })
+   db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
+   ```
+
+   If `librechat.yaml` renames the checkpoint collections, replace `agent_checkpoints` and `agent_checkpoint_writes` in `rights.json` with those names first. Amazon DocumentDB 5 and older need one more right, see [With another MongoDB](../../docs/agent-host.md#with-another-mongodb).
 
 3. Add `AGENT_SIGNING_KEY` to the Secret of the web process.
 4. Create the two Secrets of the run process. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), `AGENT_SIGNING_KEY`, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers or tools, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
@@ -196,11 +210,11 @@ Setup:
 
 **Network.** `agentHost.networkPolicy` allows the web process and `metricsFrom` in, and out to DNS, the web process, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies.
 
-**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis, and returns 503 during shutdown. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
+**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis and the indexes that the web process builds, and returns 503 during shutdown. While an index is missing, the log of the run process names it. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
 
 **Shutdown.** The run process has the same 60 seconds as described above and the same rule for `agentHost.terminationGracePeriodSeconds`; a longer value alone does not give runs more time. `agentHost.lifecycle` waits 5 seconds before SIGTERM so that the Service stops sending runs there first.
 
-**Upgrades.** Both Deployments roll at the same time, in no particular order. If `mcpServers` changed, a run process that starts before the new web process knows only the old servers until the web process is up.
+**Upgrades.** Before each one, print the rights with the new tag, copy them as in step 2 and enter the first line there, then `db.updateRole("agent-host", { privileges })`. Both Deployments roll at the same time, in no particular order. If `mcpServers` changed, a run process that starts before the new web process knows only the old servers until the web process is up.
 
 **Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is sent. Add the new one as the second line, then move it to the first, then remove the old one, and restart both Deployments after each step.
 

@@ -74,7 +74,7 @@ spec:
         - name: agent-host
           image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["node", "/app/api/server/agent-host.js"]
+          command: ["/usr/local/libexec/librechat/node", "/app/api/server/agent-host.js"]
           securityContext:
             {{- mergeOverwrite (dict "allowPrivilegeEscalation" false) (deepCopy (default dict .Values.securityContext)) | toYaml | nindent 12 }}
           ports:

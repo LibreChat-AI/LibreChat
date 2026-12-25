@@ -160,13 +160,16 @@ jobs:
             exit 1
           fi
 
-      # Both processes of docker-compose.agent-host.yml, from the image built above: the logins are
-      # made first, the health check passes, each process reaches the other, and a chat message is
-      # answered. The run process gets none of the web process's secrets.
+      # Both processes of docker-compose.agent-host.yml, from the image built above, on a database
+      # that was used without logins: the logins are made first, the health check passes, each
+      # process reaches the other, and a chat message is answered. The run process gets none of the
+      # web process's secrets, and in the database only the rights that its release lists.
       - name: Start the agent host overlay and send a message
         run: |
           set -euo pipefail
-          docker tag librechat-api-smoke:ci ghcr.io/librechat-ai/librechat:smoke
+          # With the copy of `node` that `Dockerfile` makes for the run process.
+          { echo 'FROM librechat-api-smoke:ci'; grep '^RUN install .*-m 0111' Dockerfile; } |
+            docker buildx build --builder default --load -t ghcr.io/librechat-ai/librechat:smoke -
           cp .env.example .env
           mkdir -p data-node images uploads logs
           secret() { openssl rand -hex "$1"; }
@@ -208,7 +211,11 @@ jobs:
           services:
             api: { working_dir: /app, command: [npm, run, backend] }
             agent-host: { working_dir: /app }
+            mongodb-logins:
+              working_dir: /app
+              volumes: ['./utils/docker/mongo-logins.js:/app/utils/docker/mongo-logins.js:ro']
           EOF_YAML
+          plain() { env -u UID docker compose -f docker-compose.yml "$@"; }
           overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml -f smoke-image.yml "$@"; }
           # Reads all of its input: with `pipefail`, `grep -q` can end the command before it.
           contains() { test "$(grep -cE "$1")" != 0; }
@@ -216,6 +223,11 @@ jobs:
             overlay exec -T "$1" node -e "fetch('$2/readyz',{signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"
           }
           trap 'overlay ps -a; overlay logs --tail 60 api agent-host mongodb-logins; overlay down -v --remove-orphans' EXIT
+          password() { grep "^$1=" .env | tail -1 | cut -d= -f2; }
+          query() { overlay exec -T mongodb mongosh --quiet "mongodb://$1@127.0.0.1:27017/LibreChat?authSource=admin" --eval "$2"; }
+          plain up -d mongodb
+          for _ in $(seq 60); do plain exec -T mongodb mongosh --quiet --eval 'db.version()' && break; sleep 1; done
+          plain exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.insertOne({ _id: "old" })'
           # With what it depends on; `api` without, since the RAG services are not needed here.
           overlay up -d agent-host
           overlay up -d --no-deps api
@@ -238,3 +250,32 @@ jobs:
           # The model listens on the run process's own address, so only a run there can reach it.
           overlay exec -d agent-host node -e "$(cat .github/scripts/agent-host-model.cjs)"
           node .github/scripts/agent-host-message.mjs http://localhost:3080
+          if overlay logs agent-host | contains 'has no right for a command'; then
+            echo '::error::MongoDB refused the run process something that a message needs'
+            exit 1
+          fi
+          # Once more, as on every later start. Old data stays, for the web process alone.
+          overlay run --rm mongodb-logins
+          web="librechat:$(password MONGO_APP_PASSWORD)"
+          run="agent-host:$(password MONGO_AGENT_HOST_PASSWORD)"
+          test "$(query "$web" 'db.canary.countDocuments()')" = 1
+          test "$(query "$run" 'db.run_users.countDocuments()')" = 1
+          for refused in 'db.users.findOne()' 'db.canary.findOne()' 'db.createCollection("new")'; do
+            if query "$run" "$refused"; then
+              echo "::error::The run process may do this in the database: $refused"
+              exit 1
+            fi
+          done
+          if overlay exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.countDocuments()'; then
+            echo '::error::MongoDB answers without a login'
+            exit 1
+          fi
+          # Process 1 is the run process. A program of the same user reads the environment of the
+          # web process's `npm` there, but not of a process started from the copy of `node`.
+          overlay exec -T api sh -c 'cat /proc/1/environ > /dev/null'
+          for file in environ maps; do
+            if overlay exec -T agent-host sh -c "cat /proc/1/$file > /dev/null"; then
+              echo "::error::Another program can read $file of the run process"
+              exit 1
+            fi
+          done

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +71,9 @@ const { api, redis, mongodb, 'agent-host': host, 'mongodb-logins': setup } = ser
 
 assert.equal(host.image, 'ghcr.io/librechat-ai/librechat:v1.2.3');
 assert.equal(api.image, host.image);
-assert.deepEqual(host.command, ['node', '/app/api/server/agent-host.js']);
+const [, copy] = readFileSync(join(root, 'Dockerfile'), 'utf8').match(/-m 0111 .* (\/\S+)/);
+assert.deepEqual(host.command, [copy, '/app/api/server/agent-host.js']);
+assert.equal(host.healthcheck.test[1], copy);
 assert.equal(host.ports, undefined);
 assert.deepEqual(Object.keys(host.networks), ['agents']);
 const reachable = Object.entries(services).filter(([, { networks }]) => networks?.agents === null);
@@ -104,6 +113,8 @@ assert.equal(host.stop_grace_period, '1m15s');
 
 assert.deepEqual(mongodb.command, ['mongod', '--auth']);
 assert.equal(setup.network_mode, 'service:mongodb');
+assert.equal(setup.image, host.image);
+assert.ok(existsSync(join(root, setup.command[1].replace('/app/', ''))));
 assert.deepEqual(setup.environment, logins);
 for (const { depends_on } of [api, host]) {
   assert.equal(depends_on['mongodb-logins'].condition, 'service_completed_successfully');

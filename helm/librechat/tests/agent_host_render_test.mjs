@@ -84,7 +84,10 @@ try {
   const pod = deployment.spec.template.spec;
   const [host] = pod.containers;
 
-  assert.deepEqual(host.command, ['node', '/app/api/server/agent-host.js']);
+  assert.deepEqual(host.command, [
+    '/usr/local/libexec/librechat/node',
+    '/app/api/server/agent-host.js',
+  ]);
   assert.equal(host.image, web.containers[0].image);
   assert.deepEqual(find(docs, 'ConfigMap', `${HOST}-configenv`).data, {
     APP_TITLE: 'Runs',
