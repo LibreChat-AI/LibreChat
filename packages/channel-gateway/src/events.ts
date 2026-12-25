@@ -93,10 +93,12 @@ export type SlackWebhookResult =
       ok: false;
       status: 400 | 401 | 413;
       code: 'invalid_signature' | 'invalid_payload' | 'payload_too_large';
+      /** Set when a signed event names another workspace or app than this installation. */
+      reason?: 'workspace_or_app_mismatch';
     };
 export type SlackMessage = {
   kind: 'message';
-  /** `input` is empty for file-only messages (admitted when `files` is non-empty). */
+  /** `input` is empty for file-only messages and for a bare mention of the bot. */
   admission: ChannelRunAdmission;
   /** True when the message had Slack attachments but none with a downloadable Slack-hosted URL. */
   unreadableFiles?: true;
@@ -343,13 +345,19 @@ export function parseWebhookRequest(
     now,
   );
   if (!result.ok) return result;
-  if (
-    bundle.gateway.transport !== 'webhook' ||
-    (result.request.kind === 'event' &&
-      (result.request.envelope.team_id !== bundle.channel.slack.teamId ||
-        result.request.envelope.api_app_id !== bundle.channel.slack.appId))
-  )
+  if (bundle.gateway.transport !== 'webhook')
     return { ok: false, status: 400, code: 'invalid_payload' };
+  if (
+    result.request.kind === 'event' &&
+    (result.request.envelope.team_id !== bundle.channel.slack.teamId ||
+      result.request.envelope.api_app_id !== bundle.channel.slack.appId)
+  )
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_payload',
+      reason: 'workspace_or_app_mismatch',
+    };
   return result;
 }
 
@@ -441,9 +449,12 @@ export function isSlackMessage(event: SlackEnvelope['event']): boolean {
   return event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im');
 }
 
-/** Slack marks edits, joins and other notices with a subtype; a message with a file has one too. */
+/** The subtypes a person writes: with a file, a thread reply also sent to the channel, `/me`. */
+const WRITTEN_SUBTYPES = new Set(['file_share', 'thread_broadcast', 'me_message']);
+
+/** Slack marks edits, joins and other notices with a subtype, and some messages of a person too. */
 export function isSlackNotice(event: SlackEnvelope['event']): boolean {
-  return Boolean(event.subtype) && event.subtype !== 'file_share';
+  return Boolean(event.subtype) && !WRITTEN_SUBTYPES.has(event.subtype ?? '');
 }
 
 const UNSUPPORTED_SLACK_FILE_MODES = new Set([
@@ -594,9 +605,11 @@ export function normalizeMessage(
   )
     return null;
   const text = event.text ?? '';
-  const message = (event.type === 'app_mention' ? text.split(`<@${bot}>`).join('') : text).trim();
+  const mention = `<@${bot}>`;
+  const message = text.split(mention).join('').trim();
   const { files, overflowFiles, unreadableFiles } = extractInboundFiles(event.files, slackApiBase);
-  if (!message && !files.length && !unreadableFiles) return null;
+  /** A bare mention is kept with an empty `input`, so that the gateway can ask what is wanted. */
+  if (!message && !files.length && !unreadableFiles && !text.includes(mention)) return null;
   return {
     kind: 'message',
     ...(unreadableFiles > 0 && !files.length ? { unreadableFiles: true as const } : {}),

@@ -29,11 +29,11 @@ import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
+import { RowHead, Section } from '~/components/Workspace/Page/Section';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
-import { Section } from '~/components/Workspace/Page/Section';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
@@ -248,24 +248,6 @@ function EventPageBody({
       const at = start + placeholder.length;
       field?.setSelectionRange(at, at);
     });
-  };
-
-  const activeSubtitle = () => {
-    if (current == null || isNew) {
-      return localize('com_ui_automations_starts_on_create');
-    }
-    if (current.suspended != null) {
-      return localize(
-        current.suspended.failures === 1
-          ? 'com_ui_automations_paused_failures_one'
-          : 'com_ui_automations_paused_failures_other',
-        { count: current.suspended.failures },
-      );
-    }
-    if (!current.enabled) {
-      return localize('com_ui_schedule_paused');
-    }
-    return localize('com_ui_automations_listening');
   };
 
   return (
@@ -493,15 +475,9 @@ function EventPageBody({
               </fieldset>
 
               {!isNew && current != null && (
-                <Section title={localize('com_ui_automations_active')}>
+                <Section title={localize('com_ui_schedule_state')}>
                   <div className="flex flex-col gap-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 flex-col">
-                        <Label id={`${id}-active-label`} htmlFor={`${id}-active`}>
-                          {localize('com_ui_automations_active')}
-                        </Label>
-                        <span className="text-text-secondary text-xs">{activeSubtitle()}</span>
-                      </div>
+                    <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
                       <Switch
                         id={`${id}-active`}
                         checked={current.enabled}
@@ -510,7 +486,7 @@ function EventPageBody({
                         aria-labelledby={`${id}-active-label`}
                         onCheckedChange={f.toggleEnabled}
                       />
-                    </div>
+                    </RowHead>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <Button

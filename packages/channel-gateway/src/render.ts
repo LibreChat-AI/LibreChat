@@ -27,6 +27,7 @@ import {
   withoutOpenPresentation,
 } from './presentation';
 import { PREVIEW_MAX_CHARS } from './preview';
+import { safePrivateURL } from './identity';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -974,19 +975,22 @@ function continueLabel(appTitle: string): string {
 }
 
 function continueBlock(url: string, appTitle: string): SlackBlock {
+  return linkBlock(url, continueLabel(appTitle));
+}
+
+function linkBlock(url: string, label: string): SlackBlock {
   return {
     type: 'context',
     elements: [
       {
         type: 'mrkdwn',
-        text: `<${escapeSlackText(url)}|${escapeSlackText(continueLabel(appTitle))}>`,
+        text: `<${escapeSlackText(url)}|${escapeSlackText(label)}>`,
       },
     ],
   };
 }
 
-function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: string): void {
-  const label = continueLabel(appTitle);
+function appendLink(parts: RenderedMessage[], url: string, label: string): void {
   const link = `<${escapeSlackText(url)}|${escapeSlackText(label)}>`;
   const plainLink = `${label} (${url})`;
   let last = parts[parts.length - 1];
@@ -1001,7 +1005,7 @@ function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: str
   const separator = last.text ? '\n\n' : '';
   last.plain = (last.plain ?? decodeSlackText(last.text)) + separator + plainLink;
   last.text += separator + link;
-  (last.blocks ??= []).push(continueBlock(url, appTitle));
+  (last.blocks ??= []).push(linkBlock(url, label));
 }
 
 function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
@@ -1026,10 +1030,51 @@ function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
 export interface SlackPlanOptions {
   telemetryFooter?: boolean;
   appTitle?: string;
+  /** Where the sender signs in, for a run that ended for want of it. Used in a direct chat only. */
+  signInUrl?: string;
 }
 
 const notStarted = 'This request could not be started.';
+const unknownFailure = 'Something went wrong while generating a reply.';
+/** Reasons about the sender alone. A channel is told only that the run failed. */
+const PERSONAL_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
+  'user_key',
+  'insufficient_quota',
+  'tool_sign_in',
+  'tool_denied',
+  'access_denied',
+  'background_sign_in_required',
+]);
+/** Reasons the sender can put right in the conversation itself. */
+const FIXABLE_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
+  'model_sign_in',
+  'user_key',
+  'tool_sign_in',
+]);
+/** Reasons somebody has to look up in the log, which the run's last characters find. */
+const TRACED_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
+  'model_sign_in',
+  'model_unavailable',
+]);
 const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
+  model_sign_in:
+    'The AI provider of this agent did not accept the sign-in. If you use your own API key, renew it in LibreChat; otherwise an administrator has to renew it.',
+  user_key:
+    'Your API key for this agent’s AI provider is missing, expired or not accepted. Renew it in LibreChat, then ask again.',
+  model_unavailable:
+    'The model of this agent is not available any more. The owner or an editor of the agent can change it.',
+  model_busy: 'The AI provider of this agent is busy or not reachable. Try again in a moment.',
+  input_too_long:
+    'This is too long for the model. Start a new thread, or send a shorter message or fewer files.',
+  content_blocked: 'The content filter blocked this request. Change the message and ask again.',
+  step_limit: 'The agent reached its step limit before it finished. Ask for something smaller.',
+  timed_out: 'The agent took too long and was stopped. Try again.',
+  tool_sign_in: 'A tool of this agent needs your sign-in. Open LibreChat, sign in, then ask again.',
+  tool_missing:
+    'A tool server of this agent is not set up any more. The owner or an editor of the agent has to remove or replace it.',
+  tool_denied:
+    'You may not use a tool server this agent needs. An administrator can allow it for your role.',
+  tool_unavailable: 'A tool server of this agent did not respond. Try again in a moment.',
   inbound_files_missing_scope:
     'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',
   inbound_files_vision_disabled:
@@ -1055,12 +1100,109 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   start_refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
 };
 
+/** Said after an answer written without some of the agent's tools. */
+const LEFT_OUT_NOTICES: Partial<Record<ChannelRunFailureCode, string>> = {
+  tool_sign_in:
+    'I answered without a tool that needs your sign-in. Open LibreChat, sign in, then ask again.',
+  tool_missing:
+    'I answered without a tool server that is not set up any more. The owner or an editor of the agent has to remove or replace it.',
+  tool_denied:
+    'I answered without a tool server you may not use. An administrator can allow it for your role.',
+  tool_unavailable: 'I answered without a tool server that did not respond.',
+};
+
 /** Ends an answer that is not whole. */
 const INCOMPLETE_NOTICES: Record<ChannelRunIncomplete, string> = {
   max_output_tokens: 'The reply stops here because it reached the model’s length limit.',
   max_tool_calls: 'The agent stopped here because it reached its step limit.',
   content_filter: 'The reply stops here because the model provider’s content filter ended it.',
 };
+
+/** The sentences name the product as this server is called. */
+function named(text: string, appTitle: string): string {
+  return text.replaceAll('LibreChat', () => appTitle);
+}
+
+/** Whether others than the sender read what is said about this run. */
+function shared({ admission }: ChannelRunView): boolean {
+  return !admission.externalChannelId.startsWith('D');
+}
+
+function failureText(run: ChannelRunView, appTitle: string): string {
+  const code = run.snapshot?.failureCode;
+  const trace = ` (code ${run.runId.slice(-8)})`;
+  if (!code || !FAILURE_CODE_MESSAGES[code]) return `${unknownFailure} Please try again.${trace}`;
+  if (PERSONAL_FAILURES.has(code) && shared(run)) {
+    const failed = run.snapshot?.responseId ? unknownFailure : notStarted;
+    return `${failed} The reason is only for you, so I send it privately.`;
+  }
+  const text = named(FAILURE_CODE_MESSAGES[code], appTitle);
+  return TRACED_FAILURES.has(code) ? text + trace : text;
+}
+
+function leftOutText(run: ChannelRunView, appTitle: string): string | undefined {
+  const code = run.snapshot?.status === 'completed' ? run.snapshot.toolsLeftOut : undefined;
+  if (!code) return undefined;
+  if (PERSONAL_FAILURES.has(code) && shared(run))
+    return 'I answered without one of this agent’s tools.';
+  const text = LEFT_OUT_NOTICES[code];
+  return text && named(text, appTitle);
+}
+
+/**
+ * What a shared thread may not read about the sender, to be told to them alone: with a link to
+ * sign in or to the conversation where they can put it right there.
+ */
+export function privateReason(
+  run: ChannelRunView,
+  appTitle: string,
+  signInUrl?: string,
+): { text: string; blocks?: SlackBlock[] } | undefined {
+  const { snapshot, conversationUrl } = run;
+  if (!snapshot || !shared(run)) return undefined;
+  const failed = snapshot.status === 'failed';
+  const completed = snapshot.status === 'completed' ? snapshot.toolsLeftOut : undefined;
+  const code = failed ? snapshot.failureCode : completed;
+  if (!code || !PERSONAL_FAILURES.has(code)) return undefined;
+  const sentence = failed ? FAILURE_CODE_MESSAGES[code] : LEFT_OUT_NOTICES[code];
+  if (!sentence) return undefined;
+  const text = named(sentence, appTitle);
+  const signIn = signInUrl ?? run.signInUrl;
+  let link: SlackBlock | undefined;
+  if (code === 'background_sign_in_required') {
+    if (signIn && safePrivateURL(signIn)) link = linkBlock(signIn, 'Sign in');
+  } else if (
+    FIXABLE_FAILURES.has(code) &&
+    conversationUrl &&
+    safeConversationURL(conversationUrl)
+  ) {
+    link = continueBlock(conversationUrl, appTitle);
+  }
+  if (!link) return { text };
+  return {
+    text,
+    blocks: [{ type: 'section', text: { type: 'plain_text', text } }, link],
+  };
+}
+
+/** The value without the last occurrence of each line that was added to it. */
+function without(value: string, lines: readonly (string | false | undefined)[]): string {
+  return lines.reduce<string>((text, line) => {
+    const at = line ? text.lastIndexOf(line) : -1;
+    return line && at >= 0 ? text.slice(0, at) + text.slice(at + line.length) : text;
+  }, value);
+}
+
+/** What follows an answer about what it could not include. */
+function notices(run: ChannelRunView, appTitle: string): string {
+  return [
+    leftOutText(run, appTitle),
+    run.snapshot?.artifactsUnavailable && 'Attachments are unavailable. The answer is preserved.',
+  ]
+    .filter(Boolean)
+    .map((line) => `\n\n${line}`)
+    .join('');
+}
 
 export function makeSlackPlan(
   run: ChannelRunView,
@@ -1087,15 +1229,24 @@ export function makeSlackPlan(
       : snapshot.text;
   const empty = snapshot.status === 'completed' && !answer.trim();
   // A cancelled run that stored nothing only says it was cancelled.
+  const appTitle = options.appTitle?.trim() || 'LibreChat';
   const stopped = snapshot.status === 'cancelled' && Boolean(answer.trim());
   const ending = stopped ? 'Stopped.' : !empty && incomplete;
   if (snapshot.status === 'failed') {
-    answer =
-      (snapshot.failureCode && FAILURE_CODE_MESSAGES[snapshot.failureCode]) ||
-      'Something went wrong while generating a reply. Please try again.';
+    answer = failureText(run, appTitle);
   } else if (snapshot.status === 'cancelled' && !stopped) {
     answer = 'This request was cancelled.';
   }
+  /** The reply itself carries the sign-in link in a direct chat, so the person gets one message. */
+  const signInTarget = options.signInUrl ?? run.signInUrl;
+  const signIn =
+    !shared(run) &&
+    snapshot.status === 'failed' &&
+    snapshot.failureCode === 'background_sign_in_required' &&
+    signInTarget &&
+    safePrivateURL(signInTarget)
+      ? signInTarget
+      : undefined;
   if (empty) {
     answer =
       (incomplete || 'The Agent finished without a text reply.') +
@@ -1103,9 +1254,7 @@ export function makeSlackPlan(
         ? ' Attachments are subject to this channel’s delivery limits.'
         : '');
   }
-  const notice = snapshot.artifactsUnavailable
-    ? '\n\nAttachments are unavailable. The answer is preserved.'
-    : '';
+  const notice = notices(run, appTitle);
   let messages: RenderedMessage[];
   if (ending) {
     messages = renderRichAnswer(answer, native);
@@ -1122,12 +1271,19 @@ export function makeSlackPlan(
     run.conversationUrl && safeConversationURL(run.conversationUrl)
       ? run.conversationUrl
       : undefined;
-  const appTitle = options.appTitle?.trim() || 'LibreChat';
-  const showContinue = Boolean(continueUrl && (snapshot.status === 'completed' || stopped));
+  const fixable =
+    snapshot.status === 'failed' &&
+    !shared(run) &&
+    !!snapshot.failureCode &&
+    FIXABLE_FAILURES.has(snapshot.failureCode);
+  const showContinue = Boolean(
+    continueUrl && (snapshot.status === 'completed' || stopped || fixable),
+  );
   const plainBeforeContinue = messages.map((message) => message.plain).join('\n\n');
   if (showContinue && continueUrl) {
-    appendContinueLink(messages, continueUrl, appTitle);
+    appendLink(messages, continueUrl, continueLabel(appTitle));
   }
+  if (signIn) appendLink(messages, signIn, 'Sign in');
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
   }
@@ -1140,12 +1296,16 @@ export function makeSlackPlan(
       showContinue && continueUrl
         ? `\n\n<${escapeSlackText(continueUrl)}|${escapeSlackText(label)}>`
         : '';
+    /** Said once, at the end of what is kept: the cut is made in the text without it. */
+    const closing = (ending ? `\n\n${ending}` : '') + notice;
+    const written = without(plainBeforeContinue, [notice, ending && `\n\n${ending}`]);
     const shortNotice =
-      (ending ? `\n\n${ending}` : '') +
       '\n\nReply shortened to fit this channel’s delivery limit.' +
       (showContinue ? '' : ' The full answer remains in the saved execution.');
-    const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
-    const plain = plainChunks(plainBeforeContinue, chunkLimit - reserved);
+    const reserved =
+      Buffer.byteLength(escapeSlackText(closing + shortNotice)) +
+      Buffer.byteLength(continueFallback);
+    const plain = plainChunks(written, chunkLimit - reserved);
     let selected = plain;
     if (plain.length > budget) {
       const file =
@@ -1153,9 +1313,9 @@ export function makeSlackPlan(
         snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
       // The file that makes up for the cut text, and its status line, need two parts of their own.
       selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
-      selected[selected.length - 1] += shortNotice;
+      selected[selected.length - 1] += closing + shortNotice;
       lossy = true;
-    }
+    } else selected[selected.length - 1] += closing;
     messages = selected.map(plainMessage);
     if (showContinue && continueUrl) {
       const last = messages[messages.length - 1];
@@ -1307,6 +1467,7 @@ export function streamFinalization(
   parts: readonly ChannelDeliveryPart[],
   shown: string,
   renderer: string,
+  appTitle = 'LibreChat',
 ): { tail: string; blocks: SlackBlock[] } | null {
   const snapshot = run.snapshot;
   if (
@@ -1319,9 +1480,7 @@ export function streamFinalization(
     return null;
   const part = parts[0];
   if (!part || part.kind !== 'message' || !part.required || !part.presentation) return null;
-  const notice = snapshot.artifactsUnavailable
-    ? '\n\nAttachments are unavailable. The answer is preserved.'
-    : '';
+  const notice = notices(run, appTitle);
   const finalSource = snapshot.text + notice;
   if (
     finalSource.length > PREVIEW_MAX_CHARS ||

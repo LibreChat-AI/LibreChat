@@ -582,6 +582,7 @@ describe('createAgentRunConcurrency', () => {
       adopt: async () => undefined,
       transfer: async () => undefined,
       release: async () => undefined,
+      count: async () => 0,
     };
     const { app } = build({});
 

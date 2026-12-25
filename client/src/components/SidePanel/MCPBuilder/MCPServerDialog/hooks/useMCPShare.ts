@@ -12,7 +12,7 @@ export function useMCPShare(server?: MCPServerDefinition | null): boolean {
     server?.dbId || '',
   );
   return Boolean(
-    server &&
+    server?.dbId &&
       (user?.role === SystemRoles.ADMIN || hasPermission(PermissionBits.SHARE)) &&
       hasAccessToShareMcpServers &&
       !isLoading,

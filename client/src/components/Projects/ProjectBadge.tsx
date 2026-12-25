@@ -9,9 +9,9 @@ import { ProjectIcon } from './icon';
 function ProjectBadge({ projectId }: { projectId: string }) {
   const localize = useLocalize();
   const { canUse } = useProjectsAccess();
-  const { data: project, isError, error } = useProjectQuery(projectId);
+  const { data: project, isError, isFetching, error } = useProjectQuery(projectId);
   const leave = useLostProject();
-  const isLost = isError && isNotFoundError(error);
+  const isLost = isError && !isFetching && isNotFoundError(error);
   useEffect(() => {
     if (isLost) {
       leave(projectId);

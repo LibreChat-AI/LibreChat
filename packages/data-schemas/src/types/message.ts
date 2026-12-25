@@ -1,4 +1,5 @@
 import type {
+  TImageEdit,
   TFeedbackRating,
   TFeedbackTag,
   TReasoningOverride,
@@ -202,6 +203,8 @@ export interface IMessage extends Document {
   alwaysAppliedSkills?: string[];
   /** Verbatim excerpts the user quoted to reference on this turn. UI-only metadata for `MessageQuotes`. */
   quotes?: string[];
+  /** The area of an image this user turn asks to change. */
+  imageEdit?: TImageEdit;
   /** Request-scoped reasoning selection that produced this user turn. */
   reasoningOverride?: TReasoningOverride;
   expiredAt?: Date | null;

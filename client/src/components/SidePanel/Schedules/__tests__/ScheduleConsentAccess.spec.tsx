@@ -94,6 +94,6 @@ it.each([false, true])(
     expect(
       screen.queryByRole('button', { name: 'com_ui_schedule_run_now' }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
   },
 );

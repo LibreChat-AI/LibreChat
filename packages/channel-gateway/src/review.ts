@@ -7,6 +7,7 @@ import type { ChannelBundle, Review } from './types';
 import type { ChannelClient } from './client';
 import { ServiceError, expectedServiceFailure as expectedFailure } from './transport';
 import { IdentityFlow, safePrivateURL } from './identity';
+import { sendPrivate } from './notice';
 
 type PendingAction = NonNullable<Review['pendingAction']>;
 type Question = Agents.AskUserQuestionRequest &
@@ -21,6 +22,8 @@ export interface ReviewInteraction {
   triggerId?: string;
   responseUrl?: string;
   view?: { callbackId: string; privateMetadata: string; values?: ReviewValues };
+  /** Blocks of that message. Slack sends them back for a direct chat, not for a private reply. */
+  blocks?: unknown;
 }
 export type ReviewValues = Record<
   string,
@@ -84,6 +87,22 @@ const EXHAUSTED =
   "You do not have enough balance left for this request. Your decision was not saved, and the request is still waiting. Once you have balance again, reopen the thread's review and decide again.";
 const isExhausted = (error: unknown) =>
   error instanceof ServiceError && error.code === 'token_balance';
+const CLOSED = 'This request is no longer open: it was answered or it ran out.';
+/** The run is past what the pressed button asks about. */
+const isClosed = (error: unknown) =>
+  error instanceof ServiceError && error.code === 'run_action_unavailable';
+const sectionSchema = z.object({
+  type: z.literal('section'),
+  text: z.object({ type: z.literal('plain_text'), text: z.string().min(1).max(3000) }),
+});
+/** The plain text a message of ours showed above its buttons. */
+const shownText = (blocks: unknown): string[] =>
+  Array.isArray(blocks)
+    ? blocks.flatMap((block) => {
+        const section = sectionSchema.safeParse(block);
+        return section.success ? [section.data.text.text] : [];
+      })
+    : [];
 function notice(title: string, text: string): ReviewAck {
   return {
     response_action: 'update',
@@ -640,7 +659,8 @@ export class ReviewFlow {
           const card = approvalCardMessage(ref, review.pendingAction, review.url, this.appTitle);
           if (card) {
             try {
-              await this.slack.ephemeral(
+              await sendPrivate(
+                this.slack,
                 bundle.credentials.botToken,
                 {
                   channel: ref.channelId,
@@ -653,7 +673,7 @@ export class ReviewFlow {
               return;
             } catch (error) {
               if (signal?.aborted) throw error;
-              // Fall through to the modal or actor-private browser path when ephemeral delivery fails.
+              // Fall through to the modal or actor-private browser path when delivery fails.
             }
           }
         }
@@ -699,7 +719,7 @@ export class ReviewFlow {
       }
       if (!safePrivateURL(review.url) || !review.actionId)
         throw new Error('Invalid private review link');
-      await this.identity.notify(
+      await this.identity.keep(
         interaction.channelId,
         interaction.actorId,
         `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
@@ -710,8 +730,38 @@ export class ReviewFlow {
       );
     } catch (error) {
       if (!expectedFailure(error)) throw error;
+      if (actionId === 'channel_native_write' && isClosed(error))
+        return this.close(interaction, bundle, signal);
       await this.reject(interaction, bundle, signal);
     }
+  }
+
+  /** Replaces the pressed message by plain lines, so that no button stays on it. */
+  private async replaceAsked(
+    interaction: ReviewInteraction,
+    text: string,
+    lines: string[],
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const { responseUrl } = interaction;
+    if (!responseUrl || !isSlackReplyURL(responseUrl)) return false;
+    try {
+      const blocks: SlackBlocks = lines.map((line) => ({ type: 'section', text: plain(line) }));
+      await this.slack.replacePrivateReply(responseUrl, { text, blocks }, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async close(
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const lines = [...shownText(interaction.blocks), CLOSED];
+    if (await this.replaceAsked(interaction, CLOSED, lines, signal)) return;
+    await this.reject(interaction, bundle, signal);
   }
 
   private async reject(
@@ -755,7 +805,8 @@ export class ReviewFlow {
     const blocks: SlackBlocks = [{ type: 'section', text: plain(question.question) }];
     if (question.description) blocks.push({ type: 'section', text: plain(question.description) });
     blocks.push({ type: 'actions', elements: buttons });
-    await this.slack.ephemeral(
+    await sendPrivate(
+      this.slack,
       bundle.credentials.botToken,
       {
         channel: ref.channelId,
@@ -777,7 +828,10 @@ export class ReviewFlow {
     const caller = actor(interaction, bundle);
     if (value.length > 3000) throw new Error('Invalid private choice');
     const ref = choiceSchema.parse(JSON.parse(value));
-    if (!validReference(ref, interaction, bundle)) return this.reject(interaction, bundle, signal);
+    if (!validReference(ref, interaction, bundle))
+      return ref.expiresAt > Date.now()
+        ? this.reject(interaction, bundle, signal)
+        : this.close(interaction, bundle, signal);
     try {
       const review = await this.client.review(
         ref.runId,
@@ -786,14 +840,15 @@ export class ReviewFlow {
         ref.channelId,
         signal,
       );
+      if (!matches(ref, review) || review.pendingDecision)
+        return this.close(interaction, bundle, signal);
       if (
-        !matches(ref, review) ||
-        review.pendingDecision ||
         !simpleChoices(review.pendingAction) ||
         review.pendingAction.payload.type !== 'ask_user_question'
       )
         return this.reject(interaction, bundle, signal);
-      const option = review.pendingAction.payload.question.options?.[ref.choice];
+      const { question } = review.pendingAction.payload;
+      const option = question.options?.[ref.choice];
       if (!option) throw new Error('Private choice changed');
       await this.client.decide(
         ref.runId,
@@ -803,17 +858,16 @@ export class ReviewFlow {
         { actionId: ref.actionId, answer: option.value },
         signal,
       );
-      await this.identity.notify(
-        ref.channelId,
-        ref.actorId,
-        'Answer received.',
-        bundle,
-        undefined,
-        signal,
-        interaction.threadTs,
-      );
+      const received = 'Answer received.';
+      const lines = [question.question, question.description, `Your answer: ${option.label}`];
+      const shown = lines.filter((line): line is string => !!line);
+      if (await this.replaceAsked(interaction, received, shown, signal)) return;
+      await this.identity
+        .keep(ref.channelId, ref.actorId, received, bundle, undefined, signal, interaction.threadTs)
+        .catch(() => {});
     } catch (error) {
       if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
+      if (isClosed(error)) return this.close(interaction, bundle, signal);
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);
     }
@@ -876,23 +930,10 @@ export class ReviewFlow {
       await this.client.decide(ref.runId, caller, ref.revision, ref.channelId, decision, signal);
       const confirmation = decisionConfirmation(review.pendingAction, decision);
       const summary = `${confirmation} (${call.name})`;
-      if (interaction.responseUrl && isSlackReplyURL(interaction.responseUrl)) {
-        try {
-          await this.slack.replacePrivateReply(
-            interaction.responseUrl,
-            {
-              text: summary,
-              blocks: [{ type: 'section', text: plain(summary) }],
-            },
-            signal,
-          );
-          return;
-        } catch {
-          /* Decision is authoritative; fall back to a fresh actor-private notice on replace failure. */
-        }
-      }
+      // The decision stands; a message that cannot be replaced gets a fresh private notice.
+      if (await this.replaceAsked(interaction, summary, [summary], signal)) return;
       await this.identity
-        .notify(
+        .keep(
           ref.channelId,
           ref.actorId,
           confirmation,
@@ -965,7 +1006,7 @@ export class ReviewFlow {
       await this.client.decide(ref.runId, caller, ref.revision, ref.channelId, decision, signal);
       // Decorative acknowledgement cannot turn an accepted decision into a failed submission.
       void this.identity
-        .notify(
+        .keep(
           ref.channelId,
           ref.actorId,
           decisionConfirmation(review.pendingAction, decision),

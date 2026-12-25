@@ -62,7 +62,8 @@ export const useGetSkillQuery = (
   return useQuery<TSkill>([QueryKeys.skill, id], () => dataService.getSkill(id as string), {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    refetchOnMount: false,
+    /* A refusal or failure is asked about again: it may no longer hold. */
+    refetchOnMount: (query) => query.state.status === 'error',
     retry: false,
     ...config,
     enabled: enabled && (config?.enabled ?? true),

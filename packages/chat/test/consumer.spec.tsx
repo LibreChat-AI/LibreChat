@@ -795,7 +795,7 @@ describe('a consumer styled by the published stylesheet alone', () => {
     expect(declaredFor(peek.firstElementChild as Element)).toMatch(/mask-image/);
     const panel = document.querySelector('.part-expand') as Element;
     expect(declaredFor(panel)).toMatch(/grid-template-rows:\s*0fr/);
-    expect(declaredFor(panel)).toMatch(/transition:[^;]*\.01ms/);
+    expect(declaredFor(panel)).toMatch(/transition:\s*grid-template-rows 0?\.2s/);
 
     /** This host supplies no streaming renderer, so the opened thought is the text as it is. */
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_thinking' }));

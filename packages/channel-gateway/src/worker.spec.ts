@@ -539,7 +539,7 @@ describe('durable Channels worker', () => {
     const [reply] = thread.values();
     expect(thread.size).toBe(1);
     expect(reply).toBe(
-      'Something went wrong while generating a reply. Please try again. channel_run_retry',
+      'Something went wrong while generating a reply. Please try again. (code run-1) channel_run_retry',
     );
     await play(fixture());
     expect([...thread.values()]).toEqual([reply, expect.stringContaining('Final answer')]);
@@ -704,6 +704,57 @@ describe('durable Channels worker', () => {
     expect(f.paths().some((path) => path.endsWith('/commit'))).toBe(false);
   });
 
+  test.each([true, false])(
+    'says in the thread that a reply was not delivered (native %s)',
+    async (native) => {
+      const f = fixture();
+      f.bundle.gateway.nativeSessions = native;
+      f.savedPlan(false, 'answer');
+      f.hooks.slack = async (method, body) =>
+        method === 'chat.postMessage' && !body.get('text')?.includes('could not deliver')
+          ? json({ ok: false, error: 'channel_not_found' })
+          : slackOK({ channel: 'C1', ts: '123.789' });
+      await f.execute();
+      expect(f.state.state).toBe('failed');
+      const last = f.slackRequests.filter(({ method }) => method === 'chat.postMessage').at(-1)!;
+      expect(last.body.get('text')).toContain('Slack could not deliver the reply');
+      expect(last.body.get('thread_ts')).toBe('123.456');
+    },
+  );
+
+  test.each([
+    'ekm_access_denied',
+    'msg_too_long',
+    'restricted_action',
+    'team_access_not_granted',
+    'user_not_in_channel',
+  ])('does not write a finished answer off on %s', async (error) => {
+    const f = fixture();
+    f.savedPlan(false, 'answer');
+    f.hooks.slack = async () => json({ ok: false, error });
+    await expect(f.execute()).rejects.toThrow('Delivery not confirmed');
+    expect(f.state.state).not.toBe('failed');
+  });
+
+  test('writes a missing Stop subscription once, however often the status is tried', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.hooks.slack = async (method) =>
+      method === 'agents.sessions.setStatus'
+        ? slackOK({ warnings: ['missing_agent_session_stopped_event_subscription'] })
+        : slackOK({ channel: 'C1', ts: '123.789' });
+    await f.execute();
+    const tries = f.slackRequests.filter(({ method }) => method === 'agents.sessions.setStatus');
+    expect(tries.length).toBeGreaterThan(1);
+    const warned = jest.mocked(f.log.warn).mock.calls;
+    expect(warned.filter(([name]) => name === 'native_status_unavailable')).toEqual([
+      [
+        'native_status_unavailable',
+        { app: 'A1', reason: 'missing_agent_session_stopped_event_subscription' },
+      ],
+    ]);
+  });
+
   test.each(['delivered', 'failed'] as const)(
     'commits an oversized reply as %s after Slack rejects its blocks',
     async (state) => {
@@ -757,6 +808,8 @@ describe('durable Channels worker', () => {
   test('retries the failed terminal commit without posting again or starting optional delivery', async () => {
     const f = fixture();
     f.savedPlan(true);
+    /** A note about an answer that never arrived would read as if it had. */
+    f.state.snapshot!.toolsLeftOut = 'tool_sign_in';
     f.hooks.slack = async () => json({ ok: false, error: 'channel_not_found' });
     let commits = 0;
     f.hooks.commit = () => (commits++ === 0 ? json({ error: 'unavailable' }, 503) : undefined);
@@ -764,7 +817,12 @@ describe('durable Channels worker', () => {
     expect(f.state.receipts[0]).toMatchObject({ attempts: 1, outcome: 'permanent_failure' });
     await f.execute();
     expect(f.state.state).toBe('failed');
-    expect(f.slackRequests.map((request) => request.method)).toEqual(['chat.postMessage']);
+    // The second is the short line that says the answer did not arrive.
+    expect(f.slackRequests.map((request) => request.method)).toEqual([
+      'chat.postMessage',
+      'chat.postMessage',
+    ]);
+    expect(f.slackRequests[1].body.get('text')).toContain('Slack could not deliver the reply');
     expect(f.paths().filter((path) => path.endsWith('/commit'))).toHaveLength(2);
     expect(f.state.receipts.slice(1).every((receipt) => receipt.outcome === 'planned')).toBe(true);
   });
@@ -1075,22 +1133,65 @@ describe('durable Channels worker', () => {
   test('a run that ended for want of a sign-in asks that user privately', async () => {
     const f = fixture();
     f.bundle.gateway.nativeSessions = true;
-    f.hooks.prepare = () => ({
-      settled: {
-        ...f.state,
-        state: 'delivering',
-        cancellationRequested: true,
-        snapshot: { text: '', status: 'cancelled', elapsedMs: 0 },
-      },
-      signInUrl: 'https://chat.example.test/background-sign-in',
-    });
-    f.state.cancellationRequested = true;
+    f.hooks.prepare = () => {
+      f.state.state = 'delivering';
+      f.state.cancellationRequested = false;
+      f.state.snapshot = {
+        text: '',
+        status: 'failed',
+        failureCode: 'background_sign_in_required',
+        elapsedMs: 0,
+      };
+      return {
+        settled: structuredClone(f.state),
+        signInUrl: 'https://chat.example.test/background-sign-in',
+      };
+    };
     await f.execute();
 
-    const prompt = f.slackRequests.find(({ method }) => method === 'chat.postEphemeral');
-    expect(prompt?.body.get('user')).toBe('U1');
-    expect(prompt?.body.get('blocks')).toContain('https://chat.example.test/background-sign-in');
+    const posted = f.slackRequests.filter(({ method }) => method === 'chat.postMessage');
+    expect(posted).toHaveLength(1);
+    expect(posted[0].body.get('text')).toBe(
+      'This request could not be started. The reason is only for you, so I send it privately.',
+    );
+    const prompts = f.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].body.get('user')).toBe('U1');
+    expect(prompts[0].body.get('text')).toContain('It needs your sign-in');
+    expect(prompts[0].body.get('blocks')).toContain('https://chat.example.test/background-sign-in');
     expect(f.paths().some((path) => /agents\/v1/.test(path))).toBe(false);
+  });
+
+  test('a resumed planned sign-in failure still sends the private reason and link', async () => {
+    const f = fixture();
+    const url = 'https://chat.example.test/background-sign-in';
+    f.state.state = 'delivering';
+    f.state.snapshot = {
+      text: '',
+      status: 'failed',
+      failureCode: 'background_sign_in_required',
+      elapsedMs: 0,
+    };
+    f.state.signInUrl = url;
+    f.state.plan = makeSlackPlan(f.state);
+    f.state.receipts = f.state.plan.parts.map((part) => ({
+      operationId: part.operationId,
+      outcome: 'planned',
+      attempts: 0,
+    }));
+    await f.execute();
+
+    expect(f.paths().some((path) => path.endsWith('/response/prepare'))).toBe(false);
+    const posted = f.slackRequests.filter(({ method }) => method === 'chat.postMessage');
+    expect(posted).toHaveLength(1);
+    expect(posted[0].body.get('text')).toBe(
+      'This request could not be started. The reason is only for you, so I send it privately.',
+    );
+    const prompts = f.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].body.get('user')).toBe('U1');
+    expect(prompts[0].body.get('text')).toContain('It needs your sign-in');
+    expect(prompts[0].body.get('blocks')).toContain(url);
   });
 
   test('unproved cancellation without a Response cursor is held instead of creating new work', async () => {
@@ -1439,12 +1540,10 @@ describe('several runs at once', () => {
     };
 
     test.each([
-      [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
       [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
       [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
       [404, { error: { code: 'model_not_found' } }, 'Ask your administrator, or use another agent'],
       [404, { error: { code: 'response_not_found' } }, 'Start a new thread'],
-      [429, { error: { code: 'insufficient_quota' } }, 'balance'],
       [400, { error: { code: 'content_policy_violation' } }, 'moderation'],
       [403, { message: 'private detail' }, 'This request could not be started.'],
       [400, { error: { code: 'private_code', message: 'private detail' } }, 'could not be started'],
@@ -1459,6 +1558,22 @@ describe('several runs at once', () => {
       ]);
       expect(JSON.stringify([c.texts(1), refusals()])).not.toContain('private');
       expect(c.log.warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
+      [429, { error: { code: 'insufficient_quota' } }, 'balance'],
+    ])('for the sender alone (%i %j) says why only to them', async (status, body, reason) => {
+      const c = crowd(1);
+      refusedBy(c.runs[0], status, body);
+      await c.work(16);
+      expect(c.texts(1).at(-1)).toBe(
+        'This request could not be started. The reason is only for you, so I send it privately.',
+      );
+      const told = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+      expect(told.map((request) => [request.body.get('user'), request.body.get('text')])).toEqual([
+        ['U1', expect.stringContaining(reason)],
+      ]);
     });
 
     test.each([
@@ -1507,26 +1622,64 @@ describe('several runs at once', () => {
       expect(c.texts(1)).toEqual(answered);
     });
 
-    test('for want of a sign-in ends once and asks that user privately', async () => {
+    test.each(['C1', 'G1'])(
+      'for want of a sign-in in %s posts the neutral line and sends one private message',
+      async (channel) => {
+        const c = crowd(1);
+        const [f] = c.runs;
+        Object.assign(f.state.admission, {
+          externalChannelId: channel,
+          externalThreadKey: `${channel}:1.456`,
+          externalMessageKey: `${channel}:1.457`,
+        });
+        f.hooks.slack = async () => slackOK({ channel, ts: '123.800' });
+        const url = 'https://chat.example.test/background-sign-in';
+        const refusals = refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
+        const prepare = f.hooks.prepare;
+        f.hooks.prepare = () => {
+          const prepared = prepare?.() ?? f.grant;
+          return prepared.settled ? { ...prepared, signInUrl: url } : prepared;
+        };
+        await c.work(16);
+        expect(refusals()).toEqual([undefined, 'background_sign_in_required']);
+        expect(c.texts(1)).toEqual([
+          ':hourglass_flowing_sand: Working…',
+          'This request could not be started. The reason is only for you, so I send it privately.',
+        ]);
+        expect(JSON.stringify(c.texts(1))).not.toContain(url);
+        expect(JSON.stringify(c.texts(1))).not.toContain('It needs your sign-in');
+        const asked = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+        expect(asked).toHaveLength(1);
+        expect(asked[0].body.get('user')).toBe('U1');
+        expect(asked[0].body.get('text')).toContain('It needs your sign-in');
+        expect(asked[0].body.get('blocks')).toContain(url);
+      },
+    );
+
+    test('for want of a sign-in asks in a direct chat with the reply itself', async () => {
       const c = crowd(1);
       const [f] = c.runs;
+      Object.assign(f.state.admission, {
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1.456',
+        externalMessageKey: 'D1:1.457',
+      });
+      f.hooks.slack = async () => slackOK({ channel: 'D1', ts: '123.800' });
       const url = 'https://chat.example.test/background-sign-in';
-      const refusals = refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
+      refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
       const prepare = f.hooks.prepare;
       f.hooks.prepare = () => {
         const prepared = prepare?.() ?? f.grant;
         return prepared.settled ? { ...prepared, signInUrl: url } : prepared;
       };
       await c.work(16);
-      expect(refusals()).toEqual([undefined, 'background_sign_in_required']);
-      expect(c.texts(1)).toEqual([
-        ':hourglass_flowing_sand: Working…',
-        expect.stringContaining('It needs your sign-in'),
-      ]);
-      expect(JSON.stringify(c.texts(1))).not.toContain(url);
-      const asked = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
-      expect(asked.map(({ body }) => body.get('user'))).toEqual(['U1']);
-      expect(asked[0].body.get('blocks')).toContain(url);
+      const reply = c.texts(1).at(-1);
+      expect(reply).toContain('It needs your sign-in');
+      expect(reply).toContain(`<${url}|Sign in>`);
+      expect(c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral')).toEqual([]);
+      expect(
+        c.slackRequests.filter(({ body }) => body.get('text')?.includes('sign-in')),
+      ).toHaveLength(1);
     });
 
     test('goes on with an answer that an earlier start had stored', async () => {
@@ -2097,6 +2250,19 @@ describe('streamed preview of the answer so far', () => {
       outcome: 'confirmed',
       externalMessageKey: 'C1:123.800',
     });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('delivers the answer as a message when the stream ends as too long', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream') return json({ ok: false, error: 'msg_too_long' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    expect(calls(f, 'chat.postMessage').at(-1)?.body.get('text')).toContain('Hello world!');
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 

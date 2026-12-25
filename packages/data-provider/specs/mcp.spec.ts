@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import {
   MCPOptionsSchema,
   SSEOptionsSchema,
@@ -418,6 +419,22 @@ describe('MCP schemas', () => {
         proxy: 'ftp://proxy.example.com',
       });
       expect(result.success).toBe(false);
+    });
+
+    it.each(['proxy', 'url'])('refuses an unparsable %s with an error that omits it', (field) => {
+      let error: unknown;
+      try {
+        MCPOptionsSchema.safeParse({
+          type: 'streamable-http',
+          url: 'https://mcp-server.com/http',
+          [field]: 'http://probeuser:probe/pass123@squid:3128',
+        });
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(TypeError);
+      expect(inspect(error)).not.toContain('pass123');
     });
 
     it('should reject SSE proxy configuration from user input', () => {

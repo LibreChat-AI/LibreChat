@@ -1049,6 +1049,12 @@ describe('withoutServerRecords', () => {
     });
   });
 
+  it('drops an area selection no run was checked for', () => {
+    const posted = { messageId: 'posted', imageEdit: { file_id: 'anyone', shapes: 'anything' } };
+
+    expect(withoutServerRecords(posted)).toEqual({ messageId: 'posted', langfuseSampled: false });
+  });
+
   it('drops top-level providerItems, tool_call.providerItems, and think.provider_replay', () => {
     const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
     const replay = {

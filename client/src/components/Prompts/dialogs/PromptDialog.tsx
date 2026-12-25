@@ -3,6 +3,14 @@ import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Alert, Button, Radio, Skeleton, Spinner, TrashIcon } from '@librechat/client';
 import type { TPromptGroup } from 'librechat-data-provider';
+import {
+  LoadError,
+  NotFound,
+  useUnopened,
+  useRestFocus,
+  RETRY_ID,
+  CLOSE_ID,
+} from '~/components/Workspace/Page/Unopened';
 import EditorDialog, { EditorOpener, useEditorFocus } from '~/components/Workspace/Editor/Dialog';
 import usePromptGroupPermissions from '~/hooks/Prompts/usePromptGroupPermissions';
 import PromptResolvedBody from '~/components/Prompts/display/PromptResolvedBody';
@@ -124,8 +132,13 @@ function PromptEdit({ promptId, onClose }: { promptId: string; onClose: () => vo
   const query = useGetPromptGroup(promptId, { enabled: hasAccess && promptId !== '' });
   const permissions = usePromptGroupPermissions(query.data);
   const group = query.data;
+  const unopened = useUnopened(query, promptId);
+  const loading = !unopened.settled && (query.isLoading || permissions.isLoading);
+  const missing = !loading && (group == null || group._id == null);
+  const target = unopened.failed ? RETRY_ID : CLOSE_ID;
+  useRestFocus(missing ? target : undefined, !unopened.retry.busy);
 
-  if (query.isLoading || permissions.isLoading) {
+  if (loading) {
     return (
       <EditorDialog
         title={localize('com_ui_prompt')}
@@ -147,22 +160,18 @@ function PromptEdit({ promptId, onClose }: { promptId: string; onClose: () => vo
   if (group == null || group._id == null) {
     return (
       <EditorDialog
-        title={localize('com_ui_prompt_not_found')}
+        title={localize(unopened.failed ? 'com_ui_prompt' : 'com_ui_prompt_not_found')}
         className={SIZE}
         dirty={false}
-        focusId={FOCUS_ID}
+        focusId={target}
         readOnly={true}
         onClose={onClose}
         main={
-          <ErrorCard
-            message={
-              <>
-                <p className="font-semibold">{localize('com_ui_prompt_not_found')}</p>
-                <p>{localize('com_ui_prompt_not_found_description')}</p>
-              </>
-            }
-            action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
-          />
+          unopened.failed ? (
+            <LoadError message={localize('com_ui_prompt_load_error')} retry={unopened.retry} />
+          ) : (
+            <NotFound />
+          )
         }
       />
     );

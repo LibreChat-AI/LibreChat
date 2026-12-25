@@ -15,7 +15,7 @@ import type {
   WatchPause,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { passedReason, resultWords } from '~/components/Automations/results';
+import { missedReasonLabels, passedReason, resultWords } from '~/components/Automations/results';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
 
 /**
@@ -282,10 +282,13 @@ export const skipLabels: Record<string, TranslationKeys> = {
   installation: 'com_ui_events_skip_installation',
   watch: 'com_ui_events_skip_watch',
   unavailable: 'com_ui_events_skip_unavailable',
+  queue_full: 'com_ui_events_skip_queue_full',
 };
 
 export const reasonLabels: Record<string, TranslationKeys> = {
   binding_mismatch: 'com_ui_events_reason_changed',
+  changed: 'com_ui_events_reason_edited',
+  ...missedReasonLabels,
   project_unavailable: 'com_ui_events_project_unavailable',
   provider_missing: 'com_ui_events_reason_connection',
   rbac_denied: 'com_ui_events_reason_access',

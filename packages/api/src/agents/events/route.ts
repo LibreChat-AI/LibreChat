@@ -14,6 +14,7 @@ import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import type { EventLog } from './log';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import { AgentTriggerQueueFullError } from '~/agents/triggers/wait';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { draftOf, logKey, retentionMs } from './log';
@@ -49,6 +50,7 @@ import { itemKey } from './item';
  *   allows watching, or belongs to another owner, agent or connection than the watch.
  * - `watched`: the subscription's own new conversation was not started, because a conversation
  *   watching the item under that subscription continues instead.
+ * - `queue_full`: as many runs already wait to start, for the subscription or its owner, as may.
  * - `own`: the event is the deployment's own app acting, which wakes no agent.
  */
 export type Skip =
@@ -71,6 +73,7 @@ export type Skip =
   | 'watch'
   | 'watched'
   | 'unfollowed'
+  | 'queue_full'
   | 'own';
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
@@ -345,7 +348,7 @@ function lane(user: string, conversationId: string): string {
  * runs whatever is queued for the conversation, and the continuations keep one order however
  * they reach it: through the group's claim or through a watch the agent made.
  */
-function startLane(user: string, conversationId: string): string {
+export function startLane(user: string, conversationId: string): string {
   return `start_${hash([user, conversationId])}`;
 }
 
@@ -599,7 +602,12 @@ export function createRoute(deps: RouteDeps): Route {
       ms,
       claim.conversationId,
       claim.item,
-    );
+    ).catch(async (error: unknown) => {
+      // Nothing will start this conversation, so the next event with the key claims afresh.
+      if (error instanceof AgentTriggerQueueFullError && claim.pending)
+        await deps.watches?.release?.(claim.id);
+      throw error;
+    });
     if (queued.state === 'other') {
       if (claim.pending) await deps.watches?.release?.(claim.id);
       return { fresh: false, mode: 'start' };
@@ -968,6 +976,11 @@ export function createRoute(deps: RouteDeps): Route {
               : { key, outcome: 'duplicate' },
           );
         } catch (error) {
+          if (error instanceof AgentTriggerQueueFullError) {
+            routed.skipped.queue_full = (routed.skipped.queue_full ?? 0) + 1;
+            settlements.push({ key, outcome: 'skipped', reason: 'queue_full' });
+            return;
+          }
           failure ??= { error };
           settlements.push({ key, outcome: 'failed', reason: 'unavailable' });
         }

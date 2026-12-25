@@ -1,4 +1,5 @@
 export * from './agents';
+export * from './area';
 export * from './archive';
 export * from './audio';
 export * from './avatar';

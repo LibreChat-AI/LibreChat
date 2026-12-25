@@ -3,6 +3,7 @@ import type {
   TFile,
   TPendingSteer,
   ChatCreatedTurn,
+  TImageEdit,
   TMessageTrigger,
   ChannelRunActivity,
   ChannelRunLiveTask,
@@ -201,6 +202,8 @@ export interface SerializableJobData {
     /** Quoted excerpts referenced on this turn, carried so resumable/aborted
      *  reconstructions of the user message keep their `MessageQuotes`. */
     quotes?: string[];
+    /** The area of an image the turn asks to change, so a resumed tool call edits the same one. */
+    imageEdit?: TImageEdit;
     /** Skill selections, carried so a HITL-resumed turn's requestMessage keeps its pills. */
     manualSkills?: string[];
     alwaysAppliedSkills?: string[];

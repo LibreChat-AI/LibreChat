@@ -13,6 +13,7 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './service';
+import type { PlaceFreedListener } from '~/middleware/concurrency';
 import type { AgentTriggerFetch } from './host';
 import { createBackgroundToolCompletionWakeupHandler } from '../backgroundCompletionWakeup';
 import { __resetShutdownStateForTests } from '../../app/shutdown';
@@ -20,6 +21,7 @@ import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { createAgentTriggerEnvelope } from './envelope';
 import { createAgentTriggerService } from './service';
+import { AgentTriggerQueueFullError } from './wait';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 let mongoServer: MongoMemoryServer;
@@ -174,6 +176,44 @@ describe('durable trigger delivery integration', () => {
     expect(getProtectedTelemetryScope()).toBeUndefined();
   });
 
+  it('turns an event away once as many runs wait as may, for its key and for its owner', async () => {
+    const owner = new mongoose.Types.ObjectId().toString();
+    const methods = createMethods(mongoose);
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      getEventRuns: async () => ({ maxWaiting: 2, maxWaitingPerUser: 3 }),
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const later = new Date(Date.now() + 600_000);
+    const send = async (id: string, key: string, user = owner) => {
+      const { event, target, input } = envelope();
+      const queued = await service!.enqueue(
+        createAgentTriggerEnvelope({
+          mode: 'fire',
+          requestId: id,
+          deliveryId: id,
+          receivedAt: 20,
+          principal: { id: user, tenantId: 'tenant-1' },
+          target: { agentId: target.agentId },
+          event: { ...event, id, source: { id: key, type: 'remote_api_key' } },
+          input,
+        }),
+        { availableAt: later },
+      );
+      return queued.replayed;
+    };
+    await send('one', 'key-1');
+    await send('two', 'key-1');
+
+    await expect(send('three', 'key-1')).rejects.toThrow(AgentTriggerQueueFullError);
+    // A sender that repeats an event already queued is told so, not turned away.
+    expect(await send('two', 'key-1')).toBe(true);
+    expect(await send('three', 'key-2')).toBe(false);
+    await expect(send('four', 'key-3')).rejects.toThrow(AgentTriggerQueueFullError);
+    expect(await send('four', 'key-3', new mongoose.Types.ObjectId().toString())).toBe(false);
+    expect(await mongoose.models.AgentTriggerDelivery.countDocuments({ user: owner })).toBe(3);
+  });
+
   it('checks an event against its API key when its run starts', async () => {
     const methods = createMethods(mongoose);
     const sent: string[] = [];
@@ -219,7 +259,7 @@ describe('durable trigger delivery integration', () => {
     ]);
   });
 
-  it('holds up what is queued behind an event only for so long when it cannot be put on record', async () => {
+  it('holds up nothing behind an event that cannot be put on record, and ends it in time', async () => {
     const methods = createMethods(mongoose);
     const sent: string[] = [];
     service = createAgentTriggerService({
@@ -256,8 +296,9 @@ describe('durable trigger delivery integration', () => {
     const first = await enqueue('first');
     await enqueue('second');
     await until(async () => (await service!.getDelivery(first))?.lastError != null);
+    await until(async () => sent.length === 2);
+    expect(sent).toEqual(['first', 'second']);
     expect(await service.getDelivery(first)).toMatchObject({ status: 'pending' });
-    expect(sent).toHaveLength(1);
 
     const now = new Date();
     const { AgentTriggerDelivery } = mongoose.models;
@@ -270,13 +311,109 @@ describe('durable trigger delivery integration', () => {
         { status: 'pending' },
         { $set: { availableAt: now, claimAvailableAt: now } },
       );
-      return sent.length === 2;
+      return (await service!.getDelivery(first))?.status === 'dead';
     });
     expect(await service.getDelivery(first)).toMatchObject({
       status: 'dead',
       lastError: { code: 'REFUSED' },
     });
     expect(sent).toHaveLength(2);
+  });
+
+  it('wakes what waits for a place when one frees', async () => {
+    const methods = createMethods(mongoose);
+    let freed: PlaceFreedListener | undefined;
+    const wake = jest.spyOn(methods, 'wakeParkedAgentTriggerDeliveries');
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      subscribePlaceFreed: (listener) => {
+        freed = listener;
+        return () => undefined;
+      },
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const owner = new mongoose.Types.ObjectId().toString();
+    const mayStart = async () => true;
+    freed?.(owner, mayStart);
+    expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner, mayStart }));
+  });
+
+  describe('events that arrive as the line fills up', () => {
+    const key = 'subscription-1';
+    let owner: string;
+
+    const send = (id: string, gather = false) => {
+      const { event, target, input } = envelope();
+      return service!.enqueue(
+        createAgentTriggerEnvelope({
+          mode: 'fire',
+          requestId: id,
+          deliveryId: id,
+          receivedAt: 20,
+          principal: { id: owner, tenantId: 'tenant-1' },
+          target: { agentId: target.agentId },
+          event: { ...event, id, source: { id: key, type: SUBSCRIPTION_SOURCE } },
+          input,
+        }),
+        gather
+          ? { orderingKey: 'item', window: { key: 'item', ms: 600_000 } }
+          : { availableAt: new Date(Date.now() + 600_000) },
+      );
+    };
+
+    let settings: { maxWaiting: number; startWithinMinutes?: number };
+    const start = async (maxWaiting: number, limits = {}) => {
+      settings = { maxWaiting, ...limits };
+      owner = new mongoose.Types.ObjectId().toString();
+      const methods = createMethods(mongoose);
+      service = createAgentTriggerService({
+        methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+        getEventRuns: async () => settings,
+      });
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    };
+
+    it('goes by the limits as they are now, not as they were at the start', async () => {
+      await start(1);
+      await send('one');
+      await expect(send('two')).rejects.toThrow(AgentTriggerQueueFullError);
+      settings = { maxWaiting: 2, startWithinMinutes: 5 };
+      await send('two');
+
+      const [one, two] = await mongoose.models.AgentTriggerDelivery.find({ user: owner })
+        .sort({ _id: 1 })
+        .lean<Array<{ availableAt: Date; wait: { by: Date } }>>();
+      expect(one.wait.by.getTime() - one.availableAt.getTime()).toBe(60 * 60_000);
+      expect(two.wait.by.getTime() - two.availableAt.getTime()).toBe(5 * 60_000);
+    });
+
+    it('holds the limit for events that arrive at once', async () => {
+      await start(3);
+      const sent = await Promise.allSettled(Array.from({ length: 12 }, (_, n) => send(`at-${n}`)));
+
+      expect(sent.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+      expect(await mongoose.models.AgentTriggerDelivery.countDocuments({ user: owner })).toBe(3);
+    });
+
+    it('turns none away where runs need no place', async () => {
+      await start(1, { concurrentPerUser: 0, concurrent: 0 });
+
+      await expect(Promise.all([send('one'), send('two')])).resolves.toHaveLength(2);
+    });
+
+    it('still gathers events into a run that already waits', async () => {
+      await start(1);
+      const first = await send('first', true);
+
+      expect(await send('second', true)).toMatchObject({ replayed: false });
+      expect(await send('second', true)).toMatchObject({ replayed: true });
+      await expect(send('apart')).rejects.toThrow(AgentTriggerQueueFullError);
+      const root = await mongoose.models.AgentTriggerDelivery.findById(first.id).lean<{
+        batchMemberIds: unknown[];
+      }>();
+      expect(root?.batchMemberIds).toHaveLength(1);
+      expect(await mongoose.models.AgentTriggerDelivery.countDocuments({ user: owner })).toBe(2);
+    });
   });
 
   it('recovers an abandoned publication across two idle workers without a producer wake', async () => {

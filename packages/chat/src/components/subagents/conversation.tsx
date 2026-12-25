@@ -80,7 +80,11 @@ function ExternalEventTrigger({
     );
   } else {
     body = (
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
+      <Collapsible
+        open={expanded}
+        onOpenChange={setExpanded}
+        className="[--collapsible-duration:0.2s] [--collapsible-ease:cubic-bezier(0.23,1,0.32,1)]"
+      >
         <CollapsibleTrigger asChild>
           <Button type="button" variant="disclosure" size="bare">
             <SystemEventHeader
@@ -92,7 +96,7 @@ function ExternalEventTrigger({
             <span className="sr-only">{details.occurredAt}</span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent>
+        <CollapsibleContent motion="height" className="overflow-hidden">
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <dt>{localize('com_ui_subagent_event_type')}</dt>
             <dd className="text-text-primary break-words">{details.eventType}</dd>

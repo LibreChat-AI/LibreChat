@@ -251,17 +251,25 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
   options: {
     original: Buffer;
     provider?: ProviderImage;
+    parent?: Buffer;
     labelled: boolean;
     toolName: string;
     setting?: ImageGenerationSetting;
   },
 ): Promise<T> {
-  const { provider, ...rest } = options;
-  const [finished, original] = await Promise.all([
+  const { provider, parent, ...rest } = options;
+  const [finished, original, source] = await Promise.all([
     describeOrKeep(image.buffer),
     describeOrKeep(provider?.buffer ?? options.original),
+    parent && describeOrKeep(parent),
   ]);
-  const signed = await signImage({ ...rest, image: finished, original, provider });
+  const signed = await signImage({
+    ...rest,
+    image: finished,
+    original,
+    provider,
+    parent: source,
+  });
   return signed ? { ...image, buffer: signed, bytes: signed.length } : image;
 }
 
@@ -279,6 +287,8 @@ export async function prepareGeneratedImage(
     toolName?: string;
     /** The image service's own bytes, when the tool changed them before returning. */
     provider?: ProviderImage;
+    /** The picture an area edit was made from, named as the parent in the signed record. */
+    parent?: Buffer;
     resize: (
       buffer: Buffer,
       resolution: ImageGenerationResolution,
@@ -316,6 +326,7 @@ export async function prepareGeneratedImage(
     toolName,
     original: inputBuffer,
     provider: options.provider,
+    parent: options.parent,
     labelled: watermarkActive,
     setting: configuredSetting,
   });

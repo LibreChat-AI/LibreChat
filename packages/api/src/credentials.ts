@@ -506,7 +506,9 @@ export function isLegacyCredential(name: CredentialName, value: string | undefin
     return false;
   }
 
-  return legacyCredentialFingerprints[name]?.includes(fingerprintCredential(value)) ?? false;
+  /** The storage key and IV are hex, which is the same key in either case. */
+  const key = name === 'CREDS_KEY' || name === 'CREDS_IV' ? value.toLowerCase() : value;
+  return legacyCredentialFingerprints[name]?.includes(fingerprintCredential(key)) ?? false;
 }
 
 export function getLegacyCredentialNames(env: NodeJS.ProcessEnv = process.env): CredentialName[] {

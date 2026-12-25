@@ -317,19 +317,52 @@ it(
 );
 
 it(
-  'ends a message whose user lost the sign-in before it ran, and says where to sign in',
+  'ends a message whose user lost the sign-in before it ran, and keeps the reason and link across prepare retries',
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
     const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${admitted.body.runId}/response/prepare`;
     requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
-    const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
-      .send({ fence: lease.fence })
-      .expect(200);
+    const { body } = await post(prepare).send({ fence: lease.fence }).expect(200);
 
     expect(body).not.toHaveProperty('apiKey');
     expect(body).toMatchObject({
       signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: false,
+        signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+        snapshot: { status: 'failed', failureCode: 'background_sign_in_required' },
+      },
+    });
+
+    // A second prepare before planning (for example after a gateway restart) keeps the sign-in link.
+    const { body: again } = await post(prepare).send({ fence: lease.fence }).expect(200);
+    expect(again).not.toHaveProperty('apiKey');
+    expect(again).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: false,
+        signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+        snapshot: { status: 'failed', failureCode: 'background_sign_in_required' },
+      },
+    });
+
+    // A run cancelled by the user still ends as cancelled without a sign-in link.
+    await link('U2', users[1]);
+    const stopEvent = event('U2', 'Ev-U2-cancel');
+    const stopped = await post('runs').send(stopEvent).expect(201);
+    const { body: stopLease } = await post('runs/claim').send({ owner: 'worker-2' }).expect(200);
+    await post(`runs/${stopped.body.runId}/cancel`)
+      .send({ actor: stopEvent.actor, revision: 'revision-1', externalChannelId: 'C1' })
+      .expect(202);
+    const { body: cancelled } = await post(`runs/${stopped.body.runId}/response/prepare`)
+      .send({ fence: stopLease.fence })
+      .expect(200);
+    expect(cancelled).not.toHaveProperty('signInUrl');
+    expect(cancelled).toMatchObject({
       settled: {
         state: 'delivering',
         cancellationRequested: true,

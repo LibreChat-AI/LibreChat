@@ -31,12 +31,11 @@ export const SLACK_CHANNEL_BOT_EVENTS = [
   'reaction_added',
   'reaction_removed',
 ] as const;
-/** Slack sends these only for agent sessions, which only an app declared as an agent can open. */
-export const SLACK_CHANNEL_SESSION_EVENTS = [
-  'agent_session_stopped',
-  'assistant_thread_started',
-  'assistant_thread_context_changed',
-] as const;
+/**
+ * Slack sends these only for agent sessions, which only an app declared as an agent can open. It
+ * refuses a manifest that asks for the older `assistant_thread_*` events beside `agent_view`.
+ */
+export const SLACK_CHANNEL_SESSION_EVENTS = ['agent_session_stopped'] as const;
 
 /** The bot scopes a Slack app needs under the deployment's native-sessions setting. */
 export function slackBotScopes(nativeSessions: boolean): string[] {

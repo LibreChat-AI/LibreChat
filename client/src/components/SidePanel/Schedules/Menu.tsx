@@ -69,7 +69,7 @@ export default function Menu({
               <Button
                 ref={deleteRef}
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="icon-button-sm"
                 disabled={busy}
                 aria-label={localize('com_ui_delete')}
@@ -100,7 +100,7 @@ export default function Menu({
             ) : (
               <Play className="size-4" aria-hidden="true" />
             )}
-            {localize('com_ui_schedule_run_now')}
+            <span className="max-md:sr-only">{localize('com_ui_schedule_run_now')}</span>
           </Button>
         </>
       )}

@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
 import { logger, runAsSystem } from '@librechat/data-schemas';
+import type { AgentTriggerWait } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from './host';
+import type { StartGivenUp } from './wait';
+import {
+  waits,
+  waitOf,
+  expired,
+  heldBack,
+  PLACE_REFUSED,
+  START_EXPIRED,
+  STARTS_GIVEN_UP,
+  START_NO_CAPACITY,
+} from './wait';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { AgentTriggerDispatchError } from './dispatch';
@@ -162,6 +174,13 @@ export interface AgentTriggerDeliveryRecord {
   leaseBy?: string;
   leaseUntil?: Date;
   lastError?: AgentTriggerDeliveryFailure;
+  history?: ReadonlyArray<{
+    attempt: number;
+    outcome: 'succeeded' | 'retry' | 'dead';
+    error?: Pick<AgentTriggerDeliveryFailure, 'certainty'>;
+  }>;
+  /** How long its run may wait to start. */
+  wait?: AgentTriggerWait;
   handling?: {
     status: 'started' | 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
     conversationId: string;
@@ -187,6 +206,8 @@ export interface AgentTriggerOrderingBlock {
   availableAt: Date;
   leaseUntil?: Date;
   reason?: 'active_handling';
+  startBy?: Date;
+  parked?: true;
 }
 
 export interface AgentTriggerDeliveryStore {
@@ -207,6 +228,7 @@ export interface AgentTriggerDeliveryStore {
     workerId: string;
     claimToken: string;
     availableAt: Date;
+    wait?: AgentTriggerWait;
   }) => Promise<boolean>;
   beginAttempt: (input: {
     id: string;
@@ -221,6 +243,7 @@ export interface AgentTriggerDeliveryStore {
     attempt: number;
     availableAt: Date;
     completionSettleUntil?: Date;
+    wait?: AgentTriggerWait;
   }) => Promise<boolean | 'expedited'>;
   complete: (input: {
     id: string;
@@ -240,6 +263,7 @@ export interface AgentTriggerDeliveryStore {
     attempt: number;
     error: AgentTriggerDeliveryFailure;
     availableAt: Date;
+    wait?: AgentTriggerWait;
   }) => Promise<boolean>;
   dead: (input: {
     id: string;
@@ -263,6 +287,9 @@ export interface AgentTriggerDeliveryEngineOptions {
   /** Ceiling for the poll interval while the queue stays empty; any wake or claimed
    *  delivery snaps polling back to `tickMs`, so only true idleness ever waits this long. */
   maxIdleTickMs?: number;
+  /** How long a run nobody waits on in person may wait to start. Unset, such a delivery is
+   *  refused, retried and given up like any other. */
+  startWithinMs?: () => Promise<number>;
   /** How long a dead-lettered delivery is kept for review before it expires; unset keeps it until an operator acts. */
   deadLetterRetentionMs?: number;
 }
@@ -286,6 +313,8 @@ export interface AgentTriggerDeliveryEngineDeps {
     envelope: unknown,
     failure: AgentTriggerDeliveryFailure,
   ) => Promise<void>;
+  /** Called when a delivery was put aside until a place frees. */
+  onParked?: () => void;
   now?: () => Date;
   random?: () => number;
   workerId?: string;
@@ -341,6 +370,17 @@ function failure(error: unknown, attemptedAt: Date): AgentTriggerDeliveryFailure
     message: error instanceof Error ? error.message : String(error),
     certainty: 'definite',
     retryable: true,
+    attemptedAt,
+  };
+}
+
+/** Why a delivery is dead whose run was given up at its latest start. */
+function givenUp(code: StartGivenUp, attemptedAt: Date): AgentTriggerDeliveryFailure {
+  return {
+    code,
+    message: 'The run did not start before its latest start',
+    certainty: 'definite',
+    retryable: false,
     attemptedAt,
   };
 }
@@ -410,6 +450,14 @@ function isRuntimeReadinessDeferral(error: unknown): boolean {
   return error instanceof AgentTriggerExecutionError && error.deferWithoutAttempt;
 }
 
+/** What a deferred delivery's own wait goes by: the run it comes after, going or still waiting. */
+function laneBlock(error: unknown, notReady: boolean): Parameters<typeof heldBack>[1] {
+  if (error instanceof AgentTriggerExecutionError && error.startBy != null) {
+    return { startBy: error.startBy };
+  }
+  return notReady ? { reason: 'active_handling' } : {};
+}
+
 /** Durable, lease-fenced delivery runner shared by every trusted event source. */
 export function createAgentTriggerDeliveryEngine(
   deps: AgentTriggerDeliveryEngineDeps,
@@ -421,6 +469,7 @@ export function createAgentTriggerDeliveryEngine(
   const retryBaseMs = positiveInteger(options.retryBaseMs, DEFAULT_RETRY_BASE_MS, 'retryBaseMs');
   const retryCapMs = positiveInteger(options.retryCapMs, DEFAULT_RETRY_CAP_MS, 'retryCapMs');
   const tickMs = positiveInteger(options.tickMs, DEFAULT_TICK_MS, 'tickMs');
+  const startWithinMs = options.startWithinMs;
   const deadLetterRetentionMs =
     options.deadLetterRetentionMs == null
       ? undefined
@@ -475,7 +524,12 @@ export function createAgentTriggerDeliveryEngine(
         left > 0 ? Math.min(Math.max(elapsed, SETTLE_RETRY_MS), left) : SETTLE_RETRY_CAP_MS;
       const availableAt = new Date(failedAt + delay);
       noteEligibleAt(availableAt);
-      await deps.store.retry({ ...claim, error: recorded, availableAt });
+      await deps.store.retry({
+        ...claim,
+        error: recorded,
+        availableAt,
+        ...(delivery.wait != null && { wait: delivery.wait }),
+      });
       return;
     }
     const settledAt = now();
@@ -491,7 +545,8 @@ export function createAgentTriggerDeliveryEngine(
       }),
     });
     if (deadLettered) {
-      logger.error('[agent-triggers] delivery dead-lettered', {
+      const level = STARTS_GIVEN_UP.has(recorded.code) ? 'info' : 'error';
+      logger[level]('[agent-triggers] delivery dead-lettered', {
         deliveryKey: delivery.deliveryKey,
         attempt,
         code: recorded.code,
@@ -500,31 +555,46 @@ export function createAgentTriggerDeliveryEngine(
     }
   };
 
+  /**
+   * Decides that no run will come for a delivery whose attempts surely started none. The
+   * decision is stored before anything acts on it: whichever server claims the delivery next, also
+   * after a crash, only settles it.
+   */
+  const giveUp = async (
+    delivery: AgentTriggerDeliveryRecord,
+    attempt: number,
+    wait: AgentTriggerWait | undefined,
+    code: StartGivenUp,
+  ): Promise<void> => {
+    const at = now();
+    noteEligibleAt(at);
+    await deps.store.retry({
+      id: delivery.id,
+      workerId,
+      claimToken: delivery.claimToken,
+      attempt,
+      error: givenUp(code, at),
+      availableAt: at,
+      ...(wait != null && { wait }),
+    });
+  };
+
   const processDelivery = async (delivery: AgentTriggerDeliveryRecord): Promise<void> => {
     const userId = String(delivery.user);
+    const windowMs =
+      startWithinMs != null && delivery.requiredWorkerCapability == null && waits(delivery.envelope)
+        ? await startWithinMs()
+        : undefined;
+    /** What a release of a waiting delivery writes back, so that it keeps its turn. */
+    const kept = (): { wait?: AgentTriggerWait } =>
+      windowMs == null ? {} : { wait: waitOf(delivery, now().getTime(), windowMs) };
     if (cancelledUsers.has(userId)) {
       await deps.store.release({
         id: delivery.id,
         workerId,
         claimToken: delivery.claimToken,
         availableAt: now(),
-      });
-      return;
-    }
-
-    const block = await deps.store.findEarlierUnsettled(delivery);
-    if (block != null) {
-      const recheckAt =
-        now().getTime() +
-        (block.reason === 'active_handling' ? ACTIVE_HANDLING_RECHECK_MS : ORDERING_RECHECK_MS);
-      const nextCheck =
-        block.leaseUntil == null ? Math.max(recheckAt, block.availableAt.getTime()) : recheckAt;
-      noteEligibleAt(new Date(nextCheck));
-      await deps.store.release({
-        id: delivery.id,
-        workerId,
-        claimToken: delivery.claimToken,
-        availableAt: new Date(nextCheck),
+        ...kept(),
       });
       return;
     }
@@ -541,12 +611,49 @@ export function createAgentTriggerDeliveryEngine(
       return;
     }
 
+    const code = windowMs == null ? undefined : expired(delivery, now().getTime());
+    if (code != null) {
+      await giveUp(delivery, delivery.attempts, kept().wait, code);
+      return;
+    }
+
+    const block = await deps.store.findEarlierUnsettled(delivery);
+    if (block != null) {
+      const recheckAt =
+        now().getTime() +
+        (block.reason === 'active_handling' || block.parked
+          ? ACTIVE_HANDLING_RECHECK_MS
+          : ORDERING_RECHECK_MS);
+      // A parked delivery is woken early, and only one that waits itself is woken after it.
+      const sleeps = block.leaseUntil == null && (windowMs != null || !block.parked);
+      const nextCheck = sleeps ? Math.max(recheckAt, block.availableAt.getTime()) : recheckAt;
+      noteEligibleAt(new Date(nextCheck));
+      await deps.store.release({
+        id: delivery.id,
+        workerId,
+        claimToken: delivery.claimToken,
+        availableAt: new Date(nextCheck),
+        ...(windowMs != null && {
+          wait: heldBack(waitOf(delivery, now().getTime(), windowMs), block, {
+            now: now().getTime(),
+            next: new Date(nextCheck),
+            windowMs,
+          }),
+        }),
+      });
+      if (windowMs != null && block.parked) {
+        deps.onParked?.();
+      }
+      return;
+    }
+
     if (stopped) {
       await deps.store.release({
         id: delivery.id,
         workerId,
         claimToken: delivery.claimToken,
         availableAt: now(),
+        ...kept(),
       });
       return;
     }
@@ -557,6 +664,7 @@ export function createAgentTriggerDeliveryEngine(
         workerId,
         claimToken: delivery.claimToken,
         availableAt: now(),
+        ...kept(),
       });
       return;
     }
@@ -603,6 +711,37 @@ export function createAgentTriggerDeliveryEngine(
         const deletionRejected = isAccountDeletionDeferral(error);
         const runtimeNotReady = isRuntimeReadinessDeferral(error);
         if (
+          windowMs != null &&
+          error instanceof AgentTriggerExecutionError &&
+          error.code === PLACE_REFUSED
+        ) {
+          const wait: AgentTriggerWait = {
+            ...waitOf(delivery, attemptedAt.getTime(), windowMs),
+            refusedAt: attemptedAt,
+          };
+          if (wait.by.getTime() <= attemptedAt.getTime()) {
+            await giveUp(delivery, attempt, wait, START_NO_CAPACITY);
+            return;
+          }
+          noteEligibleAt(wait.by);
+          const parked = await deps.store.defer({
+            id: delivery.id,
+            workerId,
+            claimToken: delivery.claimToken,
+            attempt,
+            availableAt: wait.by,
+            wait: { ...wait, clear: attempt - 1, parkedUntil: wait.by },
+          });
+          if (parked) {
+            deps.onParked?.();
+            logger.info('[agent-triggers] delivery waits for a free place', {
+              deliveryKey: delivery.deliveryKey,
+              startBy: wait.by.toISOString(),
+            });
+          }
+          return;
+        }
+        if (
           error instanceof AgentTriggerDeliveryDeferredError ||
           deletionCancelled ||
           deletionRejected ||
@@ -628,6 +767,14 @@ export function createAgentTriggerDeliveryEngine(
               error.deferUntil != null && {
                 completionSettleUntil: error.deferUntil,
               }),
+            /** A conversation that is busy, or not started yet, is no lack of a place. */
+            ...(windowMs != null && {
+              wait: heldBack(
+                waitOf(delivery, attemptedAt.getTime(), windowMs),
+                laneBlock(error, runtimeNotReady),
+                { now: attemptedAt.getTime(), next: availableAt, windowMs },
+              ),
+            }),
           });
           if (deferred) {
             let reason = 'pre_dispatch';
@@ -646,6 +793,15 @@ export function createAgentTriggerDeliveryEngine(
           }
           return;
         }
+        if (
+          windowMs != null &&
+          error instanceof AgentTriggerExecutionError &&
+          error.code === START_EXPIRED
+        ) {
+          const wait = waitOf(delivery, attemptedAt.getTime(), windowMs);
+          await giveUp(delivery, attempt, wait, START_EXPIRED);
+          return;
+        }
         const recorded = normalizeFailure(failure(error, attemptedAt));
         if (!recorded.retryable || attempt >= maxAttempts) {
           await settleFailure(delivery, attempt, recorded);
@@ -660,6 +816,7 @@ export function createAgentTriggerDeliveryEngine(
           attempt,
           error: recorded,
           availableAt,
+          ...kept(),
         });
         if (retrying) {
           logger.warn('[agent-triggers] delivery scheduled for retry', {
@@ -705,6 +862,7 @@ export function createAgentTriggerDeliveryEngine(
           attempt,
           error: recorded,
           availableAt,
+          ...kept(),
         });
         if (retrying) {
           logger.warn(

@@ -228,6 +228,12 @@ it.each([undefined, '', '{}', 'null', '{"output":1}', 'not json'])(
   },
 );
 
+it('keeps what the part before a pause went without', () => {
+  const skipped = [{ server: 'files', status: 'mcp_reauth_required' as const }];
+  const before = { ...response([], 1, '1'), mcp: skipped };
+  expect(combineResponseSegments(before, response([], 1, '1'), 'intent').mcp).toEqual(skipped);
+});
+
 it('keeps output IDs unique even when independent segments generate the same message ID', () => {
   const combined = combineResponseSegments(
     response([message('same', 'Before')], 1, '0.1'),

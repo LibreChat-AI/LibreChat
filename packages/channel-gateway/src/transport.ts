@@ -61,6 +61,12 @@ export function lastingRefusal(error: unknown): ChannelRunRefusal | undefined {
   if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'start_refused';
 }
 
+/** LibreChat's refusals of an admission that sending the event again does not change. */
+export const ADMISSION_REFUSALS: ReadonlySet<string> = new Set([
+  'invalid_channel_event',
+  'channel_actor_mismatch',
+  'channel_thread_context_disabled',
+]);
 const keyChanged = 'api_key_authority_changed';
 const requestChanged = 'idempotency_conflict';
 /** Refusals a caller may act on; any other code stays hidden. */
@@ -136,8 +142,10 @@ export class ServiceClient {
         if (
           (response.status === 403 && name === 'channel_link_required') ||
           (response.status === 409 && name === 'trace_unavailable') ||
+          (response.status === 409 && name === 'event_conflict') ||
+          (response.status === 409 && name === 'run_action_unavailable') ||
           (response.status === 429 && namedLimits.has(name)) ||
-          (response.status < 500 && namedRefusals.has(name))
+          (response.status < 500 && (namedRefusals.has(name) || ADMISSION_REFUSALS.has(name)))
         )
           code = name;
         if (

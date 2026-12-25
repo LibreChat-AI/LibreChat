@@ -48,6 +48,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
+import { MCP_NOT_READY_MESSAGE, AgentRunBalanceError } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
@@ -57,7 +58,6 @@ import { stoppedOutput, stoppedResponse } from './segments';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
-import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { bufferSubagentUpdate } from '../aggregation';
@@ -259,6 +259,8 @@ async function fixture(
       });
       const runtime = createResponseExecutionRuntime(req, res, {
         describeFailure: (error) => failure.describe(error, []),
+        failureReason: (error) => failure.reason(error),
+        getAgentApiKeyById: db.getAgentApiKeyById,
         getMessage: db.getMessage,
         jobs: GenerationJobManager,
       });
@@ -2175,6 +2177,44 @@ describe('a stopped run keeps its output', () => {
     expect((await f.readUntil(created.body.id, 'failed')).body.output).toEqual([]);
     expect(await rows()).toEqual([]);
   });
+
+  const empty = () => new AgentRunBalanceError();
+  it.each([
+    ['a channel run', 'channel:0123456789abcdef', 'channel_run', empty, 'insufficient_quota'],
+    ['a run with an ordinary key', 'channel:0123456789abcdef', undefined, empty, undefined],
+    ['another caller’s run', 'caller-key', undefined, empty, undefined],
+    [
+      'a channel run whose error has no text to read',
+      'channel:0123456789abcdef',
+      'channel_run',
+      () => Object.assign(new Error(), { message: 42 }),
+      undefined,
+    ],
+  ] as const)(
+    'stores why %s failed only where a channel words it',
+    async (_case, name, kind, thrown, reason) => {
+      const f = await fixture();
+      const read = db.getAgentApiKeyById;
+      if (kind)
+        jest.spyOn(db, 'getAgentApiKeyById').mockImplementation(async (keyId, userId) => {
+          const key = await read(keyId, userId);
+          return key && { ...key, binding: { kind, id: 'channel/run' } };
+        });
+      f.setGenerate(async () => {
+        throw thrown();
+      });
+      const created = await f.client
+        .post('/api/agents/v1/responses')
+        .auth(f.credential.key, { type: 'bearer' })
+        .set('Idempotency-Key', name)
+        .send({ model: 'agent', input: 'Fail', background: true, store: true });
+
+      expect((await f.readUntil(created.body.id, 'failed')).body.reason).toBeUndefined();
+      const owner = { userId: String(user._id), tenantId };
+      const stored = await scoped(() => storage.read(owner, created.body.id));
+      expect(JSON.parse(stored?.responseJSON ?? '{}').reason).toBe(reason);
+    },
+  );
 
   const beforePause: OutputItem[] = [
     {

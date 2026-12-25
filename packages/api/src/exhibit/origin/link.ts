@@ -2,6 +2,7 @@ import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { SlotGrant, SlotTicket, ViewGrant } from './token';
 import type { ContentAddress, Shown } from './content';
+import { isLegacyCredential } from '../../credentials';
 import { resolveArtifactOrigin } from './address';
 import { createViewTokens } from './token';
 import { contentOf } from './content';
@@ -45,8 +46,12 @@ export const configuredOrigin = (
     appUrls: [env.DOMAIN_CLIENT, env.DOMAIN_SERVER].filter(isUrl),
   });
 
+/** A retired default is not this server's own key, so it neither signs nor opens an address. */
+const ownKey = (key?: string): string | undefined =>
+  isLegacyCredential('CREDS_KEY', key) ? undefined : key;
+
 export const configuredTokens = (env: OriginEnv): ReturnType<typeof createViewTokens> =>
-  createViewTokens({ current: env.CREDS_KEY, previous: env.CREDS_KEY_PREVIOUS });
+  createViewTokens({ current: ownKey(env.CREDS_KEY), previous: ownKey(env.CREDS_KEY_PREVIOUS) });
 
 /** The caller checks access first. It is checked again each time the address is used. */
 export function createViewLinks(env: OriginEnv): ViewLinks {

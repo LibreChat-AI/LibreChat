@@ -386,7 +386,10 @@ describe('SlackClient', () => {
         threadTs: '123.456',
         status: 'processing',
       }),
-    ).rejects.toMatchObject({ outcome: 'permanent' });
+    ).rejects.toMatchObject({
+      outcome: 'permanent',
+      platform: 'missing_agent_session_stopped_event_subscription',
+    });
   });
 
   test.each([

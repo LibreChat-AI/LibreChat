@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState, useLayoutEffect } from 'react';
-import { useAtom } from 'jotai';
+import { useCallback, useEffect, useMemo, useState, useLayoutEffect } from 'react';
+import { useAtom, useAtomValue } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
+import { submissionByIndex, isSubmittingFamily } from '@librechat/chat/react';
 import {
   useParams,
   useLocation,
@@ -13,12 +13,13 @@ import {
 } from 'react-router-dom';
 import {
   Constants,
+  QueryKeys,
   EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
-import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
+import type { TPreset, TMessage, TAgentsMap, TSubmission } from 'librechat-data-provider';
 import {
   defaultSpecAwaitsAgents,
   mergeQuerySettingsWithSpec,
@@ -52,9 +53,11 @@ import {
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
 import { hasRetiredSavedSpec, removeConvoFromAllQueries } from '~/utils/convos';
+import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import useChatTitle from '~/hooks/Conversations/useChatTitle';
 import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
+import useResetNewConvo from '~/hooks/useResetNewConvo';
 import useMissingHistory from './useMissingHistory';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
@@ -85,7 +88,7 @@ export default function ChatRoute() {
   const index = 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const { conversationId = '' } = useParams();
-  const { key } = useLocation();
+  const { key, state: locationState } = useLocation();
   const navigationType = useNavigationType();
   const projectIdParam = searchParams.get('projectId');
   const projectsAccess = useProjectsAccess();
@@ -95,8 +98,10 @@ export default function ChatRoute() {
     !projectsOff && isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
   usePrefetchConversationMessages(conversationId, isAuthenticated);
-  const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
+  const { hasSetConversation, conversation, setConversation } =
+    store.useCreateConversationAtom(index);
   const [submission, setSubmission] = useAtom(submissionByIndex(index));
+  const isSubmitting = useAtomValue(isSubmittingFamily(index));
   const started = submission != null && Object.keys(submission).length > 0;
   /** History navigation changes the route without running the sidebar's conversation setter.
    * Only a route change may request reconciliation: a newly submitted conversation can acquire
@@ -160,7 +165,8 @@ export default function ChatRoute() {
    * `retry: false`, so treating any error as "gone" would unscope a valid project on
    * a single blip.
    */
-  const projectNotFound = projectQuery.isError && isNotFoundError(projectQuery.error);
+  const projectNotFound =
+    projectQuery.isError && !projectQuery.isFetching && isNotFoundError(projectQuery.error);
   /**
    * Trust the scope when the project resolves to itself, and keep showing it through
    * transient errors via React Query's retained data — but never for a project that
@@ -184,9 +190,38 @@ export default function ChatRoute() {
       (Boolean(chatProjectId) &&
         (projectNotFound || (projectQuery.isSuccess && projectQuery.data?._id !== chatProjectId))));
 
+  /** A new chat with a turn on screen is not a blank draft: starting it over would discard what
+   * the person typed and attached, so a change in what is known about its project never does. */
+  const holdsTurn = useCallback(
+    () => !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO])?.length,
+    [queryClient],
+  );
+
+  /** Opening `/c/new` asks for a new chat, so a turn kept from earlier does not come with it. It
+   * stays through Back and Forward, the route's own address rewrites, which replace the entry, a
+   * switch of model, preset or agent, and a window opened over the chat. */
+  const resetNewConvo = useResetNewConvo();
+  const opened =
+    conversationId === Constants.NEW_CONVO &&
+    navigationType === NavigationType.Push &&
+    !locationState?.inPlace &&
+    !EDITOR_PARAMS.some((param) => searchParams.has(param));
+  useLayoutEffect(() => {
+    if (opened && !isSubmitting && holdsTurn()) {
+      resetNewConvo();
+    }
+    // Only a new history entry opens a chat; later changes to the same entry do not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
   useEffect(() => {
     if (!projectScopeMissing) {
       return;
+    }
+    if (holdsTurn()) {
+      setConversation((current) =>
+        current?.chatProjectId === projectIdParam ? { ...current, chatProjectId: null } : current,
+      );
     }
     setSearchParams(
       (params) => {
@@ -194,9 +229,49 @@ export default function ChatRoute() {
         next.delete('projectId');
         return next;
       },
-      { replace: true },
+      { replace: true, state: locationState },
     );
-  }, [projectScopeMissing, setSearchParams]);
+  }, [
+    projectScopeMissing,
+    projectIdParam,
+    holdsTurn,
+    setConversation,
+    setSearchParams,
+    locationState,
+  ]);
+
+  /** While a turn is on screen the chat holds its project and the address follows it, so a
+   * history step or a deleted project never sends it anywhere other than what shows. */
+  useEffect(() => {
+    const isDraft =
+      conversationId === Constants.NEW_CONVO &&
+      conversation?.conversationId === Constants.NEW_CONVO;
+    const held = conversation?.chatProjectId ?? null;
+    if (!isDraft || isSubmitting || held === projectIdParam || !holdsTurn()) {
+      return;
+    }
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        if (held == null) {
+          next.delete('projectId');
+        } else {
+          next.set('projectId', held);
+        }
+        return next;
+      },
+      { replace: true, state: locationState },
+    );
+  }, [
+    locationState,
+    conversationId,
+    conversation?.conversationId,
+    conversation?.chatProjectId,
+    isSubmitting,
+    projectIdParam,
+    holdsTurn,
+    setSearchParams,
+  ]);
 
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
     enabled:
@@ -265,8 +340,9 @@ export default function ChatRoute() {
     const draftProjectMismatch = verifiedChatProjectId
       ? conversation?.chatProjectId !== verifiedChatProjectId
       : conversation?.chatProjectId != null;
+    const keepsTurn = holdsTurn();
     const newConvoNeedsInit =
-      isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch));
+      isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch && !keepsTurn));
     const shouldSetConvo =
       (startupConfig &&
         // So hasAgentAccess has a definitive value in useNewConvo

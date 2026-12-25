@@ -162,6 +162,14 @@ describe('Slack message normalization', () => {
       admission: { input: 'hello' },
     });
   });
+  test.each(['thread_broadcast', 'me_message'])(
+    'reads a direct message a person sent as %s',
+    (subtype) => {
+      expect(
+        normalize({ type: 'message', channel_type: 'im', text: 'hello', subtype }),
+      ).toMatchObject({ kind: 'message', admission: { input: 'hello' } });
+    },
+  );
   test.each([
     { user: undefined },
     { user: 'B1' },
@@ -169,12 +177,17 @@ describe('Slack message normalization', () => {
     { subtype: 'message_changed' },
     { subtype: 'bot_message' },
     { type: 'message', channel_type: 'channel' },
-    { text: '<@B1> ' },
     { channel: undefined },
     { ts: undefined },
   ])('ignores bot, subtype, unrelated or incomplete message %p', (event) =>
     expect(normalize(event)).toBeNull(),
   );
+  test('keeps a bare mention, and leaves the mention of the bot out of a direct message', () => {
+    expect(normalize({ text: '<@B1> ' })).toMatchObject({ admission: { input: '' } });
+    expect(normalize({ type: 'message', channel_type: 'im', text: '<@B1> hello' })).toMatchObject({
+      admission: { input: 'hello' },
+    });
+  });
   describe('a native Stop from a workspace in an organization', () => {
     const stop = (overrides: object = {}, event: object = {}) => ({
       ...envelope({

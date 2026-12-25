@@ -49,12 +49,13 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   const popoverClass = popoverClassName ?? inheritedPopoverClass;
   const searchable = searchValue != null || !!onSearch || !!combobox;
   /** Submenus open toward the inline end, away from the sidebar, in either direction;
-   *  Ariakit also derives the open/close arrow keys from this physical side. */
+   *  Ariakit also derives the open/close arrow keys from this physical side. The root menu
+   *  opens under its button on the start edge, which `start` already mirrors right to left. */
   const direction = useDirection();
 
   const menuStore = Ariakit.useMenuStore({
     showTimeout: 100,
-    placement: inlineSide(direction, parent ? 'end' : 'start'),
+    placement: parent ? inlineSide(direction, 'end') : 'bottom-start',
     defaultOpen: defaultOpen,
     setOpen: onOpenChange,
   });
@@ -69,6 +70,20 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   const nestedMenuStateClass = isOpen
     ? 'bg-surface-hover'
     : 'hover:bg-surface-hover data-[active-item]:bg-surface-hover';
+
+  /** A key typed in a submenu's search field is forwarded to the highlighted row, which
+   *  belongs to the field's list and not to the menu, so Ariakit does not close the submenu
+   *  on it. Before the caret reaches the start of the field, the arrow still moves it. */
+  const closeKey = inlineSide(direction, 'start') === 'left' ? 'ArrowLeft' : 'ArrowRight';
+  const handleCloseKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const { selectionStart, selectionEnd } = event.currentTarget;
+    if (!parent || event.key !== closeKey || selectionStart !== 0 || selectionEnd !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    menuStore.hide();
+  };
 
   const element = (
     <Ariakit.MenuProvider store={menuStore} values={values} setValues={onValuesChange}>
@@ -87,7 +102,6 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuButton>
       <Ariakit.Menu
-        open={isOpen}
         hideOnEscape={handleEscape}
         portal
         overlap
@@ -108,11 +122,13 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
           <SearchableContext.Provider value={searchable}>
             {searchable ? (
               <>
+                <ClearSearch onSearch={onSearch} />
                 <div className="sticky top-0 z-10 bg-inherit p-1">
                   <div className="relative">
                     <Ariakit.Combobox
                       autoSelect
                       render={combobox}
+                      onKeyDownCapture={handleCloseKey}
                       className={cn(
                         'peer flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
                         'sm:h-8 sm:text-sm',
@@ -143,6 +159,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     return (
       <Ariakit.ComboboxProvider
         resetValueOnHide
+        defaultOpen={defaultOpen}
         includesBaseElement={false}
         value={searchValue}
         setValue={onSearch}
@@ -154,6 +171,22 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
 
   return element;
 });
+
+/** Drops the typed search once its popup is gone. `resetValueOnHide` alone misses Escape and
+ *  the arrow back to the parent row when the popup animates: the search store stays open. */
+function ClearSearch({ onSearch }: Pick<CustomMenuProps, 'onSearch'>) {
+  const combobox = Ariakit.useComboboxContext();
+  const latest = React.useRef(onSearch);
+  latest.current = onSearch;
+  React.useEffect(
+    () => () => {
+      combobox?.resetValue();
+      latest.current?.('');
+    },
+    [combobox],
+  );
+  return null;
+}
 
 export const CustomMenuSeparator = React.forwardRef<HTMLHRElement, Ariakit.MenuSeparatorProps>(
   function CustomMenuSeparator(props, ref) {

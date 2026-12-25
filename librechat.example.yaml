@@ -539,7 +539,7 @@ interface:
   #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
-  #   # Schedules that run once. One whose time passed while the server was down still runs
+  #   # Schedules that run once. One that could not start in time still runs
   #   # up to `lateMinutes` later (0-10080), and is otherwise shown as missed. Finished
   #   # schedules leave Automations after `keepDays` (1-3650), which cannot be overridden per role or
   #   # user. They do not count toward `maxPerUser`.
@@ -550,6 +550,9 @@ interface:
   #   # Maximum occurrences concurrently passing readiness admission per replica (1-100).
   #   admissionConcurrency: 20
   #   fireConcurrency: 5
+  #   # How many minutes late a schedule may start while it waits for a free place; then it is missed (5-1440).
+  #   # A schedule that runs once goes by `once.lateMinutes` instead.
+  #   startWithinMinutes: 60
   #   # Maximum MCP readiness connections opened at once by one schedule admission (1-10).
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).
@@ -911,6 +914,14 @@ registration:
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
 #   imageGenerationMs: 300000 # each Stable Diffusion, image_gen_oai, or image_edit_oai request
+
+# Editing a selected area of an image with an agent's image tool.
+# auto (default): a mask for image_edit_oai, a marked copy of the image for gemini_image_gen.
+# marked: a marked copy for both. An OpenAI-compatible image server that rejects or ignores a mask
+#         needs this: under auto it is sent a mask, and ignoring it changes the whole image.
+# off: no area editing. A message that selects an area is refused.
+# imageEdit:
+#   area: auto
 
 # Newest violations kept per user in the general violation log.
 # violationLog:
@@ -1683,6 +1694,12 @@ endpoints:
   #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
   #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
   #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     #   concurrentPerUser: 2 # runs events may have going at once per person, apart from their chats; 0 for no limit (0 to 1000)
+  #     #   concurrent: 20   # the same for the whole deployment (0 to 10000)
+  #     #   # A run a person approved after a pause always goes on, even over these two limits, and counts toward them.
+  #     #   startWithinMinutes: 60 # how long an event's run waits for a free place before it is missed; 0 tries once (0 to 720)
+  #     #   maxWaiting: 50   # runs that may wait to start per subscription or API key; more events are skipped (1 to 10000)
+  #     #   maxWaitingPerUser: 200 # the same per person, over all their subscriptions and keys (1 to 100000)
   #     # Conditions a subscription may set on the events it acts on.
   #     # conditions:
   #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)

@@ -40,6 +40,7 @@ const {
   attachReplayStream,
   closeReconnectableStream,
   toClientResumeState,
+  rejectImageArea,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -810,6 +811,7 @@ router.post(
 router.post(
   '/chat/steer',
   chatConfigMiddleware,
+  rejectImageArea,
   rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
@@ -832,6 +834,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
+  rejectImageArea,
   rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
@@ -874,6 +877,7 @@ router.post(
 router.post(
   '/chat/queued-turns',
   chatConfigMiddleware,
+  rejectImageArea,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -887,6 +891,7 @@ router.post(
 router.post(
   ['/chat/queued-turns/v2', '/chat/queued-turns/v3'],
   chatConfigMiddleware,
+  rejectImageArea,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,

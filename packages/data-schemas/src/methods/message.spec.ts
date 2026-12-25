@@ -146,6 +146,22 @@ describe('Message Operations', () => {
     expect(stored.text).toBe(saves.find(Boolean)?.text);
   });
 
+  it('keeps the selected image area of a user message', async () => {
+    const imageEdit = {
+      file_id: 'source',
+      shapes: [{ type: 'rect' as const, x: 0, y: 0, width: 0.5, height: 0.5 }],
+    };
+    const params = { messageId: uuidv4(), conversationId: uuidv4(), text: 'A', imageEdit };
+    await saveMessage({ userId: 'writer' }, params);
+
+    const [stored] = await getMessages(
+      { user: 'writer', messageId: params.messageId },
+      CLIENT_MESSAGE_SELECT,
+    );
+
+    expect(stored.imageEdit).toEqual(imageEdit);
+  });
+
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();

@@ -37,6 +37,7 @@ const {
   bufferSubagentUpdate,
   getAttachmentOwnership,
   getProviderImage,
+  getEditSource,
   getImageAttachmentContent,
   enqueueMCPFileArtifacts,
   createMCPStreamAttachmentEmitter,
@@ -1029,6 +1030,8 @@ function createToolEndCallback({
               context: FileContext.image_generation,
               toolName: output.name,
               provider: getProviderImage(output.artifact),
+              editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1426,6 +1429,8 @@ function createResponsesToolEndCallback({
               context: FileContext.image_generation,
               toolName: output.name,
               provider: getProviderImage(output.artifact),
+              editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;

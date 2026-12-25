@@ -261,6 +261,8 @@ export type TFile = {
     runFile?: RunFileProvenance;
     codeOutput?: CodeOutputProvenance;
     mcpFileTransfer?: MCPFileTransferMetadata;
+    /** `file_id` of the image this one is an area edit of. */
+    editedFrom?: string;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the
