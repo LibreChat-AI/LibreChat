@@ -43,19 +43,19 @@ describe('CreatePromptButton', () => {
 
   it('opens the new prompt page in the workspace section', async () => {
     mount('/workspace/prompts', true);
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_create_prompt' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_prompt_new' }));
     expect(screen.getByTestId('where')).toHaveTextContent('/workspace/prompts?prompt=new');
   });
 
   it('opens the new prompt dialog beside the sidebar, keeping the route', async () => {
     mount('/c/new?projectId=p1', false);
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_create_prompt' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_prompt_new' }));
     expect(screen.getByTestId('where')).toHaveTextContent('/c/new?projectId=p1&promptId=new');
   });
 
   it('is absent without the create permission', () => {
     mockCanCreate = false;
     mount('/workspace/prompts', true);
-    expect(screen.queryByRole('button', { name: 'com_ui_create_prompt' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_prompt_new' })).not.toBeInTheDocument();
   });
 });

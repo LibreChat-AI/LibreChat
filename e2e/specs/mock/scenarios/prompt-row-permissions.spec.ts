@@ -163,7 +163,7 @@ test.describe('prompt row permissions', () => {
       await openPanel(page, 'prompts', 'Prompts');
       await expect(page.locator('#prompts-panel')).toBeVisible({ timeout: 20000 });
 
-      await page.getByRole('button', { name: 'Create Prompt' }).click();
+      await page.getByRole('button', { name: 'New prompt' }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);

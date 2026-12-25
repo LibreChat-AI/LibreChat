@@ -1,9 +1,9 @@
 import React, { useId, useState } from 'react';
-import { Plus } from 'lucide-react';
-import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
+import { FilterInput, OGDialogTrigger } from '@librechat/client';
 import { BookmarkContext, useBookmarkContext } from '~/Providers/BookmarkContext';
 import { ErrorCard, PanelContent, PanelHeader } from '~/components/ui';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
 import { BookmarkEditDialog } from '~/components/Bookmarks';
 import BookmarkCardSkeleton from './BookmarkCardSkeleton';
 import useBookmarkMoves from './useBookmarkMoves';
@@ -42,20 +42,9 @@ const BookmarkTable = ({
           action={
             <BookmarkEditDialog context="BookmarkTable" open={createOpen} setOpen={setCreateOpen}>
               <OGDialogTrigger asChild>
-                <TooltipAnchor
-                  description={localize('com_ui_bookmarks_new')}
-                  side="bottom"
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0"
-                      aria-label={localize('com_ui_bookmarks_new')}
-                      onClick={() => setCreateOpen(true)}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
+                <CreateButton
+                  label={localize('com_ui_bookmarks_new')}
+                  onClick={() => setCreateOpen(true)}
                 />
               </OGDialogTrigger>
             </BookmarkEditDialog>

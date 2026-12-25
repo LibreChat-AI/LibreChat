@@ -1,12 +1,13 @@
 import { useMemo, useState, useRef } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { DropdownPopup } from '@librechat/client';
+import { PenLine, Upload, Github } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, PenLine, Upload, Github } from 'lucide-react';
 import { isGitHubSkillImportEnabled } from 'librechat-data-provider';
-import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
 import GitHubSkillDialog from '../dialogs/GitHubSkillDialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { UploadSkillDialog } from '../dialogs';
@@ -25,8 +26,6 @@ export default function CreateSkillMenu() {
   const enabled = data != null && isGitHubSkillImportEnabled(data.interface?.skills);
   const githubRef = useRef<HTMLButtonElement>(null);
   const [githubOpen, setGithubOpen] = useState(false);
-
-  const createLabel = localize('com_ui_create_skill');
 
   const items: MenuItemProps[] = useMemo(() => {
     const actions: MenuItemProps[] = [
@@ -67,20 +66,7 @@ export default function CreateSkillMenu() {
         setIsOpen={setIsOpen}
         unmountOnHide={true}
         trigger={
-          <TooltipAnchor
-            description={createLabel}
-            side="bottom"
-            render={
-              <Ariakit.MenuButton
-                aria-label={createLabel}
-                render={
-                  <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" />
-                }
-              >
-                <Plus className="size-4" aria-hidden="true" />
-              </Ariakit.MenuButton>
-            }
-          />
+          <Ariakit.MenuButton render={<CreateButton label={localize('com_ui_skill_new')} />} />
         }
         items={items}
       />

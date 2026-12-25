@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
+import { cloneElement, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Clock, Plus } from 'lucide-react';
-import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
+import { Button, DropdownPopup } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
 import type { MenuItemProps } from '@librechat/client';
 import type { RefObject } from 'react';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
+import CreateButton from '~/components/Workspace/CreateButton';
 import { useLocalize } from '~/hooks';
 
 export type CreateTrigger = 'schedule' | ConnectionProvider;
@@ -35,7 +36,6 @@ interface CreateMenuProps {
   canEvents: boolean;
   canSetup: boolean;
   connections: readonly ConnectionChoice[];
-  labeled?: boolean;
   /** Compact `section-add` style used inside Agent Builder's Automations section. */
   compact?: boolean;
   /** Optional menuId override when mounted alongside another CreateMenu. */
@@ -60,7 +60,6 @@ export default function CreateMenu({
   canEvents,
   canSetup,
   connections,
-  labeled = false,
   compact = false,
   menuId = 'automations-create-menu',
   testId = 'automations-create-menu',
@@ -135,26 +134,24 @@ export default function CreateMenu({
   }
 
   const label = localize('com_ui_automations_new');
-  let triggerRender: React.ReactElement;
-  if (compact) {
-    triggerRender = <Button type="button" variant="section-add" size="xs" />;
-  } else if (labeled) {
-    triggerRender = <Button type="button" variant="outline" size="sm" />;
-  } else {
-    triggerRender = <Button type="button" variant="ghost" size="icon-button-sm" />;
-  }
-
-  const button = (
-    <Ariakit.MenuButton
-      ref={triggerRef}
-      data-testid={testId}
-      aria-label={label}
-      render={triggerRender}
-    >
-      <Plus className={compact ? 'size-3.5' : 'size-4'} aria-hidden="true" />
-      {(labeled || compact) && <span>{compact ? localize('com_ui_add') : label}</span>}
-    </Ariakit.MenuButton>
+  const trigger = compact ? (
+    <Button type="button" variant="section-add" size="xs" aria-label={label}>
+      <Plus className="size-3.5" aria-hidden="true" />
+      <span>{localize('com_ui_add')}</span>
+    </Button>
+  ) : (
+    <CreateButton label={label} />
   );
+
+  /** With one thing to create there is nothing to pick from, so the button creates it. */
+  const [only] = items;
+  if (items.length === 1 && only.disabled !== true && only.onClick != null) {
+    return cloneElement(trigger, {
+      ref: triggerRef,
+      'data-testid': testId,
+      onClick: only.onClick,
+    });
+  }
 
   return (
     <DropdownPopup
@@ -165,7 +162,7 @@ export default function CreateMenu({
       isOpen={open}
       setIsOpen={setOpen}
       items={items}
-      trigger={labeled || compact ? button : <TooltipAnchor description={label} render={button} />}
+      trigger={<Ariakit.MenuButton ref={triggerRef} data-testid={testId} render={trigger} />}
     />
   );
 }
