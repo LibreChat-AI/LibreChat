@@ -16,7 +16,7 @@ import {
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import { canWriteAccountStorage } from './localStorage';
+import { canWriteAccountStorage } from './storageOwner';
 import { getTimestampedValue } from './timestamps';
 import { getAgentAvatarUrl } from './agents';
 

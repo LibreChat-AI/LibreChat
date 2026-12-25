@@ -24,7 +24,7 @@ export function isLocalStorageOwnedByAnotherUser(userId?: string | null): boolea
  */
 export function canWriteAccountStorage(): boolean {
   const tabUserId =
-    request.getAuthStorageOwnerUserId?.() ?? request.getAuthSessionIdentity?.()?.userId;
+    request?.getAuthStorageOwnerUserId?.() ?? request?.getAuthSessionIdentity?.()?.userId;
   if (!tabUserId) {
     return true;
   }

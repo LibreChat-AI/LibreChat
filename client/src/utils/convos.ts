@@ -25,7 +25,7 @@ import type { InvalidateQueryFilters } from '@tanstack/react-query';
 import type { InfiniteData, Query } from '@tanstack/react-query';
 import type { ConvoTitleState } from '@librechat/chat';
 import { isTemporaryConversation } from './conversation';
-import { canWriteAccountStorage } from './localStorage';
+import { canWriteAccountStorage } from './storageOwner';
 import { getSessionPrincipal } from './session';
 
 export function hasRetiredSavedSpec(

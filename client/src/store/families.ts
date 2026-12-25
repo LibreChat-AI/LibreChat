@@ -20,7 +20,7 @@ import {
 } from '~/utils';
 import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useSetConvoContext } from '~/Providers/SetConvoContext';
-import { canWriteAccountStorage } from '~/utils/localStorage';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 
 const conversationByIndex = atomFamily<TConversation | null, string | number>({
   key: 'conversationByIndex',

@@ -5,7 +5,7 @@ import { useRecoilState } from 'recoil';
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import type { MCPServerDefinition } from './useMCPServerManager';
 import { ephemeralAgentByConvoId, mcpValuesAtomFamily, mcpPinnedAtom } from '~/store';
-import { canWriteAccountStorage } from '~/utils/localStorage';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { useGetStartupConfig } from '~/data-provider';
 import { setTimestamp } from '~/utils/timestamps';
 import { getModelSpec } from '~/utils';

@@ -4,7 +4,7 @@ import {
   tQueryParamsSchema,
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
-import { canWriteAccountStorage } from './localStorage';
+import { canWriteAccountStorage } from './storageOwner';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {

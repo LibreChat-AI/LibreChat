@@ -5,7 +5,7 @@ import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import type { VerifyToolAuthResponse } from 'librechat-data-provider';
 import type { UseQueryOptions } from '@tanstack/react-query';
 import { useVerifyAgentToolAuth, useGetStartupConfig } from '~/data-provider';
-import { canWriteAccountStorage } from '~/utils/localStorage';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import useLocalStorage from '~/hooks/useLocalStorageAlt';
 import { setFileSearchChoice } from '~/utils/choices';
 import { setTimestamp } from '~/utils/timestamps';
