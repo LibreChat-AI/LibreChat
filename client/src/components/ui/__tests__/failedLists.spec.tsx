@@ -4,12 +4,18 @@ import { Provider } from 'jotai';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
 import { useForm, FormProvider } from 'react-hook-form';
 import { Button, ToastProvider } from '@librechat/client';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
-import type { NavLink } from '~/common';
+import {
+  dataService,
+  SystemRoles,
+  roleDefaults,
+  Permissions,
+  PermissionTypes,
+} from 'librechat-data-provider';
+import type { NavLink, TAuthContext } from '~/common';
 import ArchivedChatsTable from '~/components/Nav/SettingsTabs/General/ArchivedChatsTable';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import UnifiedPeopleSearch from '~/components/Sharing/PeoplePicker/UnifiedPeopleSearch';
@@ -28,6 +34,7 @@ import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import ShareView from '~/components/Share/ShareView';
+import { AuthContext } from '~/hooks/AuthContext';
 import LoadError from '~/components/ui/LoadError';
 
 jest.mock('librechat-data-provider', () => {
@@ -58,22 +65,6 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string) => key,
-}));
-
-jest.mock('~/hooks/AuthContext', () => ({
-  useAuthContext: () => ({
-    user: { id: 'user-1', role: 'USER' },
-    isAuthenticated: true,
-    isAuthReady: true,
-  }),
-}));
-
-jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
-
-/* Reads the auth context itself rather than through `useAuthContext`. */
-jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
-  __esModule: true,
-  default: () => ({ loaded: true, canUse: false, canCreate: false }),
 }));
 
 const httpError = (status: number) =>
@@ -110,6 +101,32 @@ const panels = [
   },
 ] as const;
 
+/* A signed-in user with the default role, but without Chat Projects, which no case here reads. */
+const session: TAuthContext = {
+  user: { id: 'user-1', role: SystemRoles.USER } as TAuthContext['user'],
+  token: 'token',
+  isAuthenticated: true,
+  isAuthReady: true,
+  error: undefined,
+  login: jest.fn(),
+  logout: jest.fn(),
+  completeAuthentication: jest.fn(),
+  setError: jest.fn(),
+  roles: {
+    [SystemRoles.USER]: {
+      ...roleDefaults[SystemRoles.USER],
+      permissions: {
+        ...roleDefaults[SystemRoles.USER].permissions,
+        [PermissionTypes.PROJECTS]: {
+          ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.PROJECTS],
+          [Permissions.USE]: false,
+          [Permissions.CREATE]: false,
+        },
+      },
+    },
+  },
+};
+
 function open(Panel: React.ComponentType) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -117,15 +134,17 @@ function open(Panel: React.ComponentType) {
   });
   render(
     <QueryClientProvider client={client}>
-      <RecoilRoot>
-        <Provider>
-          <ToastProvider>
-            <MemoryRouter>
-              <Panel />
-            </MemoryRouter>
-          </ToastProvider>
-        </Provider>
-      </RecoilRoot>
+      <AuthContext.Provider value={session}>
+        <RecoilRoot>
+          <Provider>
+            <ToastProvider>
+              <MemoryRouter>
+                <Panel />
+              </MemoryRouter>
+            </ToastProvider>
+          </Provider>
+        </RecoilRoot>
+      </AuthContext.Provider>
     </QueryClientProvider>,
   );
   return client;
