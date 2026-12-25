@@ -117,7 +117,14 @@ export function Tile({
             </span>
           </span>
         ) : (
-          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere">
+          <span
+            className={cn(
+              'text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere',
+              /* Keeps the lines a shorter description leaves empty, so every tile is as tall as
+                 the next and as its loading shape. */
+              meta != null ? 'min-h-5' : 'min-h-[2lh]',
+            )}
+          >
             <bdi
               /* Clipped to two lines, so the whole text shows on hover; a reader whose
                  tile offers no other way in, such as an item without edit access, still sees it. */

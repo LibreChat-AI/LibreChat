@@ -107,11 +107,25 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
     content = <Create key={NEW_PROMPT} onLeave={onLeave} onOpen={onOpen} />;
   } else if (!unopened.settled && (query.isLoading || permissions.isLoading)) {
     content = (
-      <div data-page-panes="">
-        <div data-page-form="">
-          <Loading />
+      <>
+        <Back
+          parent={localize('com_ui_prompts')}
+          backLabel={localize('com_ui_back_to_prompts')}
+          name={localize('com_ui_prompt')}
+          unsaved={false}
+          onLeave={onLeave}
+          onSaveAndLeave={(leave) => leave()}
+        />
+        {/* As wide as the page's actions, so on a phone the row they take is there from the start. */}
+        <WorkspaceActions>
+          <Skeleton className="h-9 w-48 rounded-lg" aria-hidden="true" />
+        </WorkspaceActions>
+        <div data-page-panes="">
+          <div data-page-form="">
+            <Loading />
+          </div>
         </div>
-      </div>
+      </>
     );
   } else if (group == null || group._id == null) {
     /* A refresh that fails over a prompt already on screen keeps the editor and its edits. */
