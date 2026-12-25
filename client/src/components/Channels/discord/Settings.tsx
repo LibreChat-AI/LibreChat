@@ -706,8 +706,6 @@ function Management({
       <Add
         id="discord-add-app"
         type="button"
-        /* The empty state's button is what the dialog is for; under a list it stays quiet. */
-        {...(empty && { variant: 'submit' as const })}
         disabled={registering}
         onClick={() => setForm({ value: 'new', open: true })}
       >
