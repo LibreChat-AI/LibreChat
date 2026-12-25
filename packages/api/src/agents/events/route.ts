@@ -237,6 +237,10 @@ const repository = (entry: string, value: string) =>
     ? value.toLowerCase().startsWith(entry.slice(0, -1).toLowerCase())
     : folded(entry, value);
 
+/** The place among a subscription's conditions of the one an event fails, or `null` for none. */
+const failed = ({ when }: Subscription, occurrence: Occurrence): number | null =>
+  when == null ? null : failedRule(when, occurrence.type, fields(occurrence));
+
 /**
  * The rules a subscription holds an event to that need nothing but the two of them: that it is
  * on, listens for the event, targets a new conversation, that each filter it sets holds, and
@@ -271,10 +275,7 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
   if (!holds(filters?.states, occurrence.state == null ? [] : [occurrence.state], exact)) {
     return 'state';
   }
-  if (failedRule(subscription.when, occurrence.type, fields(occurrence)) != null) {
-    return 'condition';
-  }
-  return null;
+  return failed(subscription, occurrence) == null ? null : 'condition';
 }
 
 /**
@@ -834,6 +835,12 @@ export function createRoute(deps: RouteDeps): Route {
           continue;
         }
         watched.add(subscription.id);
+        // The conditions hold for every run under the subscription, so for a chat's too.
+        const rule = failed(subscription, occurrence);
+        if (rule != null) {
+          skip('condition', about, rule);
+          continue;
+        }
         tasks.push(
           (async () => {
             const refused = await admits(subscription, occurrence, installation);
@@ -873,11 +880,8 @@ export function createRoute(deps: RouteDeps): Route {
         const missed = match(subscription, occurrence);
         if (missed != null) {
           // A condition that failed is named by its place among the subscription's rules.
-          const rule =
-            missed === 'condition'
-              ? (failedRule(subscription.when, occurrence.type, fields(occurrence)) ?? undefined)
-              : undefined;
-          skip(missed, about, rule);
+          const rule = missed === 'condition' ? failed(subscription, occurrence) : null;
+          skip(missed, about, rule ?? undefined);
           continue;
         }
         const grouped = groupFor(subscription, occurrence);
