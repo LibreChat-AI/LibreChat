@@ -672,12 +672,18 @@ it('closes the connect dialog with a toast once the Discord tab it opened has an
     );
 
   await connect();
-  announceInstall({ applicationId: '123', failure: 'com_ui_discord_install_incomplete' });
+  announceInstall({
+    applicationId: '123',
+    flowId: 'flow',
+    failure: 'com_ui_discord_install_incomplete',
+  });
   await gone();
   expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_install_incomplete'));
 
   await connect();
-  /* Another tab connecting the same bot ends its own flow, not this one. */
+  /* Another tab connecting the same bot, or an old result page without a flow ID, ends its
+     own flow, not this one. */
+  announceInstall({ applicationId: '123', failure: 'com_ui_discord_install_disabled' });
   announceInstall({
     applicationId: '123',
     flowId: 'another',

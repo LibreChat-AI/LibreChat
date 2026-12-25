@@ -96,9 +96,10 @@ export default function Connect({
   useEffect(() => {
     if (!open) return;
     return onInstallOutcome((outcome) => {
-      /* Only the tab that opened Discord reports it, so one result makes one toast. */
+      /* Only the tab that opened Discord reports it, and only for its own flow, so one result
+         makes one toast. A result page without a flow ID settles nothing here. */
       if (!handedOff.current || outcome.applicationId !== applicationId) return;
-      if (outcome.flowId && outcome.flowId !== flow.current) return;
+      if (outcome.flowId !== flow.current) return;
       handedOff.current = false;
       flow.current = null;
       session.current++;
