@@ -306,12 +306,12 @@ describe('Event full-page route', () => {
     );
 
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_automations_error');
-    expect(screen.queryByRole('switch', { name: 'com_ui_automations_active' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
     await waitFor(() =>
-      expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeVisible(),
+      expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeVisible(),
     );
     expect(service.getAgentEventConnections).toHaveBeenCalledTimes(2);
   });
@@ -338,7 +338,7 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_automations_active' });
+    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_schedule_enabled' });
     expect(activeSwitch).toBeEnabled();
 
     await client.invalidateQueries();
@@ -346,7 +346,7 @@ describe('Event full-page route', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'com_ui_automations_event_not_found_description',
     );
-    expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeDisabled();
   });
 
@@ -379,7 +379,7 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_automations_active' });
+    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_schedule_enabled' });
     const tools = () => screen.getAllByRole('button', { name: 'com_ui_events_grant_title' });
     const remove = () => screen.getByRole('button', { name: 'com_ui_delete' });
     await waitFor(() => expect(tools()).toHaveLength(2));

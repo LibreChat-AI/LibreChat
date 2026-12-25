@@ -350,13 +350,13 @@ export default function Conditions({
 
   return (
     <fieldset className="space-y-2" aria-describedby={`${id}-note`}>
-      <legend className="text-sm font-medium">{localize('com_ui_events_conditions')}</legend>
+      <legend className="sr-only">{localize('com_ui_events_conditions')}</legend>
       <p id={`${id}-note`} className="text-text-secondary text-xs">
         {localize('com_ui_events_conditions_note')}
       </p>
       {count > 1 && (
-        <div className="space-y-1">
-          <span id={`${id}-match`} className="text-xs">
+        <div className="space-y-2">
+          <span id={`${id}-match`} className="block text-xs">
             {localize('com_ui_events_conditions_match')}
           </span>
           <Radio
