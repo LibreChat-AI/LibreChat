@@ -174,52 +174,6 @@ const showPromptsPopoverFamily = atomFamily<boolean, string | number | null>({
   default: false,
 });
 
-/**
- * Text handed to a conversation's composer by a surface the user is leaving —
- * today, a subagent thread continued into a chat of its own, where the panel
- * and its composer unmount as the destination opens.
- *
- * Keyed by conversation rather than by composer index because the handoff
- * outlives the navigation that carries it: a first visit resolves its record
- * before the route moves, so the destination's composer mounts commits later.
- * `useTextarea` drains it when that conversation's composer is on screen.
- *
- * Deliberately in memory rather than in the composer draft store: nothing the
- * user has not sent should be written to storage they asked not to use, and
- * draft restoration is itself gated on the Save Drafts preference.
- */
-const pendingComposerTextKeys = new Set<string>();
-
-const pendingComposerTextByConvoId = atomFamily<string | undefined, string>({
-  key: 'pendingComposerTextByConvoId',
-  default: undefined,
-  effects: (conversationId) => [
-    ({ onSet }) => {
-      pendingComposerTextKeys.add(conversationId);
-      onSet((newValue, _oldValue, isReset) => {
-        if (isReset || newValue === undefined) {
-          pendingComposerTextKeys.delete(conversationId);
-        } else {
-          pendingComposerTextKeys.add(conversationId);
-        }
-      });
-    },
-  ],
-});
-
-function useClearPendingComposerText() {
-  return useRecoilCallback(
-    ({ reset }) =>
-      () => {
-        for (const conversationId of [...pendingComposerTextKeys]) {
-          reset(pendingComposerTextByConvoId(conversationId));
-        }
-        pendingComposerTextKeys.clear();
-      },
-    [],
-  );
-}
-
 const globalAudioURLFamily = atomFamily<string | null, string | number | null>({
   key: 'globalAudioURLByIndex',
   default: null,
@@ -341,7 +295,5 @@ export default {
   showPlusPopoverFamily,
   activePromptByIndex,
   showPromptsPopoverFamily,
-  pendingComposerTextByConvoId,
-  useClearPendingComposerText,
   updateConversationSelector,
 };

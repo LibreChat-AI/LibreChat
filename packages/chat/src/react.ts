@@ -104,6 +104,7 @@ export {
   pendingQuotesByConvoId,
   pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   clearPendingComposerContext,
   pendingReasoningOverrideFamily,
   clearPendingReasoningOverrides,

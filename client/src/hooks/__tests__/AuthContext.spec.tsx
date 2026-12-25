@@ -2,8 +2,8 @@
  * @jest-environment @happy-dom/jest-environment
  */
 import React from 'react';
-import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import { Route, Routes, Navigate, MemoryRouter } from 'react-router-dom';
 import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { useQuery, QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -186,22 +186,42 @@ function renderProviderLive() {
   );
 }
 
-function renderOptionalProvider() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+function QueriesEnabledProbe() {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return <div data-testid="queries-enabled" data-enabled={String(queriesEnabled)} />;
+}
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RecoilRoot>
-        <MemoryRouter>
-          <AuthContextProvider authConfig={{ loginRedirect: '/login', optional: true }}>
-            <TestConsumer />
-          </AuthContextProvider>
-        </MemoryRouter>
-      </RecoilRoot>
-    </QueryClientProvider>,
-  );
+function renderOptionalProvider(options?: {
+  initialQueriesEnabled?: boolean;
+  queryClient?: QueryClient;
+}) {
+  const queryClient =
+    options?.queryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot
+          initializeState={({ set }) => {
+            if (options?.initialQueriesEnabled !== undefined) {
+              set(store.queriesEnabled, options.initialQueriesEnabled);
+            }
+          }}
+        >
+          <MemoryRouter>
+            <AuthContextProvider authConfig={{ loginRedirect: '/login', optional: true }}>
+              <TestConsumer />
+              <QueriesEnabledProbe />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 describe('AuthContextProvider: test mode', () => {
@@ -873,15 +893,23 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
 describe('AuthContextProvider — optional authentication', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearLogoutPending();
     window.history.replaceState({}, '', '/share/share-1');
   });
 
   afterEach(() => {
+    clearLogoutPending();
     window.history.replaceState({}, '', '/');
   });
 
-  it('keeps a public route visible when no refresh token exists', () => {
-    renderOptionalProvider();
+  it('keeps a public route visible and public queries enabled when no refresh token exists', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData([QueryKeys.sharedStartupConfig, 'share-1'], { appTitle: 'Demo' });
+    queryClient.setQueryData([QueryKeys.messages, 'private-convo'], [{ text: 'private' }]);
+
+    renderOptionalProvider({ queryClient });
 
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
       unknown,
@@ -896,9 +924,17 @@ describe('AuthContextProvider — optional authentication', () => {
       'data-auth-ready',
       'true',
     );
+    expect(document.querySelector('[data-testid="queries-enabled"]')).toHaveAttribute(
+      'data-enabled',
+      'true',
+    );
+    expect(queryClient.getQueryData([QueryKeys.sharedStartupConfig, 'share-1'])).toEqual({
+      appTitle: 'Demo',
+    });
+    expect(queryClient.getQueryData([QueryKeys.messages, 'private-convo'])).toBeUndefined();
   });
 
-  it('keeps a public route visible when session refresh fails', () => {
+  it('keeps a public route visible and public queries enabled when session refresh fails', () => {
     renderOptionalProvider();
 
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
@@ -912,6 +948,25 @@ describe('AuthContextProvider — optional authentication', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(document.querySelector('[data-testid="consumer"]')).toHaveAttribute(
       'data-auth-ready',
+      'true',
+    );
+    expect(document.querySelector('[data-testid="queries-enabled"]')).toHaveAttribute(
+      'data-enabled',
+      'true',
+    );
+  });
+
+  it('re-enables public queries on a public route when settling after a pending logout', () => {
+    markLogoutPending();
+    renderOptionalProvider({ initialQueriesEnabled: false });
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="consumer"]')).toHaveAttribute(
+      'data-auth-ready',
+      'true',
+    );
+    expect(document.querySelector('[data-testid="queries-enabled"]')).toHaveAttribute(
+      'data-enabled',
       'true',
     );
   });

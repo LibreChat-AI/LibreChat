@@ -35,7 +35,6 @@ export type ClearStatesOptions = {
 
 export default function useClearStates() {
   const clearConversations = store.useClearConvoState();
-  const clearPendingComposerText = store.useClearPendingComposerText();
   const clearSubmissions = useClearSubmissions();
   const jotaiStore = useStore();
 
@@ -63,7 +62,6 @@ export default function useClearStates() {
           jotaiStore.set(draftsAtom, {});
           clearPendingReasoningOverrides(jotaiStore);
           clearPendingComposerContext(jotaiStore);
-          clearPendingComposerText();
           if (!preserveStorage) {
             clearLocalStorage(false);
           }
@@ -117,7 +115,7 @@ export default function useClearStates() {
           clearLocalStorage(true);
         }
       },
-    [clearConversations, clearPendingComposerText, clearSubmissions, jotaiStore],
+    [clearConversations, clearSubmissions, jotaiStore],
   );
 
   return clearStates;

@@ -188,6 +188,13 @@ const AuthContextProvider = ({
         setTokenHeader(token);
         setIsAuthenticated(isAuthenticated);
         setIsAuthReady(true);
+        const logoutRedirect = logoutRedirectRef.current;
+        logoutRedirectRef.current = undefined;
+
+        /** Callers resolve the post-login destination, so it is consumed exactly once per sign-in. */
+        const finalRedirect =
+          logoutRedirect ?? (redirect && isSafeRedirect(redirect) ? redirect : null);
+
         if (isAuthenticated) {
           sessionActiveRef.current = true;
           request.setAuthSessionIdentity(user, token);
@@ -214,15 +221,10 @@ const AuthContextProvider = ({
            * explicit logout, a silent refresh that comes back empty, and a failed user query.
            * Carrying the queue across would retry it under whoever signs in next, which the
            * ownership check rejects forever instead of cleaning anything up. */
-          endSession();
+          endSession({
+            keepQueriesEnabled: authConfig?.optional === true && finalRedirect == null,
+          });
         }
-
-        const logoutRedirect = logoutRedirectRef.current;
-        logoutRedirectRef.current = undefined;
-
-        /** Callers resolve the post-login destination, so it is consumed exactly once per sign-in. */
-        const finalRedirect =
-          logoutRedirect ?? (redirect && isSafeRedirect(redirect) ? redirect : null);
 
         if (finalRedirect == null) {
           return;
@@ -230,7 +232,7 @@ const AuthContextProvider = ({
 
         navigate(finalRedirect, { replace: true });
       }, 50),
-    [navigate, setUser, setQueriesEnabled, endSession],
+    [authConfig?.optional, navigate, setUser, setQueriesEnabled, endSession],
   );
   const setErrorAfterTimeout = useCallback(
     (error: string | number | boolean | null) => setError(error as string | undefined),
@@ -437,7 +439,7 @@ const AuthContextProvider = ({
         logoutRetriedRef.current = true;
         retryPendingLogout();
       }
-      endSession();
+      endSession({ keepQueriesEnabled: authConfig?.optional === true });
       setIsAuthReady(true);
       if (isRequiredTwoFactorSetupRoute()) {
         return;
@@ -502,7 +504,7 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSession();
+        endSession({ keepQueriesEnabled: authConfig?.optional === true });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -535,7 +537,7 @@ const AuthContextProvider = ({
           return;
         }
         console.log('refreshToken mutation error:', error);
-        endSession();
+        endSession({ keepQueriesEnabled: authConfig?.optional === true });
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -563,7 +565,7 @@ const AuthContextProvider = ({
         setUnavailable(true);
         setIsAuthReady(true);
       } else {
-        endSession();
+        endSession({ keepQueriesEnabled: authConfig?.optional === true });
         doSetError((userQuery.error as Error).message);
         setIsAuthReady(true);
         if (authConfig?.optional !== true) {

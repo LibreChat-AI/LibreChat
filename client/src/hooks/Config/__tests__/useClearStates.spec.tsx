@@ -1,5 +1,5 @@
 import React from 'react';
-import { RecoilRoot, useRecoilValue } from 'recoil';
+import { RecoilRoot } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { Constants, ReasoningEffort } from 'librechat-data-provider';
@@ -19,6 +19,7 @@ import {
   queuedMessagesByConvoId,
   pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
 import type { TPreset } from 'librechat-data-provider';
@@ -184,31 +185,20 @@ describe('useClearStates', () => {
     ]);
     jotaiStore.set(liveAppliedSteerIdsAtom, ['s-live']);
     jotaiStore.set(draftsAtom, { 'artifact-1': 'unsaved text' } as never);
+    jotaiStore.set(pendingComposerTextByConvoId('convo-1'), 'unsent handoff');
 
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <JotaiProvider store={jotaiStore}>
-        <RecoilRoot
-          initializeState={({ set }) => {
-            set(store.pendingComposerTextByConvoId('convo-1'), 'unsent handoff');
-          }}
-        >
-          {children}
-        </RecoilRoot>
+        <RecoilRoot>{children}</RecoilRoot>
       </JotaiProvider>
     );
 
-    const { result } = renderHook(
-      () => ({
-        clearStates: useClearStates(),
-        pendingText: useRecoilValue(store.pendingComposerTextByConvoId('convo-1')),
-      }),
-      { wrapper },
-    );
+    const { result } = renderHook(() => useClearStates(), { wrapper });
 
-    expect(result.current.pendingText).toBe('unsent handoff');
+    expect(jotaiStore.get(pendingComposerTextByConvoId('convo-1'))).toBe('unsent handoff');
 
     await act(async () => {
-      await result.current.clearStates();
+      await result.current();
     });
 
     expect(jotaiStore.get(queuedMessagesByConvoId('convo-1'))).toEqual([]);
@@ -217,7 +207,7 @@ describe('useClearStates', () => {
     expect(jotaiStore.get(pendingSteersByConvoId('convo-1'))).toEqual([]);
     expect(jotaiStore.get(liveAppliedSteerIdsAtom)).toEqual([]);
     expect(jotaiStore.get(draftsAtom)).toEqual({});
-    expect(result.current.pendingText).toBeUndefined();
+    expect(jotaiStore.get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
   });
 
   it('preserves shared browser storage when preserveStorage is set', async () => {
