@@ -684,9 +684,13 @@ test('MCP sign-in QR grid and SharePointPickerDialog loading fade preserve geome
     expect(reduced?.outline.tp).toBe('none');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-    // Select closes the dialog at once; a file still downloading already has its chip
-    await sharePoint?.evaluate(() => (window as unknown as SharePointPage).pick());
+    // Select closes the dialog at once; a file still downloading already has its chip. Closing it
+    // removes this frame, at times before the call is answered; the dialog shows that it arrived.
+    const picked = sharePoint
+      ?.evaluate(() => (window as unknown as SharePointPage).pick())
+      .catch(() => undefined);
     await expect(pickerDialog).toBeHidden();
+    await picked;
     await expect(page.getByRole('button', { name: 'Architecture-Notes.pdf' })).toBeVisible();
   } finally {
     releaseSecond();
