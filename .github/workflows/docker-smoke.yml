@@ -203,7 +203,16 @@ jobs:
                 models: { default: [smoke], fetch: false }
                 titleConvo: false
           EOF_YAML
-          overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml "$@"; }
+          # The Compose files are for the image of `Dockerfile`. The one built above has another
+          # working directory and start command, so both processes get those of `Dockerfile`.
+          cat > smoke-image.yml <<'EOF_YAML'
+          services:
+            api: { working_dir: /app, command: [npm, run, backend] }
+            agent-host: { working_dir: /app }
+          EOF_YAML
+          overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml -f smoke-image.yml "$@"; }
+          # Reads all of its input: with `pipefail`, `grep -q` can end the command before it.
+          contains() { test "$(grep -cE "$1")" != 0; }
           ready() {
             overlay exec -T "$1" node -e "fetch('$2/readyz',{signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"
           }
@@ -219,8 +228,12 @@ jobs:
           done
           host=$(overlay ps -q agent-host)
           test -z "$(docker port "$host")"
-          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | grep -qE '^JWT_(REFRESH_)?SECRET='; then
+          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | contains '^JWT_(REFRESH_)?SECRET='; then
             echo '::error::The run process has a login secret'
+            exit 1
+          fi
+          if overlay logs api | contains '\[credentials\] (Using|Generated)'; then
+            echo '::error::The web process has not read .env'
             exit 1
           fi
           # The model listens on the run process's own address, so only a run there can reach it.

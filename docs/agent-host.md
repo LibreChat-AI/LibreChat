@@ -27,7 +27,9 @@ The shared secrets are `AGENT_HOST_TOKEN`, `AGENT_SIGNING_KEY`, `RAG_JWT_SECRET`
 
 ## Set up
 
-The overlay is for `docker-compose.yml`. It needs a release that contains
+The overlay is for `docker-compose.yml` and starts both processes from the image
+`ghcr.io/librechat-ai/librechat`. The image `librechat-api` of `deploy-compose.yml` has another
+folder layout and does not work with it. The release has to contain
 `api/server/agent-host.js`.
 
 1. Add to `.env`. The passwords are 16 or more letters, digits, `_` or `-`, and each is different.
