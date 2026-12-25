@@ -586,7 +586,7 @@ function parity(enabled: boolean | undefined) {
     ['channel', 'aborted before sending', 503, 2],
     ['channel', 'deferred', 503, 2],
   ])(
-    'remembers a notice in a %s that is %s only when Slack has had its say (%i)',
+    'keeps a notice in a %s that is %s for redelivery unless Slack decided it (%i)',
     async (chat, failure, status, writes) => {
       current.setUnmapped();
       const method = chat === 'direct chat' ? 'postMessage' : 'ephemeral';
