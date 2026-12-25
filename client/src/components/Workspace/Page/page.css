@@ -156,8 +156,8 @@
     min-height: 2.75rem;
   }
 
-  /* A segment stays as wide as its word, so a group that wraps moves it to the next row. */
-  [data-page] button[role='radio'] {
+  /* In a group that wraps, a segment stays as wide as its word and moves to the next row. */
+  [data-page] .flex-wrap > button[role='radio'] {
     min-width: auto;
   }
 

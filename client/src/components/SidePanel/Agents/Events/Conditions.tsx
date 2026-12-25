@@ -356,7 +356,7 @@ export default function Conditions({
       </p>
       {count > 1 && (
         <div className="space-y-2">
-          <span id={`${id}-match`} className="block text-xs">
+          <span id={`${id}-match`} className="text-text-primary block text-xs font-medium">
             {localize('com_ui_events_conditions_match')}
           </span>
           <Radio

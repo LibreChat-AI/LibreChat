@@ -84,6 +84,8 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
             // Five segments no longer fit one row in a phone-width page, and a translated
             // label can push even a desktop one over.
             wrap
+            // Three and two on a phone, not four and one.
+            buttonClassName="max-md:basis-3/10"
             aria-labelledby="schedule-frequency-label"
           />
         )}

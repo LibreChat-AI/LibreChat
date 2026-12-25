@@ -69,7 +69,7 @@ export default function Menu({
               <Button
                 ref={deleteRef}
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="icon-button-sm"
                 disabled={busy}
                 aria-label={localize('com_ui_delete')}
