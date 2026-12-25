@@ -200,7 +200,8 @@ test.describe('composer palette and chat disclosure motion', () => {
     ]);
     const view = messagesView(page);
 
-    /** Presses the toggle and counts the heights its panel is drawn at on the way. */
+    /** Presses the toggle and counts the heights its panel is drawn at on the way: none if it jumps,
+     *  and otherwise as many as the machine draws frames. */
     const heightsBetween = async (toggle: Locator, panel: Locator) => {
       await toggle.scrollIntoViewIfNeeded();
       await panel.evaluate((element) => {
@@ -239,10 +240,10 @@ test.describe('composer palette and chat disclosure motion', () => {
     const summaryRegion = page.locator(`[id="${summaryRegionId}"]`);
     expect(await motion(summaryRegion)).toEqual(groupMotion);
     await expect(summaryRegion).toHaveAttribute('inert', '');
-    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(3);
+    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(0);
     await expect(view.getByText(summaryMarker)).toBeVisible();
     await expect(summaryRegion).not.toHaveAttribute('inert', '');
-    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(3);
+    expect(await heightsBetween(summaryToggle, summaryRegion)).toBeGreaterThan(0);
     await expect(summaryRegion).toHaveAttribute('inert', '');
 
     await groupToggle.click();
@@ -252,9 +253,9 @@ test.describe('composer palette and chat disclosure motion', () => {
     const thoughts = page.locator(`[id="${thoughtsId}"]`);
     expect(await motion(thoughts)).toEqual(groupMotion);
     for (let round = 0; round < 2; round++) {
-      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(3);
+      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(0);
       await expect(view.getByText(thoughtMarker)).toBeVisible();
-      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(3);
+      expect(await heightsBetween(thoughtsToggle, thoughts)).toBeGreaterThan(0);
       await expect(view.getByText(thoughtMarker)).toHaveCount(0);
     }
 

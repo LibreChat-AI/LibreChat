@@ -82,8 +82,9 @@ const touchThreshold = 1;
 /** A panel's `grid-template-rows` transition in milliseconds, and the frames that settle it. */
 const foldDuration = 240;
 
-/** How soon after a click a panel has to start moving to be the one the click opened or closed. */
-const foldDelay = 1000;
+/** The frames after a click in which a panel it opened or closed starts to move: the click is
+ *  answered before the next frame, which starts the transition, and the one after reports it. */
+const foldFrames = 3;
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
@@ -571,24 +572,21 @@ export default function useMessageScrolling({
 
     /** A panel takes many frames to reach its height, and each of them is the reader's doing as
      *  much as the first: following any would carry off the header they have just pressed. It is
-     *  theirs when the click landed on a header and turned it over; any other fold is the
-     *  reply's own, and is followed like the rest. */
-    let pressed: { header: Element; expanded: string | null; at: number } | null = null;
-    const onClick = (event: Event) => {
-      const header = event.target instanceof Element && event.target.closest('[aria-expanded]');
-      pressed = header
-        ? { header, expanded: header.getAttribute('aria-expanded'), at: performance.now() }
-        : null;
+     *  told by when it starts, not by what was pressed, since a panel also closes from a floating
+     *  button or a rail. One that starts later is the reply's own, and is followed like the rest. */
+    let pressFrame = 0;
+    const onClick = () => {
+      cancelAnimationFrame(pressFrame);
+      let left = foldFrames;
+      const count = () => {
+        left -= 1;
+        pressFrame = left > 0 ? requestAnimationFrame(count) : 0;
+      };
+      pressFrame = requestAnimationFrame(count);
     };
     const onTransitionRun = (event: TransitionEvent) => {
-      if (event.propertyName !== 'grid-template-rows' || pressed == null) {
-        return;
-      }
-      const now = performance.now();
-      const turned = pressed.header.getAttribute('aria-expanded') !== pressed.expanded;
-      if (turned && now - pressed.at < foldDelay) {
-        foldingUntilRef.current = now + foldDuration;
-        pressed = null;
+      if (event.propertyName === 'grid-template-rows' && pressFrame !== 0) {
+        foldingUntilRef.current = performance.now() + foldDuration;
       }
     };
 
@@ -597,6 +595,7 @@ export default function useMessageScrolling({
     contentEl.addEventListener('click', onClick, true);
     contentEl.addEventListener('transitionrun', onTransitionRun);
     return () => {
+      cancelAnimationFrame(pressFrame);
       contentEl.removeEventListener('pointerdown', suppressNextResizeFollow, true);
       contentEl.removeEventListener('keydown', suppressNextResizeFollow, true);
       contentEl.removeEventListener('click', onClick, true);
