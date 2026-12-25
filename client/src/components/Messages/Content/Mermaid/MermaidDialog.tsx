@@ -123,7 +123,7 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
                 className="size-8 min-w-0 gap-1 rounded-sm p-0 text-xs focus-visible:ring-offset-0 sm:h-auto sm:w-auto sm:px-1 sm:py-0"
                 onClick={handleCopy}
               >
-                <MorphIcon icon={isCopied ? Check : Copy} size="1.125rem" />
+                <MorphIcon icon={isCopied ? Check : Copy} size="1rem" />
                 <span className="hidden sm:inline">{localize('com_ui_copy_code')}</span>
               </Button>
               <OGDialogClose className="text-text-secondary hover:bg-surface-hover hover:text-text-primary rounded-sm p-1">
