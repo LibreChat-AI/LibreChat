@@ -41,13 +41,23 @@ function usePrevious<T>(value: T) {
   return ref.current;
 }
 
+/* The shared Button's ring, drawn inside the row: the rows scroll sideways and cut off anything
+ * outside it, the transparent outline of forced colours included. */
+const TAB_RING =
+  'focus-visible:ring-focus-control rounded-lg focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset forced-colors:focus-visible:-outline-offset-2';
+
+/* A page tab is only as wide as its label, so its ring is a little wider than the tab; the row
+ * keeps that much room at both ends. High contrast already outlines the tab itself. */
+const PAGE_TAB_RING =
+  'after:ring-focus-control focus-visible:outline-none after:pointer-events-none after:absolute after:-inset-x-2 after:top-0 after:bottom-1.5 after:rounded-lg after:ring-inset focus-visible:after:ring-2 forced-colors:focus-visible:after:outline-2 forced-colors:focus-visible:after:-outline-offset-2 high-contrast:after:hidden';
+
 const Tab = forwardRef<ElementRef<typeof Ariakit.Tab>, Ariakit.TabProps>(function Tab(props, ref) {
   return (
     <Ariakit.Tab
       ref={ref}
       {...props}
       className={cn(
-        'animated-tab aria-selected:text-text-primary flex items-center justify-center gap-2 border-none text-sm font-medium whitespace-nowrap outline-hidden transition-colors select-none aria-disabled:opacity-50 motion-reduce:transition-none',
+        'animated-tab aria-selected:text-text-primary flex items-center justify-center gap-2 border-none text-sm font-medium whitespace-nowrap transition-colors select-none aria-disabled:opacity-50 motion-reduce:transition-none',
         disabledInkClasses,
         props.className,
       )}
@@ -310,7 +320,9 @@ function AnimatedTabList({
       aria-label="Tabs"
       className={cn(
         'animated-tab-list flex',
-        variant === 'page' ? 'hide-scrollbar max-w-full shrink-0 gap-6 overflow-x-auto' : 'py-1',
+        variant === 'page'
+          ? 'hide-scrollbar -mx-2 max-w-[calc(100%+var(--spacing)*4)] shrink-0 gap-6 overflow-x-auto px-2'
+          : 'py-1',
         tabListClassName,
       )}
       {...tabListProps}
@@ -330,6 +342,7 @@ function AnimatedTabList({
             }}
             disabled={item.disabled}
             className={cn(
+              variant === 'page' ? PAGE_TAB_RING : TAB_RING,
               (tone === 'muted' || variant === 'page') &&
                 'text-text-secondary hover:text-text-primary',
               variant === 'page' && 'shrink-0 pt-1 pb-2.5 font-normal',

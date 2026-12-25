@@ -396,6 +396,7 @@ const ProjectChatList = ({
               overscanRowCount={8}
               onRowsRendered={handleRowsRendered}
               className="outline-none"
+              tabIndex={-1}
             />
           )}
         </AutoSizer>
