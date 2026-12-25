@@ -95,7 +95,8 @@ function freePlace(rows: ReadonlyArray<number | undefined>, max: number): number
 /**
  * How long after its moment a one-time schedule counts as armed for the next one. A replica
  * that reads one run as a yearly cadence arms this year's up to two minutes late, and that
- * occurrence is still the run that was meant.
+ * occurrence is still the run that was meant. The last run of a repeating schedule may be up
+ * to two minutes after its end in the same way.
  */
 const REARMED_AFTER_MS = 5 * 60_000;
 
@@ -3276,8 +3277,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         enabled: true,
         deleting: { $ne: true },
         nextRunAt: { $exists: false },
-        // A one-time schedule has a sweep of its own: unarmed is also how its run leaves it.
+        // One that ends has a sweep of its own: unarmed is also how its last run leaves it.
         'cadence.at': { $exists: false },
+        endsAt: { $exists: false },
       })
       .limit(limit)
       .lean<ISchedule[]>();
@@ -3318,29 +3320,30 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * An enabled one-time schedule with no run left. A `nextRunAt` well past its moment is a
-   * replica from before one-time schedules arming next year's; it is over all the same.
+   * An enabled schedule that runs once or until its end, with no run left. A `nextRunAt` well
+   * past that moment was armed by a replica that does not know it; it is over all the same.
    */
   function ended(now: Date): QueryFilter<ISchedule> {
+    const past = { $lte: new Date(now.getTime() - REARMED_AFTER_MS) };
+    const unarmed = { $exists: false };
+    const rearmed = { $gt: now };
     return {
       enabled: true,
       deleting: { $ne: true },
-      'cadence.at': { $exists: true },
       $or: [
-        { nextRunAt: { $exists: false } },
-        {
-          'cadence.at': { $lte: new Date(now.getTime() - REARMED_AFTER_MS) },
-          nextRunAt: { $gt: now },
-        },
+        { 'cadence.at': { $exists: true }, nextRunAt: unarmed },
+        { 'cadence.at': past, nextRunAt: rearmed },
+        { endsAt: { $exists: true }, nextRunAt: unarmed },
+        { endsAt: past, nextRunAt: rearmed },
       ],
     };
   }
 
   /**
-   * Ends a one-time schedule that has no run left, and leaves one alone while a run of it is
+   * Ends a schedule that has no run left, and leaves one alone while a run of it is
    * still going, waits for an approval or is about to be dispatched: a disabled schedule would
    * stop that run. The run's own outcome ends the schedule then, and the engine's sweep any
-   * that is left. For a schedule that repeats this is one read that finds nothing.
+   * that is left. For a schedule without an end this is one read that finds nothing.
    */
   async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
     const now = new Date();

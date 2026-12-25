@@ -4294,3 +4294,49 @@ describe('schedules made from one chat', () => {
     expect(await create(user, 'chat-1', 1)).not.toBe('chat_limit');
   });
 });
+
+describe('repeating schedules that end', () => {
+  const HOUR_MS = 60 * 60_000;
+  const past = new Date(Date.now() - HOUR_MS);
+  const ahead = new Date(Date.now() + HOUR_MS);
+  const insert = async (overrides: Partial<ISchedule>, unarmed = false): Promise<ISchedule> => {
+    const { nextRunAt, ...data } = scheduleData({ nextRunAt: ahead, ...overrides });
+    const row = await Schedule.create(unarmed ? data : { ...data, nextRunAt });
+    return row.toObject() as ISchedule;
+  };
+
+  it('are found once unarmed or armed past their end, and not before', async () => {
+    const ran = await insert({ endsAt: ahead }, true);
+    const armed = await insert({ endsAt: past });
+    await insert({ endsAt: ahead });
+    /** Its last run is late, and still due. */
+    const late = await insert({ endsAt: past, nextRunAt: past });
+    /** Its last run may start two minutes after the end. */
+    await insert({ endsAt: new Date(Date.now() - 60_000) });
+    const plain = await insert({}, true);
+    const ids = (rows: ISchedule[]) => rows.map(({ id }) => id).sort();
+    expect(ids(await methods.getEndedSchedules(10))).toEqual([ran.id, armed.id].sort());
+    /** The sweep that arms forgotten ones would start an ended one again. */
+    expect(ids(await methods.getUnarmedSchedules(10))).toEqual([plain.id]);
+    expect(await methods.finishSchedule(late.id)).toBe(false);
+  });
+
+  it('are finished by the outcome of their last run', async () => {
+    const schedule = await insert({ endsAt: ahead }, true);
+    const { id, user, configRevision } = schedule;
+    const run = { conversationId: 'chat-1', scheduledFor: past, configRevision };
+    await ScheduleRun.create(runData(schedule, run));
+    expect(await methods.finishSchedule(id)).toBe(false);
+    await methods.recordRunOutcome({
+      ...run,
+      scheduleId: id,
+      status: 'success',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await methods.getScheduleById(id, user)).toMatchObject({
+      enabled: false,
+      endsAt: ahead,
+      finishedAt: expect.any(Date),
+    });
+  });
+});

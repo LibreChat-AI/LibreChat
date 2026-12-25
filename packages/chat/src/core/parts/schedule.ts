@@ -1,4 +1,5 @@
 import {
+  localInstant,
   simplifyCron,
   CREATE_SCHEDULE,
   nextRunInstants,
@@ -18,13 +19,15 @@ export interface ScheduleRequest {
   at?: string;
   /** Repeated runs. */
   cron?: string;
+  /** The last local time a repeated one may run, as the model wrote it. */
+  until?: string;
   /** Named by the call. Without it the times are in the zone of whoever is asked. */
   timezone?: string;
   /** Whether the runs continue this chat rather than each starting its own. */
   here: boolean;
 }
 
-const TEXT_FIELDS = ['at', 'cron', 'timezone'] as const;
+const TEXT_FIELDS = ['at', 'cron', 'until', 'timezone'] as const;
 const FIELDS = new Set<string>(['name', 'prompt', 'in_minutes', 'where', ...TEXT_FIELDS]);
 /** A zone or an expression has no need to be long, and a longer one would hide what follows. */
 const MAX_FIELD_CHARS = 100;
@@ -56,6 +59,7 @@ export function readScheduleRequest(
     request[field] = value;
   }
   const times = [request.minutes, request.at, request.cron].filter((time) => time != null);
+  if (request.until != null && request.cron == null) return undefined;
   return times.length === 1 ? request : undefined;
 }
 
@@ -70,15 +74,18 @@ export interface Repetition {
 
 /** Reads the expression of a call, or nothing for one that never runs. */
 export function readRepetition(
-  { cron, timezone }: ScheduleRequest,
+  { cron, until, timezone }: ScheduleRequest,
   zone: string,
 ): Repetition | undefined {
   const place = timezone ?? zone;
   if (cron == null || !isValidCronExpression(cron, place)) return undefined;
   const cadence = simplifyCron(cron);
+  const end = until == null ? null : localInstant(until.replace(' ', 'T'), place);
   return {
     cadence,
     gap: cadenceIntervalMinutes(cadence, place),
-    runs: nextRunInstants(cadence, place, cadence.frequency === 'cron' ? 3 : 1),
+    runs: nextRunInstants(cadence, place, cadence.frequency === 'cron' ? 3 : 1).filter(
+      (run) => end == null || run <= end,
+    ),
   };
 }

@@ -176,6 +176,9 @@ function ScheduleTerms({
       localize={localize}
       rows={[
         ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
+        ...(schedule.until == null
+          ? []
+          : [['com_ui_approval_schedule_until', schedule.until.replace('T', ' ')] as const]),
         ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
       ]}
     />

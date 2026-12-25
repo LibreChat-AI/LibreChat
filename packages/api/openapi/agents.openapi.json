@@ -3106,7 +3106,7 @@
                     "maxDays": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 90
+                      "maximum": 3650
                     },
                     "maxPerHour": {
                       "type": "integer",
@@ -3675,7 +3675,7 @@
                     "maxDays": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 90
+                      "maximum": 3650
                     },
                     "maxPerHour": {
                       "type": "integer",
@@ -4268,7 +4268,7 @@
                     "maxDays": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 90
+                      "maximum": 3650
                     },
                     "maxPerHour": {
                       "type": "integer",

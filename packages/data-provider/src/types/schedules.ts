@@ -173,6 +173,11 @@ const schedulePayload = z.object({
    */
   mcpStrict: z.boolean().optional(),
   /**
+   * The last moment a repeating schedule may run; `null` clears it. It is finished once no run
+   * is left before then. Ignored for a schedule that runs once.
+   */
+  endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /**
    * Client-generated key making creation idempotent across retries. Creation commits
    * the row and arms it in two writes, so a failure between them leaves the client
    * unable to tell whether anything persisted; retrying blind can produce two recurring
@@ -260,7 +265,9 @@ export type TSchedule = {
   /** Runs only while every MCP server its agent uses is ready. Unset, it runs without one that is not. */
   mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
-  /** Set once a one-time schedule ran or was missed. */
+  /** The last moment a repeating schedule may run. */
+  endsAt?: string;
+  /** Set once no run is left: a one-time schedule ran or was missed, or the end was reached. */
   finishedAt?: string;
   /** Where the schedule was made, when an agent made it from a chat. */
   origin?: TScheduleOrigin;
@@ -349,6 +356,8 @@ export type TScheduleLimits = {
   /** The server runs one-time schedules. An older one refuses them, so the dialog does not
    *  offer them. */
   once?: boolean;
+  /** The server knows `endsAt`. An older one drops it unseen, so the dialog does not offer it. */
+  ends?: boolean;
 };
 
 /**

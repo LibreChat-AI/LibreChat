@@ -541,6 +541,12 @@ describe('reviewing a schedule', () => {
     expect(where).toHaveTextContent('com_ui_approval_schedule_here');
   });
 
+  test('says until when a repeating one runs', async () => {
+    const terms = await review({ cron: '0 9 * * *', until: '2099-07-01T09:00' });
+    expect(terms).toHaveLength(4);
+    expect(terms[2]).toHaveTextContent('2099-07-01 09:00');
+  });
+
   test('gives the shortest time between runs for any other expression', async () => {
     const [, when, where] = await review({ cron: '*/20 9-17 * * *' });
     expect(where).toHaveTextContent('com_ui_approval_schedule_new_chats');
