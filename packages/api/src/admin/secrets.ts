@@ -12,6 +12,7 @@ import {
   combineFoldedConfigItems,
 } from '@librechat/data-schemas';
 import type { AdminConfigRules, ConfigFieldWrite, ConfigLocation } from '@librechat/data-schemas';
+import { getRunGrant } from '~/agents/host/context';
 import { isUserProvided } from '~/utils/common';
 
 const ENCRYPTED_PREFIX = 'v3:';
@@ -549,6 +550,11 @@ export function decryptConfigSecret(value: unknown): string | undefined {
   if (!normalized || !normalized.startsWith(ENCRYPTED_PREFIX)) {
     return undefined;
   }
+  /** A run that was handed over brings what the web process opened for it. */
+  const lent = getRunGrant()?.settings.get(normalized);
+  if (lent !== undefined) {
+    return lent;
+  }
   try {
     return decryptV3(normalized);
   } catch (error) {
@@ -678,6 +684,13 @@ const SECRET_VALUE_LOCATIONS: ReadonlyArray<readonly string[]> = [
   ...RECORD_SECRET_LOCATIONS.map(({ secret }) => secret),
 ];
 
+/** What a run of agents reads from its user's configuration. MCP servers are not part of it yet. */
+const RUN_SECRET_LOCATIONS = SECRET_VALUE_LOCATIONS.filter(
+  ([section, name]) =>
+    ['langfuse', 'ocr', 'webSearch'].includes(section) ||
+    (section === 'endpoints' && name !== 'assistants' && name !== 'azureAssistants'),
+);
+
 function collectStringsAt(value: unknown, rest: readonly string[], into: Set<string>): void {
   if (rest.length === 0) {
     if (typeof value === 'string') {
@@ -697,6 +710,25 @@ function collectStringsAt(value: unknown, rest: readonly string[], into: Set<str
   if (record && Object.prototype.hasOwnProperty.call(record, segment)) {
     collectStringsAt(record[segment], tail, into);
   }
+}
+
+/**
+ * The stored credentials a run reads from `config`, each opened, by its stored form. One that does
+ * not open is left out. `config` still holds them as stored (`GetAppConfigOptions.sealed`).
+ */
+export function openRunSettings(config: object): Map<string, string> {
+  const stored = new Set<string>();
+  for (const location of RUN_SECRET_LOCATIONS) {
+    collectStringsAt(config, location, stored);
+  }
+  const opened = new Map<string, string>();
+  for (const value of stored) {
+    const secret = isEncryptedSecretPayload(value) ? decryptConfigSecret(value) : undefined;
+    if (secret !== undefined) {
+      opened.set(value.trim(), secret);
+    }
+  }
+  return opened;
 }
 
 /**

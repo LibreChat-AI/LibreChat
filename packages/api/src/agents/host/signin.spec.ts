@@ -7,16 +7,18 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { PersonSignIn, RunTicketClaims } from './ticket';
 import type { LimitedExchange } from '~/mcp/oauth/exchange';
+import type { RunQuestionDependencies } from './question';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignInDependencies } from './signin';
 import type { RunHostSettings } from './settings';
-import type { TurnGeneration } from './ledger';
+import type { TurnGeneration } from './context';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from '~/auth/background/errors';
-import { createRunSignInClient, createRunSignInSwitch, RunSignInError } from './signin';
+import { createRunSignInClient, createRunSignInSwitch } from './signin';
 import { nameRunTurn, withRunTicket } from './context';
 import { limitExchanges } from '~/mcp/oauth/exchange';
 import { digestToken, mintRunTicket } from './ticket';
 import { createRunQueueRouter } from './queue';
+import { RunQuestionError } from './question';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -80,7 +82,7 @@ const deps = {
   getConfig: jest.fn<ReturnType<RunSignInDependencies['getConfig']>, []>(),
   jobs: {
     getGenerationSettlementState: jest.fn<
-      ReturnType<RunSignInDependencies['jobs']['getGenerationSettlementState']>,
+      ReturnType<RunQuestionDependencies['jobs']['getGenerationSettlementState']>,
       [string]
     >(),
   },
@@ -249,7 +251,7 @@ describe('which run gets a token of its user', () => {
   it('is none while nobody can tell whether the run has ended', async () => {
     read.mockRejectedValueOnce(new Error('redis password leaked'));
     const failure = await run(asked.token).catch((error: Error) => error);
-    expect(failure).toBeInstanceOf(RunSignInError);
+    expect(failure).toBeInstanceOf(RunQuestionError);
     expect(String(failure)).not.toContain('leaked');
     expect(deps.issue).not.toHaveBeenCalled();
   });
@@ -259,7 +261,7 @@ describe('which run gets a token of its user', () => {
       web: { ...settings.web, token: 'x'.repeat(token.length) },
       tokenTimeoutMs: 1000,
     });
-    await expect(run(() => stranger.token({}))).rejects.toBeInstanceOf(RunSignInError);
+    await expect(run(() => stranger.token({}))).rejects.toBeInstanceOf(RunQuestionError);
     expect(deps.db.findUser).not.toHaveBeenCalled();
   });
 });

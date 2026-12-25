@@ -3,6 +3,7 @@ const request = require('supertest');
 
 const mockOrder = [];
 const mockGetMessage = jest.fn();
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({ getMessage: mockGetMessage }));
 let mockOutputProtection;
 jest.mock('~/server/controllers/agents/responses', () => ({

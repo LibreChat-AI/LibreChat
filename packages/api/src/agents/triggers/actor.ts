@@ -25,6 +25,7 @@ import type { AgentEventAppliedAction } from './types';
 import { getAgentCheckpointer, getApprovalTtlMs } from '../checkpointer';
 import { createOwnedActorCheckpoints } from '../checkpoints/actor';
 import { agentContextFingerprintsMatch } from '../compatibility';
+import { readActorKey } from '../host/keys';
 
 interface EventActorResult extends Record<string, EventActorEvent> {
   action: AgentEventAppliedAction & EventActorEvent;
@@ -156,18 +157,6 @@ function bindInterruptToExpectedAction(
       _librechatEventActor: { expectedAction: expectedAction as unknown as EventActorEvent },
     },
   };
-}
-
-function getEventActorSigningKey(): Buffer {
-  const credentialsKey = process.env.CREDS_KEY;
-  if (typeof credentialsKey !== 'string' || credentialsKey.length === 0) {
-    throw new Error('CREDS_KEY is required for durable event actor execution');
-  }
-  return createHash('sha256')
-    .update('librechat:event-actor:suspension:v1')
-    .update('\0')
-    .update(credentialsKey)
-    .digest();
 }
 
 function toHead(actorThreadId: string, state: IAgentEventActorState | null): EventActorHead {
@@ -808,7 +797,7 @@ export async function executeAgentEventActor<T>(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   let execution: EventActorExecutionResult<EventActorResult> = await executor.execute({
     actorThreadId: input.conversationId,
@@ -1239,7 +1228,7 @@ export async function resumeAgentEventActor<T>(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   const resumed = await executor.resume({
     suspension: input.suspension,
@@ -1361,7 +1350,7 @@ export async function cancelAgentEventActor(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   return executor.cancelSuspension({
     suspension: input.suspension,

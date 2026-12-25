@@ -1,17 +1,12 @@
 import { z } from 'zod';
 import type { Keyv } from 'keyv';
+import type { TurnGeneration } from './context';
 import { RUN_TICKET_LIFETIME_MS } from './ticket';
 import { standardCache } from '~/cache';
 
 const NAMESPACE = 'AGENT_HOST_TICKETS';
 /** Forced renewals of one user's tokens are at least this far apart, whatever their runs ask for. */
 const RENEWAL_INTERVAL_MS = 60 * 1000;
-
-/** The generation a chat turn began, or the one it answered. */
-export interface TurnGeneration {
-  streamId: string;
-  createdAt: number;
-}
 
 export const turnSchema: z.ZodType<TurnGeneration> = z.object({
   streamId: z.string().min(1),

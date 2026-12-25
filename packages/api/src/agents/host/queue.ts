@@ -3,14 +3,18 @@ import { json, Router } from 'express';
 import { logger } from '@librechat/data-schemas';
 import type { RequestHandler, Response } from 'express';
 import type { AgentTriggerProducer, AgentTriggerService } from '../triggers/service';
+import type { RunQuestionDependencies } from './question';
 import type { RunSignInDependencies } from './signin';
+import type { RunSecretDependencies } from './secret';
 import type { RunHostSettings } from './settings';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
+import { createRunAnswers } from './question';
 import { addRunSignInCalls } from './signin';
+import { addRunSecretCalls } from './secret';
 import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
 
@@ -107,9 +111,10 @@ export interface RunQueueRouterDependencies {
   settings: () => RunHostSettings | undefined;
   service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups'>;
   signingSecret: () => string;
-  /** Answers runs that need a token of their user. */
-  signIn?: Omit<RunSignInDependencies, 'signingSecret' | 'tickets'>;
-  tickets?: RunSignInDependencies['tickets'];
+  /** Answers what runs ask about their user: tokens, and what only this process opens or signs. */
+  signIn?: Omit<RunQuestionDependencies & RunSignInDependencies, 'signingSecret' | 'tickets'>;
+  secrets?: RunSecretDependencies;
+  tickets?: RunQuestionDependencies['tickets'] & RunSignInDependencies['tickets'];
 }
 
 /**
@@ -124,6 +129,7 @@ export function createRunQueueRouter({
   service,
   signingSecret,
   signIn,
+  secrets,
   tickets = createTicketLedger(),
 }: RunQueueRouterDependencies): Router {
   const refuse = (res: Response, status: number, code: string): void => {
@@ -170,6 +176,10 @@ export function createRunQueueRouter({
     service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
-  if (signIn) addRunSignInCalls(router, () => graceMs, { ...signIn, signingSecret, tickets });
+  if (signIn) {
+    const answer = createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
+    addRunSignInCalls(router, answer, { ...signIn, tickets });
+    if (secrets) addRunSecretCalls(router, answer, secrets);
+  }
   return router;
 }

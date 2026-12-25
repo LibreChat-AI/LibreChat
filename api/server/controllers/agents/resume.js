@@ -92,10 +92,10 @@ const {
   updateChatTurnState,
   bindViolationReporter,
   restoreImageArea,
+  openActionMetadata,
 } = require('@librechat/api');
 const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
-const { decryptMetadata } = require('~/server/services/ActionService');
 const { checkPermission } = require('~/server/services/PermissionService');
 const {
   getMCPRequestContext,
@@ -258,7 +258,7 @@ const resumeContentProtectionDependencies = {
   getActions,
   getUserMemories,
   getRoleByName,
-  decryptMetadata,
+  openActionMetadata,
   canAccessAgent: (agent, user) =>
     checkPermission({
       userId: user.id,

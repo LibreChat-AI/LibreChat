@@ -1,6 +1,6 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Response } from 'express';
-import type { TurnGeneration } from './ledger';
+import type { TurnGeneration } from './context';
 import { getRunTicket, nameRunTurn } from './context';
 import { updateChatTurnState } from '../chat/state';
 

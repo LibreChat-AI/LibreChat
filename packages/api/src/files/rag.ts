@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import type { TFileConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import { outboundRequestBudget, getOutboundTimeoutMs } from '~/utils/timeouts';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -110,7 +111,7 @@ export async function hasEntityEmbeddings({
     { file_id, query, k: ENTITY_EMBEDDINGS_PROBE_K, entity_id },
     {
       headers: {
-        Authorization: `Bearer ${generateRagToken(userId, entity_id)}`,
+        Authorization: `Bearer ${await generateRagToken(userId, entity_id)}`,
         'Content-Type': 'application/json',
       },
       ...(timeoutMs != null ? { timeout: timeoutMs } : {}),
@@ -149,7 +150,7 @@ export function createVectorFileDeleter({
 }: {
   baseUrl?: string;
   httpClient: Pick<AxiosInstance, 'delete' | 'get'>;
-  generateToken: (userId: string, entityId?: string) => string;
+  generateToken: RagTokenSigner;
   namespaceConcurrency?: number;
   ownershipTrackingStart?: string;
 }): (
@@ -162,8 +163,8 @@ export function createVectorFileDeleter({
     if (!req.user.id) throw new Error('Invalid vector deletion principal');
     const entities = file.metadata?.embeddedEntities;
     assertVectorOwnership(file, ownershipTrackingStart);
-    const headers = (entityId?: string) => ({
-      Authorization: `Bearer ${generateToken(req.user.id, entityId)}`,
+    const headers = async (entityId?: string) => ({
+      Authorization: `Bearer ${await generateToken(req.user.id, entityId)}`,
       'Content-Type': 'application/json',
       accept: 'application/json',
     });
@@ -176,7 +177,7 @@ export function createVectorFileDeleter({
           try {
             await httpClient.delete(`${baseUrl}/documents`, {
               ...config,
-              headers: headers(entity_id),
+              headers: await headers(entity_id),
               data: [file.file_id],
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
@@ -189,7 +190,7 @@ export function createVectorFileDeleter({
             // inventory can establish absence there.
             const { data } = await httpClient.get<string[]>(`${baseUrl}/ids`, {
               ...config,
-              headers: headers(entity_id),
+              headers: await headers(entity_id),
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
             if (

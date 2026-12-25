@@ -32,6 +32,7 @@ jest.mock('@librechat/api', () => ({
   createRemoteModeration: () => (_req, _res, next) => next(),
   createRunAdmission: () => () => [],
   createRunIngress: jest.requireActual('@librechat/api').createRunIngress,
+  createRunGrantReader: () => jest.fn(),
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
   createRunSignInSwitch: () => ({
@@ -45,6 +46,7 @@ jest.mock('~/server/services/Agents/balance', () => ({}));
 jest.mock('~/server/services/Responses', () => ({ createBackgroundResponseHandlers: () => ({}) }));
 jest.mock('~/server/controllers/agents/responses', () => ({}));
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
 }));

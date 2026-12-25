@@ -28,7 +28,8 @@ type Item = { tenantId: string | undefined; kind: UsageKind; itemId: string };
 type Use = Omit<Item, 'kind'> & {
   kind: StoredKind;
   userId: string;
-  secret: string;
+  /** The deployment's key, or the one derived from it for this tenant (`deriveUsageKey`). */
+  secret: string | Buffer;
   at?: Date;
   failed?: boolean;
   cause?: ToolCause;
@@ -42,6 +43,13 @@ type Detail = Item & ({ days: UsageDays; now?: Date } | Pick<Report, 'start' | '
 type Ranked = Omit<UsageRow, 'name' | 'lastUsed'> & { lastUsed: Date };
 function empty(): ItemUsage {
   return { users: 0, uses: 0, failed: 0, lastUsed: null, daily: [] };
+}
+
+/** The key that hides who used an item, for the records of one tenant. */
+export function deriveUsageKey(secret: string, tenantId: string | null): Buffer {
+  return createHmac('sha256', secret)
+    .update(JSON.stringify(['librechat:usage:v1', tenantId]))
+    .digest();
 }
 
 export interface UsageMethods {
@@ -171,9 +179,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       throw new Error('Missing item usage identity');
     }
     const item = identity(input);
-    const key = createHmac('sha256', secret)
-      .update(JSON.stringify(['librechat:usage:v1', item.tenantId]))
-      .digest();
+    const key = typeof secret === 'string' ? deriveUsageKey(secret, item.tenantId) : secret;
     const actor = createHmac('sha256', key).update(userId).digest('hex');
     const day = midnight(at);
     if (retentionDays < 90) await noteRetention(item.tenantId, retentionDays, day);

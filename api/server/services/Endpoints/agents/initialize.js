@@ -11,6 +11,7 @@ const {
   isEnabled,
   initializeAgent,
   withTurnUsage,
+  readUsageKey,
   createSkillFilePrimer,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
@@ -572,7 +573,7 @@ const initializeClientWithProvider = async ({
  */
 function createInitializeClient(dependencies = {}) {
   const initialize = withTurnUsage(initializeClientWithProvider, {
-    secret: process.env.CREDS_KEY,
+    getSecret: readUsageKey,
     write: db.recordItemUsage,
   });
   const grantDeps = {

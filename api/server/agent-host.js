@@ -29,6 +29,8 @@ const {
   getAgentCheckpointer,
   performStartupChecks,
   registerShutdownTask,
+  createRunAsker,
+  createRunSecrets,
   createRunQueueClient,
   createRunSignInClient,
   handleUncaughtErrors,
@@ -63,6 +65,9 @@ const { readHostSettings, runSignIn } = require('./services/Agents/host');
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
 
+/** Asks the web process, once the settings that say where it is were read. */
+let ask;
+
 const prepare = async (app, appConfig) => {
   /* Also tells history reads here to check for an edit that the web process is publishing. */
   registerShutdownTask(
@@ -95,10 +100,8 @@ const mount = (app, appConfig) => {
   const intake = createRunIntake({
     admitWorker: admitBackgroundResponse,
     findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
-    turns: {
-      signIn: runSignIn.client,
-      getTextKey: () => process.env.CREDS_KEY ?? '',
-    },
+    turns: { signIn: runSignIn.client },
+    secrets: () => ask && createRunSecrets(ask),
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);
@@ -147,6 +150,7 @@ const mount = (app, appConfig) => {
 const open = async ({ config, settings, address }) => {
   const { agents } = config.endpoints;
   runSignIn.use(createRunSignInClient(settings));
+  ask = createRunAsker(settings);
   await runAsSystem(async () => {
     await initializeMCPs();
     await initializeOAuthReconnectManager();

@@ -4,15 +4,22 @@ const {
   GenerationJobManager,
   createRunSignInSwitch,
   createTurnSignInReader,
+  createRunGrantReader,
   createQueuedSessionReader,
 } = require('@librechat/api');
-const { getQueuedOpenIDSession } = require('~/models');
+const { getAppConfig } = require('~/server/services/Config');
+const { findUser, getQueuedOpenIDSession } = require('~/models');
 
 const signingSecret = () => process.env.JWT_SECRET;
 
 /** Where a run leaves its request: into this process or, once configured, another. */
 const ingress = createRunIngress({
   signingSecret,
+  readGrant: createRunGrantReader({
+    findUser,
+    getAppConfig,
+    getKey: () => process.env.CREDS_KEY,
+  }),
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
       getQueuedOpenIDSession,

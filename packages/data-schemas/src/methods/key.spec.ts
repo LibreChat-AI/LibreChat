@@ -102,6 +102,25 @@ describe('deleteUserKey', () => {
   });
 });
 
+describe('a process that opens no keys itself', () => {
+  it('has each asked for, and reads none', async () => {
+    const { createKeyMethods } = await import('./key');
+    await methods.updateUserKey({ userId, name: 'openAI', value: 'sk-test' });
+    const read = jest.fn(async () => JSON.stringify({ apiKey: 'asked' }));
+    let reader: typeof read | undefined = read;
+    const remote = createKeyMethods(mongoose, { getRemoteKeyReader: () => reader });
+
+    await expect(
+      remote.getUserKeyValues({ userId, name: 'openAI', activeOnly: true }),
+    ).resolves.toEqual({ apiKey: 'asked' });
+    expect(read).toHaveBeenCalledWith({ userId, name: 'openAI', activeOnly: true });
+
+    /** The same methods, outside a run that was handed over. */
+    reader = undefined;
+    await expect(remote.getUserKey({ userId, name: 'openAI' })).resolves.toBe('sk-test');
+  });
+});
+
 describe('user key indexes', () => {
   it('reads a user key by user and name through an index', async () => {
     await mongoose.models.Key.syncIndexes();

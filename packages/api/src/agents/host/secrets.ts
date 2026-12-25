@@ -4,7 +4,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * What only the web process works with: it signs people in, signs this deployment in to its
- * identity providers, sends mail and answers the channel services. `secrets.spec.ts` has the
+ * identity providers, sends mail and answers the channel services. It also signs a run's user in to
+ * the sandbox and the file search, each time the run asks (`secret.ts`). `secrets.spec.ts` has the
  * others that `.env.example` names, and fails for one that is in neither list.
  */
 export const WEB_SECRETS = [
@@ -25,6 +26,10 @@ export const WEB_SECRETS = [
   'CHANNEL_SERVICE_TOKEN',
   'DISCORD_SERVICE_TOKEN',
   'DISCORD_EDGE_SIGNING_KEY',
+  'CODEAPI_JWT_PRIVATE_KEY',
+  'CODEAPI_JWT_PRIVATE_KEY_BASE64',
+  'CODEAPI_JWT_PRIVATE_JWK_JSON',
+  'RAG_JWT_SECRET',
 ] as const;
 
 const isSet = (value: string | undefined): value is string => Boolean(value?.trim());
@@ -51,8 +56,8 @@ export function assertNoWebSecrets(env: Env): void {
 }
 
 /**
- * The keys of their own that both processes need for what one signs and the other checks. Each
- * checks them at start, so a missing one does not show only when a person signs in to an action.
+ * The key that both processes need for what one signs and the other checks. Each checks it at
+ * start, so a missing one does not show only when a person signs in to an action.
  */
 export function assertRunHostKeys(env: Env): void {
   const key = env.AGENT_SIGNING_KEY;
@@ -61,12 +66,9 @@ export function assertRunHostKeys(env: Env): void {
       `endpoints.agents.host needs AGENT_SIGNING_KEY, the same in both processes, with at least ${AGENT_SIGNING_KEY_MIN_LENGTH} characters`,
     );
   }
-  if (isSet(env.RAG_API_URL) && !isSet(env.RAG_JWT_SECRET)) {
-    throw new Error('endpoints.agents.host needs RAG_JWT_SECRET when RAG_API_URL is set');
-  }
-  for (const name of ['AGENT_SIGNING_KEY', 'RAG_JWT_SECRET'] as const) {
-    if (isSet(env[name]) && env[name] === env.JWT_SECRET) {
-      throw new Error(`${name} must differ from JWT_SECRET when endpoints.agents.host is set`);
-    }
+  if (key === env.JWT_SECRET) {
+    throw new Error(
+      'AGENT_SIGNING_KEY must differ from JWT_SECRET when endpoints.agents.host is set',
+    );
   }
 }

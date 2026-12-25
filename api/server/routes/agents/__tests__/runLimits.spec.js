@@ -34,6 +34,7 @@ jest.mock('@librechat/api', () => ({
   rejectImageArea: (_req, _res, next) => next(),
   createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
   createRunIngress: (...args) => jest.requireActual('@librechat/api').createRunIngress(...args),
+  createRunGrantReader: () => jest.fn(),
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
   createRunSignInSwitch: () => ({
@@ -50,6 +51,7 @@ jest.mock('@librechat/api', () => ({
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
 }));

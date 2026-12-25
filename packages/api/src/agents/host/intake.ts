@@ -5,8 +5,9 @@ import type { IUser } from '@librechat/data-schemas';
 import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
 import type { TurnDependencies } from './turn';
+import type { RunSecrets } from './context';
+import { openRunGrant, parseRunHandover, restoreRunRequest } from './handover';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
-import { parseRunHandover, restoreRunRequest } from './handover';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isTurn, restoreTurn } from './turn';
@@ -60,6 +61,8 @@ export interface RunIntakeDependencies {
   findUser: (userId: string) => Promise<IUser | null>;
   admitWorker: BackgroundResponseWorkerAdmission;
   turns: TurnDependencies;
+  /** What a run asks the web process to open or sign. Unset: before the settings were read. */
+  secrets?: () => RunSecrets | undefined;
 }
 
 /**
@@ -71,6 +74,7 @@ export function createRunIntake({
   findUser,
   admitWorker,
   turns,
+  secrets,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
   const refuse = (res: Response, status: number, code: string): void => {
     res.status(status).json({ error: { code, message: 'The agent run was not accepted.' } });
@@ -90,8 +94,12 @@ export function createRunIntake({
     const request = req as RunHandoverRequest;
     const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
+    const grant = handover.grant && openRunGrant(handover.grant);
+    const lent = { grant, secrets: secrets?.() };
     try {
-      if (worker) return await withRunTicket(ticket, () => admitWorker(req, res, next, worker));
+      if (worker) {
+        return await withRunTicket(ticket, () => admitWorker(req, res, next, worker), lent);
+      }
       if (!caller) return refuse(res, 400, 'invalid_run_handover');
       const { userId, tenantId, token } = caller;
       const found = await tenantStorage.run({ tenantId, userId }, async () => findUser(userId));
@@ -103,8 +111,14 @@ export function createRunIntake({
       });
       request.user = user;
       if (tenantId) request.tenantId = tenantId;
-      if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol, userId);
-      withRunTicket(ticket, () => tenantContextMiddleware(request, res, next));
+      withRunTicket(
+        ticket,
+        () => {
+          if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol, userId);
+          tenantContextMiddleware(request, res, next);
+        },
+        lent,
+      );
     } catch (error) {
       logger.error('[agent host] A run could not be admitted', getSafeErrorMetadata(error));
       refuse(res, 503, 'run_admission_unavailable');

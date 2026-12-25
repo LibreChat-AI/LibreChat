@@ -11,6 +11,7 @@ import { bindUpstreamTokens, refuseUpstreamTokens } from '~/auth/openid/upstream
 import { readAgentStartupArrival, restoreAgentStartupArrival } from '../startup';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
 import { readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
+import { readTextKey } from './keys';
 
 /** Where the web process has the routes of each protocol. */
 const ROUTES = { chat: '/api/agents/chat', handoff: '/api/agents/session-handoff' } as const;
@@ -144,8 +145,6 @@ export function createTurnRecord(req: TurnRequest, hasTokens?: boolean): ChatTur
 }
 
 export interface TurnDependencies {
-  /** The key private text is sealed with. */
-  getTextKey: () => string;
   /** Asks the web process for the person's tokens. */
   signIn: () => { source: () => UpstreamTokenProvider } | undefined;
 }
@@ -154,7 +153,7 @@ export interface TurnDependencies {
 export function restoreTurn(
   req: TurnRequest,
   turn: ChatTurnRecord,
-  { getTextKey, signIn }: TurnDependencies,
+  { signIn }: TurnDependencies,
   protocol: TurnProtocol,
   userId: string,
 ): void {
@@ -174,6 +173,6 @@ export function restoreTurn(
   }
   if (arrivedAt != null) restoreAgentStartupArrival(req, arrivedAt);
   if (dispatch) restoreFixedDispatch(req, dispatch);
-  if (privateText) restorePrivateText(req, privateText, getTextKey());
+  if (privateText) restorePrivateText(req, privateText, readTextKey() ?? '');
   if (turn.handoff) restoreConfirmedHandoff(req, turn.handoff);
 }

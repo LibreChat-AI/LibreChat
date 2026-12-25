@@ -35,6 +35,7 @@ jest.mock('@librechat/api', () => ({
   createRunIngress: mockActualApi.createRunIngress,
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
+  createRunGrantReader: () => jest.fn(),
   createRunSignInSwitch: () => ({
     use: jest.fn(),
     client: jest.fn(),
@@ -58,7 +59,6 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('./PermissionService', () => ({
   getEffectivePermissions: (...args) => mockGetEffectivePermissions(...args),
 }));
-jest.mock('./ActionService', () => ({ decryptMetadata: jest.fn() }));
 jest.mock('./Agents/balance', () => ({}));
 jest.mock('./Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({}));

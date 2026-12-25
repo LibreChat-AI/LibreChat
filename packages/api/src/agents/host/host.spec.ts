@@ -23,10 +23,11 @@ import { digestToken, mintRunTicket, readRunTicket } from './ticket';
 import { createRunIntake, requireServiceToken } from './intake';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
+import { getRunGrant, getRunTicket } from './context';
 import { createTurnSignInReader } from './person';
 import { createRunIngress } from './ingress';
 import { announceTurn } from './generation';
-import { getRunTicket } from './context';
+import { deriveRunKeys } from './keys';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -65,6 +66,11 @@ const signIn: RequestHandler = (req, _res, next) => {
 };
 
 const readTurnSignIn = createTurnSignInReader({ readQueuedSession: async () => undefined });
+const grant = {
+  keys: deriveRunKeys(textKey, 'tenant-1'),
+  settings: new Map([['v3:sealed', 'opened']]),
+};
+const readGrant = jest.fn(async () => grant);
 
 /** Who calls, beyond what `signIn` sets, and who is told that the run is over. */
 interface Caller {
@@ -79,7 +85,12 @@ async function web(
   { identity, end = async () => {} }: Caller = {},
 ) {
   const tickets = { end, follow: async () => {} };
-  const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, tickets });
+  const ingress = createRunIngress({
+    signingSecret: () => secret,
+    readTurnSignIn,
+    readGrant,
+    tickets,
+  });
   ingress.configure(target);
   const app = express();
   app.use(express.json(), signIn, (req, _res, next) => {
@@ -102,7 +113,7 @@ async function host(
     findUser: async (id) =>
       id === 'user-1' ? ({ _id: id, role: 'USER', name: 'Loaded' } as unknown as IUser) : null,
     admitWorker,
-    turns: { getTextKey: () => textKey, signIn: () => ({ source: () => givenTokens }) },
+    turns: { signIn: () => ({ source: () => givenTokens }) },
   });
   const app = express();
   app.use(requireServiceToken(tokens), express.json());
@@ -146,6 +157,7 @@ describe('a chat turn on a host', () => {
     const runs = createRunIngress({
       signingSecret: () => secret,
       readTurnSignIn,
+      readGrant,
       tickets: { end: async () => {}, follow: async () => {} },
       ...dependencies,
     });
@@ -192,6 +204,7 @@ describe('a chat turn on a host', () => {
         session: turn.sessionID,
         provides: readUpstreamTokens(turn, turn.user) === givenTokens,
         ticket: readRunTicket(ticket, secret),
+        grant: getRunGrant(),
         shown: /session-1|live/.test(Buffer.from(ticket.split('.')[1], 'base64url').toString()),
         protocol: req.headers['x-librechat-generation-protocol'],
         stop: req.headers[FIXED_STOP_HEADER],
@@ -235,6 +248,9 @@ describe('a chat turn on a host', () => {
       'web=1',
       'host=1',
     ]);
+    expect(readGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', tenantId: 'tenant-1' }),
+    );
     expect(seen).toEqual({
       path: '/agents',
       query: { generationProtocolVersion: '1' },
@@ -249,6 +265,7 @@ describe('a chat turn on a host', () => {
         runId: 'request-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
+        authStrategy: 'openidJwt',
         ticketId: expect.any(String),
         issuedAt: expect.any(Number),
         turn: true,
@@ -260,6 +277,7 @@ describe('a chat turn on a host', () => {
           },
         },
       },
+      grant,
       provides: true,
       shown: false,
       protocol: '2',
@@ -554,7 +572,12 @@ describe('a run on a host', () => {
     let seen: RunTicket | null = null;
     const end = jest.fn(async () => undefined);
     const tickets = { end, follow: async () => {} };
-    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, tickets });
+    const ingress = createRunIngress({
+      signingSecret: () => secret,
+      readTurnSignIn,
+      readGrant,
+      tickets,
+    });
     const run = jest.fn();
     const url = await host(run, [token], async (_req, res) => {
       seen = readRunTicket(getRunTicket() ?? '', secret);
@@ -618,7 +641,7 @@ describe('a run on a host', () => {
     ['a queued response', '/api/agents/v1/responses'],
   ])('starts nothing for %s whose caller left before it was handed over', async (_name, path) => {
     const reached = jest.fn();
-    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn });
+    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, readGrant });
     ingress.configure({ url: await listen(reached), token });
     let left = () => {};
     let done = () => {};
@@ -719,7 +742,7 @@ describe('a run on a host', () => {
       }));
       res.json({ tools: req.body.tools });
     });
-    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn });
+    const ingress = createRunIngress({ signingSecret: () => secret, readTurnSignIn, readGrant });
     ingress.configure({ url, token });
     const app = express();
     app.use(express.json(), signIn, (req, _res, next) => {

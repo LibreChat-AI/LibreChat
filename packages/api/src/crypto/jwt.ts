@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { createHmac } from 'node:crypto';
 import { isTriggered, readTurnKind } from '../agents/chat/origin';
+import { getRunSecrets } from '../agents/host/context';
 
 export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 
@@ -26,13 +27,22 @@ export const generateShortLivedToken = (userId: string, expireIn: string = '5m')
  * RAG API can refuse any other; it is empty when the request stays in the user's own scope.
  * `RAG_JWT_SECRET` keeps these tokens apart from user sessions. Blank counts as unset.
  */
-export const generateRagToken = (userId: string, entityId?: string): string => {
+export const signRagToken = (userId: string, entityId?: string): string => {
   const secret = process.env.RAG_JWT_SECRET;
   return jwt.sign(
     { id: userId, entities: entityId ? [entityId] : [] },
     secret?.trim() ? secret : process.env.JWT_SECRET!,
     { expiresIn: '5m', algorithm: 'HS256' },
   );
+};
+
+/** Signs a person in to the RAG API, which may take a question to the web process. */
+export type RagTokenSigner = (userId: string, entityId?: string) => string | Promise<string>;
+
+/** `signRagToken`, by the web process where a run executes elsewhere: that one has no secret. */
+export const generateRagToken = async (userId: string, entityId?: string): Promise<string> => {
+  const secrets = getRunSecrets();
+  return secrets ? secrets.search(entityId) : signRagToken(userId, entityId);
 };
 
 /** Mint the server-only identity used by durable agent trigger admission. */

@@ -2,6 +2,7 @@ import { EModelEndpoint, Tools } from 'librechat-data-provider';
 import type { logger } from '@librechat/data-schemas';
 import type axios from 'axios';
 import type { FileCitationSelectionConfig, selectFileCitationSources } from '../citations';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import type { logAxiosError } from '~/utils/axios';
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
 import { getProjectFileOwner } from './owner';
@@ -47,7 +48,7 @@ interface SearchOptions {
   };
   ragApiUrl?: string;
   httpClient: Pick<typeof axios, 'post'>;
-  generateToken: (userId: string, entityId?: string) => string;
+  generateToken: RagTokenSigner;
   logAxiosError: typeof logAxiosError;
   selectFileCitationSources: typeof selectFileCitationSources;
   logger: Pick<typeof logger, 'debug'>;
@@ -143,10 +144,12 @@ export async function executeFileSearchQuery({
   };
 
   /* Files of one search can have different owners, so each request gets its own token. */
-  const requests = files.map((file) => {
-    const body = createQueryBody(file);
-    return { file, body, token: generateToken(userId, body.entity_id) };
-  });
+  const requests = await Promise.all(
+    files.map(async (file) => {
+      const body = createQueryBody(file);
+      return { file, body, token: await generateToken(userId, body.entity_id) };
+    }),
+  );
   if (requests.some(({ token }) => !token)) {
     return ['There was an error authenticating the file search request.', undefined];
   }
@@ -178,7 +181,7 @@ export async function executeFileSearchQuery({
     /* A RAG API without a signing key keeps every upload as `public` and lets entity_id replace
      * that scope instead of adding to it. The caller's own scope is always allowed. */
     const { entity_id: owner, ...own } = body;
-    return passagesOf(owner, await post(own, generateToken(userId)));
+    return passagesOf(owner, await post(own, await generateToken(userId)));
   };
   const queryPromises = requests.map((request) =>
     search(request)

@@ -8,8 +8,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => {
-  const { encryptCredential, decryptCredential } = jest.requireActual('@librechat/api');
-  return { encryptCredential, decryptCredential };
+  const { encryptCredential, createToolValueReader } = jest.requireActual('@librechat/api');
+  return { encryptCredential, createToolValueReader };
 });
 
 jest.mock('~/models', () => ({

@@ -77,6 +77,7 @@ const mockGetUserMCPAuthMap = jest.fn();
 const mockCreateRepositoryInstructionSource = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  openActionMetadata: (...args) => mockOpenActionMetadata(...args),
   createRepositoryInstructionSource: (...args) => {
     mockCreateRepositoryInstructionSource(...args);
     return jest.requireActual('@librechat/api').createRepositoryInstructionSource(...args);
@@ -116,7 +117,7 @@ jest.mock('~/app/clients/tools/util', () => ({
 const mockLoadActionSets = jest.fn();
 const mockDomainParser = jest.fn();
 const mockLegacyDomainEncode = jest.fn();
-const mockDecryptMetadata = jest.fn();
+const mockOpenActionMetadata = jest.fn();
 const mockCreateActionTool = jest.fn();
 const mockGetServerConfig = jest.fn();
 const mockFlowManager = { getFlowState: jest.fn() };
@@ -144,7 +145,6 @@ jest.mock('~/server/services/Files/Code/process', () => ({
 }));
 jest.mock('../ActionService', () => ({
   loadActionSets: (...args) => mockLoadActionSets(...args),
-  decryptMetadata: (...args) => mockDecryptMetadata(...args),
   createActionTool: (...args) => mockCreateActionTool(...args),
   domainParser: (...args) => mockDomainParser(...args),
   legacyDomainEncode: (...args) => mockLegacyDomainEncode(...args),
@@ -240,7 +240,7 @@ describe('ToolService - Action Capability Gating', () => {
     });
     mockLoadToolsUtil.mockResolvedValue({ loadedTools: [], toolContextMap: {} });
     mockLoadActionSets.mockResolvedValue([]);
-    mockDecryptMetadata.mockImplementation(async (metadata) => metadata);
+    mockOpenActionMetadata.mockImplementation(async ({ metadata }) => metadata);
     mockGetMCPServerTools.mockResolvedValue(null);
     mockGetCachedTools.mockResolvedValue(null);
     mockGetUserMCPAuthMap.mockResolvedValue({});
@@ -833,7 +833,7 @@ describe('ToolService - Action Capability Gating', () => {
         },
       });
 
-      expect(mockDecryptMetadata).not.toHaveBeenCalled();
+      expect(mockOpenActionMetadata).not.toHaveBeenCalled();
       expect(mockDomainParser).not.toHaveBeenCalled();
     });
 
@@ -867,7 +867,7 @@ describe('ToolService - Action Capability Gating', () => {
           metadata,
         },
       ]);
-      mockDecryptMetadata.mockResolvedValue({
+      mockOpenActionMetadata.mockResolvedValue({
         ...metadata,
         api_key: 'PRIVATE-AUTH',
       });
@@ -895,7 +895,7 @@ describe('ToolService - Action Capability Gating', () => {
         },
       });
 
-      expect(mockDecryptMetadata).toHaveBeenCalledWith(metadata);
+      expect(mockOpenActionMetadata).toHaveBeenCalledWith(expect.objectContaining({ metadata }));
       expect(mockDomainParser).not.toHaveBeenCalled();
     });
 
@@ -957,7 +957,7 @@ describe('ToolService - Action Capability Gating', () => {
         definitionsOnly: true,
       });
 
-      expect(mockDecryptMetadata).not.toHaveBeenCalled();
+      expect(mockOpenActionMetadata).not.toHaveBeenCalled();
     });
 
     it('blocks persisted action metadata before MCP definition initialization', async () => {
@@ -4288,7 +4288,7 @@ describe('ToolService - Action Capability Gating', () => {
           metadata,
         },
       ]);
-      mockDecryptMetadata.mockResolvedValue({
+      mockOpenActionMetadata.mockResolvedValue({
         ...metadata,
         oauth_client_secret: 'PRIVATE-OAUTH',
       });
@@ -4309,7 +4309,7 @@ describe('ToolService - Action Capability Gating', () => {
         },
       });
 
-      expect(mockDecryptMetadata).toHaveBeenCalledWith(metadata);
+      expect(mockOpenActionMetadata).toHaveBeenCalledWith(expect.objectContaining({ metadata }));
       expect(mockDomainParser).not.toHaveBeenCalled();
       expect(mockCreateActionTool).not.toHaveBeenCalled();
     });
@@ -4588,7 +4588,7 @@ describe('ToolService - Action Capability Gating', () => {
       // the bug in production.
       mockDomainParser.mockResolvedValue(ENCODED_DOMAIN);
       mockLegacyDomainEncode.mockReturnValue(LEGACY_ENCODED_DOMAIN);
-      mockDecryptMetadata.mockImplementation(async (metadata) => metadata);
+      mockOpenActionMetadata.mockImplementation(async ({ metadata }) => metadata);
       mockCreateActionTool.mockImplementation(async ({ name, requestBuilder }) => ({
         name,
         // Surface the request builder identity on the returned tool so

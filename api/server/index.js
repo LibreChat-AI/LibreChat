@@ -435,6 +435,7 @@ const startServer = async () => {
       settings: () => readHostSettings(appConfig),
       service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
       signIn: require('./services/Agents/signin'),
+      secrets: require('./services/Agents/secrets'),
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));

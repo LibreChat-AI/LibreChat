@@ -3,6 +3,7 @@ import { PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER } from 'librechat-dat
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { WorkerClaims } from '../responses/worker';
+import type { RunGrant, RunKeys } from './context';
 import type { ServerRequest } from '~/types/http';
 import type { ChatTurnRecord } from './turn';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
@@ -92,7 +93,39 @@ export interface RunHandover {
   worker?: WorkerClaims;
   /** What the chat route's ingress established. Every turn has one, and no API run. */
   turn?: ChatTurnRecord;
+  /** Absent from a web process of an earlier version. */
+  grant?: RunGrantRecord;
 }
+
+/** `RunGrant` as it travels, its keys in base64. */
+export interface RunGrantRecord {
+  keys: { [Name in keyof RunKeys]: string };
+  settings: Record<string, string>;
+}
+
+const keySchema = z.base64().length(44);
+const grantSchema: z.ZodType<RunGrantRecord> = z.object({
+  keys: z.object({ text: keySchema, usage: keySchema, actor: keySchema }),
+  settings: z.record(z.string(), z.string()),
+});
+
+export const packRunGrant = ({ keys, settings }: RunGrant): RunGrantRecord => ({
+  keys: {
+    text: keys.text.toString('base64'),
+    usage: keys.usage.toString('base64'),
+    actor: keys.actor.toString('base64'),
+  },
+  settings: Object.fromEntries(settings),
+});
+
+export const openRunGrant = ({ keys, settings }: RunGrantRecord): RunGrant => ({
+  keys: {
+    text: Buffer.from(keys.text, 'base64'),
+    usage: Buffer.from(keys.usage, 'base64'),
+    actor: Buffer.from(keys.actor, 'base64'),
+  },
+  settings: new Map(Object.entries(settings)),
+});
 
 const callerSchema: z.ZodType<RunCaller> = keyFacts.extend({
   userId: z.string().min(1),
@@ -119,6 +152,7 @@ const handoverSchema: z.ZodType<RunHandover> = z.object({
   caller: callerSchema.optional(),
   worker: workerClaimsSchema.optional(),
   turn: turnSchema.optional(),
+  grant: grantSchema.optional(),
 });
 
 export type RunHandoverRequest = ServerRequest &
@@ -173,7 +207,7 @@ function readCaller(req: RunHandoverRequest, turn: boolean): RunHandover['caller
 /** Collects what the rest of the route needs and cannot read again in the other process. */
 export function createRunHandover(
   req: RunHandoverRequest,
-  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker'> &
+  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker' | 'grant'> &
     Pick<ChatTurnRecord, 'hasTokens'>,
 ): RunHandover {
   const parameters = takeParameters(req);
@@ -189,6 +223,7 @@ export function createRunHandover(
     ...(parameters?.length ? { parameters } : {}),
     ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
     ...(turn ? { turn: createTurnRecord(req, input.hasTokens) } : {}),
+    ...(input.grant ? { grant: input.grant } : {}),
   };
 }
 

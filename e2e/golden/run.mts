@@ -24,6 +24,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'host.test.mts': 50,
   'lost.test.mts': 50,
   'standalone-worker.test.mts': 45,
+  'stored.test.mts': 45,
   'unattended.test.mts': 40,
   'audit.test.mts': 35,
   'events.test.mts': 35,

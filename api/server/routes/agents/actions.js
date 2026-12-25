@@ -12,6 +12,7 @@ const {
   parseActionSaveBody,
   persistAgentAction,
   blockFilteredActionProjection,
+  decryptActionMetadata,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -20,11 +21,7 @@ const {
   PermissionTypes,
   removeNullishValues,
 } = require('librechat-data-provider');
-const {
-  decryptMetadata,
-  encryptMetadata,
-  domainParser,
-} = require('~/server/services/ActionService');
+const { encryptMetadata, domainParser } = require('~/server/services/ActionService');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
 const { attachOwnerContacts } = require('~/server/services/Agents/ownerContact');
 const { instructionsPromptAccess } = require('~/server/services/Agents/instructionsPrompt');
@@ -168,7 +165,7 @@ router.post(
       if (
         blockFilteredActionProjection(req.config?.filters, res, {
           functions: plannedUpdate.tools.map((name) => ({ function: { name } })),
-          metadata: await decryptMetadata(plannedUpdate.metadata),
+          metadata: await decryptActionMetadata(plannedUpdate.metadata),
         })
       ) {
         return;
