@@ -1325,6 +1325,7 @@ export function createSubscriptionHost(deps: {
       ...(reason && { error: reason }),
       ...(run.conversationId && { conversationId: run.conversationId }),
       ...(run.clearConversationId && { clearConversationId: true }),
+      ...(run.onlyStarted && { onlyStarted: true }),
       generation,
     });
     if (ended == null) return !(await own(ref, generation));

@@ -90,6 +90,7 @@ import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
+import { isRedisOutage } from '~/stream/redisOutage';
 import { isPrivateScheduleStream } from './private';
 import { canOpenProject } from '~/projects/access';
 import { isTopologySafeToArm } from './topology';
@@ -1688,6 +1689,7 @@ export function createSchedulesService(
       checkpointNamespace,
       clearConversationId,
       error,
+      onlyStarted,
     } = input;
     if (isPrivateScheduleStream(streamId)) return recordPrivateOutcome(input, expiry);
     if (!scheduleId || !scheduledFor) {
@@ -1701,8 +1703,12 @@ export function createSchedulesService(
         boundary.flight ??= boundary.quiesce();
         await boundary.flight;
         if (mcpBoundaries.get(boundaryKey!) === boundary) mcpBoundaries.delete(boundaryKey!);
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     let terminal = status !== 'requires_action';
@@ -1764,8 +1770,12 @@ export function createSchedulesService(
             job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
           );
         }
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
 
@@ -1780,8 +1790,12 @@ export function createSchedulesService(
           mcp,
           pauseState?.mcp?.filter((item) => isScheduleMCPAuthorizationFailure(item)) ?? [],
         );
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     if (terminal || pending || mcp.length > 0) {
@@ -1807,7 +1821,14 @@ export function createSchedulesService(
       effectiveError = mcp.some((item) => item.reason)
         ? encodeReceipts(mcp)
         : 'MCP unattended authorization unavailable';
-    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+    if (
+      terminal &&
+      streamId &&
+      jobCreatedAt != null &&
+      !retiredPolicyGeneration &&
+      !expiry &&
+      !onlyStarted
+    ) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
@@ -1826,8 +1847,14 @@ export function createSchedulesService(
           jobCreatedAt,
         );
       } catch (err) {
-        logger.error('[schedules] failed to retain terminal outcome evidence:', err);
-        return false;
+        if (!isRedisOutage(err)) {
+          logger.error('[schedules] failed to retain terminal outcome evidence:', err);
+          return false;
+        }
+        logger.warn(
+          '[schedules] Redis unavailable while retaining terminal outcome evidence; settling in DB:',
+          err,
+        );
       }
     }
     if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
@@ -1875,6 +1902,7 @@ export function createSchedulesService(
           error: effectiveError,
           ...(mcp.length > 0 ? { mcp } : {}),
           ...(fixedTerminal && { fixedTerminal }),
+          ...(onlyStarted && { onlyStarted: true }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
         };
@@ -1886,7 +1914,15 @@ export function createSchedulesService(
         }
         // Ended or paused, the run has given its place back.
         engine?.wake();
-        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+        if (
+          terminal &&
+          streamId &&
+          jobCreatedAt != null &&
+          !retiredPolicyGeneration &&
+          !expiry &&
+          !onlyStarted
+        ) {
+          let redisLostAfterCommit = false;
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
             if (
@@ -1919,26 +1955,29 @@ export function createSchedulesService(
             }
           } catch (error) {
             logger.warn('[schedules] failed to release terminal outcome evidence:', error);
-            return false;
+            if (!isRedisOutage(error)) return false;
+            redisLostAfterCommit = true;
           }
 
-          // A paused occurrence can be aborted while its provider is already drained.
-          // In that case the manager's normal drain-time cleanup has already passed;
-          // reap the exact terminal job after the Mongo outcome becomes durable.
-          const store = GenerationJobManager.getJobStore();
-          const job = await store?.getJob(streamId).catch(() => null);
-          if (
-            job?.createdAt === jobCreatedAt &&
-            job.providerDrained !== false &&
-            job.terminalPersistencePending !== true &&
-            job.terminalHostActionPending !== true &&
-            job.status !== 'running' &&
-            job.status !== 'requires_action' &&
-            job.preserveForScheduleReconcile !== true
-          ) {
-            await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
-              logger.warn('[schedules] failed to clear settled generation evidence:', err);
-            });
+          if (!redisLostAfterCommit) {
+            // A paused occurrence can be aborted while its provider is already drained.
+            // In that case the manager's normal drain-time cleanup has already passed;
+            // reap the exact terminal job after the Mongo outcome becomes durable.
+            const store = GenerationJobManager.getJobStore();
+            const job = await store?.getJob(streamId).catch(() => null);
+            if (
+              job?.createdAt === jobCreatedAt &&
+              job.providerDrained !== false &&
+              job.terminalPersistencePending !== true &&
+              job.terminalHostActionPending !== true &&
+              job.status !== 'running' &&
+              job.status !== 'requires_action' &&
+              job.preserveForScheduleReconcile !== true
+            ) {
+              await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
+                logger.warn('[schedules] failed to clear settled generation evidence:', err);
+              });
+            }
           }
         }
         if (terminal && receipt) pendingBearerFailures.delete(receipt);

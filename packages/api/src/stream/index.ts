@@ -115,6 +115,12 @@ export type { GenerationSettlementState } from './interfaces/IJobStore';
 export { ownsGeneration, partialAssistantFields, buildGenerationStartedResponse } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';
+export {
+  isGenerationJobLost,
+  isRedisOutage,
+  isRedisStreamInterrupted,
+  REDIS_STREAM_INTERRUPTED,
+} from './redisOutage';
 
 export {
   activateReplay,

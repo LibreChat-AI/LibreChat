@@ -16,7 +16,12 @@ import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
-import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
+import {
+  isGenerationJobLost,
+  isRedisOutage,
+  isRedisStreamInterrupted,
+  retryRedisFinalization,
+} from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { readEventBinding, extendChatTurnOrigin } from '~/agents/chat/origin';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
@@ -199,12 +204,17 @@ interface ResumeExecution {
   }) => Promise<ResumeRejection | undefined> | undefined;
   fixedProvider: string | undefined;
   finalizeFailure: (message: string) => Promise<boolean>;
+  jobLost: () => Promise<boolean>;
   stage: (outcome: ResumeOutcome | undefined) => void;
   settleProjectChange: () => Promise<boolean | void> | undefined;
   settleStopped: () => Promise<boolean> | undefined;
   settlePaused: (namespace?: string) => Promise<boolean> | undefined;
   settlePauseFailure: (error: Error | null | undefined) => Promise<boolean> | undefined;
-  settleFailure: (error: Error | null | undefined) => Promise<boolean> | undefined;
+  settleFailure: (
+    error: Error | null | undefined,
+    options?: { onlyStarted?: boolean },
+  ) => Promise<boolean> | undefined;
+  settleLostJob: () => Promise<boolean> | undefined;
   drain: () => Promise<void>;
   save: <T>(save: () => Promise<T>) => Promise<T>;
 }
@@ -216,7 +226,7 @@ type Jobs = Pick<
   Partial<
     Pick<
       GenerationJobManagerClass,
-      'markProviderExecutionDrained' | 'beginFencedChatProvider' | 'claimConversation'
+      'isRedis' | 'markProviderExecutionDrained' | 'beginFencedChatProvider' | 'claimConversation'
     >
   >;
 
@@ -451,7 +461,10 @@ function createResumeExecution(
     conversationId,
   };
   const recordPublic = (
-    outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error' | 'checkpointNamespace'>,
+    outcome: Pick<
+      RecordScheduleOutcomeInput,
+      'status' | 'error' | 'checkpointNamespace' | 'onlyStarted'
+    >,
   ) =>
     recordPublicScheduleResumeOutcome(record, fixed ? provider : undefined, {
       ...identity,
@@ -468,6 +481,7 @@ function createResumeExecution(
   let started = false;
   let retired = false;
   let terminal: ResumeOutcome | undefined;
+  let lastFinalizeError: unknown;
   return {
     async claimConversation(cleanup, reject) {
       try {
@@ -583,6 +597,7 @@ function createResumeExecution(
     },
     fixedProvider: fixed ? provider : undefined,
     async finalizeFailure(message) {
+      lastFinalizeError = undefined;
       let live = !fixed;
       try {
         const current = await jobs.getJobStore().getJob(streamId);
@@ -611,6 +626,7 @@ function createResumeExecution(
         });
         return retired;
       } catch (error) {
+        lastFinalizeError = error;
         logger.error(
           '[ResumeAgentController] Failed to finalize failed resume',
           getSafeErrorMetadata(error),
@@ -618,6 +634,7 @@ function createResumeExecution(
         return false;
       }
     },
+    jobLost: () => isGenerationJobLost(jobs, streamId, lastFinalizeError),
     stage: (outcome) => {
       terminal = outcome;
     },
@@ -646,16 +663,39 @@ function createResumeExecution(
           error: error?.message ?? 'Re-pause persistence failed',
         });
     },
-    settleFailure(error) {
+    settleFailure(error, options) {
       if (fixed) terminal = { status: 'error', error: GENERIC_RESUME_ERROR };
       else if (identity.scheduleId) {
+        const onlyStarted = options?.onlyStarted === true;
+        if (
+          isRedisOutage(error) ||
+          (onlyStarted && isRedisStreamInterrupted(job.abortController.signal))
+        ) {
+          return recordPublic({
+            status: 'interrupted',
+            error: 'Generation interrupted',
+            ...(onlyStarted && { onlyStarted: true }),
+          });
+        }
         const balanceRefusal = error?.message?.includes(ViolationTypes.TOKEN_BALANCE);
         return recordPublic(
           balanceRefusal
-            ? { status: 'skipped_balance' }
-            : { status: 'error', error: error?.message ?? GENERIC_RESUME_ERROR },
+            ? { status: 'skipped_balance', ...(onlyStarted && { onlyStarted: true }) }
+            : {
+                status: 'error',
+                error: error?.message ?? GENERIC_RESUME_ERROR,
+                ...(onlyStarted && { onlyStarted: true }),
+              },
         );
       }
+    },
+    settleLostJob() {
+      if (fixed || !identity.scheduleId) return;
+      return recordPublic({
+        status: 'interrupted',
+        error: 'Generation interrupted',
+        onlyStarted: true,
+      });
     },
     async drain() {
       if (fixed && !started && !retired) return;

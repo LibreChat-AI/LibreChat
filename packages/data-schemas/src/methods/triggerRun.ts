@@ -1303,7 +1303,10 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             ],
           }
         : {
-            status: { $in: ACTIVE_RUN_STATUSES },
+            status: outcome.onlyStarted ? 'started' : { $in: ACTIVE_RUN_STATUSES },
+            ...(outcome.onlyStarted &&
+              !('kind' in at) &&
+              outcome.conversationId && { conversationId: outcome.conversationId }),
             ...unclaimed(outcome.resumeClaimStaleBefore),
             ...generated(outcome.generation),
             fixedJob: null,

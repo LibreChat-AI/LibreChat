@@ -166,6 +166,8 @@ export interface RecordRunOutcomeParams {
   resumeClaimStaleBefore?: Date;
   /** Exact terminal job observed by the caller, not evidence of provider drain on its own. */
   fixedTerminal?: FixedScheduleDrain | FixedSchedulePrivateDrain;
+  /** Settle only while the row is still `started`, never overwriting a paused or ended run. */
+  onlyStarted?: boolean;
 }
 
 export interface UpdateScheduleOptions {
@@ -2755,6 +2757,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         clearConversationId: params.clearConversationId,
         durationMs: params.durationMs,
         resumeClaimStaleBefore: params.resumeClaimStaleBefore,
+        ...(params.onlyStarted && { onlyStarted: true }),
       },
       params.fixedTerminal,
       requireFixedDrain,

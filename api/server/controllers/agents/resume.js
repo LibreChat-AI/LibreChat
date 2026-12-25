@@ -90,6 +90,9 @@ const {
   updateChatTurnState,
   bindViolationReporter,
   restoreImageArea,
+  classifyTurnFailure,
+  isGenerationJobLost,
+  isRedisStreamInterrupted,
 } = require('@librechat/api');
 const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
@@ -509,10 +512,37 @@ async function finalizeResumedTurn({
   // now would emit `done` to / complete / delete the NEWER turn's job. Skip all terminal
   // side effects when the job we paused is no longer the live one; the caller's `finally`
   // still disposes the client + releases the slot.
+  const hasAutomationRun = meta.scheduleId != null || meta.trigger != null;
+  const settleLostResumedTurn = async () => {
+    await recordPublicScheduleResumeOutcome(recordScheduleOutcome, fixedProvider, {
+      scheduleId: meta.scheduleId,
+      scheduledFor: meta.scheduledFor,
+      streamId,
+      jobCreatedAt: job.createdAt,
+      conversationId,
+      status: 'interrupted',
+      error: 'Generation interrupted',
+      onlyStarted: true,
+    });
+    await settleResumedRun(req, job, {
+      conversationId,
+      status: 'interrupted',
+      error: 'Generation interrupted',
+      onlyStarted: true,
+    });
+  };
+
   if (!jobData || jobData.createdAt !== job.createdAt) {
     logger.warn(
       `[ResumeAgentController] Skipping resumed finalization — job ${streamId} was replaced`,
     );
+    if (
+      !jobData &&
+      hasAutomationRun &&
+      (await isGenerationJobLost(GenerationJobManager, streamId))
+    ) {
+      await settleLostResumedTurn();
+    }
     return;
   }
   // Prefer the resumed run's live content: it's complete (seeded with the pre-pause
@@ -641,6 +671,9 @@ async function finalizeResumedTurn({
     logger.warn(
       `[ResumeAgentController] Skipping resumed FINAL — another terminal/pause transition won for ${streamId}`,
     );
+    if (hasAutomationRun && (await isGenerationJobLost(GenerationJobManager, streamId))) {
+      await settleLostResumedTurn();
+    }
     return;
   }
   let terminalPublicationStarted = false;
@@ -1747,6 +1780,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
      * failed pause may have lost ownership to a newer action or generation. */
     let pausePersistenceFailed = false;
     let pausePersistenceFailureFinalized = false;
+    let lostResumedOutcome = null;
     try {
       job = await refreshResumedSignal(GenerationJobManager, job);
       execution.attachClaim(job.abortController);
@@ -2203,6 +2237,16 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         );
         const settlement = execution.settleFailure(err);
         if (settlement) await settlement;
+      } else if (
+        (scheduleId != null || job.metadata?.trigger != null) &&
+        (await execution.jobLost())
+      ) {
+        const settlement = execution.settleFailure(err, { onlyStarted: true });
+        if (settlement) await settlement;
+        lostResumedOutcome = {
+          ...classifyTurnFailure(err, isRedisStreamInterrupted(job.abortController.signal)),
+          onlyStarted: true,
+        };
       }
       if (!resumeAcknowledged && !res.headersSent) {
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
@@ -2213,6 +2257,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       await settleResumedRun(req, job, {
         conversationId,
         checkpointNamespace: client?.checkpointNamespace,
+        ...(lostResumedOutcome ?? {}),
       });
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with

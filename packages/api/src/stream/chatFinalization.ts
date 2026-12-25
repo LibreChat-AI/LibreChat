@@ -3,9 +3,9 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { GenerationJobManagerClass, TerminalJobClaim } from './GenerationJobManager';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
+import { isGenerationJobLost, isRedisStreamInterrupted } from './redisOutage';
 import { savePrivateTextErrorTurn } from '../protection/private/submission';
 import { isConversationClaimLost } from '../schedules/claim';
-import { isRedisStreamInterrupted } from './redisOutage';
 
 type Jobs = Pick<
   GenerationJobManagerClass,
@@ -15,7 +15,7 @@ type Jobs = Pick<
   | 'completeJob'
   | 'markProviderExecutionDrained'
 > &
-  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider'>>;
+  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider' | 'getJobStore'>>;
 
 type Response = { text?: string; content?: unknown; unfinished?: boolean };
 type Content = ReturnType<typeof filterPersistableAbortContent>;
@@ -40,6 +40,7 @@ export interface ChatFinalization {
     describe: () => string,
     options: { pausePersistenceFailed: boolean; isCompaction: boolean },
   ): Promise<boolean>;
+  jobLost(error?: unknown): Promise<boolean>;
   drain(release?: () => void | Promise<void>): Promise<void>;
 }
 
@@ -147,6 +148,7 @@ export function createChatFinalization<T>({
       // A live compaction snapshot needs the same write barrier and settlement as the normal error path.
       return isCompaction ? fail(error, message) : jobs.completeJob(streamId, message, createdAt);
     },
+    jobLost: (error?: unknown) => isGenerationJobLost(jobs, streamId, error),
     async drain(release) {
       try {
         if (provider) await jobs.markProviderExecutionDrained?.(streamId, createdAt, provider);

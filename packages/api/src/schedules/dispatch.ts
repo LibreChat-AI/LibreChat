@@ -296,7 +296,10 @@ type Writer = Pick<ReturnType<typeof createFixedOccurrenceWriter>, 'drain'>;
 type Snapshots = Parameters<Writer['drain']>[0];
 type Log = Pick<typeof logger, 'warn'>;
 
-type Outcome = Pick<RecordScheduleOutcomeInput, 'status' | 'error' | 'clearConversationId'>;
+type Outcome = Pick<
+  RecordScheduleOutcomeInput,
+  'status' | 'error' | 'clearConversationId' | 'onlyStarted'
+>;
 type LegacyIdentity = Pick<RecordScheduleOutcomeInput, 'conversationId' | 'checkpointNamespace'> & {
   scheduleId: string | null;
   scheduledFor: RecordScheduleOutcomeInput['scheduledFor'] | null;
@@ -434,7 +437,7 @@ export function createScheduleDispatch(
     outcome({ scheduled, isNew, read, trigger }) {
       let recorded = false;
       return {
-        async settle({ status, error, clearConversationId = false }) {
+        async settle({ status, error, clearConversationId = false, onlyStarted }) {
           const {
             scheduleId,
             scheduledFor,
@@ -443,7 +446,14 @@ export function createScheduleDispatch(
             streamId,
             jobCreatedAt,
           } = read();
-          const info = { status, error, clearConversationId, conversationId, jobCreatedAt };
+          const info = {
+            status,
+            error,
+            clearConversationId,
+            conversationId,
+            jobCreatedAt,
+            ...(onlyStarted && { onlyStarted: true }),
+          };
           if (!scheduleId) return trigger({ ...info, checkpointNamespace });
           return stage({ status, error }, streamId, jobCreatedAt, async () => {
             if (status !== 'requires_action' && recorded) return true;

@@ -3229,12 +3229,20 @@ async function continueRequest({
               reconciliationError,
             );
           }
-          await settleStoppedTurn(settleTriggeredRun, req, {
-            aborted: job.abortController.signal.aborted,
-            current: () => GenerationJobManager.getJob(streamId),
-            conversationId,
-            jobCreatedAt,
-          });
+          if ((isScheduledFire || isTriggered(req)) && (await finalization.jobLost())) {
+            await settleScheduledRun({
+              status: 'interrupted',
+              error: 'Generation interrupted',
+              onlyStarted: true,
+            });
+          } else {
+            await settleStoppedTurn(settleTriggeredRun, req, {
+              aborted: job.abortController.signal.aborted,
+              current: () => GenerationJobManager.getJob(streamId),
+              conversationId,
+              jobCreatedAt,
+            });
+          }
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume
@@ -3544,6 +3552,7 @@ async function continueRequest({
         // reconciliation on any required-write/final-construction failure,
         // then release exactly that claim.
         let ownsScheduledFailure = false;
+        let finalizationError = null;
         let legacyEventActorErrorHistoryDurable = false;
         if (terminalClaim && !terminalClaimFinished) {
           ownsScheduledFailure = true;
@@ -3599,6 +3608,7 @@ async function continueRequest({
              * let a checkpoint fork rebuild past this legacy turn. */
             legacyEventActorErrorHistoryDurable = ownsScheduledFailure;
           } catch (completeErr) {
+            finalizationError = completeErr;
             logger.warn(
               '[ResumableAgentController] completeJob failed during generation-error cleanup',
               completeErr,
@@ -3615,9 +3625,18 @@ async function continueRequest({
           await eventActorTurn?.historyPersisted();
         }
 
-        if (ownsScheduledFailure && !terminalRecorded()) {
-          const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
-          await settleScheduledRun(scheduledFailure);
+        if (!terminalRecorded()) {
+          if (ownsScheduledFailure) {
+            const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
+            await settleScheduledRun(scheduledFailure);
+          } else if (
+            !pausePersistenceFailed &&
+            (isScheduledFire || isTriggered(req)) &&
+            (await finalization.jobLost(finalizationError))
+          ) {
+            const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
+            await settleScheduledRun({ ...scheduledFailure, onlyStarted: true });
+          }
         }
 
         try {
@@ -3648,6 +3667,7 @@ async function continueRequest({
             generationProtocolVersion,
           );
         }
+        let bgFinalizationError = null;
         const errorFinalized =
           (await finalization
             .failBackground(
@@ -3659,17 +3679,23 @@ async function continueRequest({
               },
             )
             .catch((completeErr) => {
+              bgFinalizationError = completeErr;
               logger.warn(
                 '[ResumableAgentController] completeJob failed during background-error cleanup',
                 completeErr,
               );
               return false;
             })) === true;
-        if (
-          (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
-          !terminalRecorded()
-        ) {
-          await settleScheduledRun(classifyTurnFailure(err));
+        if (!terminalRecorded()) {
+          if (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) {
+            await settleScheduledRun(classifyTurnFailure(err));
+          } else if (
+            !pausePersistenceFailed &&
+            (isScheduledFire || isTriggered(req)) &&
+            (await finalization.jobLost(bgFinalizationError))
+          ) {
+            await settleScheduledRun({ ...classifyTurnFailure(err), onlyStarted: true });
+          }
         }
         try {
           await finishResumableRequest(req);
