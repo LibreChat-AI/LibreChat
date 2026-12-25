@@ -8,6 +8,7 @@ const mockUpdate = jest.fn();
 const mockCreate = jest.fn();
 let mockSkill: TSkill | undefined;
 let mockCanEdit = true;
+let mockError: { status: number } | null = null;
 
 const skill = {
   _id: 'abc',
@@ -46,7 +47,8 @@ jest.mock('~/data-provider', () => ({
   useGetSkillQuery: () => ({
     data: mockSkill,
     isLoading: false,
-    isError: false,
+    isError: mockError !== null,
+    error: mockError,
     refetch: jest.fn(),
   }),
   useCreateSkillMutation: () => ({
@@ -102,6 +104,16 @@ describe('SkillDialog', () => {
     mockCreate.mockClear();
     mockSkill = skill;
     mockCanEdit = true;
+    mockError = null;
+  });
+
+  it('offers Retry when the server fails, rather than saying the skill is gone', () => {
+    mockSkill = undefined;
+    mockError = { status: 500 };
+    mount('abc');
+    expect(screen.getByText('com_ui_skill_load_error')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_skill_not_found')).not.toBeInTheDocument();
   });
 
   it('is one titled dialog with the fields, settings and details stacked, focus on the name', () => {

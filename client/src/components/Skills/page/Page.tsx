@@ -10,9 +10,9 @@ import {
   WorkspaceSearchContext,
   useWorkspace,
 } from '~/components/Workspace/presentation';
+import { LoadError, NotFound, useUnopened } from '~/components/Workspace/Page/Unopened';
 import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
-import SkillState from '~/components/Skills/display/SkillState';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -56,6 +56,7 @@ export default function SkillPage({ skillId, onLeave, onOpen }: SkillPageProps) 
   const isNew = skillId === NEW_SKILL;
   const query = useGetSkillQuery(isNew ? null : skillId);
   const permissions = useSkillPermissions(query.data);
+  const unopened = useUnopened(query, skillId);
 
   let content = (
     <SkillForm
@@ -67,7 +68,7 @@ export default function SkillPage({ skillId, onLeave, onOpen }: SkillPageProps) 
       onRefetch={() => void query.refetch()}
     />
   );
-  if (!isNew && (query.isLoading || permissions.isLoading)) {
+  if (!isNew && !unopened.settled && (query.isLoading || permissions.isLoading)) {
     content = (
       <div data-page-panes="">
         <div data-page-form="">
@@ -82,16 +83,18 @@ export default function SkillPage({ skillId, onLeave, onOpen }: SkillPageProps) 
         <Back
           parent={localize('com_ui_skills')}
           backLabel={localize('com_ui_skill_back')}
-          name={localize('com_ui_skill_not_found')}
+          name={localize(unopened.failed ? 'com_ui_skill' : 'com_ui_skill_not_found')}
           unsaved={false}
           onLeave={onLeave}
           onSaveAndLeave={(leave) => leave()}
         />
-        <SkillState
-          variant="error"
-          title={localize('com_ui_skill_not_found')}
-          description={localize('com_ui_skill_not_found_description')}
-        />
+        {unopened.failed ? (
+          <div data-page-banner="">
+            <LoadError message={localize('com_ui_skill_load_error')} retry={unopened.retry} />
+          </div>
+        ) : (
+          <NotFound />
+        )}
       </>
     );
   }

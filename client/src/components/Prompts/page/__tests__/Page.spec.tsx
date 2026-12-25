@@ -9,6 +9,7 @@ const mockUpdateGroup = jest.fn();
 const mockAddPrompt = jest.fn();
 const mockMakeProduction = jest.fn();
 let mockGroup: TPromptGroup | undefined;
+let mockGroupStatus = 404;
 let mockCanEdit = true;
 let mockAlwaysMakeProd = false;
 let mockPrompts: TPrompt[] = [];
@@ -65,6 +66,7 @@ jest.mock('~/data-provider', () => ({
     data: mockGroup,
     isLoading: false,
     isError: mockGroup == null,
+    error: { status: mockGroupStatus },
     refetch: jest.fn(),
   }),
   useGetPrompts: () => ({ data: mockPrompts, isLoading: false }),
@@ -113,6 +115,7 @@ describe('PromptPage', () => {
       .mockResolvedValue({ prompt: { _id: 'p3', prompt: 'new text', groupId: 'g1' } });
     mockMakeProduction.mockReset().mockResolvedValue({});
     mockGroup = group;
+    mockGroupStatus = 404;
     mockCanEdit = true;
     mockAlwaysMakeProd = false;
     mockPrompts = [
@@ -280,10 +283,19 @@ describe('PromptPage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('com_agents_editor_view_only');
   });
 
+  it('offers a retry rather than "not found" when the server fails', () => {
+    mockGroup = undefined;
+    mockGroupStatus = 500;
+    mount();
+    expect(screen.getByText('com_ui_prompt_load_error')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_unavailable_description')).not.toBeInTheDocument();
+  });
+
   it('shows a card with a way back when the prompt cannot be loaded', async () => {
     mockGroup = undefined;
     const onLeave = mount();
-    expect(screen.getByText('com_ui_prompt_not_found_description')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_unavailable_description')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_prompts' }));
     expect(onLeave).toHaveBeenCalled();
   });

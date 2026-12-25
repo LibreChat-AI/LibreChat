@@ -23,6 +23,7 @@ jest.mock('@librechat/client', () => {
 });
 
 jest.mock('~/data-provider', () => ({
+  useGetConvoIdQuery: () => ({ data: { title: 'Launch notes' } }),
   useCreateSharedLinkMutation: () => ({ mutateAsync: mockCreate, isLoading: false }),
   useUpdateSharedLinkMutation: () => ({ mutateAsync: mockUpdate, isLoading: false }),
   useDeleteSharedLinkMutation: () => ({
@@ -42,7 +43,12 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/components/Sharing/GenericGrantAccessDialog', () => ({
   __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  default: ({ children, resourceName }: { children: React.ReactNode; resourceName?: string }) => (
+    <>
+      <span data-testid="access-resource">{resourceName}</span>
+      {children}
+    </>
+  ),
 }));
 
 const share = {
@@ -104,6 +110,12 @@ describe('SharedLinkButton', () => {
     const dialog = screen.getByRole('alertdialog');
     const confirmDelete = within(dialog).getByRole('button', { name: 'com_ui_delete_link' });
     expect(confirmDelete).toHaveClass('bg-surface-destructive');
+  });
+
+  it('names the chat, not the link, in the access window', () => {
+    renderActions();
+
+    expect(screen.getByTestId('access-resource')).toHaveTextContent('Launch notes');
   });
 
   it('omits the QR-code action when QR sharing is disabled', () => {
