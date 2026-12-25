@@ -382,6 +382,21 @@ describe('list_schedules and cancel_schedule', () => {
     expect((await call(LIST_SCHEDULES, {})).schedules?.[0].state).toBe('missed');
   });
 
+  it('tells a run a person stopped from one that was cut off', async () => {
+    const { call, userId } = await open();
+    const { id } = await byHand(userId);
+    const lastRun = { status: 'interrupted', firedAt: new Date('2026-07-01T09:00:00Z') };
+    const shown = async (over: object) => {
+      await mongoose.models.Schedule.updateOne(
+        { id },
+        { $set: { lastRun: { ...lastRun, ...over } } },
+      );
+      return (await call(LIST_SCHEDULES, {})).schedules?.[0].last_run;
+    };
+    expect(await shown({ stopped: true })).toMatch(/^stopped by a person, /);
+    expect(await shown({})).toMatch(/^interrupted, /);
+  });
+
   it('tells the chat it speaks in from another one', async () => {
     const { create, call, stored } = await open();
     for (const targetConversationId of [CHAT, 'another-chat']) {

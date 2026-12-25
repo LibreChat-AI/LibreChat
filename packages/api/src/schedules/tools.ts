@@ -184,7 +184,9 @@ function describe(
     state: stateOf(schedule),
     ...(once ? { runs_once_at: time(once) } : { cron: cadenceToCron(schedule.cadence) }),
     ...(!once && nextRunAt && { next_run: time(nextRunAt) }),
-    ...(lastRun && { last_run: `${lastRun.status}, ${time(lastRun.firedAt)}` }),
+    ...(lastRun && {
+      last_run: `${lastRun.stopped ? 'stopped by a person' : lastRun.status}, ${time(lastRun.firedAt)}`,
+    }),
     where: placeOf(schedule, current),
     link: linkTo(deps, schedule.id),
   };
