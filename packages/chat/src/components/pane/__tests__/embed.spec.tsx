@@ -4,12 +4,12 @@
 import { Fragment, StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { ChatBackend } from '../../../core/transport/backend';
 import type { Answer, Call } from '../../../__fixtures__/server';
 import type { ChatController } from '../controller';
 import type { ChatPanelEvent } from '../events';
 import type { ChatPanelProps } from '../Panel';
 import type { ChatTarget } from '../target';
-import type { ChatBackend } from '../../../core/transport/backend';
 import { Stream } from '../../../__fixtures__/stream';
 import { serve } from '../../../__fixtures__/server';
 import { createChatController } from '../controller';
@@ -541,15 +541,13 @@ describe('the host', () => {
       const original = backends[0];
       const target = { conversationId: id, messageId: reply.messageId };
       hold = true;
-      const waiting = expect(original.updateFeedback!(target, {})).rejects.toMatchObject({
-        code: 'ERR_HEADERS',
-      });
+      const waiting = original.updateFeedback!(target, {});
 
       view.rerender(
         panel({ ...next, extendBackend, headers: () => ({ Authorization: 'Bearer next' }) }),
       );
       completeHeaders({ Authorization: 'Bearer next' });
-      await waiting;
+      await expect(waiting).rejects.toMatchObject({ code: 'ERR_HEADERS' });
       await expect(original.updateFeedback!(target, {})).rejects.toMatchObject({
         code: 'ERR_HEADERS',
       });
