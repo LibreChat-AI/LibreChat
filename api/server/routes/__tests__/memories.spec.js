@@ -25,9 +25,14 @@ jest.mock('~/server/services/PermissionService', () => ({
   findAccessibleResources: jest.fn().mockResolvedValue([]),
 }));
 
+let mockConfig;
+
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, res, next) => next(),
-  configMiddleware: (req, res, next) => next(),
+  configMiddleware: (req, res, next) => {
+    req.config = mockConfig;
+    next();
+  },
 }));
 
 const { Tokenizer } = require('@librechat/api');
@@ -64,6 +69,7 @@ describe('memories routes', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockConfig = undefined;
   });
 
   describe('POST /', () => {
@@ -252,6 +258,41 @@ describe('memories routes', () => {
       expect(response.body.updated).toBe(true);
       expect(setMemory).toHaveBeenCalledWith(
         expect.objectContaining({ userId: 'user-1', key: 'my_key' }),
+      );
+    });
+
+    it('enforces tokenLimit on edit using total minus old plus new and allows shrinking when over limit', async () => {
+      mockConfig = { memory: { tokenLimit: 100 } };
+
+      getUserMemories.mockResolvedValueOnce([
+        { key: 'my_key', value: 'old value', tokenCount: 20 },
+        { key: 'other_key', value: 'other', tokenCount: 70 },
+      ]);
+      const overLimitValue = 'word '.repeat(50).trim();
+      const rejected = await request(app)
+        .patch('/api/memories/my_key')
+        .send({ value: overLimitValue });
+
+      expect(rejected.status).toBe(400);
+      expect(rejected.body.error).toBe(
+        'Adding this memory would exceed the token limit of 100. Current usage: 90 tokens.',
+      );
+      expect(setMemory).not.toHaveBeenCalled();
+
+      // Already over limit (160 > 100): shrinking my_key (60 -> small) is still allowed.
+      getUserMemories
+        .mockResolvedValueOnce([
+          { key: 'my_key', value: 'large existing value', tokenCount: 60 },
+          { key: 'other_key', value: 'other', tokenCount: 100 },
+        ])
+        .mockResolvedValueOnce([{ key: 'my_key', value: 'short', tokenCount: 1 }]);
+      setMemory.mockResolvedValue({ ok: true });
+
+      const shrunk = await request(app).patch('/api/memories/my_key').send({ value: 'short' });
+
+      expect(shrunk.status).toBe(200);
+      expect(setMemory).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', key: 'my_key', value: 'short' }),
       );
     });
   });

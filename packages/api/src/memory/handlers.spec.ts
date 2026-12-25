@@ -51,8 +51,20 @@ describe('createMemoryManagementHandlers', () => {
     }),
   );
   const deleteMemoryById = jest.fn(async (_params: MemoryByIdParams) => ({ ok: true }));
+  const getUserMemories = jest.fn(async () => [
+    {
+      _id: storedId,
+      userId,
+      key: 'private_key',
+      value: 'existing value',
+      tokenCount: 10,
+      agentId: 'agent-1',
+      updated_at: new Date('2026-08-04T00:00:00.000Z'),
+    },
+  ]);
   const countTokens = jest.fn(() => 2);
   const handlers = createMemoryManagementHandlers({
+    getUserMemories,
     setMemoryById,
     deleteMemoryById,
     countTokens,
@@ -128,6 +140,7 @@ describe('createMemoryManagementHandlers', () => {
       config: { filters },
     });
     const failingHandlers = createMemoryManagementHandlers({
+      getUserMemories,
       setMemoryById,
       deleteMemoryById,
       countTokens,
@@ -198,5 +211,84 @@ describe('createMemoryManagementHandlers', () => {
     expect(invalidResponse.json).toHaveBeenCalledWith({
       error: 'Key must only contain lowercase letters, numbers, and underscores.',
     });
+  });
+
+  it('enforces tokenLimit on updateById in the memory partition while allowing edits that shrink it', async () => {
+    const otherId = new Types.ObjectId();
+    getUserMemories.mockResolvedValue([
+      {
+        _id: storedId,
+        userId,
+        key: 'first_key',
+        value: 'old',
+        tokenCount: 60,
+        agentId: 'agent-1',
+        updated_at: new Date('2026-08-04T00:00:00.000Z'),
+      },
+      {
+        _id: otherId,
+        userId,
+        key: 'second_key',
+        value: 'other',
+        tokenCount: 70,
+        agentId: 'agent-1',
+        updated_at: new Date('2026-08-04T00:00:00.000Z'),
+      },
+    ]);
+
+    // Growing a memory while already over limit (130 > 100) is rejected with the create error.
+    countTokens.mockReturnValueOnce(80);
+    const overRes = createResponse();
+    await handlers.updateById(
+      createRequest({
+        params: { id: storedId.toString() },
+        query: { agentId: 'agent-1' },
+        body: { value: 'longer text' },
+        user: { id: userId.toString() },
+        config: { memory: { tokenLimit: 100 } },
+      }),
+      overRes,
+    );
+    expect(overRes.status).toHaveBeenCalledWith(400);
+    expect(overRes.json).toHaveBeenCalledWith({
+      error: 'Adding this memory would exceed the token limit of 100. Current usage: 130 tokens.',
+    });
+    expect(setMemoryById).not.toHaveBeenCalled();
+
+    // Same-size edit (60 -> 60, e.g. rename) and shrinking (60 -> 40) are allowed even when over limit.
+    countTokens.mockReturnValueOnce(60);
+    const sameSizeRes = createResponse();
+    await handlers.updateById(
+      createRequest({
+        params: { id: storedId.toString() },
+        query: { agentId: 'agent-1' },
+        body: { key: 'renamed_key', value: 'old' },
+        user: { id: userId.toString() },
+        config: { memory: { tokenLimit: 100 } },
+      }),
+      sameSizeRes,
+    );
+    expect(sameSizeRes.status).toHaveBeenCalledWith(200);
+
+    countTokens.mockReturnValueOnce(40);
+    const shrinkRes = createResponse();
+    await handlers.updateById(
+      createRequest({
+        params: { id: storedId.toString() },
+        query: { agentId: 'agent-1' },
+        body: { value: 'shorter' },
+        user: { id: userId.toString() },
+        config: { memory: { tokenLimit: 100 } },
+      }),
+      shrinkRes,
+    );
+    expect(shrinkRes.status).toHaveBeenCalledWith(200);
+    expect(setMemoryById).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: storedId.toString(),
+        agentId: 'agent-1',
+        tokenCount: 40,
+      }),
+    );
   });
 });
