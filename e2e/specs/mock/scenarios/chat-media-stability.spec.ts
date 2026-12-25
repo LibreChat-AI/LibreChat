@@ -547,6 +547,26 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
       await previewTrigger.click();
       await expect(page.getByRole('dialog')).toHaveCount(2);
 
+      const previewDialog = page.getByRole('dialog').last();
+      const previewChrome = await previewDialog.evaluate((node) => {
+        const cs = getComputedStyle(node);
+        return {
+          bg: cs.backgroundColor,
+          padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+          radius: cs.borderRadius,
+          borders: [
+            cs.borderTopWidth,
+            cs.borderRightWidth,
+            cs.borderBottomWidth,
+            cs.borderLeftWidth,
+          ],
+        };
+      });
+      expect(previewChrome.bg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(previewChrome.padding).toEqual(['0px', '0px', '0px', '0px']);
+      expect(previewChrome.radius).toBe('0px');
+      expect(previewChrome.borders).toEqual(['0px', '0px', '0px', '0px']);
+
       const openState = await page.evaluate(() => ({
         bodyOverflow: document.body.style.overflow,
         scrollLocked: document.body.getAttribute('data-scroll-locked'),
@@ -627,20 +647,24 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
-      expect(
-        await dialog.evaluate((node) => {
-          const cs = getComputedStyle(node);
-          return {
-            bg: cs.backgroundColor,
-            padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
-            radius: cs.borderRadius,
-          };
-        }),
-      ).toEqual({
-        bg: 'rgba(0, 0, 0, 0)',
-        padding: ['0px', '0px', '0px', '0px'],
-        radius: '0px',
+      const dialogChrome = await dialog.evaluate((node) => {
+        const cs = getComputedStyle(node);
+        return {
+          bg: cs.backgroundColor,
+          padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+          radius: cs.borderRadius,
+          borders: [
+            cs.borderTopWidth,
+            cs.borderRightWidth,
+            cs.borderBottomWidth,
+            cs.borderLeftWidth,
+          ],
+        };
       });
+      expect(dialogChrome.bg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(dialogChrome.padding).toEqual(['0px', '0px', '0px', '0px']);
+      expect(dialogChrome.radius).toBe('0px');
+      expect(dialogChrome.borders).toEqual(['0px', '0px', '0px', '0px']);
 
       const img = dialog.locator('img').first();
       await expect
@@ -707,6 +731,13 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
       await expect
         .poll(() => img.evaluate((el) => el.parentElement?.style.transform ?? ''))
         .toContain('scale(1)');
+
+      // Closed details panel does not cast an edge shadow across the viewport
+      const closedPanelShadow = await dialog.evaluate((dlg) => {
+        const panel = dlg.querySelector('[data-side-panel]');
+        return panel ? getComputedStyle(panel).boxShadow : '';
+      });
+      expect(closedPanelShadow).toBe('none');
 
       // Details toggle uses compositor transforms without margin-inline-end reflow
       const detailsBtn = dialog.getByRole('button', { name: /image details/i }).first();
