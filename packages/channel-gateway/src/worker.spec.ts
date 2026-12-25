@@ -1601,6 +1601,32 @@ describe('several runs at once', () => {
       expect(asked[0].body.get('blocks')).toContain(url);
     });
 
+    test('for want of a sign-in asks in a direct chat with the reply itself', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      Object.assign(f.state.admission, {
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1.456',
+        externalMessageKey: 'D1:1.457',
+      });
+      f.hooks.slack = async () => slackOK({ channel: 'D1', ts: '123.800' });
+      const url = 'https://chat.example.test/background-sign-in';
+      refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
+      const prepare = f.hooks.prepare;
+      f.hooks.prepare = () => {
+        const prepared = prepare?.() ?? f.grant;
+        return prepared.settled ? { ...prepared, signInUrl: url } : prepared;
+      };
+      await c.work(16);
+      const reply = c.texts(1).at(-1);
+      expect(reply).toContain('It needs your sign-in');
+      expect(reply).toContain(`<${url}|Sign in>`);
+      expect(c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral')).toEqual([]);
+      expect(
+        c.slackRequests.filter(({ body }) => body.get('text')?.includes('sign-in')),
+      ).toHaveLength(1);
+    });
+
     test('goes on with an answer that an earlier start had stored', async () => {
       const c = crowd(1);
       const [f] = c.runs;

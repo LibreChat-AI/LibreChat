@@ -103,6 +103,58 @@ it('admits concurrent retries as one event in one lane', () =>
     expect((await storage.admit(event('next'), 101)).run.sequence).toBeGreaterThan(sequence);
   }));
 
+/** One Slack message, admitted by the event with `eventId`. */
+const message = (
+  eventId: string,
+  changes: { input?: string; externalMessageKey?: string } = {},
+) => {
+  const base = event(eventId);
+  return { ...base, admission: { ...base.admission, externalMessageKey: 'C1:1', ...changes } };
+};
+
+it.each([
+  ['the same delivery again', 'Ev1', {}, 1],
+  ['another event of the message', 'Ev2', { input: 'hello again' }, 1],
+  ['the Retry button', 'retry:run', {}, 2],
+  ['a question from its menu', 'slack-shortcut-ask:hash', {}, 2],
+  ['a summary from its menu', 'slack-shortcut-summarize:hash', {}, 2],
+  ['another message', 'Ev3', { externalMessageKey: 'C1:2' }, 2],
+])('counts the runs of a taken message after %s', (_case, eventId, changes, count) =>
+  scope(async () => {
+    const first = await storage.admit(message('Ev1'), 100);
+    const second = await storage.admit(message(eventId, changes), 101);
+    expect(second.duplicate).toBe(count === 1);
+    expect(second.run.runId === first.run.runId).toBe(count === 1);
+    expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(count);
+    /** A server that does not derive run IDs finds the delivery by Slack's own ID. */
+    expect(first.run.admission.eventId).toBe('Ev1');
+  }),
+);
+
+it('knows a message that was taken before runs had the ID of their message', () =>
+  scope(async () => {
+    const { run } = await storage.admit(message('Ev1'), 100);
+    await mongoose.models.ChannelRun.updateOne(
+      { tenantId, runId: run.runId },
+      { runId: 'stored-before' },
+    );
+    const later = await storage.admit(message('Ev2', { input: 'hello again' }), 101);
+    expect(later).toMatchObject({ duplicate: true, run: { runId: 'stored-before' } });
+  }));
+
+it('runs a message once, also after an event of it that started no run', () =>
+  scope(async () => {
+    const refused = message('Ev0');
+    refused.principal.channelRevision = 'replaced';
+    await expect(storage.admit(refused, 99)).rejects.toMatchObject({ code: 'invalid_transition' });
+    const attempts = await Promise.all(
+      ['Ev1', 'Ev2', 'Ev3', 'Ev4'].map((id) => storage.admit(message(id, { input: id }), 100)),
+    );
+    expect(new Set(attempts.map(({ run }) => run.runId)).size).toBe(1);
+    expect(attempts.filter(({ duplicate }) => !duplicate)).toHaveLength(1);
+    expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(1);
+  }));
+
 it('rejects changed payloads that reuse an admitted event identity', () =>
   scope(async () => {
     await storage.admit(event(), 100);

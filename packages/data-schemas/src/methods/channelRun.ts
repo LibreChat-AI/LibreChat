@@ -340,6 +340,36 @@ function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
 }
 
 /**
+ * One answer per message: the run ID that a Slack message has, whichever of Slack's events brings
+ * it. The unique run index gives an ID once. Retries and shortcuts are other requests, with IDs of
+ * their own.
+ */
+function messageRunId({ channelId, admission }: ChannelRunEnrollment): string | undefined {
+  const { eventId, actor, externalMessageKey } = admission;
+  if (!eventId.startsWith('Ev')) return undefined;
+  const { teamId, appId } = actor;
+  return digest({ channelId, teamId, appId, externalMessageKey }).replace(
+    /^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/,
+    '$1-$2-$3-$4-$5',
+  );
+}
+
+/** How far the clock of this server may be behind Slack's. */
+const CLOCK_SKEW_MS = 300_000;
+
+/** A message's run from before runs took the message's ID: it came in after the message was written. */
+function earlierMessageRun({ actor, externalMessageKey }: ChannelRunEnrollment['admission']) {
+  const written = Number(externalMessageKey.slice(externalMessageKey.indexOf(':') + 1)) * 1000;
+  return {
+    'admission.actor.teamId': actor.teamId,
+    'admission.actor.appId': actor.appId,
+    'admission.externalMessageKey': externalMessageKey,
+    'admission.eventId': { $regex: '^Ev' },
+    ...(Number.isFinite(written) && { receivedAt: { $gte: written - CLOCK_SKEW_MS } }),
+  };
+}
+
+/**
  * Every step is one conditional write, in an order that the next claim or a repeated call can pick
  * up after any of them. A lane names the one run that may work in its thread. It is set before the
  * run gets a lease and released before the run ends, so a stopped server never blocks a thread.
@@ -749,18 +779,27 @@ export function createChannelRunStorage(
         if (erased || !allowed) throw new ChannelRunConflict('invalid_transition');
       };
       const payloadHash = digest(input.admission);
+      const messageId = messageRunId(input);
       const replay = async () => {
+        const delivery = {
+          'admission.actor.teamId': actor.teamId,
+          'admission.actor.appId': actor.appId,
+          'admission.eventId': input.admission.eventId,
+        };
         const existing = await runs()
           .findOne({
             tenantId,
             channelId,
-            'admission.actor.teamId': actor.teamId,
-            'admission.actor.appId': actor.appId,
-            'admission.eventId': input.admission.eventId,
+            ...(messageId
+              ? { $or: [delivery, { runId: messageId }, earlierMessageRun(input.admission)] }
+              : delivery),
           })
           .read('primary')
           .lean();
         if (!existing) return null;
+        /** Another event of a message that has its run already. */
+        if (existing.admission.eventId !== input.admission.eventId)
+          return { run: existing, duplicate: true };
         if (
           existing.payloadHash !== payloadHash ||
           existing.agentId !== input.agentId ||
@@ -789,7 +828,7 @@ export function createChannelRunStorage(
           .lean(),
       );
       if (!lane) throw new Error('Channel lane unavailable');
-      const runId = randomUUID();
+      const runId = messageId ?? randomUUID();
       try {
         const record = await runs().create({
           ...input,

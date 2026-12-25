@@ -20,6 +20,14 @@ import type { Lease, Logger, ChannelBundle, ResponseGrant, ResponsePreparation }
 import type { SlackStreamChunk } from './slack';
 import type { GatewayConfig } from './config';
 import {
+  shared,
+  privateReason,
+  durableSlackMessage,
+  makeSlackPlan,
+  streamFinalization,
+  supportedRenderer,
+} from './render';
+import {
   Previews,
   buildTaskChunks,
   formatTaskTitle,
@@ -27,13 +35,6 @@ import {
   previewRefusal,
   PREVIEW_LIFETIME_MS,
 } from './preview';
-import {
-  privateReason,
-  durableSlackMessage,
-  makeSlackPlan,
-  streamFinalization,
-  supportedRenderer,
-} from './render';
 import {
   buildHydratedThreadContext,
   fetchThreadMessages,
@@ -661,6 +662,7 @@ export class ChannelWorker {
     let run = await syncProgress(initial);
     let grant: ResponseGrant | undefined;
     let settledUnstarted = false;
+    let signInUrl: string | undefined;
     if (!run.plan) {
       if (
         initial.state === 'queued' &&
@@ -702,7 +704,9 @@ export class ChannelWorker {
         assertUnstarted(prepared.settled);
         run = prepared.settled;
         settledUnstarted = true;
-        if (prepared.signInUrl) await this.promptSignIn(run, prepared.signInUrl, bundle, signal);
+        ({ signInUrl } = prepared);
+        /** A channel reads the reply, so the address goes to the sender alone. */
+        if (signInUrl && shared(run)) await this.promptSignIn(run, signInUrl, bundle, signal);
       } else grant = prepared;
     }
     for (let polls = 0; !run.plan; polls++) {
@@ -747,6 +751,7 @@ export class ChannelWorker {
               {
                 telemetryFooter: bundle.delivery.telemetryFooter,
                 appTitle: this.config.APP_TITLE,
+                signInUrl,
               },
             ),
           },
