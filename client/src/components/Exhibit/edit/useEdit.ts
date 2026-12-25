@@ -21,3 +21,12 @@ export default function useEdit(
 }
 
 export type Edit = ReturnType<typeof useEdit>;
+
+/** `view`: the person may still look. `gone`: the artifact is deleted or not for them any more. */
+export type Ended = 'view' | 'gone';
+
+/** What the person is told then. */
+export const ENDED = {
+  view: 'com_ui_exhibit_editor_view_only',
+  gone: 'com_ui_exhibit_editor_gone',
+} as const;

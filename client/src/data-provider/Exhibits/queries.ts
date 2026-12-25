@@ -14,6 +14,7 @@ import type {
   TArtifactVersionRef,
   TArtifactVersionList,
 } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import { isArtifactGone } from './errors';
 
 /** A file as text. `bom`: the stored bytes begin with a byte order mark, which `text` leaves out. */
@@ -81,6 +82,22 @@ export const useChatArtifactsQuery = (conversationId: string, targetMessageId?: 
 const FRESH_MS = 5_000;
 
 /**
+ * Writes what an answer says about the artifact. It counts from when it was asked, and gives way to
+ * the answer to what was asked later.
+ */
+export function tellArtifact(
+  client: QueryClient,
+  id: string,
+  askedAt: number,
+  answer: (known: TArtifact | null | undefined) => TArtifact | null | undefined,
+) {
+  const key = [QueryKeys.artifact, id];
+  if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
+    client.setQueryData<TArtifact | null>(key, answer, { updatedAt: askedAt });
+  }
+}
+
+/**
  * Where a version can be seen. Asked again each time a version is opened, because access may have
  * ended, and never by itself: a new address loads the page again and loses what was done in it.
  */
@@ -93,12 +110,17 @@ export const useArtifactAddressQuery = (id: string, version: TArtifactVersionRef
       const askedAt = Date.now();
       /** What was asked before this must not arrive after it. */
       void client.cancelQueries(key, { exact: true });
-      const address = await dataService.getArtifactAddress(id, version);
-      /** Nor may this replace an answer to what was asked later, so it counts from when it was asked. */
-      if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
-        client.setQueryData<TArtifact | null>(key, address.artifact, { updatedAt: askedAt });
+      try {
+        const address = await dataService.getArtifactAddress(id, version);
+        tellArtifact(client, id, askedAt, () => address.artifact);
+        return address;
+      } catch (error) {
+        /** A refusal is an answer about the artifact too, and is asked about again with it. */
+        if (isArtifactGone(error)) {
+          tellArtifact(client, id, askedAt, () => null);
+        }
+        throw error;
       }
-      return address;
     },
     {
       retry: false,

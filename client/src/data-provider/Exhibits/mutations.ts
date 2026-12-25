@@ -1,5 +1,6 @@
-import { QueryKeys, dataService } from 'librechat-data-provider';
+import { useCallback } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider';
 import type {
   TArtifact,
   TArtifactView,
@@ -14,6 +15,8 @@ import type {
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import { triggerDownload } from '~/utils/downloadFile';
+import { tellArtifact } from './queries';
+import { artifactError } from './errors';
 
 /**
  * After the sharing of an artifact changed: who may see it, and what the caller may do with it,
@@ -21,10 +24,10 @@ import { triggerDownload } from '~/utils/downloadFile';
  */
 export const useRefreshSharedArtifact = (id: string): (() => void) => {
   const client = useQueryClient();
-  return () => {
+  return useCallback(() => {
     void client.invalidateQueries([QueryKeys.artifact, id]);
     void client.invalidateQueries([QueryKeys.artifacts]);
-  };
+  }, [client, id]);
 };
 
 /** Makes, changes or replaces the public link. A conflict brings the link as it is now. */
@@ -60,9 +63,25 @@ export const useWithdrawArtifactLinkMutation = (id: string) => {
 
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();
-  return useMutation<TArtifactDetail, unknown, TPublishArtifact>(
+  return useMutation<TArtifactDetail, unknown, TPublishArtifact, number>(
     (payload) => dataService.publishArtifact(id, payload),
     {
+      onMutate: () => Date.now(),
+      /** A refusal says what is left of the access, also if asking about it again fails. */
+      onError: (error, _payload, askedAt = 0) => {
+        /** A status without a code can come from a proxy, so asking again decides that one. */
+        const code = artifactError(error)?.code;
+        if (code === 'forbidden') {
+          tellArtifact(
+            client,
+            id,
+            askedAt,
+            (known) => known && { ...known, permissions: known.permissions & ~PermissionBits.EDIT },
+          );
+        } else if (code === 'not_found') {
+          tellArtifact(client, id, askedAt, () => null);
+        }
+      },
       /** After a failure too: a conflict or a refusal means that what is cached is out of date. */
       onSettled: () => {
         void client.invalidateQueries([QueryKeys.artifactVersions, id]);
