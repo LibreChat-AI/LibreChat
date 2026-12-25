@@ -552,6 +552,11 @@ export default function WorkspaceChannel({
                 {localize('com_ui_channels_disable')}
               </Button>
             )}
+            {initialSetup && channel.status === 'pending_install' && (
+              <Button type="button" variant="outline" onClick={onClose}>
+                {localize('com_ui_cancel')}
+              </Button>
+            )}
           </>
         )}
       </OGDialogFooter>

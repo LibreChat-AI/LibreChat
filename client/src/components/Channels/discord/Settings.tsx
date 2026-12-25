@@ -579,7 +579,7 @@ function Management({
             <Button
               id={'discord-remove-' + managed.applicationId}
               type="button"
-              variant="destructive"
+              variant="outline"
               disabled={registering}
               aria-label={localize('com_ui_discord_remove_named', { 0: name })}
               onClick={() => {

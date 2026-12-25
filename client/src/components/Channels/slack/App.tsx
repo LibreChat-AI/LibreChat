@@ -343,7 +343,7 @@ export default function App({
               <ExternalLink className="size-3.5" aria-hidden="true" />
             </a>
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="ms-auto flex items-center gap-2">
             <Button
               ref={removeRef}
               type="button"

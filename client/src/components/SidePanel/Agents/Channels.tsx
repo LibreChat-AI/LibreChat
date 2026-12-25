@@ -677,6 +677,10 @@ function OwnedChannels({
     (!selected.workspaceId || newWorkspaceConnection === selected.channelId)
       ? 'com_ui_channels_setup_title'
       : 'com_ui_channels_manage';
+  /** A dialog with its own Cancel has no X: adding a connection, and finishing a new one. */
+  const closable =
+    dialog !== 'add' &&
+    !(selected?.workspaceId && connectionTitle === 'com_ui_channels_setup_title');
   return (
     <section
       aria-labelledby={`${id}-heading`}
@@ -820,7 +824,7 @@ function OwnedChannels({
           ref={setContentRef}
           tabIndex={-1}
           className="w-11/12 max-w-2xl grid-cols-1 overflow-visible"
-          showCloseButton={dialog !== 'add'}
+          showCloseButton={closable}
           focusOutline="hidden"
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
@@ -836,7 +840,7 @@ function OwnedChannels({
           }}
         >
           <div className="flex max-h-[80dvh] min-w-0 flex-col gap-4">
-            <div className={cn('flex items-center gap-3', dialog !== 'add' && 'pe-10')}>
+            <div className={cn('flex items-center gap-3', closable && 'pe-10')}>
               {dialog !== 'add' && selected && (
                 <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
               )}
