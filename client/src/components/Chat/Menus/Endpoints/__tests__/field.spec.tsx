@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { ModelSelectorContent } from '../ModelSelector';
 
 jest.mock('@librechat/client', () => ({
+  Button: jest.requireActual('@librechat/client').Button,
   TooltipAnchor: ({ description, render: child }: { description: string; render: JSX.Element }) => (
     <span data-testid="tooltip" data-description={description}>
       {child}

@@ -71,7 +71,7 @@ function Watching({
           onClick={() => void refetch()}
           disabled={list.isFetching}
           className={cn(
-            'text-text-primary hover:bg-surface-hover focus-visible:ring-ring-primary rounded-md px-2 py-0.5 underline focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50',
+            'text-text-primary hover:bg-surface-hover focus-visible:ring-focus-control rounded-md px-2 py-0.5 underline focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50',
             disabledInkClasses,
           )}
         >
@@ -121,7 +121,7 @@ function Watching({
                 disabled={stop.isLoading && stop.variables === watch.id}
                 onClick={() => stop.mutate(watch.id)}
                 className={cn(
-                  'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-full p-1 focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50',
+                  'hover:bg-surface-hover focus-visible:ring-focus-control text-text-secondary rounded-full p-1 focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50',
                   disabledInkClasses,
                 )}
               >

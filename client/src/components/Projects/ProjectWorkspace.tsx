@@ -517,7 +517,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
 
       <div
         className={cn(
-          'flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto pb-4',
+          /* The inset keeps the focus ring of a button at the edge from being cut off. */
+          '-mx-1 -mt-1 flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-1 pt-1 pb-4',
           !panel && 'lg:overflow-hidden lg:pb-0',
           !panel &&
             hasDetailsColumn &&
@@ -597,7 +598,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
             id={`${prefix}-details`}
             className={cn(
               'flex min-w-0 flex-col gap-8',
-              !panel && 'lg:min-h-0 lg:overflow-y-auto lg:pe-1',
+              !panel && 'lg:-mx-1 lg:-mt-1 lg:min-h-0 lg:overflow-y-auto lg:px-1 lg:pt-1',
             )}
           >
             {hasInstructions && (

@@ -410,7 +410,7 @@ export default function Search() {
           overscanRowCount={10}
           aria-label={localize('com_nav_search_placeholder')}
           className={cn(
-            'focus-visible:ring-ring-primary outline-none focus-visible:ring-2 focus-visible:ring-inset',
+            'focus-visible:ring-focus-control outline-none focus-visible:ring-2 focus-visible:ring-inset',
             showingStale && 'opacity-70',
           )}
         />

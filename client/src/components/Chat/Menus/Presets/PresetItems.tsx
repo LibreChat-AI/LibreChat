@@ -147,7 +147,7 @@ const PresetItems: FC<{
                 isMenuOpen ? 'bg-surface-hover text-text-primary' : 'text-text-secondary',
               )}
             >
-              <Ellipsis className="icon-md" aria-hidden="true" />
+              <Ellipsis className="size-4" aria-hidden="true" />
             </Ariakit.MenuButton>
           }
           items={menuItems}

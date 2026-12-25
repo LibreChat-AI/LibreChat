@@ -67,7 +67,7 @@ const actionButtons = (menu: HTMLElement): HTMLElement[] => [
 
 /** With comfortable tap targets when the selection came from a finger. */
 const itemClassName =
-  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-border-xheavy inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
+  'text-text-primary hover:bg-surface-tertiary focus-visible:ring-focus-control inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 outline-hidden transition-colors group-data-[touch=true]/menu:min-h-11 group-data-[touch=true]/menu:min-w-11 group-data-[touch=true]/menu:justify-center first:rounded-s-full [[hidden]+&]:rounded-s-full last:rounded-e-full focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none';
 
 /**
  * The floating menu for text selected inside chat messages: write a reply to it, ask about it in

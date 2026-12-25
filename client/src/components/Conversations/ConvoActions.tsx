@@ -113,7 +113,7 @@ function ConvoActions({
         handleOpenChange(true);
       }}
     >
-      <Ellipsis className="icon-md" aria-hidden="true" />
+      <Ellipsis className="size-4" aria-hidden="true" />
     </Button>
   );
 }
