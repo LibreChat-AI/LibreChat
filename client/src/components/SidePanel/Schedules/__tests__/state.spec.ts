@@ -80,7 +80,7 @@ describe('scheduleRowState', () => {
         schedule({ lastRun: { status: 'skipped_balance' } } as Partial<TSchedule>),
         localize,
       ),
-    ).toEqual({ tone: 'warning', label: 'com_ui_schedule_run_skipped' });
+    ).toEqual({ tone: 'warning', label: 'com_ui_automations_result_skipped', result: true });
   });
 
   /** Disabled beats everything: a schedule the system stopped is not "failing", it
@@ -130,7 +130,7 @@ describe('a schedule with no run left', () => {
 
   it('is missed when its one run never happened', () => {
     expect(scheduleRowState(schedule({ ...finished, disabledReason: 'missed' }), localize)).toEqual(
-      { tone: 'error', label: 'com_ui_schedule_missed' },
+      { tone: 'error', label: 'com_ui_automations_result_missed' },
     );
   });
 });

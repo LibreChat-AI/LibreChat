@@ -1,8 +1,9 @@
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { getProviderName } from '@librechat/chat';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
-import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   EmptyState,
   TooltipAnchor,
@@ -447,9 +448,9 @@ const EndpointFacet = memo(() => {
     () =>
       selectableEndpoints(endpointsConfig, selected, maxNameLength).map((endpoint) => ({
         value: endpoint,
-        label: (alternateName[endpoint] as string | undefined) ?? endpoint,
+        label: getProviderName(endpoint, localize),
       })),
-    [endpointsConfig, selected, maxNameLength],
+    [endpointsConfig, localize, selected, maxNameLength],
   );
 
   const value = useMemo(() => {
@@ -457,7 +458,7 @@ const EndpointFacet = memo(() => {
       return localize('com_ui_any');
     }
     if (selected.length === 1) {
-      return (alternateName[selected[0]] as string | undefined) ?? selected[0];
+      return getProviderName(selected[0], localize);
     }
     return localize('com_ui_selected_count', { count: selected.length });
   }, [localize, selected]);
@@ -658,7 +659,7 @@ const FilterFacets = ({
       selectableEndpoints(endpointsConfig, selectedEndpoints, endpointNameLimit).map(
         (endpoint) => ({
           id: `endpoint:${endpoint}`,
-          label: (alternateName[endpoint] as string | undefined) ?? endpoint,
+          label: getProviderName(endpoint, localize),
           checked: selectedEndpoints.includes(endpoint),
           disabled: endpointsAtLimit && !selectedEndpoints.includes(endpoint),
           multiple: true,

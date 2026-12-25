@@ -233,7 +233,7 @@ export interface ResumableQueue {
   isStopped: (conversationId: string, generationCreatedAt: number) => boolean;
   /** Removes this first turn's rows from the shared composer, even before its id arrives. */
   detachFirstQueue?: (submission: TSubmission, conversationId?: string) => boolean;
-  /** Adopts a pending start's rows, or restores them for manual send on a definite refusal. */
+  /** Moves a pending start's rows to the chat it named, or restores them for manual send. */
   settleFirstQueue?: (
     submission: TSubmission,
     conversationId: string | null,

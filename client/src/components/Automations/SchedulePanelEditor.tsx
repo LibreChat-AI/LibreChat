@@ -59,6 +59,7 @@ import Leave from '~/components/Workspace/Page/Leave';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn, getMessageTimestamp } from '~/utils';
 import { PanelFooter } from '~/components/ui';
+import { passedReason } from './results';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
 
@@ -272,6 +273,7 @@ function SchedulePanelBody({
         firedAt: current.lastRun.firedAt,
         status: current.lastRun.status,
         conversationId: current.lastRun.conversationId,
+        reason: current.lastRun.reason,
       },
     ];
   }, [isNew, current, history.data?.pages]);
@@ -987,61 +989,67 @@ function SchedulePanelBody({
                   <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
-                  <ul className="flex flex-col gap-1">
+                  <ul className="flex flex-col gap-1.5">
                     {recentRuns.map((run) => {
                       const ts = getMessageTimestamp(
                         run.firedAt ?? run.scheduledFor,
                         i18n.language,
                         prefersMeridiem,
                       );
-                      const lateness = describeLateness(run, localize, i18n.language);
+                      const why = passedReason(run);
+                      const note =
+                        why != null
+                          ? localize(why)
+                          : describeLateness(run, localize, i18n.language);
                       const isOk = run.status === 'success';
                       const isErr =
                         run.status === 'error' ||
                         run.status === 'interrupted' ||
                         run.status === 'refused';
                       return (
-                        <li key={run.id} className="flex items-center gap-2 py-1 text-xs">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'size-2 shrink-0 rounded-full',
-                              isOk && 'bg-status-success',
-                              isErr && 'bg-status-error',
-                              !isOk && !isErr && 'bg-status-warning',
-                            )}
-                          />
-                          <span className="text-text-primary truncate">
-                            {localize(activityRunLabels[run.status])}
-                            {lateness != null && ` · ${lateness}`}
-                          </span>
-                          {run.conversationId != null && CHAT_RUNS.has(run.status) && (
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              onClick={() =>
-                                askBeforeLeaving(() =>
-                                  navigateMain(`/c/${encodeURIComponent(run.conversationId!)}`),
-                                )
-                              }
-                            >
-                              {localize('com_ui_open')}
-                            </Button>
-                          )}
-                          {ts != null && (
-                            <TooltipAnchor
-                              description={ts.absolute}
-                              render={
-                                <time
-                                  dateTime={ts.iso}
-                                  className="text-text-secondary ms-auto shrink-0 tabular-nums"
-                                >
-                                  {ts.relative}
-                                </time>
-                              }
+                        <li key={run.id} className="flex flex-col gap-0.5 py-0.5 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'size-2 shrink-0 rounded-full',
+                                isOk && 'bg-status-success',
+                                isErr && 'bg-status-error',
+                                !isOk && !isErr && 'bg-status-warning',
+                              )}
                             />
-                          )}
+                            <span className="text-text-primary truncate font-medium">
+                              {localize(activityRunLabels[run.status])}
+                            </span>
+                            {run.conversationId != null && CHAT_RUNS.has(run.status) && (
+                              <Button
+                                type="button"
+                                variant="link"
+                                size="xs"
+                                onClick={() =>
+                                  askBeforeLeaving(() =>
+                                    navigateMain(`/c/${encodeURIComponent(run.conversationId!)}`),
+                                  )
+                                }
+                              >
+                                {localize('com_ui_open')}
+                              </Button>
+                            )}
+                            {ts != null && (
+                              <TooltipAnchor
+                                description={ts.absolute}
+                                render={
+                                  <time
+                                    dateTime={ts.iso}
+                                    className="text-text-secondary ms-auto shrink-0 tabular-nums"
+                                  >
+                                    {ts.relative}
+                                  </time>
+                                }
+                              />
+                            )}
+                          </div>
+                          {note != null && <p className="text-text-secondary ps-4">{note}</p>}
                         </li>
                       );
                     })}

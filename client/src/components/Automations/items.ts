@@ -12,6 +12,7 @@ import { eventLabels, grantLabels } from '~/components/SidePanel/Agents/Events/l
 import { describeCadence } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
+import { resultWords } from './results';
 
 export type AutomationKind = 'schedule' | 'event';
 
@@ -71,13 +72,16 @@ export function scheduleItem(
       label:
         schedule.disabledReason === 'missed' && rowState.label != null
           ? rowState.label
-          : localize('com_ui_automations_state_failed'),
+          : localize(resultWords.failed),
       detail: rowState.label ?? localize('com_ui_automations_last_run_failed'),
     };
   } else if (rowState.tone === 'warning') {
     attention = {
       tone: 'warning',
-      label: localize('com_ui_automations_state_attention'),
+      label:
+        rowState.result === true && rowState.label != null
+          ? rowState.label
+          : localize('com_ui_automations_state_attention'),
       detail: rowState.label ?? localize('com_ui_automations_state_attention'),
     };
   }
@@ -127,7 +131,7 @@ export function eventItem(
     const count = subscription.suspended.failures;
     attention = {
       tone: 'error',
-      label: localize('com_ui_automations_state_failed'),
+      label: localize(resultWords.failed),
       detail: localize(
         count === 1
           ? 'com_ui_automations_paused_failures_one'

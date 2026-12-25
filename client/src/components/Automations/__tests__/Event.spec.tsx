@@ -193,7 +193,7 @@ describe('Event full-page route', () => {
       const link = await screen.findByRole('link', { name: 'com_ui_events_run_open' });
       expect(link).toHaveAttribute('href', '/c/manual-chat');
       expect(await screen.findByTestId('event-last-run')).toHaveTextContent(
-        'com_ui_events_run_started',
+        'com_ui_events_activity_run_started',
       );
       await act(async () => jest.advanceTimersByTimeAsync(30_000));
       expect(

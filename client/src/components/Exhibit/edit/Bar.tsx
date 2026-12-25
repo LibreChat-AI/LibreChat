@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-
 import {
   Input,
   Button,
@@ -12,20 +11,14 @@ import {
   OGDialogContent,
   OGDialogDescription,
 } from '@librechat/client';
-
 import type { TArtifactBuildError } from 'librechat-data-provider';
-
+import type { Edit, Ended } from './useEdit';
 import type { SaveFailure } from './save';
-
-import type { Edit } from './useEdit';
-
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
-
 import useLocalize from '~/hooks/useLocalize';
-
 import { artifactUrl } from '../links';
-
 import { MAX_NOTE } from './save';
+import { ENDED } from './useEdit';
 
 const MB = 1024 * 1024;
 
@@ -33,6 +26,8 @@ interface BarProps {
   edit: Edit;
   artifactId: string;
   isChanging: boolean;
+  /** Set once saving is over: says why, in place of what the last save met. */
+  ended?: Ended;
   /** The files of the version that is edited. */
   files: { path: string }[];
   /** Goes to where an error is. */
@@ -141,9 +136,6 @@ function Failure({
     case 'builder':
       return line(localize('com_ui_exhibit_editor_builder'));
 
-    case 'gone':
-      return line(localize('com_ui_exhibit_editor_gone'));
-
     case 'failed':
       return line(localize('com_ui_exhibit_editor_failed'));
   }
@@ -238,6 +230,8 @@ export default function Bar({
 
   files,
 
+  ended,
+
   onOpen,
 }: BarProps) {
   const localize = useLocalize();
@@ -248,7 +242,7 @@ export default function Bar({
 
   const { draft, changed, failure, isSaving } = edit;
 
-  const canSave = changed.length > 0 && !isSaving && !isChanging;
+  const canSave = !ended && changed.length > 0 && !isSaving && !isChanging;
 
   useSaveShortcut(form, draft !== undefined, !canSave);
 
@@ -257,13 +251,34 @@ export default function Bar({
   }
 
   const status = () => {
-    if (isChanging) {
+    if (isChanging && !ended) {
       return localize('com_ui_exhibit_editor_waiting');
     }
     return changed.length > 0
       ? localize('com_ui_exhibit_editor_changed', { count: changed.length })
       : localize('com_ui_exhibit_editor_editing', { 0: String(draft.from) });
   };
+
+  /**
+   * Beside the buttons on a wide panel, in a row below them on a narrow one. It is placed twice, of
+   * which one is displayed, so that the keyboard goes through the bar in the order it is seen in.
+   * What was typed waits here for when saving is possible again.
+   */
+  const noteField = (isBelow: boolean) =>
+    !ended && (
+      <Input
+        value={note}
+        maxLength={MAX_NOTE}
+        onChange={(event) => setNote(event.target.value)}
+        placeholder={localize('com_ui_exhibit_editor_note')}
+        aria-label={localize('com_ui_exhibit_editor_note')}
+        className={
+          isBelow
+            ? 'h-8 basis-full @md/exhibit:hidden'
+            : 'h-8 min-w-32 flex-1 @max-md/exhibit:hidden'
+        }
+      />
+    );
 
   return (
     <div className="border-border-light flex shrink-0 flex-col gap-2 border-b px-3 py-2 text-xs">
@@ -285,29 +300,33 @@ export default function Bar({
             ` · ${localize('com_ui_exhibit_editor_older', { 0: String(draft.base) })}`}
         </span>
 
-        <Input
-          value={note}
-          maxLength={MAX_NOTE}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder={localize('com_ui_exhibit_editor_note')}
-          aria-label={localize('com_ui_exhibit_editor_note')}
-          className="h-8 min-w-32 flex-1"
-        />
+        {noteField(false)}
 
-        <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
-          {localize(
-            changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
-          )}
-        </Button>
+        {/* They wrap together, and stay at the end also with no note field beside them. */}
+        <div className="ms-auto flex items-center gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
+            {localize(
+              changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
+            )}
+          </Button>
 
-        <Button type="submit" size="sm" variant="submit" disabled={!canSave} aria-busy={isSaving}>
-          {isSaving && <Spinner className="size-4" aria-hidden="true" />}
+          <Button type="submit" size="sm" variant="submit" disabled={!canSave} aria-busy={isSaving}>
+            {isSaving && <Spinner className="size-4" aria-hidden="true" />}
 
-          {localize('com_ui_save')}
-        </Button>
+            {localize('com_ui_save')}
+          </Button>
+        </div>
+
+        {noteField(true)}
       </form>
 
-      {failure && (
+      {ended && (
+        <p role="alert" className="text-text-primary">
+          {localize(ENDED[ended])}
+        </p>
+      )}
+
+      {!ended && failure && (
         <Failure
           edit={edit}
           failure={failure}

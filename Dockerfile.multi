@@ -1,5 +1,5 @@
 # Dockerfile.multi
-# v0.8.9
+# v0.9.0-rc1
 
 # Set configurable max-old-space-size with default
 ARG NODE_MAX_OLD_SPACE_SIZE=6144

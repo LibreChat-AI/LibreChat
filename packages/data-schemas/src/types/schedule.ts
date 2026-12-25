@@ -2,6 +2,7 @@ import type {
   CodeWorkspaceSelection,
   RunGrantFailureReason,
   ScheduleRunStatus,
+  RunMissedReason,
   ScheduleTarget,
   ScheduleDisabledReason,
   TStructuredCadence,
@@ -109,6 +110,8 @@ export interface ISchedule {
   /** When an erasure sweep last attempted this soft-deleted row; orders the sweep
    *  window so undrainable rows cannot starve the ones behind them. */
   eraseAttemptedAt?: Date;
+  pendingMissed?: PendingMissedRun[];
+  capacityFullAt?: Date;
   lastRun?: {
     conversationId?: string;
     status: ScheduleRunStatus;
@@ -128,6 +131,13 @@ export interface ISchedule {
   createdAt?: Date;
   updatedAt?: Date;
 }
+
+/** An occurrence given up for lateness, waiting for its run row. */
+export type PendingMissedRun = {
+  scheduledFor: Date;
+  reason: RunMissedReason;
+  revision?: number;
+};
 
 export interface IScheduleDocument extends Omit<ISchedule, 'id' | '_id'>, Document {
   id: string;

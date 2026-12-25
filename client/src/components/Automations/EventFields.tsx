@@ -5,6 +5,7 @@ import {
   EmptyState,
   Button,
   Checkbox,
+  Chip,
   ControlCombobox,
   Input,
   Label,
@@ -28,7 +29,6 @@ import {
   ranWithoutTools,
   replyLabel,
   runLabel,
-  runLabels,
   runReason,
 } from '~/components/SidePanel/Agents/Events/labels';
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
@@ -39,7 +39,8 @@ import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { eventLabelOf, replyNote } from './eventForm';
-import { cn, getMessageTimestamp } from '~/utils';
+import { classifyRunStatus } from './activityRows';
+import { getMessageTimestamp } from '~/utils';
 
 export type EventFormModel = ReturnType<typeof useEventForm>;
 
@@ -72,20 +73,13 @@ export function EventConnectionField({
           <ConnectionLabel connection={f.choice} />
         </span>
         {f.choice != null && (
-          <span
-            className={cn(
-              'shrink-0 rounded-full px-2 py-0.5 text-xs font-medium',
-              status === 'suspended'
-                ? 'bg-status-warning-subtle text-status-warning'
-                : 'bg-status-success-subtle text-status-success',
-            )}
-          >
+          <Chip tone={status === 'suspended' ? 'warning' : 'success'} className="shrink-0">
             {localize(
               status === 'suspended'
                 ? 'com_ui_events_connection_suspended'
                 : 'com_ui_automations_connected',
             )}
-          </span>
+          </Chip>
         )}
       </div>
     );
@@ -474,14 +468,9 @@ export function EventRecentRuns({
           {items.map((run, index) => {
             const reason = runReason(run);
             const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
-            const statusText = localize(runLabel(run, runLabels));
+            const statusText = localize(runLabel(run));
             const conversation = CHAT_RUNS.has(run.status) ? run.conversationId : undefined;
-            let dotClass = 'bg-status-warning';
-            if (run.status === 'success' && !ranWithoutTools(run)) {
-              dotClass = 'bg-status-success';
-            } else if (run.status === 'error' || run.status === 'refused') {
-              dotClass = 'bg-status-error';
-            }
+            const { tone } = classifyRunStatus(run.status);
             return (
               <li
                 key={run.key}
@@ -489,22 +478,16 @@ export function EventRecentRuns({
                 className="flex flex-col gap-0.5 py-0.5 text-xs"
               >
                 <div className="flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className={cn('size-2 shrink-0 rounded-full', dotClass)}
-                  />
-                  {conversation ? (
-                    <GuardedLink
-                      to={`/c/${encodeURIComponent(conversation)}`}
-                      aria-label={`${statusText}: ${localize('com_ui_events_run_open')}`}
-                      className="text-text-primary min-w-0 flex-1 truncate font-medium underline underline-offset-2"
-                    >
-                      {statusText}
-                    </GuardedLink>
-                  ) : (
-                    <span className="text-text-primary min-w-0 flex-1 truncate font-medium">
-                      {statusText}
-                    </span>
+                  <Chip tone={ranWithoutTools(run) ? 'warning' : tone}>{statusText}</Chip>
+                  {conversation && (
+                    <Button asChild variant="ghost" size="xs">
+                      <GuardedLink
+                        to={`/c/${encodeURIComponent(conversation)}`}
+                        className="text-text-primary no-underline"
+                      >
+                        {localize('com_ui_automations_open_chat')}
+                      </GuardedLink>
+                    </Button>
                   )}
                   {fired != null && (
                     <TooltipAnchor
@@ -512,7 +495,7 @@ export function EventRecentRuns({
                       render={
                         <time
                           dateTime={fired.iso}
-                          className="text-text-secondary shrink-0 whitespace-nowrap tabular-nums"
+                          className="text-text-secondary ms-auto shrink-0 whitespace-nowrap tabular-nums"
                         >
                           {fired.relative}
                         </time>
@@ -520,11 +503,11 @@ export function EventRecentRuns({
                     />
                   )}
                 </div>
-                {reason != null && <p className="text-text-secondary ps-4">{localize(reason)}</p>}
+                {reason != null && <p className="text-text-secondary">{localize(reason)}</p>}
                 {run.reply != null && (
                   <p
                     data-testid={index === 0 ? 'event-last-reply' : undefined}
-                    className="text-text-secondary ps-4"
+                    className="text-text-secondary"
                   >
                     {localize(replyLabel(run.reply))}
                   </p>

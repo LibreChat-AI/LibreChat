@@ -65,6 +65,7 @@ import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
 import { mcpPinnedAtom, resetMCPStateAtom } from '~/store/mcp';
+import { draftsAtom } from '~/components/Exhibit/edit/store';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
@@ -75,6 +76,9 @@ const AuthContext = (import.meta.hot?.data?.__AuthContext ??
 if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
+
+/** Unsaved artifact text is for the person who typed it. */
+const dropDrafts = (): void => getDefaultStore().set(draftsAtom, {});
 
 /** Client state belonging to the session that is ending. Drafts go out with the retained
  * deletions rather than being left to the next sign-in: a social sign-in returns through the
@@ -88,6 +92,7 @@ const endSessionClientState = (): void => {
   getDefaultStore().set(resetChatFilterSessionAtom);
   getDefaultStore().set(resetMCPStateAtom);
   getDefaultStore().set(resetFacetsAtom);
+  dropDrafts();
   clearRetainedFileDeletions();
   clearComposerDraftStorage();
   endPullRequestSession();
@@ -620,6 +625,8 @@ const AuthContextProvider = ({
 
   useEffect(() => {
     const handleAuthRedirect = (event: CustomEvent<{ inDocument?: boolean }>) => {
+      /** The session is over, also if the browser is told to stay on the page. */
+      dropDrafts();
       if (event.detail?.inDocument !== true) {
         return;
       }

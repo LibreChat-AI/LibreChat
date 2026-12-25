@@ -120,7 +120,10 @@ describe('Automations items', () => {
     expect(done.when).toContain('com_ui_schedule_runs_once');
     expect(done).toMatchObject({ finished: true, next: 'com_ui_schedule_finished' });
     expect(done.attention).toBeUndefined();
-    expect(missed.attention).toMatchObject({ tone: 'error', label: 'com_ui_schedule_missed' });
+    expect(missed.attention).toMatchObject({
+      tone: 'error',
+      label: 'com_ui_automations_result_missed',
+    });
   });
 
   it('filters by query across name, agent name, and source, plus optional agent filter', () => {
@@ -138,5 +141,20 @@ describe('Automations items', () => {
     expect(filterItems([s, e], 'acme-org', nameOf).map((i) => i.id)).toEqual(['sub-1']);
     expect(filterItems([s, e], '', nameOf, 'agent-2').map((i) => i.id)).toEqual(['sub-1']);
     expect(filterItems([s, e], 'nonexistent', nameOf)).toEqual([]);
+  });
+
+  it.each([
+    ['missed', 'com_ui_automations_result_missed'],
+    ['skipped_balance', 'com_ui_automations_result_skipped'],
+    ['requires_action', 'com_ui_automations_state_attention'],
+  ] as const)('names a last run that was %s on its row', (status, label) => {
+    const item = scheduleItem(
+      { ...baseSchedule, lastRun: { status, firedAt: '2026-12-02T08:00:00Z' } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+    expect(item.attention).toMatchObject({ tone: 'warning', label });
   });
 });

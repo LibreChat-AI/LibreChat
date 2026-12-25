@@ -412,8 +412,8 @@ test.describe('quieter management panels', () => {
       await expect(balanceRow).toBeVisible();
       await expect(overlapRow).toBeVisible();
 
-      await expect(balanceRow.getByText('Attention', { exact: true })).toBeVisible();
-      await expect(overlapRow.getByText('Attention', { exact: true })).toHaveCount(0);
+      await expect(balanceRow.getByText('Skipped', { exact: true })).toBeVisible();
+      await expect(overlapRow.getByText('Skipped', { exact: true })).toHaveCount(0);
     } finally {
       await unroute(page, '**/api/schedules');
     }

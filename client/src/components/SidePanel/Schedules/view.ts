@@ -6,10 +6,9 @@ import { useGetAgentByIdQuery } from '~/data-provider';
 import { useAgentsMapContext } from '~/Providers';
 import { getMessageTimestamp } from '~/utils';
 import { describeCadence } from './cadence';
-import { scheduleRowState } from './state';
 
-/** What a schedule reads as to its owner: who runs it, how often, when next and in which
- *  state. One derivation, so a list row and the page that opens from it cannot disagree. */
+/** What a schedule reads as to its owner: who runs it, how often and when next. One
+ *  derivation, so a list row and the page that opens from it cannot disagree. */
 export default function useScheduleView(schedule: TSchedule) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
@@ -45,8 +44,5 @@ export default function useScheduleView(schedule: TSchedule) {
     };
   }, [schedule.enabled, schedule.nextRunAt, i18n.language, hour12, localize]);
 
-  /** One state per schedule, derived once so the marker and the word cannot disagree. */
-  const rowState = useMemo(() => scheduleRowState(schedule, localize), [schedule, localize]);
-
-  return { agentName, cadenceText, nextRun, rowState, agentsMap };
+  return { agentName, cadenceText, nextRun, agentsMap };
 }

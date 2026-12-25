@@ -2,10 +2,12 @@ import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
-import type { ScheduleRowState } from './state';
+import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
+import { classifyRunStatus } from '~/components/Automations/activityRows';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { passedReason } from '~/components/Automations/results';
 import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import useScheduleActions from './actions';
@@ -19,7 +21,6 @@ export default function Overview({
   canWrite,
   saving = false,
   nextRun,
-  rowState,
   agentNames,
   actions,
 }: {
@@ -27,7 +28,6 @@ export default function Overview({
   canWrite: boolean;
   saving?: boolean;
   nextRun: { relative: string } | null;
-  rowState: ScheduleRowState;
   agentNames: Record<string, string>;
   actions: ReturnType<typeof useScheduleActions>;
 }) {
@@ -41,7 +41,9 @@ export default function Overview({
     else go();
   };
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
-  const conversationId = schedule.lastRun?.conversationId;
+  const { lastRun } = schedule;
+  const conversationId = lastRun?.conversationId;
+  const why = lastRun != null ? passedReason(lastRun) : undefined;
   return (
     <Section title={localize('com_ui_schedule_state')}>
       {toggleError != null && (
@@ -75,19 +77,19 @@ export default function Overview({
             <span className="text-text-secondary text-sm">{nextRun.relative}</span>
           </RowHead>
         )}
-        {schedule.lastRun != null && (
+        {lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            {rowState.label != null &&
-              (rowState.tone === 'error' || rowState.tone === 'warning') && (
-                <Chip tone={rowState.tone}>{rowState.label}</Chip>
-              )}
-            {conversationId != null && conversationId !== '' && (
+            <Chip tone={classifyRunStatus(lastRun.status).tone}>
+              {localize(activityRunLabels[lastRun.status])}
+            </Chip>
+            {CHAT_RUNS.has(lastRun.status) && conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>
               </Button>
             )}
           </RowHead>
         )}
+        {why != null && <p className="text-text-secondary -mt-2 pb-2 text-sm">{localize(why)}</p>}
         {schedule.origin != null && (
           <RowHead label={localize('com_ui_schedule_origin')}>
             <Button asChild variant="outline" size="xs">

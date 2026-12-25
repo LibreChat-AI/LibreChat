@@ -13,8 +13,10 @@ import { connectSlots } from './embed/slots';
 import { connectFrame } from './bridge';
 import { whenSeen } from './live/desk';
 import LinkDialog from './LinkDialog';
+import { useAway } from './focus';
 import Loading from './Loading';
 import Notice from './Notice';
+import Away from './Away';
 
 type Phase = 'loading' | 'shown' | Extract<NoticeReason, 'failed' | 'expired' | 'silent' | 'busy'>;
 
@@ -100,6 +102,7 @@ export default function Frame({
   const [asked, setAsked] = useState<string | null>(null);
   const [isRefused, setRefused] = useState(false);
   const [phase, setPhase] = useState<Phase>('loading');
+  const isAway = useAway();
 
   const reload = useCallback(async () => {
     const before = latest.current.url;
@@ -200,7 +203,7 @@ export default function Frame({
       link.current?.close();
       link.current = null;
     };
-  }, [url, attempt, round, onCall, slots]);
+  }, [url, attempt, round, isAway, onCall, slots]);
 
   useEffect(() => {
     let last = JSON.stringify(readContext());
@@ -221,10 +224,10 @@ export default function Frame({
     setAsked(null);
   }, []);
 
-  const isCovered = phase !== 'shown';
+  const isShown = phase === 'shown' && !isAway;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {!isCovered && (
+      {isShown && (
         <button
           type="button"
           onClick={() => end.current?.focus()}
@@ -233,17 +236,21 @@ export default function Frame({
           {localize('com_ui_exhibit_skip')}
         </button>
       )}
-      <iframe
-        key={`${attempt}:${round}:${url}`}
-        ref={frame}
-        src={url}
-        title={title}
-        referrerPolicy="no-referrer"
-        inert={isCovered ? '' : undefined}
-        className="min-h-0 w-full flex-1 border-0"
-      />
+      {isAway ? (
+        <Away />
+      ) : (
+        <iframe
+          key={`${attempt}:${round}:${url}`}
+          ref={frame}
+          src={url}
+          title={title}
+          referrerPolicy="no-referrer"
+          inert={isShown ? undefined : ''}
+          className="min-h-0 w-full flex-1 border-0"
+        />
+      )}
       <span ref={end} tabIndex={-1} className="sr-only" />
-      {isRefused && !isCovered && (
+      {isRefused && isShown && (
         <div className="border-border-light bg-surface-primary flex shrink-0 items-center gap-2 border-t py-1 ps-3 pe-1 text-sm">
           <p role="status" className="min-w-0 grow py-1">
             {localize('com_ui_exhibit_link_refused')}
@@ -253,7 +260,7 @@ export default function Frame({
           </Button>
         </div>
       )}
-      {isCovered && (
+      {phase !== 'shown' && !isAway && (
         <div className="bg-surface-primary absolute inset-0 flex flex-col">
           {phase === 'loading' ? (
             <Loading cover={wasShown.current ? null : cover} />
@@ -262,7 +269,11 @@ export default function Frame({
           )}
         </div>
       )}
-      <LinkDialog url={asked} onClose={closeLink} onClosed={() => frame.current?.focus()} />
+      <LinkDialog
+        url={asked}
+        onClose={closeLink}
+        onClosed={() => (frame.current ?? end.current)?.focus()}
+      />
     </div>
   );
 }

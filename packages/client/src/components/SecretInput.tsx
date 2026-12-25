@@ -120,6 +120,8 @@ const SecretInput: React.ForwardRefExoticComponent<
           placeholder={isFloating ? ' ' : undefined}
           spellCheck={false}
           {...props}
+          /** Tells the field from others also while its value is shown. */
+          data-secret=""
           aria-describedby={
             masked
               ? [hintId, props['aria-describedby']].filter(Boolean).join(' ')

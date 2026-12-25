@@ -2559,9 +2559,6 @@ describe('MistralOCR Service', () => {
       });
 
       it('should handle malformed proxy URLs gracefully', async () => {
-        (HttpsProxyAgent as unknown as jest.Mock).mockImplementationOnce(() => {
-          throw new Error('Invalid URL');
-        });
         process.env.PROXY = 'not-a-valid-url';
 
         const mockResponse: { data: OCRResult } = {
@@ -2589,7 +2586,7 @@ describe('MistralOCR Service', () => {
             apiKey: 'test-api-key',
             url: 'https://document-url.com',
           }),
-        ).rejects.toThrow('Invalid URL');
+        ).rejects.toThrow('Invalid proxy URL');
       });
     });
 

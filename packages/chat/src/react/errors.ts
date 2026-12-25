@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { ErrorEndpoint, ErrorEnvironment, ErrorSource } from '../core/errors';
 import type { AgentBuilderAccess, MessagePartsBalanceDisplay } from './host';
 import { resolveErrorEndpoint } from '../core/errors';
@@ -21,9 +22,10 @@ const useCredits = (): MessagePartsBalanceDisplay => CREDITS;
 export function useErrorEndpoint(source?: ErrorSource, payloadEndpoint?: string): ErrorEndpoint {
   const useEnvironment = useMessagePartsHost().useErrorEnvironment ?? useNoEnvironment;
   const environment = useEnvironment(source);
+  const { t } = useTranslation();
   return useMemo(
-    () => resolveErrorEndpoint(source, payloadEndpoint, environment),
-    [source, payloadEndpoint, environment],
+    () => resolveErrorEndpoint(source, payloadEndpoint, environment, (key) => t(key)),
+    [source, payloadEndpoint, environment, t],
   );
 }
 

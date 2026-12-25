@@ -217,7 +217,63 @@ describe('an event run that went without its tools', () => {
 
   it('keeps the result of a run that failed, and no code it has no words for', () => {
     const row = rowFor({ status: 'error', withheld: 'something_new' });
-    expect(row.statusLabel).toBe('com_ui_events_activity_run_error');
+    expect(row.statusLabel).toBe('com_ui_automations_result_failed');
     expect(row.extraNote).toBeUndefined();
+  });
+});
+
+describe('a skipped run', () => {
+  it.each(['skipped_overlap', 'skipped_balance', 'skipped_cap'] as const)(
+    'has one short result, and its reason beside the details, for %s',
+    (status) => {
+      const rows = buildActivityRows({
+        scheduleRuns: [{ ...scheduleRuns[0], status }],
+        schedulesById,
+        eventEntries: [{ ...eventEntries[0], run: { status } }],
+        nameOf: () => undefined,
+        localize,
+      });
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          statusLabel: 'com_ui_automations_result_skipped',
+          extraNote: `com_ui_automations_${status}`,
+          bucket: 'skipped',
+        });
+      }
+    },
+  );
+});
+
+describe('a missed schedule run', () => {
+  const rows = buildActivityRows({
+    scheduleRuns: [
+      {
+        id: 'run-9',
+        scheduleId: 'sched-1',
+        scheduledFor: '2026-12-02T08:00:00Z',
+        firedAt: '2026-12-02T08:00:00Z',
+        status: 'missed',
+        reason: 'no_capacity',
+      },
+    ],
+    schedulesById,
+    eventEntries: [],
+    nameOf: () => undefined,
+    localize,
+  });
+
+  it('reads as missed, with why, at the time it was due', () => {
+    expect(rows[0]).toMatchObject({
+      statusLabel: 'com_ui_automations_result_missed',
+      extraNote: 'com_ui_automations_missed_no_capacity',
+      at: '2026-12-02T08:00:00Z',
+    });
+  });
+
+  it('is found by its own name only', () => {
+    expect(filterActivityRows(rows, 'missed', 'all')).toHaveLength(1);
+    expect(filterActivityRows(rows, 'skipped', 'all')).toHaveLength(0);
+    expect(filterActivityRows(rows, 'failed', 'all')).toHaveLength(0);
   });
 });

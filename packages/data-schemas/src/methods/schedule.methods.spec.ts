@@ -4020,6 +4020,24 @@ describe('one-time schedules', () => {
     expect(await methods.finishSchedule(id)).toBe(false);
   });
 
+  it('keeps the missed run of one given up for lateness in its history', async () => {
+    const { id, user, configRevision } = await insert({ nextRunAt: past }, false);
+    const missed = { scheduledFor: past, reason: 'not_started' as const, revision: configRevision };
+    expect(await methods.advanceSchedule(id, null, past, undefined, missed)).toBe(true);
+    expect(await methods.finishSchedule(id, 'missed')).toBe(true);
+    // The row is written after the schedule finished too, as a retried write is.
+    await methods.recordPendingMissed(id);
+    expect(await methods.getScheduleById(id, user)).toMatchObject({
+      enabled: false,
+      disabledReason: 'missed',
+      finishedAt: expect.any(Date),
+      lastRun: { status: 'missed', error: 'not_started', scheduledFor: past },
+    });
+    expect(await ScheduleRun.find({ scheduleId: id }).lean()).toMatchObject([
+      { status: 'missed', scheduledFor: past },
+    ]);
+  });
+
   it('finishes none whose run is still due, and none that repeats', async () => {
     const due = await insert({ nextRunAt: past }, false);
     const endless = await insert({ cadence: { frequency: 'daily', hour: 9, minute: 0 } });

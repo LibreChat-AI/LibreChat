@@ -13,6 +13,7 @@ import type {
   SubscriptionRunReply,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { passedReason, resultWords } from '~/components/Automations/results';
 import { hookRefusal, needLabels } from '~/components/Events/needs';
 
 /**
@@ -199,30 +200,18 @@ export function grantWarning({ state, targets, tools }: RunGrantView): Translati
   return bare && state !== 'changed' ? undefined : grantLabels[state];
 }
 
-/** What the latest event did for a subscription, as its card says it. */
-export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
-  started: 'com_ui_events_run_started',
-  requires_action: 'com_ui_events_run_waiting',
-  success: 'com_ui_events_run_success',
-  error: 'com_ui_events_run_error',
-  interrupted: 'com_ui_events_run_interrupted',
-  skipped_overlap: 'com_ui_events_run_skipped',
-  skipped_balance: 'com_ui_events_run_skipped_balance',
-  skipped_cap: 'com_ui_events_run_skipped_cap',
-  refused: 'com_ui_events_run_refused',
-};
-
-/** How one event's run went, as its subscription's activity names it, entry by entry. */
+/** How one run went, by the same words in every list of runs. */
 export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   started: 'com_ui_events_activity_run_started',
   requires_action: 'com_ui_events_activity_run_waiting',
-  success: 'com_ui_events_activity_run_success',
-  error: 'com_ui_events_activity_run_error',
+  success: resultWords.ran,
+  error: resultWords.failed,
   interrupted: 'com_ui_events_activity_run_interrupted',
-  skipped_overlap: 'com_ui_events_activity_run_skipped',
-  skipped_balance: 'com_ui_events_activity_run_skipped_balance',
-  skipped_cap: 'com_ui_events_activity_run_skipped_cap',
+  skipped_overlap: resultWords.skipped,
+  skipped_balance: resultWords.skipped,
+  skipped_cap: resultWords.skipped,
   refused: 'com_ui_events_activity_run_refused',
+  missed: resultWords.missed,
 };
 
 /**
@@ -299,17 +288,15 @@ type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'withheld'>;
 export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
   status === 'success' && withheld != null;
 
-/** A run's result, in the words of the list that shows it. */
-export const runLabel = (
-  run: RanRun,
-  words: Record<ScheduleRunStatus, TranslationKeys>,
-): TranslationKeys =>
-  ranWithoutTools(run) ? 'com_ui_automations_result_without_tools' : words[run.status];
+/** An event run's result, in the words every list of runs uses. */
+export const runLabel = (run: RanRun): TranslationKeys =>
+  ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
 
 /** Why a run ended as it did, or went without tools, where the server's code has words. */
-export const runReason = ({ reason, withheld }: RanRun): TranslationKeys | undefined =>
+export const runReason = ({ status, reason, withheld }: RanRun): TranslationKeys | undefined =>
   (reason != null ? reasonLabels[reason] : undefined) ??
-  (withheld != null ? withheldLabels[withheld] : undefined);
+  (withheld != null ? withheldLabels[withheld] : undefined) ??
+  passedReason({ status });
 
 const errorLabels: Record<string, TranslationKeys> = {
   subscription_invalid: 'com_ui_events_error_invalid',

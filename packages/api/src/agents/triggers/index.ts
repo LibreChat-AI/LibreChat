@@ -5,6 +5,7 @@ export * from './bindingResolver';
 export * from './continuation';
 export * from './dead';
 export * from './delivery';
+export * from './denial';
 export * from './detachedAction';
 export * from './envelope';
 export * from './host';

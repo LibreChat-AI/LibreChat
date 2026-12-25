@@ -1,4 +1,4 @@
-import type { TriggerRunRef } from '@librechat/data-schemas';
+import type { TriggerRunAnswering, TriggerRunRef } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { Replying, Source } from './provider';
 import type { ReplyDeps } from './reply';
@@ -29,7 +29,7 @@ const connection = {
 } as unknown as Connection;
 
 function setup(options: {
-  claim?: { item: string; thread?: string } | null;
+  claim?: { item: string; thread?: string };
   /** How the claimed run ended, as its row holds it. */
   status?: string;
   conversationId?: string;
@@ -49,17 +49,14 @@ function setup(options: {
       }),
     ...(options.awaits != null && { awaits: () => options.awaits === true }),
   };
+  const conversationId = options.conversationId ?? 'convo-1';
+  const claimed: TriggerRunAnswering = {
+    reply: options.claim ?? { item: 'github:pr:7#3' },
+    ...(options.status != null && { status: options.status as never }),
+    ...(conversationId !== '' && { conversationId }),
+  };
   const deps: ReplyDeps = {
     runs: {
-      answering: jest.fn(async () => {
-        if (options.claim === null) return null;
-        const conversationId = options.conversationId ?? 'convo-1';
-        return {
-          reply: options.claim ?? { item: 'github:pr:7#3' },
-          ...(options.status != null && { status: options.status as never }),
-          ...(conversationId !== '' && { conversationId }),
-        };
-      }),
       answered: jest.fn(async (_ref, outcome) => {
         answered.push(outcome);
       }),
@@ -69,7 +66,7 @@ function setup(options: {
       options.source === 'none' ? null : ({ admit: () => null, reply } as unknown as Source),
     ),
   };
-  return { deps, answered, posts };
+  return { deps, claimed, answered, posts };
 }
 
 describe('the helpers a reply is made with', () => {
@@ -155,9 +152,13 @@ describe('the helpers a reply is made with', () => {
 });
 
 describe('posting an ended run back', () => {
-  const run = (deps: ReplyDeps, status = 'success') =>
+  const run = (
+    { deps, claimed }: Pick<ReturnType<typeof setup>, 'deps' | 'claimed'>,
+    status = 'success',
+  ) =>
     deliverReply(deps, {
       ref,
+      claimed,
       key: 'delivery-1',
       owner: 'user-1',
       status,
@@ -165,8 +166,10 @@ describe('posting an ended run back', () => {
     });
 
   it("posts a run's answer once, under the install, named by the run's delivery", async () => {
-    const { deps, answered, posts } = setup({ claim: { item: 'github:pr:7#3', thread: '3200' } });
-    await run(deps);
+    const { deps, claimed, answered, posts } = setup({
+      claim: { item: 'github:pr:7#3', thread: '3200' },
+    });
+    await run({ deps, claimed });
     expect(posts).toEqual([
       [
         connection,
@@ -180,14 +183,6 @@ describe('posting an ended run back', () => {
     expect(answered).toEqual([{ state: 'sent' }]);
   });
 
-  it('posts nothing and reads nothing for a run another replica or a replay already claimed', async () => {
-    const { deps, answered, posts } = setup({ claim: null });
-    await run(deps);
-    expect(posts).toEqual([]);
-    expect(deps.source).not.toHaveBeenCalled();
-    expect(answered).toEqual([]);
-  });
-
   it('records why a post was refused, by a stable code', async () => {
     for (const [code, recorded] of [
       ['forbidden', 'reply_forbidden'],
@@ -196,30 +191,33 @@ describe('posting an ended run back', () => {
       ['credential', 'reply_unavailable'],
       ['unavailable', 'reply_unavailable'],
     ] as const) {
-      const { deps, answered } = setup({ post: async () => ({ ok: false, code }) });
-      await run(deps);
+      const { deps, claimed, answered } = setup({ post: async () => ({ ok: false, code }) });
+      await run({ deps, claimed });
       expect(answered).toEqual([{ state: 'failed', code: recorded }]);
     }
   });
 
   it("posts what the run's own row says it ended as, not what a replay says", async () => {
-    const { deps, posts } = setup({ status: 'success' });
-    await run(deps, 'skipped_cap');
+    const { deps, claimed, posts } = setup({ status: 'success' });
+    await run({ deps, claimed }, 'skipped_cap');
     expect(posts).toEqual([
       [connection, { item: 'github:pr:7#3' }, 'The fix looks right.', 'delivery-1', 'answer'],
     ]);
   });
 
   it('posts nothing for a run that did not succeed, to an item that waits on no answer', async () => {
-    const { deps, answered, posts } = setup({ awaits: false });
-    await run(deps, 'error');
+    const { deps, claimed, answered, posts } = setup({ awaits: false });
+    await run({ deps, claimed }, 'error');
     expect(posts).toEqual([]);
     expect(answered).toEqual([{ state: 'failed', code: 'run_failed' }]);
   });
 
   it('tells an item that waits on an answer that the run did not finish', async () => {
-    const { deps, answered, posts } = setup({ claim: { item: 'linear:session:s' }, awaits: true });
-    await run(deps, 'interrupted');
+    const { deps, claimed, answered, posts } = setup({
+      claim: { item: 'linear:session:s' },
+      awaits: true,
+    });
+    await run({ deps, claimed }, 'interrupted');
     expect(posts).toEqual([
       [connection, { item: 'linear:session:s' }, FAILED_REPLY, 'delivery-1', 'error'],
     ]);
@@ -228,8 +226,8 @@ describe('posting an ended run back', () => {
   });
 
   it('tells an item that waits on an answer that the run wrote none', async () => {
-    const { deps, answered, posts } = setup({ answer: '', awaits: true });
-    await run(deps);
+    const { deps, claimed, answered, posts } = setup({ answer: '', awaits: true });
+    await run({ deps, claimed });
     expect(posts).toEqual([
       [connection, { item: 'github:pr:7#3' }, EMPTY_REPLY, 'delivery-1', 'error'],
     ]);
@@ -238,22 +236,23 @@ describe('posting an ended run back', () => {
 
   it('posts nothing when the run left no answer, or has no conversation', async () => {
     const empty = setup({ answer: '' });
-    await run(empty.deps);
+    await run(empty);
     expect(empty.posts).toEqual([]);
     expect(empty.answered).toEqual([{ state: 'failed', code: 'reply_empty' }]);
     const none = setup({ conversationId: '' });
-    await run(none.deps);
+    await run(none);
     expect(none.posts).toEqual([]);
     expect(none.answered).toEqual([{ state: 'failed', code: 'reply_empty' }]);
   });
 
   it('records a provider that is no longer configured, and a connection that is gone', async () => {
     const off = setup({ source: 'none' });
-    await run(off.deps);
+    await run(off);
     expect(off.answered).toEqual([{ state: 'failed', code: 'reply_unconfigured' }]);
     const gone = setup({});
     await deliverReply(gone.deps, {
       ref,
+      claimed: gone.claimed,
       key: 'delivery-1',
       owner: 'user-1',
       status: 'success',
@@ -263,12 +262,12 @@ describe('posting an ended run back', () => {
   });
 
   it('never throws, and records a claimed reply that failed on the way as unavailable', async () => {
-    const { deps, answered } = setup({
+    const { deps, claimed, answered } = setup({
       post: async () => {
         throw new Error('socket hang up');
       },
     });
-    await expect(run(deps)).resolves.toBeUndefined();
+    await expect(run({ deps, claimed })).resolves.toBeUndefined();
     expect(answered).toEqual([{ state: 'failed', code: 'reply_unavailable' }]);
   });
 });

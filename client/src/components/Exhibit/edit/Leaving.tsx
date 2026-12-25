@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import type { Edit } from './useEdit';
+import type { Edit, Ended } from './useEdit';
 import {
   useUnloadGuard,
   LeaveHistoryGuard,
@@ -7,6 +7,7 @@ import {
 } from '~/components/Workspace/Page/guard';
 import Leave from '~/components/Workspace/Page/Leave';
 import useLocalize from '~/hooks/useLocalize';
+import { ENDED } from './useEdit';
 
 type Target = { go: () => void; cancel?: () => void };
 
@@ -14,7 +15,16 @@ type Target = { go: () => void; cancel?: () => void };
  * Asks before unsaved edits are dropped: by leaving the page or the chat, by closing the panel, by
  * showing another version, or by reloading, which the browser asks about itself.
  */
-export default function Leaving({ edit, onFailed }: { edit: Edit; onFailed: () => void }) {
+export default function Leaving({
+  edit,
+  ended,
+  onFailed,
+}: {
+  edit: Edit;
+  /** Saving is over: the question says why, and offers no save. */
+  ended?: Ended;
+  onFailed: () => void;
+}) {
   const localize = useLocalize();
   const isUnsaved = edit.changed.length > 0;
   const [target, setTarget] = useState<Target | null>(null);
@@ -26,7 +36,8 @@ export default function Leaving({ edit, onFailed }: { edit: Edit; onFailed: () =
       <LeaveHistoryGuard guardId={guardId} />
       <Leave
         open={target != null}
-        description={localize('com_ui_exhibit_editor_leave')}
+        description={localize(ended ? ENDED[ended] : 'com_ui_exhibit_editor_leave')}
+        canSave={!ended}
         onOpenChange={(open) => {
           if (!open) {
             target?.cancel?.();
