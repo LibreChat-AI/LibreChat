@@ -11,16 +11,26 @@ export type InstallOutcome = {
   failure?: TranslationKeys;
 };
 
-export function announceInstall(outcome: InstallOutcome): void {
+/** A browser can lack BroadcastChannel or refuse to open one; the page then tells no tab. */
+function openChannel(): BroadcastChannel | undefined {
   if (typeof BroadcastChannel === 'undefined') return;
-  const channel = new BroadcastChannel(CHANNEL);
+  try {
+    return new BroadcastChannel(CHANNEL);
+  } catch {
+    return;
+  }
+}
+
+export function announceInstall(outcome: InstallOutcome): void {
+  const channel = openChannel();
+  if (!channel) return;
   channel.postMessage(outcome);
   channel.close();
 }
 
 export function onInstallOutcome(listener: (outcome: InstallOutcome) => void): () => void {
-  if (typeof BroadcastChannel === 'undefined') return () => {};
-  const channel = new BroadcastChannel(CHANNEL);
+  const channel = openChannel();
+  if (!channel) return () => {};
   channel.onmessage = (event: MessageEvent<InstallOutcome>) => listener(event.data);
   return () => channel.close();
 }

@@ -16,6 +16,9 @@ import { installDestination } from '~/utils/redirect';
 import Loading from '~/components/Channels/Loading';
 import { ErrorCard } from '~/components/ui';
 
+/** A flow ID as the server makes it; anything else on the address counts as none. */
+const FLOW_ID = /^[a-f\d]{64}$/;
+
 function Result() {
   const localize = useLocalize();
   const [params] = useSearchParams();
@@ -61,7 +64,8 @@ function Result() {
   if (signedIn && !connected) outcome = 'failed';
   else if (signedIn && guild) outcome = 'connected';
   const applicationId = application.success ? application.data : undefined;
-  const flowId = params.get('flowId') ?? undefined;
+  const named = params.get('flowId') ?? '';
+  const flowId = FLOW_ID.test(named) ? named : undefined;
   /* The tab that opened Discord says how it ended and closes its connect dialog. */
   useEffect(() => {
     if (!outcome || !applicationId) return;

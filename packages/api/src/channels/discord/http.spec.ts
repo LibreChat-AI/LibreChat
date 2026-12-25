@@ -308,6 +308,30 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     expect(landing.searchParams.get('flowId')).toBe(flow.flowId);
   });
 
+  it('gives a callback that lost its flow no flow ID to settle a waiting dialog with', async () => {
+    const flow = await connect();
+    const answer = providerFetch.getMockImplementation()!;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached = () => {};
+    const exchanging = new Promise<void>((resolve) => (reached = resolve));
+    providerFetch.mockImplementationOnce(async (url, init) => {
+      reached();
+      await held;
+      return answer(url, init);
+    });
+    const first = callback(flow.state, flow.cookies).then((response) => response);
+    await exchanging;
+    const second = await callback(flow.state, flow.cookies).expect(302);
+    release();
+    const lost = new URL(second.headers.location);
+    expect(lost.searchParams.get('error')).toBe('discord_invalid_state');
+    expect(lost.searchParams.has('flowId')).toBe(false);
+    const won = new URL((await first).headers.location);
+    expect(won.searchParams.get('result')).toBe('connected');
+    expect(won.searchParams.get('flowId')).toBe(flow.flowId);
+  });
+
   it('restores the signed tenant, ignores callback hints and consumes a callback once', async () => {
     const flow = await connect();
     providerFetch.mockClear();

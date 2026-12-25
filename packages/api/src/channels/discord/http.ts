@@ -427,8 +427,10 @@ export function createDiscordManagementHandlers(deps: {
           url.searchParams.set('applicationId', destination.applicationId);
           const installation = installationId ?? destination.installationId;
           if (installation) url.searchParams.set('installationId', installation);
-          /* Tells the tab that started this flow apart from another connecting the same bot. */
-          url.searchParams.set('flowId', destination.flowId);
+          /* Tells the tab that started this flow apart from another connecting the same bot. A
+             call that did not win the flow names none, so it cannot settle the dialog that waits
+             for the one that did. */
+          if (code !== 'invalid_state') url.searchParams.set('flowId', destination.flowId);
         }
         if (success) url.searchParams.set('result', 'connected');
         else url.searchParams.set('error', 'discord_' + (code ?? 'unavailable'));

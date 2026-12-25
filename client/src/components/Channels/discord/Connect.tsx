@@ -45,8 +45,9 @@ export default function Connect({
   const { user } = useAuthContext();
   const { data: config } = useGetStartupConfig();
   const [open, setOpen] = useState(false);
-  /** Set once the link opens in Discord, where the authorization still needs this flow. */
-  const handedOff = useRef(false);
+  /** Flows whose link opened in Discord. Each still needs to finish there, and is reported when
+   *  it does, whether or not its dialog is still open. */
+  const sent = useRef(new Set<string>());
   /** Bumped on every open and close, so a request answering after its dialog closed is cancelled. */
   const session = useRef(0);
   /** The flow whose link is shown, cancelled when the dialog goes away without opening it. */
@@ -82,7 +83,7 @@ export default function Connect({
   useEffect(
     () => () => {
       session.current++;
-      if (flow.current && !handedOff.current)
+      if (flow.current && !sent.current.has(flow.current))
         void dataService.cancelDiscordConnect(flow.current).catch(() => {});
     },
     [],
@@ -92,23 +93,26 @@ export default function Connect({
     window.addEventListener('focus', onRefresh);
     return () => window.removeEventListener('focus', onRefresh);
   }, [open, onRefresh]);
-  useEffect(() => {
-    if (!open) return;
-    return onInstallOutcome((outcome) => {
-      /* Only the tab that opened Discord reports it, and only for its own flow, so one result
-         makes one toast. A result page without a flow ID settles nothing here. */
-      if (!handedOff.current || outcome.applicationId !== applicationId) return;
-      if (outcome.flowId !== flow.current) return;
-      handedOff.current = false;
-      flow.current = null;
-      session.current++;
-      setOpen(false);
-      reset();
-      onRefresh();
-      if (outcome.failure) notify.error(outcome.failure);
-      else notify.success('com_ui_discord_server_connected');
-    });
-  }, [open, applicationId, reset, onRefresh, notify]);
+  useEffect(
+    () =>
+      onInstallOutcome((outcome) => {
+        /* Only the tab that opened Discord reports it, and only for its own flow, so one result
+           makes one toast. A result page without a flow ID settles nothing here. */
+        if (outcome.applicationId !== applicationId) return;
+        if (!outcome.flowId || !sent.current.delete(outcome.flowId)) return;
+        /* The dialog showing this flow closes; one opened since for another flow stays. */
+        if (outcome.flowId === flow.current) {
+          flow.current = null;
+          session.current++;
+          setOpen(false);
+          reset();
+        }
+        onRefresh();
+        if (outcome.failure) notify.error(outcome.failure);
+        else notify.success('com_ui_discord_server_connected');
+      }),
+    [applicationId, reset, onRefresh, notify],
+  );
   const body = (
     <>
       {!guild && <Plus className="size-4" aria-hidden="true" />}
@@ -140,10 +144,9 @@ export default function Connect({
     }
   };
   function change(next: boolean) {
-    const flowId = connect.data?.flowId;
-    if (!next && flowId && !handedOff.current)
+    const flowId = flow.current ?? connect.data?.flowId;
+    if (!next && flowId && !sent.current.has(flowId))
       void dataService.cancelDiscordConnect(flowId).catch(() => {});
-    handedOff.current = false;
     flow.current = null;
     session.current++;
     setOpen(next);
@@ -194,10 +197,10 @@ export default function Connect({
                     rel="noopener noreferrer"
                     // Any press counts, so a middle-click or a new tab from the menu does too.
                     onPointerDown={() => {
-                      handedOff.current = true;
+                      sent.current.add(connect.data.flowId);
                     }}
                     onClick={() => {
-                      handedOff.current = true;
+                      sent.current.add(connect.data.flowId);
                     }}
                   >
                     {localize('com_ui_discord_open_in_discord')}

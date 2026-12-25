@@ -695,6 +695,22 @@ it('closes the connect dialog with a toast once the Discord tab it opened has an
     expect.objectContaining({ message: 'com_ui_discord_server_connected', status: 'success' }),
   );
   expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_install_disabled'));
+
+  /* Closing the dialog after opening Discord leaves the flow to finish there. */
+  await connect();
+  await userEvent.keyboard('{Escape}');
+  await gone();
+  mockToast.mockClear();
+  const reads = jest.mocked(dataService.getDiscordGuilds).mock.calls.length;
+  announceInstall({ applicationId: '123', flowId: 'flow' });
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_discord_server_connected' }),
+    ),
+  );
+  await waitFor(() =>
+    expect(jest.mocked(dataService.getDiscordGuilds).mock.calls.length).toBeGreaterThan(reads),
+  );
   Reflect.deleteProperty(window, 'BroadcastChannel');
 });
 
