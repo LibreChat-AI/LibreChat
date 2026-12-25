@@ -129,7 +129,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   const [initialSettingsField, setInitialSettingsField] = useState<'name' | 'description'>('name');
   const isSettingsOpen =
     settingsProjectId === projectId || (!panel && searchParams.get('edit') === '1');
-  const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
+  const [instructionsFor, setInstructionsFor] = useState<string>();
+  const isInstructionsOpen = instructionsFor === projectId;
   const sortMenuId = useId();
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -355,7 +356,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     );
   }
 
-  if (!project || (isLost && !isSettingsOpen && !isInstructionsOpen)) {
+  const isHeld = editorOf.current === projectId && (isSettingsOpen || isInstructionsOpen);
+  if (!project || (isLost && !isHeld)) {
     const projectErrorStatus = projectRetry.failed
       ? getProjectErrorStatus(projectError)
       : undefined;
@@ -486,7 +488,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
       {(canEdit || (couldEdit && isInstructionsOpen)) && hasInstructions && (
         <ProjectInstructionsDialog
           open={isInstructionsOpen}
-          onOpenChange={setIsInstructionsOpen}
+          onOpenChange={(next) => setInstructionsFor(next ? projectId : undefined)}
           project={project}
           triggerRef={instructionsButtonRef}
         />
@@ -641,7 +643,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
                       variant="ghost"
                       size="sm"
                       aria-label={localize('com_ui_project_edit_instructions')}
-                      onClick={() => setIsInstructionsOpen(true)}
+                      onClick={() => setInstructionsFor(projectId)}
                     >
                       {hasInstructionText ? (
                         <>

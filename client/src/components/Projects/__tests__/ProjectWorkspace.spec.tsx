@@ -1,8 +1,8 @@
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { request, QueryKeys } from 'librechat-data-provider';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
   ConversationListResponse,
@@ -62,7 +62,12 @@ jest.mock('~/components/Sharing', () => ({
   ),
 }));
 jest.mock('../ProjectSettingsDialog', () => () => null);
-jest.mock('../ProjectInstructionsDialog', () => () => null);
+jest.mock(
+  '../ProjectInstructionsDialog',
+  () =>
+    ({ open }: { open: boolean }) =>
+      open ? <div data-testid="instructions-dialog" /> : null,
+);
 jest.mock('../ProjectResources', () => () => null);
 jest.mock('../SharedChats', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
@@ -104,11 +109,18 @@ const createQueryClient = () =>
     },
   });
 
+let go: (path: string) => void = () => undefined;
+function Navigator() {
+  go = useNavigate();
+  return null;
+}
+
 const renderWorkspace = (client = createQueryClient()) =>
   render(
     <QueryClientProvider client={client}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
         <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
+          <Navigator />
           <Routes>
             <Route path="/workspace/projects/:projectId" element={<ProjectWorkspace />} />
             <Route path="/workspace/projects" element={<div data-testid="all-projects-route" />} />
@@ -124,11 +136,13 @@ describe('ProjectWorkspace', () => {
   let convoRequests: URL[];
   let handleProjectRequest: (url: URL) => Promise<TChatProject>;
   let handleConvosRequest: (url: URL) => Promise<ConversationListResponse>;
+  let handleOtherRequest: (url: URL) => Promise<TChatProject>;
 
   beforeEach(() => {
     projectRequests = [];
     convoRequests = [];
     handleProjectRequest = async () => sampleProject;
+    handleOtherRequest = async () => ({ ...sampleProject, _id: 'proj-2', permissions: 1 });
     handleConvosRequest = async () => ({ conversations: [], nextCursor: null });
 
     getSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
@@ -138,6 +152,9 @@ describe('ProjectWorkspace', () => {
       }
       if (parsed.pathname === '/api/agents/chat/active') {
         return { activeJobIds: [] };
+      }
+      if (parsed.pathname === '/api/projects/proj-2') {
+        return handleOtherRequest(parsed);
       }
       if (parsed.pathname === '/api/projects/proj-1') {
         projectRequests.push(parsed);
@@ -185,6 +202,20 @@ describe('ProjectWorkspace', () => {
       await refuse(client, 404);
       expect(await screen.findByText('com_ui_project_not_found')).toBeInTheDocument();
       expect(screen.queryByRole('heading', { name: 'Architecture' })).not.toBeInTheDocument();
+    });
+
+    it('holds the page only for a dialog of the project on screen', async () => {
+      const client = await open();
+      act(() => go('/workspace/projects/proj-2'));
+      await waitFor(() => expect(client.getQueryData(['project', 'proj-2'])).toBeDefined());
+      act(() => go('/workspace/projects/proj-1'));
+      handleOtherRequest = () => Promise.reject(failure(404));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_project_edit_instructions' }));
+      expect(screen.getByTestId('instructions-dialog')).toBeInTheDocument();
+
+      act(() => go('/workspace/projects/proj-2'));
+
+      expect(await screen.findByText('com_ui_project_not_found')).toBeInTheDocument();
     });
 
     it('asks for the chat lists again, where released chats now belong', async () => {

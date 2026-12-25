@@ -139,6 +139,44 @@ describe('ProjectInstructionsDialog', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Another tone.');
   });
 
+  it('saves a draft against the text it started from, until the person has seen the conflict', async () => {
+    mockMutate.mockImplementationOnce((_payload, callbacks) =>
+      callbacks.onError({ response: { status: 409, data: { code: 'CHAT_PROJECT_CONFLICT' } } }),
+    );
+    const dialog = (instructions: string, contextRevision: number) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions, contextRevision }}
+      />
+    );
+    const { rerender } = render(dialog('Use a concise tone.', 3));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+    rerender(dialog('Changed by another editor.', 4));
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[0][0]).toMatchObject({ contextRevision: 3 });
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[1][0]).toMatchObject({ contextRevision: 4 });
+  });
+
+  it('keeps up with revisions that leave the text alone', async () => {
+    const dialog = (contextRevision: number) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, contextRevision }}
+      />
+    );
+    const { rerender } = render(dialog(3));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+    rerender(dialog(4));
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[0][0]).toMatchObject({ contextRevision: 4 });
+  });
+
   it('shows a change made elsewhere when nothing has been typed', () => {
     const dialog = (instructions: string) => (
       <ProjectInstructionsDialog
