@@ -626,6 +626,52 @@ describe('A2A run', () => {
       expect(server.calls()).toEqual(['SendStreamingMessage']);
     });
 
+    it('counts returned files together against the endpoint total size limit', async () => {
+      const stored: Array<Record<string, unknown>> = [];
+      const a2aFiles = createA2AFileHost({
+        req: {
+          user: { id: 'user-1', role: 'USER' },
+          config: {
+            fileConfig: {
+              endpoints: {
+                agents: { fileSizeLimit: 0.0001, totalSizeLimit: 0.0001 },
+              },
+            },
+          },
+        },
+        agentId: 'agent-1',
+        getInputs: () => [],
+        loadFiles: async () => [],
+        filterFiles: async ({ files }: { files: unknown[] }) => files,
+        findFileById: async () => null,
+        getFileStrategy: () => 'local',
+        getStrategyFunctions: () => ({
+          saveBuffer: async ({ fileName }: { fileName: string }) => `/uploads/${fileName}`,
+        }),
+        createFile: async (doc: Record<string, unknown>) => {
+          stored.push(doc);
+          return doc;
+        },
+        getRetentionExpiry: async () => ({}),
+      } as unknown as Parameters<typeof createA2AFileHost>[0]);
+      const first = {
+        content: { $case: 'raw', value: Buffer.from(`<h1>${'a'.repeat(70)}</h1>`) },
+        filename: 'a.html',
+        mediaType: 'text/html',
+      };
+      const second = {
+        content: { $case: 'raw', value: Buffer.from(`<h1>${'b'.repeat(70)}</h1>`) },
+        filename: 'b.html',
+        mediaType: 'text/html',
+      };
+      const server = await returning(() => [first, second]);
+      const { start, toolEnds } = await build({ server }, { a2aFiles });
+      await start();
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ filename: 'a.html', text: first.content.value.toString() });
+      expect(JSON.stringify(toolEnds)).toContain('b.html: could not be stored');
+    });
+
     it('fetches an address only when told to, without our credentials', async () => {
       const url = (origin: string) => [
         {
