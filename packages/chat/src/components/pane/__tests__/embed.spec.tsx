@@ -9,6 +9,7 @@ import type { ChatController } from '../controller';
 import type { ChatPanelEvent } from '../events';
 import type { ChatPanelProps } from '../Panel';
 import type { ChatTarget } from '../target';
+import type { ChatBackend } from '../../../core/transport/backend';
 import { Stream } from '../../../__fixtures__/stream';
 import { serve } from '../../../__fixtures__/server';
 import { createChatController } from '../controller';
@@ -523,6 +524,39 @@ describe('a saved chat', () => {
 });
 
 describe('the host', () => {
+  it.each([{ baseUrl: 'https://next.example' }, { sessionKey: 'next-account' }])(
+    'rejects stale feedback after changing the panel connection (%o)',
+    async (next) => {
+      const backends: ChatBackend[] = [];
+      const extendBackend = (stock: ChatBackend) => {
+        backends.push(stock);
+        return {};
+      };
+      let completeHeaders!: (fields: Record<string, string>) => void;
+      const held = new Promise<Record<string, string>>((resolve) => (completeHeaders = resolve));
+      let hold = false;
+      const view = render(
+        panel({ extendBackend, headers: () => (hold ? held : { Authorization: 'Bearer first' }) }),
+      );
+      const original = backends[0];
+      const target = { conversationId: id, messageId: reply.messageId };
+      hold = true;
+      const waiting = expect(original.updateFeedback!(target, {})).rejects.toMatchObject({
+        code: 'ERR_HEADERS',
+      });
+
+      view.rerender(
+        panel({ ...next, extendBackend, headers: () => ({ Authorization: 'Bearer next' }) }),
+      );
+      completeHeaders({ Authorization: 'Bearer next' });
+      await waiting;
+      await expect(original.updateFeedback!(target, {})).rejects.toMatchObject({
+        code: 'ERR_HEADERS',
+      });
+      expect(calls.some(({ route }) => route.endsWith('/feedback'))).toBe(false);
+    },
+  );
+
   it('replaces one call and keeps the others', async () => {
     const replaced = jest.fn(async () => ({
       conversations: [],

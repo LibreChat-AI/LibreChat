@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ToastPosition } from '@librechat/client';
@@ -79,25 +79,42 @@ export function ChatPanelRoot({
   notificationPosition,
   children,
 }: ChatPanelRootProps): ReactElement {
-  const hooks = useRef({ headers, extendPayload });
-  useEffect(() => {
-    hooks.current = { headers, extendPayload };
-  }, [headers, extendPayload]);
+  const hooks = useRef<{
+    scope: object;
+    headers: typeof headers;
+    extendPayload: typeof extendPayload;
+  } | null>(null);
   const create = () => {
+    const scope = {};
+    const readHooks = () => {
+      const active = hooks.current;
+      if (active?.scope !== scope) throw new Error('The chat connection has changed');
+      return active;
+    };
     const stock = createChatBackend({
       baseUrl,
-      headers: () => hooks.current.headers(),
-      extendPayload: (payload) => hooks.current.extendPayload?.(payload) ?? {},
+      headers: async () => {
+        const fields = await readHooks().headers();
+        readHooks();
+        return fields;
+      },
+      extendPayload: (payload) => readHooks().extendPayload?.(payload) ?? {},
     });
-    return { baseUrl, backend: replaceBackend(stock, extendBackend?.(stock)) };
+    return { baseUrl, sessionKey, scope, backend: replaceBackend(stock, extendBackend?.(stock)) };
   };
   const [made, setMade] = useState(create);
-  let { backend } = made;
-  if (made.baseUrl !== baseUrl) {
-    const next = create();
-    backend = next.backend;
-    setMade(next);
+  let connection = made;
+  if (made.baseUrl !== baseUrl || made.sessionKey !== sessionKey) {
+    connection = create();
+    setMade(connection);
   }
+  const { backend, scope } = connection;
+  useLayoutEffect(() => {
+    hooks.current = { scope, headers, extendPayload };
+    return () => {
+      hooks.current = null;
+    };
+  }, [scope, headers, extendPayload]);
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
     <ChatRoot key={key} backend={backend} theme={theme} mode={mode} sessionKey={sessionKey}>
