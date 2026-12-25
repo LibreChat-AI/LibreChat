@@ -6,9 +6,9 @@ const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   findLdapUser,
-  addLdapUpgrade,
   createLdapVerify,
   getBalanceConfig,
+  enableLdapUpgrade,
   provisionLdapUser,
   isEmailDomainAllowed,
   resolvePreAuthAppConfig,
@@ -72,11 +72,6 @@ if (LDAP_EMAIL) {
 const rejectUnauthorized = isEnabled(LDAP_TLS_REJECT_UNAUTHORIZED);
 const startTLS = isEnabled(LDAP_STARTTLS);
 
-if (startTLS) {
-  /** The copy `passport-ldapauth` itself loads. */
-  addLdapUpgrade(createRequire(require.resolve('passport-ldapauth'))('ldapauth-fork'));
-}
-
 const ldapOptions = {
   server: {
     url: LDAP_URL,
@@ -98,7 +93,7 @@ const ldapOptions = {
         })(),
       },
     }),
-    ...(startTLS && { upgrade: true }),
+    ...enableLdapUpgrade(startTLS, createRequire(require.resolve('passport-ldapauth'))),
   },
   usernameField: 'email',
   passwordField: 'password',

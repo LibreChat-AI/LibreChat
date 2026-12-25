@@ -105,3 +105,18 @@ export function addLdapUpgrade(ldapAuth: { prototype: object }): void {
     return authenticate.call(this, username, password, end);
   };
 }
+
+/**
+ * The `ldapauth-fork` server options for the StartTLS setting. `load` has to resolve modules the way
+ * `passport-ldapauth` does, so that the copy it uses gets the option.
+ */
+export function enableLdapUpgrade(
+  enabled: boolean,
+  load: (id: string) => unknown,
+): { upgrade?: boolean } {
+  if (!enabled) {
+    return {};
+  }
+  addLdapUpgrade(load('ldapauth-fork') as { prototype: object });
+  return { upgrade: true };
+}
