@@ -1297,6 +1297,8 @@ export interface IJobStore {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    /** The parts of a rebuilt `content` at the indexes the run gave them, with its empty slots. */
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
@@ -1648,6 +1650,8 @@ export interface IJobStoreV2 extends IJobStore {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    /** The parts of a rebuilt `content` at the indexes the run gave them, with its empty slots. */
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
