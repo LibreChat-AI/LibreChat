@@ -1366,8 +1366,22 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res.status(404).json({ error: 'Skill file not found' });
       }
 
-      // Look up the file record so we can clean up the storage blob
-      const file = await getSkillFileByPath(id, decodedPath);
+      const resolvedSkill = (
+        req as ServerRequest & {
+          resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+        }
+      ).resourceAccess?.resourceInfo;
+      // Load the skill and the file together, but touch no storage until the source is checked.
+      const [skill, file] = await Promise.all([
+        resolvedSkill ?? getSkillById(id),
+        getSkillFileByPath(id, decodedPath),
+      ]);
+      if (!skill) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
+      if (!isUserEditableSkillSource(skill.source)) {
+        return res.status(403).json({ error: 'Externally managed skill files are read-only' });
+      }
       if (!file) {
         return res.status(404).json({ error: 'Skill file not found' });
       }
