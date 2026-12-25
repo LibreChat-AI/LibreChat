@@ -257,7 +257,7 @@ const buttonVariantRecipe = cva(
         /** The "Add" action in a panel section's header, beside its label: quiet ink that rises to
          *  primary on a hover fill. */
         'section-add':
-          'gap-1.5 rounded-lg text-xs font-medium text-text-secondary hover:bg-surface-secondary hover:text-text-primary popup-open:bg-surface-secondary popup-open:text-text-primary focus-visible:ring-ring-primary disabled:hover:bg-transparent disabled:hover:text-text-secondary',
+          'gap-1.5 rounded-lg text-xs font-medium text-text-secondary hover:bg-surface-secondary hover:text-text-primary popup-open:bg-surface-secondary popup-open:text-text-primary focus-visible:ring-focus-control disabled:hover:bg-transparent disabled:hover:text-text-secondary',
         'section-action':
           'rounded-md text-text-secondary hover:bg-surface-active-alt hover:text-text-primary popup-open:bg-surface-active-alt popup-open:text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         /**

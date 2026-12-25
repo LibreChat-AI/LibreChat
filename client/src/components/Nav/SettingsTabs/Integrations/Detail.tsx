@@ -164,6 +164,7 @@ export default function Detail({
           event.preventDefault();
           contentRef.current?.focus();
         }}
+        focusOutline="hidden"
         className="w-11/12 max-w-md"
         showCloseButton={true}
         data-testid={`integration-dialog-${provider}`}

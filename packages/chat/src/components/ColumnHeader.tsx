@@ -83,7 +83,7 @@ function BranchButton({
           className={cn(
             'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
             'text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors',
-            'focus:ring-border-medium focus:ring-2 focus:ring-offset-1 focus:outline-hidden',
+            'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-hidden',
             'disabled:cursor-not-allowed disabled:opacity-50',
             disabledInkClasses,
             unavailable && 'invisible',

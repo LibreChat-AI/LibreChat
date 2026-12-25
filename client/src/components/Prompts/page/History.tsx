@@ -132,7 +132,7 @@ export default function History({
                 </div>
                 <div
                   className={cn(
-                    'group focus-within:ring-ring-primary relative ms-2 mb-2 flex flex-1 items-start gap-2 overflow-hidden rounded-xl border p-3 transition-colors focus-within:ring-2',
+                    'group focus-within:ring-focus-control relative ms-2 mb-2 flex flex-1 items-start gap-2 overflow-hidden rounded-xl border p-3 transition-colors focus-within:ring-2',
                     isLive &&
                       'border-status-success-border bg-status-success-subtle hover:border-status-success-strong',
                     !isLive &&

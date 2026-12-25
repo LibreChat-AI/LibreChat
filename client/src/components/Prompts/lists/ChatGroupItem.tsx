@@ -219,7 +219,7 @@ function ChatGroupItem({
         {/* Clickable overlay for card */}
         <button
           type="button"
-          className="focus-visible:ring-ring-primary absolute inset-0 z-0 rounded-xl focus:outline-hidden focus-visible:ring-2"
+          className="focus-visible:ring-focus-control absolute inset-0 z-0 rounded-lg focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           onClick={onCardClick}
           aria-label={ariaLabel}
           disabled={isResolving}

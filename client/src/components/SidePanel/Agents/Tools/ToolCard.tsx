@@ -138,7 +138,7 @@ function ToolCardImpl({
           isSkill && 'touch:pb-2.5 gap-1 py-2.5',
           isSkill && canFavorite && !isSharedSkill && !isPublicSkill && 'touch:pb-8 pb-8',
           showMcpContact && 'pb-9',
-          'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:ring-2',
+          'focus-visible:ring-focus-control focus:outline-hidden focus-visible:ring-2',
         )}
       >
         <div className="flex w-full items-start gap-3">
@@ -281,7 +281,7 @@ function ToolCardImpl({
                     'text-text-secondary flex size-7 items-center justify-center rounded-lg',
                     'hover:bg-surface-hover hover:text-text-primary transition duration-150',
                     'no-touch:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
-                    'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:opacity-100 focus-visible:ring-2',
+                    'focus-visible:ring-focus-control focus:outline-hidden focus-visible:opacity-100 focus-visible:ring-2',
                   )}
                 >
                   <DetailIcon className="size-4" aria-hidden="true" />
@@ -305,7 +305,7 @@ function ToolCardImpl({
                     'text-text-secondary flex size-7 items-center justify-center rounded-lg',
                     'hover:bg-surface-hover hover:text-text-primary transition duration-150',
                     'group-focus-within:opacity-100 group-hover:opacity-100',
-                    'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:opacity-100 focus-visible:ring-2',
+                    'focus-visible:ring-focus-control focus:outline-hidden focus-visible:opacity-100 focus-visible:ring-2',
                     !isFavorited && 'no-touch:opacity-0',
                     isFavorited && 'text-series-4 hover:text-series-4',
                   )}

@@ -29,7 +29,7 @@ const INDENT_PX = 14;
 const STEP_TOOL_NAMES = 3;
 /** Shown only while the tree itself has keyboard focus, so a pointer user sees just the selection. */
 const ACTIVE_RING =
-  'group-focus-visible/tree:ring-2 group-focus-visible/tree:ring-inset group-focus-visible/tree:ring-ring-primary';
+  'group-focus-visible/tree:ring-2 group-focus-visible/tree:ring-inset group-focus-visible/tree:ring-focus-control';
 const GRID =
   'grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(5rem,1fr)] md:grid-cols-[minmax(14rem,2fr)_5rem_4.5rem_minmax(10rem,3fr)]';
 /** With a cost column beside the tokens; both are wide-screen columns. */
