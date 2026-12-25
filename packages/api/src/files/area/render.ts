@@ -88,7 +88,7 @@ export async function drawArea(
   if (scale === 1) {
     return area;
   }
-  /* Below half, so scaling never trims the selection; it grows by under one drawn pixel. */
+  /* Below half, so scaling never trims the selection; it can grow by under ten source pixels. */
   return sharp(area, { raw: { ...size, channels: 1 } })
     .resize(width, height, { fit: 'fill', kernel: 'linear' })
     .threshold(64)

@@ -1,5 +1,10 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, ImageEditErrorCode, imageEditSchema } from 'librechat-data-provider';
+import {
+  Constants,
+  FileSources,
+  ImageEditErrorCode,
+  imageEditSchema,
+} from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { TImageEdit } from 'librechat-data-provider';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -116,7 +121,12 @@ async function findStoredArea(
   user: ImageAreaOwner,
   getMessages: ImageAreaDeps['getMessages'],
 ): Promise<unknown> {
-  const { conversationId, editedContent, responseMessageId, overrideParentMessageId } = req.body;
+  const { editedContent, responseMessageId, overrideParentMessageId, overrideConvoId } = req.body;
+  /* The chat the client class loads, which an override names before its divider. */
+  const conversationId =
+    typeof overrideConvoId === 'string' && overrideConvoId
+      ? overrideConvoId.split(Constants.COMMON_DIVIDER)[0]
+      : req.body.conversationId;
   const find = async (messageId: unknown) => {
     if (typeof conversationId !== 'string' || typeof messageId !== 'string' || !messageId) {
       return undefined;
