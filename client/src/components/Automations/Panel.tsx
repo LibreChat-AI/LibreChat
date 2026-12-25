@@ -539,7 +539,7 @@ function AvailableAutomations({
                 key={`${item.kind}:${item.id}`}
                 icon={tileIcon(item)}
                 title={item.name}
-                description={item.note ?? `${item.when} · ${nameOf(item.agentId)}`}
+                description={`${item.when} · ${nameOf(item.agentId)}`}
                 singleLine={true}
                 badge={renderTileBadge(item, localize)}
                 onClick={() => handleOpenItem(item)}

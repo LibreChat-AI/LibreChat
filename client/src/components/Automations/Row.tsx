@@ -229,6 +229,7 @@ export default function Row({
   );
   const scheduled = item.kind === 'schedule';
   const renderStatus = () => {
+    if (item.note != null) return null;
     if (item.attention != null) {
       return <Chip tone={item.attention.tone}>{item.attention.label}</Chip>;
     }
@@ -286,7 +287,13 @@ export default function Row({
             >
               {item.name}
             </span>
-            <span dir="auto" className="text-text-secondary truncate text-xs font-normal">
+            <span
+              dir="auto"
+              className={cn(
+                'truncate text-xs font-normal',
+                item.note != null ? 'text-text-warning' : 'text-text-secondary',
+              )}
+            >
               {item.note ?? `${item.when} · ${agentName}`}
             </span>
           </span>

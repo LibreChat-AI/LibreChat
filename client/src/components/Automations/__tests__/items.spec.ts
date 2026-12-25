@@ -210,7 +210,7 @@ describe('a schedule whose last run missed a server', () => {
   it('names the server while it is not back, and asks for nothing once it is', () => {
     expect(item('ClickStack').attention).toMatchObject({
       tone: 'warning',
-      label: 'com_ui_automations_missed_tools',
+      label: 'com_ui_automations_missed_server:{"0":"ClickStack"}',
     });
     expect(item('ClickStack').note).toBe('com_ui_automations_missed_server:{"0":"ClickStack"}');
     expect(item().note).toBeUndefined();

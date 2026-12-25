@@ -37,7 +37,7 @@ export interface AutomationItem {
   /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
   finished?: boolean;
   attention?: AttentionState;
-  /** Shown under the name in place of when it runs, where the badge alone would not say enough. */
+  /** What a narrow row says under the name instead of a badge, which would squeeze the name out. */
   note?: string;
   next?: string;
   codeWorkspaces?: boolean;
@@ -96,11 +96,7 @@ export function scheduleItem(
     };
   } else if (missing != null) {
     note = localize('com_ui_automations_missed_server', { 0: missing });
-    attention = {
-      tone: 'warning',
-      label: localize('com_ui_automations_missed_tools'),
-      detail: note,
-    };
+    attention = { tone: 'warning', label: note, detail: note };
   }
 
   let next: string | undefined;
