@@ -981,6 +981,34 @@ it('stages the admitted provider terminal receipt without requiring another revi
     expect((await storage.finishTerminal(owner, 'resp_one', 5, current)).ok).toBe(true);
   }));
 
+it('lets a stop end a response whose approved segment is not admitted yet', () =>
+  scoped(async () => {
+    await pause();
+    await storage.reserveResume(owner, 'resp_one', resume(), 100);
+    await storage.requestCancellation(owner, 'resp_one', 101);
+    const stopped: ResponseTerminalReceipt = {
+      ...outcome,
+      providerExecutionId: 'provider-two',
+      status: 'cancelled',
+    };
+    const stage = async (receipt: ResponseTerminalReceipt) =>
+      storage.stageTerminal(owner, 'resp_one', await executionGuard('resp_one'), receipt);
+
+    expect(await stage({ ...stopped, providerExecutionId: 'provider-three' })).toEqual({
+      ok: false,
+      code: 'response_conflict',
+    });
+    const staged = await stage(stopped);
+    if (!staged.ok) throw new Error('Stop was not staged');
+    expect(
+      await storage.admitResume(owner, 'resp_one', 'intent-one', 10, 'provider-two', '{}', 102),
+    ).toEqual({ ok: false, code: 'response_conflict' });
+    expect(
+      (await storage.finishTerminal(owner, 'resp_one', staged.record.revision, stopped)).ok,
+    ).toBe(true);
+    expect(await storage.read(owner, 'resp_one')).toMatchObject({ status: 'cancelled' });
+  }));
+
 it('keeps a paused response behind resume admission even with its latest revision', () =>
   scoped(async () => {
     await pause();
