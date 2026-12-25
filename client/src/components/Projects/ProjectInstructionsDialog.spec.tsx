@@ -108,6 +108,88 @@ const project = {
 describe('ProjectInstructionsDialog', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  it('keeps a typed draft when the project is read again, and starts over when reopened', () => {
+    const dialog = (open: boolean, instructions: string) => (
+      <ProjectInstructionsDialog
+        open={open}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions }}
+      />
+    );
+    const { rerender } = render(dialog(true, 'Use a concise tone.'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+
+    rerender(dialog(true, 'Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Not saved yet');
+
+    rerender(dialog(false, 'Changed by the owner.'));
+    rerender(dialog(true, 'Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Changed by the owner.');
+  });
+
+  it('drops the draft when the open dialog moves to another project', () => {
+    const dialog = (next: TChatProject) => (
+      <ProjectInstructionsDialog open={true} onOpenChange={jest.fn()} project={next} />
+    );
+    const { rerender } = render(dialog(project));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+
+    rerender(dialog({ ...project, _id: 'project-2', instructions: 'Another tone.' }));
+
+    expect(screen.getByRole('textbox')).toHaveValue('Another tone.');
+  });
+
+  it('saves a draft against the text it started from, until the person has seen the conflict', async () => {
+    mockMutate.mockImplementationOnce((_payload, callbacks) =>
+      callbacks.onError({ response: { status: 409, data: { code: 'CHAT_PROJECT_CONFLICT' } } }),
+    );
+    const dialog = (instructions: string, contextRevision: number) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions, contextRevision }}
+      />
+    );
+    const { rerender } = render(dialog('Use a concise tone.', 3));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+    rerender(dialog('Changed by another editor.', 4));
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[0][0]).toMatchObject({ contextRevision: 3 });
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[1][0]).toMatchObject({ contextRevision: 4 });
+  });
+
+  it('keeps up with revisions that leave the text alone', async () => {
+    const dialog = (contextRevision: number) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, contextRevision }}
+      />
+    );
+    const { rerender } = render(dialog(3));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not saved yet' } });
+    rerender(dialog(4));
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(mockMutate.mock.calls[0][0]).toMatchObject({ contextRevision: 4 });
+  });
+
+  it('shows a change made elsewhere when nothing has been typed', () => {
+    const dialog = (instructions: string) => (
+      <ProjectInstructionsDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        project={{ ...project, instructions }}
+      />
+    );
+    const { rerender } = render(dialog('Use a concise tone.'));
+    rerender(dialog('Changed by the owner.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Changed by the owner.');
+  });
+
   it('keeps the edited draft after a failed save and closes only after success', async () => {
     function Editor() {
       const [open, setOpen] = useState(true);

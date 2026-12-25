@@ -79,6 +79,10 @@ export const useLostProject = (): ((projectId: string) => void) => {
   return useCallback(
     (projectId) => {
       void clear(projectId).then((cleared) => {
+        /* The server returned the person's chats to their own list, open or not. */
+        queryClient.invalidateQueries([QueryKeys.projects]);
+        invalidateConversationLists(queryClient);
+        queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
         if (!cleared) {
           return;
         }
@@ -89,9 +93,6 @@ export const useLostProject = (): ((projectId: string) => void) => {
         if (!unsent) {
           showToast({ message: localize('com_ui_project_access_lost'), status: 'info' });
         }
-        queryClient.invalidateQueries([QueryKeys.projects]);
-        invalidateConversationLists(queryClient);
-        queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
       });
     },
     [clear, localize, queryClient, showToast],

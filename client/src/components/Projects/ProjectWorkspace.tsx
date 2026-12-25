@@ -21,7 +21,9 @@ import {
   projectRights,
   useConversationsInfiniteQuery,
   useGetStartupConfig,
+  useProjectRecheck,
   useProjectQuery,
+  useLostProject,
 } from '~/data-provider';
 import {
   formatProjectAddedDate,
@@ -127,7 +129,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   const [initialSettingsField, setInitialSettingsField] = useState<'name' | 'description'>('name');
   const isSettingsOpen =
     settingsProjectId === projectId || (!panel && searchParams.get('edit') === '1');
-  const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
+  const [instructionsFor, setInstructionsFor] = useState<string>();
+  const isInstructionsOpen = instructionsFor === projectId;
   const sortMenuId = useId();
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -150,6 +153,18 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     },
     projectId,
   );
+  useProjectRecheck(projectId);
+  const followLost = useLostProject();
+  /** A project that was here and now answers not found: deleted, or no longer shared. */
+  const isLost = projectRetry.failed && getProjectErrorStatus(projectError) === 404;
+  useEffect(() => {
+    if (isLost) {
+      followLost(projectId);
+    }
+  }, [isLost, projectId, followLost]);
+  /** An edit dialog stays over the page until it is closed, so typed text can still be copied,
+   *  also when the person is no longer an editor. */
+  const editorOf = useRef<string>();
   const { data: startupConfig } = useGetStartupConfig();
   const isRagEnabled = startupConfig?.ragEnabled === true;
   /** A limit of 0 turns the field off for the deployment: no editor, and nothing shown. */
@@ -341,7 +356,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     );
   }
 
-  if (!project) {
+  const isHeld = editorOf.current === projectId && (isSettingsOpen || isInstructionsOpen);
+  if (!project || (isLost && !isHeld)) {
     const projectErrorStatus = projectRetry.failed
       ? getProjectErrorStatus(projectError)
       : undefined;
@@ -382,6 +398,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   }
 
   const { canEdit, canShare, canDelete } = projectRights(project);
+  if (canEdit) {
+    editorOf.current = project._id;
+  }
+  const couldEdit = editorOf.current === project._id;
   const instructionsDate = formatProjectAddedDate(project.instructionsAt, locale);
   const hasInstructionText = Boolean(project.instructions?.trim());
   const hasDetailsColumn = hasInstructions || hasFiles;
@@ -453,7 +473,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
         </>
       )}
 
-      {canEdit && (
+      {(canEdit || (couldEdit && isSettingsOpen)) && (
         <ProjectSettingsDialog
           open={isSettingsOpen}
           onOpenChange={handleSettingsOpenChange}
@@ -465,10 +485,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           fallbackTriggerRef={settingsButtonRef}
         />
       )}
-      {canEdit && hasInstructions && (
+      {(canEdit || (couldEdit && isInstructionsOpen)) && hasInstructions && (
         <ProjectInstructionsDialog
           open={isInstructionsOpen}
-          onOpenChange={setIsInstructionsOpen}
+          onOpenChange={(next) => setInstructionsFor(next ? projectId : undefined)}
           project={project}
           triggerRef={instructionsButtonRef}
         />
@@ -626,7 +646,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
                       variant="ghost"
                       size="sm"
                       aria-label={localize('com_ui_project_edit_instructions')}
-                      onClick={() => setIsInstructionsOpen(true)}
+                      onClick={() => setInstructionsFor(projectId)}
                     >
                       {hasInstructionText ? (
                         <>
