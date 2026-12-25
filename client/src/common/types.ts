@@ -14,6 +14,7 @@ import type { ExtendedFile } from '@librechat/chat';
 import type * as t from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { SetterOrUpdater } from 'recoil';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TranslationKeys } from '~/hooks';
 import { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
 
@@ -148,6 +149,8 @@ export type AgentPanelContextType = {
   /** True while the MCP tools list is being fetched and no data has arrived yet,
    * so consumers can show a skeleton instead of an empty "no tools" state. */
   mcpToolsLoading: boolean;
+  /** Set when part of the tool catalog could not be loaded. */
+  catalogFailure?: LoadFailure | null;
   availableMCPServers: MCPServerDefinition[];
   availableMCPServersMap: t.MCPServersListResponse | undefined;
 };

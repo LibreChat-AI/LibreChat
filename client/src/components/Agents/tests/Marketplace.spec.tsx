@@ -324,3 +324,31 @@ describe('Marketplace controls and agent results', () => {
     expect(screen.getByRole('textbox', { name: 'Search agents' })).toHaveValue('invoice');
   });
 });
+
+it('says the categories could not be loaded instead of having none', async () => {
+  const { useGetAgentCategoriesQuery } = jest.requireMock('~/data-provider');
+  const refetch = jest.fn();
+  useGetAgentCategoriesQuery.mockImplementation(() => ({
+    data: undefined,
+    isLoading: false,
+    isError: true,
+    error: new Error('HTTP 500'),
+    isFetching: false,
+    refetch,
+  }));
+  marketplace.mockResolvedValue(response([]));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClients.add(client);
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/agents']}>
+        <Marketplace />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText('com_ui_categories_load_error')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(refetch).toHaveBeenCalled();
+  useGetAgentCategoriesQuery.mockImplementation(() => ({ data: mockCategories, isLoading: false }));
+});

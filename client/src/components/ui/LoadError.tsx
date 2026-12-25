@@ -1,0 +1,109 @@
+import { useLayoutEffect, useRef } from 'react';
+import { TriangleAlert } from 'lucide-react';
+import { RetryableError } from '@librechat/client';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
+import { isTransientError } from '~/utils/errors';
+import { useLocalize } from '~/hooks';
+import ErrorCard from './ErrorCard';
+import Refresh from './Refresh';
+import { cn } from '~/utils';
+
+interface LoadErrorProps {
+  title: string;
+  /** From `useLoadFailure`, or `useStaleFailure` for a line beside rows already shown. */
+  failure: LoadFailure;
+  /** One line with a Retry, for a list that still has rows to show. */
+  beside?: boolean;
+  /** False while the list is out of sight, so it does not keep asking. */
+  active?: boolean;
+  className?: string;
+}
+
+/**
+ * What a list or page shows when it could not be loaded: in place of its content, or `beside` the
+ * rows it still has. It stays mounted while it retries, and hands the focus to its host when the
+ * content takes its place.
+ */
+export default function LoadError({
+  title,
+  failure,
+  beside = false,
+  active = true,
+  className,
+}: LoadErrorProps) {
+  const { error, isRetrying, retry } = failure;
+  const localize = useLocalize();
+  const ref = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    return () => {
+      if (!node?.contains(document.activeElement)) {
+        return;
+      }
+      const hosts: HTMLElement[] = [];
+      for (let host = node.parentElement; host; host = host.parentElement) {
+        hosts.push(host);
+      }
+      /* After the commit, which may remove the nearest hosts along with this block. */
+      queueMicrotask(() => {
+        const host = hosts.find((candidate) => candidate.isConnected);
+        if (!host || document.activeElement !== document.body) {
+          return;
+        }
+        if (!host.hasAttribute('tabindex')) {
+          host.setAttribute('tabindex', '-1');
+          /* A place to continue from, not a control: a ring around it would frame the whole page. */
+          host.style.outline = 'none';
+          host.addEventListener(
+            'blur',
+            () => {
+              host.removeAttribute('tabindex');
+              host.style.outline = '';
+            },
+            { once: true },
+          );
+        }
+        host.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+
+  return (
+    <div ref={ref} className="contents">
+      {beside ? (
+        <ErrorCard
+          className={cn('shrink-0', className)}
+          message={title}
+          action={{
+            label: (
+              <>
+                <Refresh spinning={isRetrying} />
+                {localize('com_ui_retry')}
+              </>
+            ),
+            onClick: retry,
+            className: cn(isRetrying && 'opacity-50'),
+            /* aria-disabled, not disabled: keeps the focus on the button while it asks. */
+            'aria-disabled': isRetrying,
+            'aria-busy': isRetrying,
+          }}
+        />
+      ) : (
+        <RetryableError
+          icon={TriangleAlert}
+          title={title}
+          onRetry={retry}
+          isRetrying={isRetrying}
+          autoRetry={active && isTransientError(error)}
+          className={className}
+          labels={{
+            retry: localize('com_ui_retry'),
+            retrying: localize('com_agents_error_retrying'),
+            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
+          }}
+        />
+      )}
+    </div>
+  );
+}

@@ -33,7 +33,7 @@ jest.mock('~/hooks', () => ({
       com_ui_skills: 'Skills',
       com_ui_search_skills: 'Search skills...',
       com_ui_skills_dialog_description: 'Browse and add skills to your agent.',
-      com_ui_skills_load_error: 'Failed to load skills',
+      com_ui_skills_list_load_error: "Couldn't load your skills",
       com_ui_retry: 'Retry',
     };
     return values[key] ?? key;
@@ -86,6 +86,8 @@ jest.mock('../MarketplaceCatalog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  RetryableError: jest.requireActual('@librechat/client').RetryableError,
+  Alert: jest.requireActual('@librechat/client').Alert,
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button type="button" {...props}>
       {children}
@@ -230,7 +232,7 @@ describe('SkillsDialog pagination', () => {
     };
     render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
     expect(mockFetchNextPage).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load skills');
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your skills");
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mockRefetch).toHaveBeenCalledTimes(1);
   });
@@ -252,4 +254,19 @@ describe('SkillsDialog pagination', () => {
     expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+});
+
+test('says the skills could not be loaded instead of finding none', () => {
+  mockInfiniteResult = {
+    ...mockInfiniteResult,
+    data: undefined,
+    isError: true,
+    hasNextPage: false,
+    error: new Error('HTTP 500'),
+  } as typeof mockInfiniteResult;
+
+  render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your skills");
+  expect(screen.queryByRole('list', { name: 'Skills' })).not.toBeInTheDocument();
 });

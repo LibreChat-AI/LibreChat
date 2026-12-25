@@ -17,6 +17,7 @@ export { default as LocalizedDateRangePicker } from './LocalizedDateRangePicker'
 export type { PermissionConfig } from './AdminSettingsDialog';
 export { adminSaveErrorKey } from './sharingError';
 export { default as ErrorCard } from './ErrorCard';
+export { default as LoadError } from './LoadError';
 export type { ErrorCardAction } from './ErrorCard';
 export { default as Refresh, HOLD, useRefresh } from './Refresh';
 export { default as OverflowTooltip, isElementOverflowing } from './OverflowTooltip';

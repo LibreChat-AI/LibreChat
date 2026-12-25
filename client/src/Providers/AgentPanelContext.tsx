@@ -3,6 +3,7 @@ import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
 import type { MCP, Action, TPlugin } from 'librechat-data-provider';
 import type { AgentPanelContextType, MCPServerInfo } from '~/common';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import {
   useAvailableToolsQuery,
   useGetActionsQuery,
@@ -12,6 +13,7 @@ import {
 import { useMCPServerManager, useGetAgentsConfig, activateCatalog, useCatalogReady } from '~/hooks';
 import { isMCPServerReadyForAgent } from '~/components/MCP/mcpServerUtils';
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
@@ -65,13 +67,17 @@ export function AgentPanelProvider({
     availableMCPServersMap,
     connectionStatus,
     connectionViews,
+    loadError: serversFailure,
+    staleError: serversStale,
   } = useMCPServerManager({ observeToolAuthorization: observeVisibleToolAuthorization });
   const { data: startupConfig } = useGetStartupConfig();
-  const { data: actions } = useGetActionsQuery({
+  const actionsQuery = useGetActionsQuery({
     enabled: observeToolAuthorization,
   });
+  const { data: actions } = actionsQuery;
 
-  const { data: regularTools } = useAvailableToolsQuery();
+  const toolsQuery = useAvailableToolsQuery();
+  const { data: regularTools } = toolsQuery;
 
   /** The tools query keeps its own warmup gate: the servers list resolving
    * alone must not pull the heavier tools request ahead of its stagger. */
@@ -84,7 +90,7 @@ export function AgentPanelProvider({
       availableMCPServers.length > 0,
     tools: true,
   });
-  const { data: mcpData, isFetching: mcpToolsFetching } = useMCPToolsQuery({
+  const mcpToolsQuery = useMCPToolsQuery({
     enabled:
       mcpToolsReady &&
       observeVisibleToolAuthorization &&
@@ -92,9 +98,31 @@ export function AgentPanelProvider({
       availableMCPServers != null &&
       availableMCPServers.length > 0,
   });
+  const { data: mcpData, isFetching: mcpToolsFetching } = mcpToolsQuery;
   /** Tools are still arriving when the query is in flight and nothing is cached
    * yet (e.g., right after a hard refresh). Lets the MCP dialog show a skeleton. */
   const mcpToolsLoading = mcpToolsFetching && mcpData == null;
+
+  /* Each of these fills a part of the tool catalog, so any of them failing leaves it short. */
+  const failures = [
+    useLoadFailure(toolsQuery),
+    useLoadFailure(actionsQuery),
+    useLoadFailure(mcpToolsQuery),
+    serversFailure ?? null,
+    useStaleFailure(toolsQuery),
+    useStaleFailure(actionsQuery),
+    useStaleFailure(mcpToolsQuery),
+    serversStale ?? null,
+  ].filter((failure): failure is LoadFailure => failure != null);
+  const catalogFailure: LoadFailure | null =
+    failures.length === 0
+      ? null
+      : {
+          error: failures[0].error,
+          isRetrying: failures.some((failure) => failure.isRetrying),
+          stale: failures.every((failure) => failure.stale === true),
+          retry: () => failures.forEach((failure) => failure.retry()),
+        };
 
   const { agentsConfig, endpointsConfig } = useGetAgentsConfig();
   const mcpServerNames = useMemo(
@@ -212,6 +240,7 @@ export function AgentPanelProvider({
     startupConfig,
     mcpServersMap,
     mcpToolsLoading,
+    catalogFailure,
     setActivePanel,
     endpointsConfig,
     setCurrentAgentId,

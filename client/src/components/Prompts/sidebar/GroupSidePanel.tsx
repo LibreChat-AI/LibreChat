@@ -4,11 +4,12 @@ import { useLocation } from 'react-router-dom';
 import { Button, Sidebar, Spinner, TooltipAnchor } from '@librechat/client';
 import type { PromptGroupListResponse } from 'librechat-data-provider';
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useNavScrolling, activateCatalog } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import PromptGroupSkeleton from '../lists/PromptGroupSkeleton';
+import { PanelContent, LoadError } from '~/components/ui';
 import { usePromptGroupsContext } from '~/Providers';
-import { PanelContent } from '~/components/ui';
 import List from '../lists/List';
 import { cn } from '~/utils';
 import store from '~/store';
@@ -58,6 +59,9 @@ export default function GroupSidePanel({
     enabled: panelVisible,
   });
 
+  const loadError = useLoadFailure(context?.groupsQuery ?? {});
+  const staleError = useStaleFailure(context?.groupsQuery ?? {});
+
   if (!context) {
     return null;
   }
@@ -91,16 +95,27 @@ export default function GroupSidePanel({
         <div className="text-text-primary shrink-0">{children}</div>
         <PanelContent
           ref={containerRef}
-          isLoading={!!groupsQuery.isLoading}
+          isLoading={groupsQuery.isLoading && loadError == null}
           skeleton={<PromptGroupSkeleton />}
           className="text-text-primary flex scrollbar-gutter-stable flex-col gap-2 overflow-x-hidden ps-3 pe-1 pb-3"
         >
-          <List groups={promptGroups} isChatRoute={isChatRoute} />
+          {loadError != null ? (
+            <LoadError
+              title={localize('com_ui_prompts_load_error')}
+              failure={loadError}
+              active={panelVisible}
+            />
+          ) : (
+            <List groups={promptGroups} isChatRoute={isChatRoute} />
+          )}
           {/* Appending the next page, so the loaded rows stay put */}
           {isFetchingNextPage && (
             <div className="flex shrink-0 justify-center py-2">
               <Spinner className="size-4" aria-label={localize('com_ui_loading')} />
             </div>
+          )}
+          {staleError != null && (
+            <LoadError beside title={localize('com_ui_prompts_load_error')} failure={staleError} />
           )}
         </PanelContent>
       </div>

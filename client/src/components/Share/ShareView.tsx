@@ -54,7 +54,10 @@ import { ShareArtifactsContainer } from './ShareArtifacts';
 import { projectPath } from '~/components/Projects/links';
 import AnalyticsConsent from '../System/AnalyticsConsent';
 import { hasAnalyticsGtmId } from '~/store/analytics';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import { isAbsentError } from '~/utils/errors';
 import AppChatSurface from '../Chat/Surface';
+import { LoadError } from '~/components/ui';
 import { ShareContext } from '~/Providers';
 import MessagesView from './MessagesView';
 import Footer from '../Chat/Footer';
@@ -88,6 +91,9 @@ function SharedView() {
   const isGone = shared.isError && getResponseStatus(shared.error) === 404;
   const projectData = isGone ? undefined : shared.data;
   const data = projectId ? projectData : link.data;
+  /** A link the server could not be asked about, which is not the same as one that is gone. */
+  const linkError = useLoadFailure(link);
+  const loadError = !projectId && !isAbsentError(linkError?.error) ? linkError : null;
   const dataTree = data && buildTree({ messages: data.messages });
   const messagesTree = dataTree?.length === 0 ? null : (dataTree ?? null);
 
@@ -244,7 +250,18 @@ function SharedView() {
   }
 
   let content: JSX.Element;
-  if (!isAuthReady || isLoading || configLoading) {
+  if (loadError != null) {
+    /* Ahead of the loading state, which a retry would otherwise put in its place. */
+    content = (
+      <div className="flex h-screen flex-col items-center justify-center">
+        <LoadError
+          title={localize('com_ui_shared_link_load_error')}
+          failure={loadError}
+          className="h-auto min-h-0"
+        />
+      </div>
+    );
+  } else if (!isAuthReady || isLoading || configLoading) {
     content = (
       <div
         role="status"

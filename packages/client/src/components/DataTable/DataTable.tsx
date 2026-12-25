@@ -40,6 +40,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
   className = '',
   isLoading = false,
   isFetching = false,
+  emptyState,
   config,
   filterValue = '',
   onFilterChange,
@@ -773,14 +774,19 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
           </TableBody>
         </Table>
 
-        {!isLoading && !showSkeletons && rows.length === 0 && (
-          <div className="flex flex-1 flex-col" role="status" aria-live="polite">
-            <EmptyState
-              icon={searchTerm ? SearchX : Inbox}
-              title={searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')}
-            />
-          </div>
-        )}
+        {!isLoading &&
+          !showSkeletons &&
+          rows.length === 0 &&
+          (emptyState ?? (
+            <div className="flex flex-1 flex-col" role="status" aria-live="polite">
+              <EmptyState
+                icon={searchTerm ? SearchX : Inbox}
+                title={
+                  searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')
+                }
+              />
+            </div>
+          ))}
       </div>
     </div>
   );

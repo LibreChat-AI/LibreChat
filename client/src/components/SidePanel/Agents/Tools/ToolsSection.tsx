@@ -19,6 +19,7 @@ import {
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
 import type { AgentItem, BuiltinItem } from './items/types';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import {
   useAgentFileEntries,
@@ -40,6 +41,7 @@ import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
+import { LoadError } from '~/components/ui';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -62,7 +64,7 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig, regularTools, mcpServersMap } = useAgentPanelContext();
+  const { agentsConfig, regularTools, mcpServersMap, catalogFailure } = useAgentPanelContext();
   const mcpServerNames = useMemo(() => Array.from(mcpServersMap?.keys() ?? []), [mcpServersMap]);
   const { removeTool: removeMCPTool } = useRemoveMCPTool({ serverNames: mcpServerNames });
   const deleteAgentAction = useDeleteAgentAction({
@@ -315,6 +317,7 @@ export default function ToolsSection({ agentId }: Props) {
         emptyLabel={localize('com_ui_tools_empty')}
         emptyHint={localize('com_ui_tools_empty_hint')}
         items={toolItems}
+        failure={tools.length > 0 ? catalogFailure : null}
         onAdd={() => setOpen(true)}
         onInfo={setDialogItem}
         onRemove={handleQuickRemove}
@@ -392,6 +395,8 @@ interface SelectedSectionProps {
   emptyLabel: string;
   emptyHint: string;
   items: AgentItem[];
+  /** Set when some of the agent's tools could not be looked up, so the list may be short. */
+  failure?: LoadFailure | null;
   onAdd: () => void;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
@@ -403,6 +408,7 @@ function SelectedSection({
   emptyLabel,
   emptyHint,
   items,
+  failure,
   onAdd,
   onInfo,
   onRemove,
@@ -410,6 +416,14 @@ function SelectedSection({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
+  const notice = failure != null && (
+    <LoadError
+      beside
+      className="mb-1.5"
+      title={localize('com_ui_tools_load_error')}
+      failure={failure}
+    />
+  );
   if (workspace) {
     /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
@@ -417,6 +431,7 @@ function SelectedSection({
         <RowHead label={title} info={emptyHint}>
           <AddButton label={addLabel} onClick={onAdd} />
         </RowHead>
+        {notice}
         {items.length > 0 && (
           <ul className="-mx-2 flex flex-col">
             {items.map((item) => (
@@ -455,8 +470,9 @@ function SelectedSection({
           {localize('com_ui_add')}
         </button>
       </div>
+      {notice}
       {items.length === 0 ? (
-        <EmptyState icon={Wrench} title={emptyLabel} />
+        !notice && <EmptyState icon={Wrench} title={emptyLabel} />
       ) : (
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (
