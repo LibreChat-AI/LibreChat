@@ -1,6 +1,7 @@
 import { klona } from 'klona';
 import winston from 'winston';
 import type { TraverseContext } from '../utils/object-traverse';
+import { REQUEST_ERROR_PATTERNS, shortenErrorText } from '../utils/requestErrors';
 import { MAX_SPAN, findEmails, hasAtSign, maskEmails, maskSpans } from './email';
 import { appendLogContext } from './requestLogContext';
 import { SYSTEM_TENANT_ID } from './tenantContext';
@@ -59,10 +60,13 @@ const sensitiveKeys: RegExp[] = [
   /\b((?:Proxy-)?Authorization:\s*)[^\r\n]+/gi,
   /\b((?:Cookie|Set-Cookie):\s*)[^\r\n]+/gi,
   /(:\/\/)[^/\s:@]*:[^/\s@]+(?=@)/g,
+  ...REQUEST_ERROR_PATTERNS,
 ];
 
 /** Set while redacting splat arguments at levels whose later format strips heavy error fields. */
 let skipHeavyErrorFields = false;
+/** Set for an error record: its whole text is an error. */
+let inErrorRecord = false;
 /** Objects being redacted on the current path, so a reference back to one becomes `[Circular]`. */
 const redactionPath = new Set<object>();
 
@@ -71,7 +75,11 @@ const sensitiveMetadataKey =
 const errorStringProperties = new Set(['name', 'message', 'stack']);
 
 function redactTokens(str: string): string {
-  return sensitiveKeys.reduce((current, pattern) => current.replace(pattern, '$1[REDACTED]'), str);
+  const redacted = sensitiveKeys.reduce(
+    (current, pattern) => current.replace(pattern, '$1[REDACTED]'),
+    str,
+  );
+  return inErrorRecord ? shortenErrorText(redacted) : redacted;
 }
 
 /**
@@ -646,11 +654,15 @@ type Transform = (info: winston.Logform.TransformableInfo) => winston.Logform.Tr
 function failClosed(transform: Transform): Transform {
   return (info) => {
     const budget = redactionNodeBudget;
+    const outer = inErrorRecord;
     try {
+      inErrorRecord = info.level === 'error';
       return transform(info);
     } catch {
       redactionNodeBudget = budget;
       return failedRecord(info);
+    } finally {
+      inErrorRecord = outer;
     }
   };
 }

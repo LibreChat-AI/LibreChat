@@ -8,6 +8,7 @@ export * from './transactions';
 export * from './objectId';
 export * from './yaml';
 export * from './stripUIResourceMarkers';
+export { shortenRequestErrors, shortenErrorText } from './requestErrors';
 export * from './fading';
 export * from './eviction';
 export {

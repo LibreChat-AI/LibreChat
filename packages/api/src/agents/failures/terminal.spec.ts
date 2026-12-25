@@ -797,3 +797,27 @@ it.each([
   expect(observer.getUserFacingError(error, () => 'fallback')).toBe(expected);
   expect(getUserFacingRequestError('An error occurred', error, {})).toBe(expected);
 });
+
+const failure = 'Headers.append: "made-up\nvalue" is an invalid header value.';
+
+it.each([
+  ['whole', new TypeError(failure)],
+  ['cut short', new TypeError('Headers.append: "made-up value')],
+  ['classified', Object.assign(new TypeError(failure), { lc_error_code: 'MODEL_RATE_LIMIT' })],
+])('shows a live request error in its short form: %s', (_name, error) => {
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: false,
+  });
+  observer.modelCallback.handleLLMError(error);
+
+  for (const shown of [
+    observer.getUserFacingError(error, () => 'fallback'),
+    getUserFacingRequestError('An error occurred', error, {}),
+    getUserFacingGenerationError(error, {}, 'Generation failed'),
+  ]) {
+    expect(shown).toContain('[REDACTED]');
+    expect(shown).not.toContain('made-up');
+  }
+});
