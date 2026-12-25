@@ -102,7 +102,7 @@ test('tells the agent which element a box is around', async ({ page: tab }) => {
     { type: 'pin', element: { name: 'p#row-0', text: 'Row 0' } },
   ]);
   expect(marks[0].inside).toContainEqual({ name: 'button', text: 'Buy' });
-  expect(message).toContain('1. Make this bigger\n2. Marked without a note\n(markup mk_');
+  expect(message).toContain('1. Make this bigger\n2. Marked without a note\n\n(markup mk_');
   /** Nothing of the page is in the words of the person. */
   expect(message).not.toContain('Row 0');
   await expect(sketch).toBeHidden();

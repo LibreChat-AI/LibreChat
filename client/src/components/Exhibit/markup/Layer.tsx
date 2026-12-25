@@ -192,7 +192,8 @@ export default function Layer({
             { 0: title, 1: String(version) },
           );
           end();
-          onAsk([intro, ...lines, `(markup ${markupId})`].join('\n'));
+          /** After an empty line, as it would be shown as a part of the last note otherwise. */
+          onAsk([intro, ...lines, '', `(markup ${markupId})`].join('\n'));
         },
       },
     );

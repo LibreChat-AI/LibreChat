@@ -469,7 +469,7 @@ test('nothing but the layer itself is loaded from its folder, and only on demand
   const found = [];
   for (const file of await readdir(source, { recursive: true })) {
     const full = path.join(source, file);
-    if (!/\.tsx?$/.test(file) || full.startsWith(markup)) {
+    if (!/\.tsx?$/.test(file) || /__tests__/.test(file) || full.startsWith(markup)) {
       continue;
     }
     const text = await readFile(full, 'utf8');

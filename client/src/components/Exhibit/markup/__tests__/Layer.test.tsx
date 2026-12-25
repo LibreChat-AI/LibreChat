@@ -135,7 +135,7 @@ it('puts the notes into a message, and only the places of the marks on the serve
   expect(onAsk.mock.calls).toEqual([
     [
       'Change the artifact "Sales" (version 3) where I marked it:\n' +
-        '1. Make this bigger\n2. Marked without a note\n(markup mk_0123456789abcdef)',
+        '1. Make this bigger\n2. Marked without a note\n\n(markup mk_0123456789abcdef)',
     ],
   ]);
   const element = { name: 'h1', text: 'Sales' };
