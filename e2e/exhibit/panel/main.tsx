@@ -26,6 +26,7 @@ import {
 } from '~/components/Exhibit/state';
 import ArtifactPanel from '~/components/Exhibit/Panel';
 import Viewer from '~/components/Exhibit/Viewer';
+import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import Draft from '~/components/Exhibit/Draft';
 import { initializeI18n } from '~/locales/i18n';
@@ -152,14 +153,15 @@ function Fields({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** The same, below the artifact in the list or in a dialog over it. */
+/** The same, below the artifact in the list or in a dialog over it: LibreChat uses two kinds. */
 function Settings() {
-  const [place, setPlace] = useState<'list' | 'dialog' | null>(null);
+  const [place, setPlace] = useState<'list' | 'dialog' | 'headless' | null>(null);
   const close = () => setPlace(null);
   return (
     <>
       <Button onClick={() => setPlace('list')}>Settings</Button>
       <Button onClick={() => setPlace('dialog')}>Settings in a dialog</Button>
+      <Button onClick={() => setPlace('headless')}>Settings in the other dialog</Button>
       {place === 'list' && <Fields onDone={close} />}
       <OGDialog open={place === 'dialog'} onOpenChange={close}>
         <OGDialogContent aria-describedby={undefined}>
@@ -169,6 +171,14 @@ function Settings() {
           <Fields onDone={close} />
         </OGDialogContent>
       </OGDialog>
+      <Dialog open={place === 'headless'} onClose={close} className="relative z-50">
+        <DialogPanel className="bg-surface-primary fixed inset-x-0 top-10 mx-auto w-96 p-4">
+          <DialogTitle>Settings</DialogTitle>
+          <Label htmlFor="name">Name</Label>
+          <Input id="name" />
+          <Fields onDone={close} />
+        </DialogPanel>
+      </Dialog>
     </>
   );
 }

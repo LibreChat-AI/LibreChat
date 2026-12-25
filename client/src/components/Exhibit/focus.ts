@@ -1,8 +1,12 @@
-import { useSyncExternalStore } from 'react';
+import { atom, useAtomValue } from 'jotai';
 
 /** `SecretInput` keeps its mark while it shows the value. */
 const SECRET = 'input[type="password"], input[data-secret]';
 const DIALOG = '[role="dialog"], [role="alertdialog"]';
+/** What a dialog or a menu in front leaves behind it: Radix sets a mark of its own, others `inert`. */
+const COVERED = '[inert], [data-aria-hidden="true"]';
+/** Headless UI, which Settings uses, may leave out `inert`, and has none when its dialog appears. */
+const HEADLESS = '[data-headlessui-state][aria-modal="true"]';
 
 /** Nobody answers a question sooner. A key released before that was pressed for something else. */
 const SEEN_MS = 500;
@@ -11,6 +15,8 @@ const HELD_MS = 1_000;
 const LOOK_MS = 20;
 /** The click that opened a dialog can still move the focus. After that the artifact is closed. */
 const MAX_RETURNS = 2;
+/** A dialog also loses the focus with a button that goes. Only soon after a return does it count. */
+const AGAIN_MS = 500;
 
 /** What keeps artifacts away as long as it is there: a field for a secret, or a dialog. */
 let holders: HTMLElement[] = [];
@@ -27,9 +33,15 @@ let removals: MutationObserver | undefined;
 /** How often the dialog in front got the focus back. */
 let returns = 0;
 
-/** A modal dialog marks everything that it is in front of, see `hideOthers` of `aria-hidden`. */
-const isBehind = (element: Element): boolean =>
-  element.closest('[data-aria-hidden="true"]') !== null;
+/** Not the frame itself: it is `inert` while it loads. */
+const isBehind = (frame: HTMLIFrameElement): boolean =>
+  frame.parentElement?.closest(COVERED) != null ||
+  [...document.querySelectorAll(HEADLESS)].some((dialog) => !dialog.contains(frame));
+const isAnyBehind = (): boolean => [...document.querySelectorAll('iframe')].some(isBehind);
+const canFocus = (element: HTMLElement): boolean =>
+  element.isConnected && element.closest(COVERED) === null;
+const findDialog = (): HTMLElement | undefined =>
+  [...document.querySelectorAll<HTMLElement>(DIALOG)].filter(canFocus).pop();
 const isThere = (holder: HTMLElement): boolean =>
   holder.isConnected && (holder.checkVisibility?.() ?? true);
 const isAway = (): boolean => holders.length > 0;
@@ -84,17 +96,30 @@ const noteFocus = ({ target }: { target: EventTarget | null }): void => {
   }
 };
 
-const giveBack = (): void => {
-  const isUsable = last?.isConnected && !isBehind(last);
-  const dialogs = document.querySelectorAll<HTMLElement>(DIALOG);
-  const target = isUsable ? last : dialogs[dialogs.length - 1];
+const isInFrame = (): boolean => {
+  const { activeElement } = document;
+  return activeElement instanceof HTMLIFrameElement && isBehind(activeElement);
+};
+
+/** All that Firefox tells of the focus in a frame that is `inert`. */
+const isNowhere = (): boolean => {
+  const dialog = document.activeElement === document.body ? findDialog() : undefined;
+  return dialog !== undefined && seen.has(dialog);
+};
+
+const giveBack = (isCounted: boolean): void => {
+  const target = last && canFocus(last) ? last : findDialog();
   target?.focus();
   const dialog = target?.closest<HTMLElement>(DIALOG);
   if (!dialog) {
     return;
   }
-  returned.set(dialog, performance.now());
-  if (++returns > MAX_RETURNS) {
+  const now = performance.now();
+  if (isCounted || now - (returned.get(dialog) ?? -AGAIN_MS) < AGAIN_MS) {
+    returns++;
+  }
+  returned.set(dialog, now);
+  if (returns > MAX_RETURNS) {
     hold(dialog);
   }
 };
@@ -102,17 +127,25 @@ const giveBack = (): void => {
 /** Looks as long as a frame is behind a dialog: in Firefox the focus moves later than its event. */
 const watch = (): void => {
   timer ??= setInterval(() => {
-    if (![...document.querySelectorAll('iframe')].some(isBehind)) {
+    if (!isAnyBehind()) {
       clearInterval(timer);
       timer = undefined;
       returns = 0;
       return;
     }
-    const { activeElement } = document;
-    if (activeElement instanceof HTMLIFrameElement && isBehind(activeElement)) {
-      giveBack();
+    const wasInFrame = isInFrame();
+    if (wasInFrame || isNowhere()) {
+      giveBack(wasInFrame);
     }
   }, LOOK_MS);
+};
+
+/** Headless UI takes a frame with the focus for a click outside its dialog, and would close it. */
+const noteBlur = (event: FocusEvent): void => {
+  if (isInFrame()) {
+    event.stopImmediatePropagation();
+  }
+  watch();
 };
 
 const notePress = ({ key }: KeyboardEvent): void => {
@@ -143,10 +176,15 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) {
     window.addEventListener('focusin', noteFocus, true);
-    window.addEventListener('blur', watch, true);
+    window.addEventListener('blur', noteBlur, true);
     window.addEventListener('keydown', notePress, true);
     window.addEventListener('keyup', finishPress, true);
     noteFocus({ target: document.activeElement });
+    /** `noteBlur` has to be there before the dialog, so an artifact that comes later waits. */
+    const dialog = isAnyBehind() ? findDialog() : undefined;
+    if (dialog) {
+      hold(dialog);
+    }
   }
   return () => {
     listeners.delete(listener);
@@ -154,7 +192,7 @@ function subscribe(listener: () => void): () => void {
       return;
     }
     window.removeEventListener('focusin', noteFocus, true);
-    window.removeEventListener('blur', watch, true);
+    window.removeEventListener('blur', noteBlur, true);
     window.removeEventListener('keydown', notePress, true);
     window.removeEventListener('keyup', finishPress, true);
     clearInterval(timer);
@@ -168,6 +206,18 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+/** Each store listens for itself, so that the frames of all of them agree. */
+const awayAtom = atom(false);
+awayAtom.onMount = (setAway) => {
+  const update = () => setAway(isAway());
+  const unsubscribe = subscribe(update);
+  update();
+  return () => {
+    unsubscribe();
+    setAway(false);
+  };
+};
+
 /**
  * Keeps the focus in LibreChat while a person needs it there, and answers whether artifacts are
  * closed for that:
@@ -176,4 +226,4 @@ function subscribe(listener: () => void): () => void {
  * - while a dialog is in front, once the focus had to be given back to it more than `MAX_RETURNS`
  *   times.
  */
-export const useAway = (): boolean => useSyncExternalStore(subscribe, isAway);
+export const useAway = (): boolean => useAtomValue(awayAtom);
