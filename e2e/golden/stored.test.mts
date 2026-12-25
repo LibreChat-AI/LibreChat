@@ -5,6 +5,7 @@ import { MODELS, OWN, PROVIDER } from './config.mts';
 import { Case, setup } from './harness.mts';
 import { at, isRecord, parse, text } from './json.mts';
 import { STOCK } from './provider.mts';
+import { CLIENT } from './idp.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -15,7 +16,7 @@ import { Chat } from './chat.mts';
 const harness = setup({ replicated: true, stored: true, code: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
-const { client, mcp, provider } = harness;
+const { client, identity, mcp, provider } = harness;
 
 /** Starts one run of an agent through each of the ways in. */
 const WAYS: Record<string, (agent: string) => Promise<void>> = {
@@ -55,6 +56,44 @@ async function agentOn(endpoint: string, model: string): Promise<string> {
   return text(await client.expect('/api/agents', { token, body }), 'id');
 }
 
+/** Gives an agent the action that reads the stock. */
+async function addStock(agent: string, signIn: Record<string, unknown>) {
+  const { token } = harness.owner;
+  const { origin } = new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL'));
+  const operation = {
+    operationId: 'readStock',
+    summary: 'Reads the stock',
+    parameters: [{ name: 'item', in: 'query', required: true, schema: { type: 'string' } }],
+    responses: { 200: { description: 'The stock' } },
+  };
+  const saved = await client.expect(`/api/agents/actions/${agent}`, {
+    token,
+    body: {
+      functions: [
+        {
+          type: 'function',
+          function: {
+            name: 'readStock',
+            description: 'Reads the stock',
+            parameters: { type: 'object', properties: { item: { type: 'string' } } },
+          },
+        },
+      ],
+      metadata: {
+        ...signIn,
+        domain: origin,
+        raw_spec: JSON.stringify({
+          openapi: '3.0.0',
+          info: { title: 'Stock', version: '1' },
+          servers: [{ url: origin }],
+          paths: { [STOCK]: { get: operation } },
+        }),
+      },
+    },
+  });
+  return { tool: text(saved, 0, 'tools', 0), id: text(saved, 1, 'action_id') };
+}
+
 for (const [way, start] of Object.entries(WAYS)) {
   test(`${way}: a person's own key goes to the provider`, async () => {
     const { token } = harness.owner;
@@ -69,42 +108,11 @@ for (const [way, start] of Object.entries(WAYS)) {
   });
 
   test(`${way}: an action is called with the key its author gave it`, async () => {
-    const { token } = harness.owner;
     const agent = await agentOn(PROVIDER, MODELS.main);
-    const { origin } = new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL'));
-    const operation = {
-      operationId: 'readStock',
-      summary: 'Reads the stock',
-      parameters: [{ name: 'item', in: 'query', required: true, schema: { type: 'string' } }],
-      responses: { 200: { description: 'The stock' } },
-    };
-    const saved = await client.expect(`/api/agents/actions/${agent}`, {
-      token,
-      body: {
-        functions: [
-          {
-            type: 'function',
-            function: {
-              name: 'readStock',
-              description: 'Reads the stock',
-              parameters: { type: 'object', properties: { item: { type: 'string' } } },
-            },
-          },
-        ],
-        metadata: {
-          domain: origin,
-          api_key: 'author-key',
-          auth: { type: 'service_http', authorization_type: 'bearer' },
-          raw_spec: JSON.stringify({
-            openapi: '3.0.0',
-            info: { title: 'Stock', version: '1' },
-            servers: [{ url: origin }],
-            paths: { [STOCK]: { get: operation } },
-          }),
-        },
-      },
+    const { tool } = await addStock(agent, {
+      api_key: 'author-key',
+      auth: { type: 'service_http', authorization_type: 'bearer' },
     });
-    const tool = text(saved, 0, 'tools', 0);
 
     provider.clear();
     new Case(harness).script(
@@ -203,7 +211,7 @@ test("a person's sign-in to an MCP server is renewed when the server refuses it"
   const stream = await chat.follow(started);
   await arrived(stream, '/authorize');
   const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
-  await chat.signIn('renewed', link);
+  await chat.signIn('/api/mcp/renewed', link);
   await stream.ended;
   await harness.store.settled(() => chat.idle());
   assert.equal(mcp.toolCalls().length, 1, 'the chat goes on with the tools of the server');
@@ -215,6 +223,53 @@ test("a person's sign-in to an MCP server is renewed when the server refuses it"
     async () => mcp.expire(),
   );
 });
+
+for (const [ending, isRefused] of [
+  ['the chat goes on with the token', false],
+  ['the model is told when that fails', true],
+] as const) {
+  test(`a person signs in to the service of an action during a chat: ${ending}`, async () => {
+    provider.clear();
+    identity.grants = [];
+    const agent = await agentOn(PROVIDER, MODELS.main);
+    const { tool, id } = await addStock(agent, {
+      oauth_client_id: CLIENT.id,
+      oauth_client_secret: CLIENT.secret,
+      auth: {
+        type: 'oauth',
+        scope: 'read',
+        client_url: `${identity.issuer}/${isRefused ? 'nowhere' : 'token'}`,
+        authorization_url: `${identity.issuer}/authorize`,
+        token_exchange_method: 'default_post',
+      },
+    });
+    const use = { tools: [{ name: tool, args: { item: 'tea' } }] };
+    new Case(harness).script('main', use, { text: ['Done'] });
+    const stream = await chat.follow(await chat.start(chat.turn(agent, 'Use the tool')));
+    await arrived(stream, '/authorize');
+    const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
+    const back = await chat.signIn(`/api/actions/${id}`, link);
+    assert.match(text(back, 'location'), isRefused ? /oauth\/error/ : /oauth\/success/);
+    await stream.ended;
+    await harness.store.settled(() => chat.idle());
+
+    const model = 'Bearer golden-provider-key';
+    const calls = provider.bearers.slice(1, -1);
+    assert.deepEqual(provider.bearers, [model, ...calls, model]);
+    assert.equal(calls.length, isRefused ? 0 : 1);
+    const told = JSON.stringify(provider.attempts[1].messages);
+    assert.match(told, isRefused ? /[Aa]uthentication/ : /left/);
+    if (isRefused) return;
+    assert.match(calls.join(), /^Bearer golden-access-/);
+
+    /** The next chat finds the token, and nobody is asked again. */
+    provider.clear();
+    new Case(harness).script('main', use, { text: ['Done'] });
+    await WAYS['web chat'](agent);
+    assert.deepEqual(provider.bearers, [model, ...calls, model]);
+    assert.equal(identity.grants.length, 1);
+  });
+}
 
 test('a key set in the admin panel goes to its provider, also once it was replaced', async () => {
   const { token } = harness.owner;

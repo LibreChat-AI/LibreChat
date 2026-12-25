@@ -149,6 +149,8 @@ export interface Urls {
   search?: string;
   /** Its OpenID provider, and the certificate that one shows. */
   identity?: { issuer: string; ca: string };
+  /** Where a person signs in for an action, and the certificate that one shows. */
+  service?: { issuer: string; ca: string };
 }
 
 /** How a file's server differs from the plain one. */
@@ -321,6 +323,7 @@ export class Server {
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(urls.service && { NODE_EXTRA_CA_CERTS: urls.service.ca }),
       ...(urls.identity && {
         NODE_EXTRA_CA_CERTS: urls.identity.ca,
         ALLOW_SOCIAL_LOGIN: 'true',

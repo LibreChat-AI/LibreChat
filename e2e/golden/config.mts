@@ -48,7 +48,12 @@ const SIGNED_IN = new Set(['locked', 'renewed']);
 
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
-  urls: { provider: string; mcp: string; identity?: { issuer: string } },
+  urls: {
+    provider: string;
+    mcp: string;
+    identity?: { issuer: string };
+    service?: { issuer: string };
+  },
   {
     approvalSeconds,
     audited,
@@ -131,7 +136,13 @@ export function createConfig(
       multiConvo: true,
       ...(rare && { usageStats: true }),
     },
-    ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
+    ...(stored && {
+      actions: {
+        allowedAddresses: [urls.provider, ...(urls.service ? [urls.service.issuer] : [])].map(
+          (url) => new URL(url).host,
+        ),
+      },
+    }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),

@@ -452,7 +452,7 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     const stream = await chat.follow(started);
     await arrived(stream, '/authorize');
     const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
-    const signedIn = await chat.signIn('locked', link);
+    const signedIn = await chat.signIn('/api/mcp/locked', link);
     await stream.ended;
     return { signedIn, ...received(stream) };
   });

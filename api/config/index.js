@@ -2,7 +2,9 @@ const { EventSource } = require('eventsource');
 const { Time } = require('librechat-data-provider');
 const {
   mcpConfig,
+  mcpFlowSeal,
   MCPManager,
+  actionFlowSeal,
   FlowStateManager,
   evalKeyvRedisScript,
   MCPServersRegistry,
@@ -29,6 +31,7 @@ function getFlowStateManager(flowsCache) {
       monitorTimeout: mcpConfig.OAUTH_HANDLING_TIMEOUT,
       retainedFailureTypes: ['mcp_oauth'],
       redisScriptExecutor: evalKeyvRedisScript,
+      seal: mcpFlowSeal,
     });
   }
   return flowManager;
@@ -45,6 +48,7 @@ function getActionFlowStateManager(flowsCache) {
     actionFlowManager = new FlowStateManager(flowsCache, {
       ttl: Time.ONE_MINUTE * 3,
       redisScriptExecutor: evalKeyvRedisScript,
+      seal: actionFlowSeal,
     });
   }
   return actionFlowManager;

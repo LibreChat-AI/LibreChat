@@ -14,6 +14,7 @@ import {
 import type { AdminConfigRules, ConfigFieldWrite, ConfigLocation } from '@librechat/data-schemas';
 import { getRunGrant } from '~/agents/host/context';
 import { isUserProvided } from '~/utils/common';
+import { markSecret } from '~/mcp/mark';
 
 const ENCRYPTED_PREFIX = 'v3:';
 const ENCRYPTED_PAYLOAD_REGEX = /^v3:[0-9a-f]{32}:[0-9a-f]+$/;
@@ -684,12 +685,19 @@ const SECRET_VALUE_LOCATIONS: ReadonlyArray<readonly string[]> = [
   ...RECORD_SECRET_LOCATIONS.map(({ secret }) => secret),
 ];
 
+const isClientSecret = (path: readonly string[]): boolean =>
+  path[path.length - 1] === 'client_secret';
+
 /** What a run of agents reads from its user's configuration. */
-const RUN_SECRET_LOCATIONS = SECRET_VALUE_LOCATIONS.filter(
-  ([section, name]) =>
-    ['langfuse', 'ocr', 'webSearch', MCP_CONFIG_ALIAS].includes(section) ||
-    (section === 'endpoints' && name !== 'assistants' && name !== 'azureAssistants'),
-);
+const RUN_SECRET_LOCATIONS = SECRET_VALUE_LOCATIONS.filter((location) => {
+  const [section, name] = location;
+  return (
+    ['langfuse', 'ocr', 'webSearch'].includes(section) ||
+    /** Only the web process signs in at MCP servers, so a run knows a client secret by its mark. */
+    (section === MCP_CONFIG_ALIAS && !isClientSecret(location)) ||
+    (section === 'endpoints' && name !== 'assistants' && name !== 'azureAssistants')
+  );
+});
 
 function collectStringsAt(value: unknown, rest: readonly string[], into: Set<string>): void {
   if (rest.length === 0) {
@@ -1521,6 +1529,24 @@ const RESOLVED_RECORD_SECRET_FIELDS = RECORD_SECRET_FIELDS.filter(
   (field) => field.recordPath !== MCP_SERVERS_SECTION,
 );
 
+/**
+ * `withDecryptedAt` for the client secret of an MCP server, with the mark of its stored form beside
+ * it, by which every process knows the same server. A run that was handed over has only the mark.
+ */
+function withMarkedClientSecret(node: unknown, segments: readonly string[]): unknown {
+  const stored = new Set<string>();
+  collectStringsAt(node, segments, stored);
+  const [value] = stored;
+  const server = getPlainRecord(node);
+  if (!server || !value || !isEncryptedSecretPayload(value)) return node;
+  const clientSecret = markSecret(value.trim());
+  const [parent, key] = segments;
+  const opened = getRunGrant()
+    ? { ...server, [parent]: { ...getPlainRecord(server[parent]), [key]: clientSecret } }
+    : getPlainRecord(withDecryptedAt(node, segments));
+  return { ...opened, secretMarks: { clientSecret } };
+}
+
 /** `root` with each entry's secret of `field` decrypted, copied only along what changes. */
 function withDecryptedRecordSecrets(
   root: Record<string, unknown>,
@@ -1531,8 +1557,9 @@ function withDecryptedRecordSecrets(
     return root;
   }
   let decrypted: Record<string, unknown> | undefined;
+  const open = isClientSecret(field.secretPath) ? withMarkedClientSecret : withDecryptedAt;
   for (const [name, entry] of Object.entries(entries)) {
-    const next = withDecryptedAt(entry, field.secretPath);
+    const next = open(entry, field.secretPath);
     if (next !== entry) {
       decrypted ??= { ...entries };
       decrypted[name] = next;

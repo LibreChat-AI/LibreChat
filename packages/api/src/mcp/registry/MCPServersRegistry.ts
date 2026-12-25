@@ -29,6 +29,8 @@ import { MCPServerInspector } from './MCPServerInspector';
 import { ServerConfigsDB } from './db/ServerConfigsDB';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { markSignInSecrets } from './cache/seal';
+import { withSecretMarks } from '~/mcp/sealed';
 import { RunReads } from './cache/RunReads';
 import { HiddenServers } from './hidden';
 import { cacheConfig } from '~/cache';
@@ -677,6 +679,11 @@ export class MCPServersRegistry {
     if (base?.source === 'user') return base;
     if (isProcessMCPServerConfig(base)) return base;
     return base ? this.overlayCandidate(serverName, base, candidate) : candidate;
+  }
+
+  /** Whether this process can use what the leader stored for librechat.yaml's servers. */
+  public async isReadable(): Promise<boolean> {
+    return (await this.cacheConfigsRepo.isReadable?.()) ?? true;
   }
 
   /** The web process inspects and stores the result, which this run then has to read. */
@@ -1514,10 +1521,15 @@ export class MCPServersRegistry {
     const yamlOptions = this.yamlServerOptions.get(serverName) as
       | Record<string, unknown>
       | undefined;
+    const { clientSecret, oauthHeaders } = (this.sealed && yamlEntry.secretMarks) || {};
     return ADMIN_CONFIGURABLE_FIELDS.every((field) => {
       const rawVal = rawRecord[field];
       if (rawVal === undefined) return yamlOptions?.[field] === undefined;
-      return deepEqual(yamlRecord[field], rawVal);
+      /** The copy has marks for these here, so this process's own librechat.yaml decides. */
+      const isMarked =
+        (field === 'oauth' && clientSecret != null) ||
+        (field === 'oauth_headers' && oauthHeaders != null);
+      return deepEqual(isMarked ? yamlOptions?.[field] : yamlRecord[field], rawVal);
     });
   }
 
@@ -1606,7 +1618,7 @@ export class MCPServersRegistry {
         `${prefix} Server initialization timed out`,
       );
 
-      const parsedConfig: t.ParsedServerConfig = { ...inspected, source };
+      const parsedConfig = markSignInSecrets(serverName, { ...inspected, source });
       await this.upsertConfigCache(cacheKey, parsedConfig);
 
       logger.info(
@@ -1617,12 +1629,12 @@ export class MCPServersRegistry {
     } catch {
       logger.error(`${prefix} Failed to initialize`);
 
-      const stubConfig: t.ParsedServerConfig = {
+      const stubConfig = markSignInSecrets(serverName, {
         ...rawConfig,
         inspectionFailed: true,
         source,
         updatedAt: Date.now(),
-      };
+      });
       try {
         await this.upsertConfigCache(cacheKey, stubConfig);
         logger.info(`${prefix} Stored stub config for recovery`);
@@ -1857,6 +1869,8 @@ export class MCPServersRegistry {
    * prevents poisoning when the same config resolves differently because tenants have different
    * `mcpSettings.allowedDomains` / `allowedAddresses` (so one tenant's inspection result — e.g.
    * an `inspectionFailed` stub from a rejected domain — never satisfies another tenant's lookup).
+   *
+   * A credential with a mark counts by its mark, so a process that cannot open it finds the same key.
    */
   private configCacheKey(
     serverName: string,
@@ -1864,7 +1878,7 @@ export class MCPServersRegistry {
     allowlists?: ResolvedMCPAllowlists,
   ): string {
     const payload = {
-      rawConfig,
+      rawConfig: withSecretMarks(rawConfig),
       allowedDomains: allowlists?.allowedDomains ?? null,
       allowedAddresses: allowlists?.allowedAddresses ?? null,
     };

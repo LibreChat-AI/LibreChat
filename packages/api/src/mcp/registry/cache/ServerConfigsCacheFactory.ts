@@ -8,12 +8,13 @@ export type ServerConfigsCache = ServerConfigsCacheInMemory | ServerConfigsCache
  * Namespace for YAML-loaded app-level MCP configs. When Redis is enabled, uses a single
  * aggregate key instead of per-server keys to avoid the costly SCAN + batch-GET pattern
  * that caused 60s+ stalls under concurrent load (see GitHub #11624, #12408). When Redis is
- * disabled, uses in-memory storage.
+ * disabled, uses in-memory storage. Entries were readable before the namespace said `sealed`, and
+ * a version from then must not take a mark for a credential.
  */
-export const APP_CACHE_NAMESPACE = 'App' as const;
+export const APP_CACHE_NAMESPACE = 'App-sealed' as const;
 
 /** Namespace for admin-defined config-override MCP server inspection results. */
-export const CONFIG_CACHE_NAMESPACE = 'Config' as const;
+export const CONFIG_CACHE_NAMESPACE = 'Config-sealed' as const;
 
 /**
  * Factory for creating the appropriate ServerConfigsCache implementation based on

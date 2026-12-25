@@ -73,6 +73,9 @@ export class Harness {
       ...(this.setup.signIn && {
         identity: { issuer: await this.identity.start(), ca: this.identity.ca },
       }),
+      ...(this.setup.stored && {
+        service: { issuer: await this.identity.start(), ca: this.identity.ca },
+      }),
     };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);

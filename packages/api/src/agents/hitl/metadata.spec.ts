@@ -9,9 +9,10 @@ import {
 } from '~/tools/approval';
 import { buildMCPToolReviewAuthority } from '~/mcp/approval';
 import { createMCPToolApprovalMetadata } from './metadata';
-import { markSecret, withSecretMarks } from '~/mcp/sealed';
 import { buildMCPToolApprovalBinding } from './modes';
+import { withSecretMarks } from '~/mcp/sealed';
 import { createSafeUser } from '~/utils/env';
+import { markSecret } from '~/mcp/mark';
 
 const config = {
   type: 'streamable-http' as const,
