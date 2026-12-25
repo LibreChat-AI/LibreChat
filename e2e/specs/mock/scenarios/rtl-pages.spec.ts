@@ -235,7 +235,7 @@ test('a prompt command keeps its typed text clear of its heading under RTL @scen
   if ((await promptsButton.getAttribute('aria-pressed')) !== 'true') {
     await promptsButton.click();
   }
-  await page.getByRole('button', { name: 'Create Prompt' }).click();
+  await page.getByRole('button', { name: 'New prompt' }).click();
   const dialog = page.getByRole('dialog');
   const input = dialog.getByRole('textbox', { name: 'Command', exact: true });
   await expect(input).toBeVisible();

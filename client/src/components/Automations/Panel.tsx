@@ -452,7 +452,6 @@ function AvailableAutomations({
         canEvents={canCreateEvents}
         canSetup={canSetup}
         connections={connectionChoices}
-        labeled={workspace}
         triggerRef={createTriggerRef}
         onPick={handlePickCreate}
         onConnect={handleConnect}

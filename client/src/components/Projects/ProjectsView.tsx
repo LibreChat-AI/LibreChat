@@ -8,17 +8,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import {
-  Button,
-  Skeleton,
-  EmptyState,
-  FilterInput,
-  TooltipAnchor,
-  labelVariants,
-} from '@librechat/client';
+import { Skeleton, EmptyState, FilterInput, labelVariants } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
@@ -42,6 +34,7 @@ import {
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
 import { useLocalize, useProjectsAccess } from '~/hooks';
@@ -426,33 +419,9 @@ export default function ProjectsView() {
     );
   }
 
-  let action: ReactNode;
-  if (canCreate && workspace) {
-    action = (
-      <Button onClick={() => setIsCreating(true)}>
-        <Plus className="size-4" aria-hidden="true" />
-        {localize('com_ui_new_project')}
-      </Button>
-    );
-  } else if (canCreate) {
-    action = (
-      <TooltipAnchor
-        description={localize('com_ui_new_project')}
-        side="bottom"
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 shrink-0"
-            aria-label={localize('com_ui_new_project')}
-            onClick={() => setIsCreating(true)}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
-    );
-  }
+  const action: ReactNode = canCreate && (
+    <CreateButton label={localize('com_ui_new_project')} onClick={() => setIsCreating(true)} />
+  );
 
   const list = (
     <PanelContent

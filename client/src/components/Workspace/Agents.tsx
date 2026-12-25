@@ -1,15 +1,7 @@
 import { useRef, useId, useState, useEffect, useCallback } from 'react';
-import { Plus } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  Button,
-  Spinner,
-  EmptyState,
-  FilterInput,
-  SectionIcons,
-  TooltipAnchor,
-} from '@librechat/client';
+import { Spinner, EmptyState, FilterInput, SectionIcons } from '@librechat/client';
 import {
   QueryKeys,
   PermissionBits,
@@ -27,6 +19,7 @@ import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import { insertUserName } from '~/utils/name';
+import CreateButton from './CreateButton';
 import { TileGrid, Tile } from './Tile';
 import { cn } from '~/utils';
 
@@ -135,20 +128,9 @@ export default function Agents() {
             the list rather than inside one agent. */}
           {isAdmin && <AgentAdminSettings iconOnly />}
           {canCreate && (
-            <TooltipAnchor
-              description={localize('com_ui_create_new_agent')}
-              side="bottom"
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  aria-label={localize('com_ui_create_new_agent')}
-                  onClick={() => setParams({ agent: 'new' })}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
-              }
+            <CreateButton
+              label={localize('com_ui_agent_new')}
+              onClick={() => setParams({ agent: 'new' })}
             />
           )}
         </WorkspaceActions>

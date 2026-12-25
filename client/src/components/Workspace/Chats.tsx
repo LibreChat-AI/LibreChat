@@ -1,6 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
-import { Button, FilterInput } from '@librechat/client';
+import { FilterInput } from '@librechat/client';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import type { ChatTab } from '~/components/Conversations/chatFilters';
 import {
@@ -16,6 +15,7 @@ import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import CreateButton from './CreateButton';
 import WorkspaceTabs from './Tabs';
 import ChatList from './ChatList';
 
@@ -117,10 +117,7 @@ export default function Chats() {
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
-        <Button onClick={startNewChat}>
-          <Plus className="size-4" aria-hidden="true" />
-          {localize('com_ui_new_chat')}
-        </Button>
+        <CreateButton label={localize('com_ui_new_chat')} onClick={startNewChat} />
       </WorkspaceActions>
       <WorkspaceTabs
         label={localize('com_ui_chats')}

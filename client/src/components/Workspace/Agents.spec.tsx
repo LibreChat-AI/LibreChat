@@ -182,15 +182,13 @@ it('invites creating the first agent when there are none', () => {
   mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
   mount();
   expect(screen.getByText('com_agents_empty_state_heading')).toBeInTheDocument();
-  expect(screen.getAllByRole('button', { name: 'com_ui_create_new_agent' }).length).toBeGreaterThan(
-    0,
-  );
+  expect(screen.getAllByRole('button', { name: 'com_ui_agent_new' }).length).toBeGreaterThan(0);
 });
 it('hands the whole page to the editor, which brings its own bar', () => {
   mount('/workspace/agents?agent=agent_saved');
   expect(screen.getByTestId('editor')).toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_workspace_search_agents')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'com_ui_create_new_agent' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_agent_new' })).not.toBeInTheDocument();
 });
 it('keeps role permissions on the list for admins only', () => {
   mount();
