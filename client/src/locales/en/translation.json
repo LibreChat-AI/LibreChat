@@ -2695,6 +2695,8 @@
   "com_ui_exhibit_address_blocked": "Blocked by {{0}}",
   "com_ui_exhibit_archive_error": "That did not work. Try again.",
   "com_ui_exhibit_archived": "{{0}} was archived.",
+  "com_ui_exhibit_away": "The artifact is closed for now",
+  "com_ui_exhibit_away_info": "It opens again when you are done here, without what was entered or changed in it.",
   "com_ui_exhibit_blank": "This artifact shows nothing",
   "com_ui_exhibit_blocked_one": "{{count}} blocked request",
   "com_ui_exhibit_blocked_other": "{{count}} blocked requests",
