@@ -1,7 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import { PrincipalType } from 'librechat-data-provider';
 import { Client, RetryHandlerOptions } from '@microsoft/microsoft-graph-client';
 import {
   ensureDirectoryPrincipalUser,
+  getDirectoryAuthContext,
   preparePermissionPrincipals,
   DirectoryVerificationError,
   PrincipalPreparationError,
@@ -35,6 +37,49 @@ const createMethods = () => ({
   findUserBySourceId: jest.fn().mockResolvedValue(null),
   findUserByEmail: jest.fn().mockResolvedValue(null),
   createUser: jest.fn().mockResolvedValue('created-user'),
+});
+
+describe('getDirectoryAuthContext', () => {
+  const user = {
+    openidId: 'test-subject',
+    federatedTokens: { access_token: 'access-token', id_token: 'id-token' },
+  };
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+
+  afterEach(() => warn.mockRestore());
+
+  it('uses the federated access token and the OpenID subject', () => {
+    const isEnabled = jest.fn(() => true);
+
+    expect(getDirectoryAuthContext(user, isEnabled)).toEqual({
+      accessToken: 'access-token',
+      sub: 'test-subject',
+    });
+    expect(isEnabled).toHaveBeenCalledWith(user);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no tokens', undefined],
+    ['only an ID token', { id_token: 'id-token' }],
+  ])('returns null and warns without any token when there are %s', (_case, federatedTokens) => {
+    expect(getDirectoryAuthContext({ ...user, federatedTokens }, () => true)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('id-token');
+  });
+
+  it.each([
+    ['the feature is off', user, false],
+    ['there is no user', undefined, true],
+    ['the user has no OpenID subject', { ...user, openidId: undefined }, true],
+  ])('returns null without a warning when %s', (_case, candidate, enabled) => {
+    expect(getDirectoryAuthContext(candidate, () => enabled)).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
 
 describe('ensureDirectoryPrincipalUser', () => {
