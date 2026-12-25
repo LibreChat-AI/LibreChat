@@ -21,7 +21,9 @@ import {
   projectRights,
   useConversationsInfiniteQuery,
   useGetStartupConfig,
+  useProjectRecheck,
   useProjectQuery,
+  useLostProject,
 } from '~/data-provider';
 import {
   formatProjectAddedDate,
@@ -150,6 +152,20 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     },
     projectId,
   );
+  useProjectRecheck(projectId);
+  const followLost = useLostProject();
+  /** A project that was here and now answers not found: deleted, or no longer shared. */
+  const isLost = projectRetry.failed && getProjectErrorStatus(projectError) === 404;
+  useEffect(() => {
+    if (!isLost) {
+      return;
+    }
+    followLost(projectId);
+    queryClient.invalidateQueries([QueryKeys.projects]);
+  }, [isLost, projectId, followLost, queryClient]);
+  /** An edit dialog stays over the page until it is closed, so typed text can still be copied,
+   *  also when the person is no longer an editor. */
+  const editorOf = useRef<string>();
   const { data: startupConfig } = useGetStartupConfig();
   const isRagEnabled = startupConfig?.ragEnabled === true;
   /** A limit of 0 turns the field off for the deployment: no editor, and nothing shown. */
@@ -341,7 +357,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     );
   }
 
-  if (!project) {
+  if (!project || (isLost && !isSettingsOpen && !isInstructionsOpen)) {
     const projectErrorStatus = projectRetry.failed
       ? getProjectErrorStatus(projectError)
       : undefined;
@@ -382,6 +398,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   }
 
   const { canEdit, canShare, canDelete } = projectRights(project);
+  if (canEdit) {
+    editorOf.current = project._id;
+  }
+  const couldEdit = editorOf.current === project._id;
   const instructionsDate = formatProjectAddedDate(project.instructionsAt, locale);
   const hasInstructionText = Boolean(project.instructions?.trim());
   const hasDetailsColumn = hasInstructions || hasFiles;
@@ -453,7 +473,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
         </>
       )}
 
-      {canEdit && (
+      {(canEdit || (couldEdit && isSettingsOpen)) && (
         <ProjectSettingsDialog
           open={isSettingsOpen}
           onOpenChange={handleSettingsOpenChange}
@@ -465,7 +485,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           fallbackTriggerRef={settingsButtonRef}
         />
       )}
-      {canEdit && hasInstructions && (
+      {(canEdit || (couldEdit && isInstructionsOpen)) && hasInstructions && (
         <ProjectInstructionsDialog
           open={isInstructionsOpen}
           onOpenChange={setIsInstructionsOpen}

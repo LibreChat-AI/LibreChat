@@ -1,9 +1,9 @@
 import { RecoilRoot } from 'recoil';
-import { request } from 'librechat-data-provider';
 import userEvent from '@testing-library/user-event';
+import { request, QueryKeys } from 'librechat-data-provider';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
   ConversationListResponse,
   TChatProject,
@@ -11,6 +11,11 @@ import type {
 } from 'librechat-data-provider';
 import ProjectWorkspace from '../ProjectWorkspace';
 import store from '~/store';
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: jest.fn() }),
+}));
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en-US' } }),
@@ -99,9 +104,9 @@ const createQueryClient = () =>
     },
   });
 
-const renderWorkspace = () =>
+const renderWorkspace = (client = createQueryClient()) =>
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
         <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
           <Routes>
@@ -153,6 +158,54 @@ describe('ProjectWorkspace', () => {
   it('formats large conversationCount in the chats heading', async () => {
     renderWorkspace();
     expect(await screen.findByRole('heading', { name: /com_ui_chats/ })).toHaveTextContent('1,284');
+  });
+
+  describe('when another request about the open project is refused', () => {
+    const failure = (status: number) =>
+      Object.assign(new Error('refused'), { isAxiosError: true, response: { status } });
+
+    const refuse = async (client: QueryClient, status: number) => {
+      await act(async () => {
+        await client
+          .fetchQuery([QueryKeys.projectFiles, 'proj-1'], () => Promise.reject(failure(status)))
+          .catch(() => undefined);
+      });
+    };
+
+    const open = async () => {
+      const client = createQueryClient();
+      renderWorkspace(client);
+      await screen.findByRole('heading', { name: 'Architecture' });
+      return client;
+    };
+
+    it('says the project is not found once its lookup says so', async () => {
+      const client = await open();
+      handleProjectRequest = () => Promise.reject(failure(404));
+      await refuse(client, 404);
+      expect(await screen.findByText('com_ui_project_not_found')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Architecture' })).not.toBeInTheDocument();
+    });
+
+    it('drops the editing controls of someone made a viewer', async () => {
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 3 });
+      const client = await open();
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 1 });
+      await refuse(client, 403);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'com_ui_project_settings' }),
+        ).not.toBeInTheDocument(),
+      );
+    });
+
+    it('keeps the project when the server fails', async () => {
+      const client = await open();
+      handleProjectRequest = () => Promise.reject(failure(404));
+      await refuse(client, 500);
+      expect(screen.getByRole('heading', { name: 'Architecture' })).toBeInTheDocument();
+      expect(projectRequests).toHaveLength(1);
+    });
   });
 
   describe('by what the person may do', () => {

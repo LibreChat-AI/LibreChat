@@ -581,6 +581,71 @@ test.describe('chat projects', () => {
     }
   });
 
+  test('an open project page follows a member who is removed, without losing their edit', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(150_000);
+    const name = uniqueName('E2E Removed');
+    const projectId = await createProject(page, name);
+    const token = await getAccessToken(page);
+    const member = getSecondaryE2EUser();
+    await cleanupUser(member);
+    const context = await browser.newContext({
+      baseURL,
+      locale: 'en-US',
+      storageState: { cookies: [], origins: [] },
+    });
+    try {
+      const { email, password } = member;
+      const registered = await context.request.post('/api/auth/register', {
+        data: { name: member.name, email, password, confirm_password: password },
+      });
+      expect(registered.ok()).toBe(true);
+      const { user } = await (
+        await context.request.post('/api/auth/login', { data: { email, password } })
+      ).json();
+      const principal = {
+        type: 'user',
+        id: user.id,
+        name: member.name,
+        email,
+        source: 'local',
+        accessRoleId: 'project_editor',
+      };
+      const share = (updated: object[], removed: object[] = []) =>
+        requestJson(page, {
+          path: `/api/permissions/project/${projectId}`,
+          token,
+          method: 'PUT',
+          body: { updated, removed },
+        });
+      await share([principal]);
+
+      const visitor = await context.newPage();
+      await visitor.goto(`/workspace/projects/${projectId}`);
+      await visitor.getByRole('button', { name: 'Edit instructions' }).click();
+      const dialog = visitor.getByRole('dialog');
+      const typed = `not saved yet ${projectId}`;
+      await dialog.getByRole('textbox').fill(typed);
+
+      await share([], [principal]);
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(dialog.getByRole('textbox')).toHaveValue(typed);
+      await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      /** At once: a missing project is not looked up again and again. */
+      await expect(visitor.getByText('Project not found')).toBeVisible({ timeout: 3000 });
+      await expect(visitor.getByRole('link', { name: new RegExp(escapeRegExp(name)) })).toHaveCount(
+        0,
+      );
+    } finally {
+      await closeContext(context);
+      await cleanupUser(member);
+    }
+  });
+
   test('switches the project via the chip combobox', async ({ page }) => {
     test.setTimeout(90000);
     const nameA = uniqueName('E2E Project A');

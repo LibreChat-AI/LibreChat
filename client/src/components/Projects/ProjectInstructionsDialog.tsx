@@ -99,8 +99,9 @@ export default function ProjectInstructionsDialog({
           }
         },
         onError: (error) => {
+          /** A refused save leaves the typed text, whatever the project turns out to hold now. */
+          keepDraftRef.current = true;
           if (isProjectConflict(error)) {
-            keepDraftRef.current = true;
             void queryClient.invalidateQueries({
               queryKey: [QueryKeys.project, project._id],
               refetchType: 'all',
