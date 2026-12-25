@@ -314,7 +314,10 @@ const SetKeyDialog = ({
             value={expiresAtLabel}
             onChange={handleExpirationChange}
             options={expirationOptions.map((option) => option.label)}
-            sizeClasses="w-[min(11.5625rem,90vw)]"
+            variant="field"
+            className="w-full"
+            triggerClassName="w-full"
+            sameWidth
             portal={false}
           />
           {archiveLabel ? (

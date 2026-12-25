@@ -92,7 +92,7 @@ const BookmarkEditDialog = ({
       <OGDialogTemplate
         title={bookmark ? localize('com_ui_bookmarks_edit') : localize('com_ui_bookmarks_new')}
         showCloseButton={false}
-        className="w-11/12 md:max-w-lg"
+        className="w-11/12 max-w-md"
         main={
           <BookmarkForm
             tags={tags}

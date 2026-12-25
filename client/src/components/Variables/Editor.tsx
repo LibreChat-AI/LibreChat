@@ -176,7 +176,7 @@ export default function VariableEditor({
           showCloseButton={false}
         >
           <OGDialogHeader className="mb-2 pe-14">
-            <OGDialogTitle className="text-start text-2xl font-semibold">{label}</OGDialogTitle>
+            <OGDialogTitle className="text-start">{label}</OGDialogTitle>
           </OGDialogHeader>
           <Textarea
             value={value}

@@ -199,7 +199,7 @@ function Avatar() {
 
       <OGDialogContent className="w-11/12 max-w-md">
         <OGDialogHeader>
-          <OGDialogTitle className="text-lg leading-6 font-medium">
+          <OGDialogTitle>
             {image != null ? localize('com_ui_preview') : localize('com_ui_upload_image')}
           </OGDialogTitle>
         </OGDialogHeader>

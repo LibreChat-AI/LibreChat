@@ -56,6 +56,7 @@ export default function ApiKeys() {
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Admin />
             <Button
+              variant="submit"
               size="sm"
               className="ms-auto h-auto min-h-9 max-w-full text-center whitespace-normal"
               onClick={() => setCreateOpen(true)}

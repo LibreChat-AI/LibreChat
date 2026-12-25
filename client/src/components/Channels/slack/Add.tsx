@@ -282,7 +282,9 @@ export default function Add({
                   };
                   return (
                     <div key={field} className="flex flex-col gap-1">
-                      <Label htmlFor={`${id}-${field}`}>{localize(label)}</Label>
+                      <Label variant="field" htmlFor={`${id}-${field}`}>
+                        {localize(label)}
+                      </Label>
                       {secret ? (
                         <SecretInput {...props} data-lpignore="true" data-1p-ignore="true" />
                       ) : (

@@ -375,7 +375,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
           }
         >
           <OGDialogHeader className="shrink-0 pe-8 pb-2 text-start">
-            <OGDialogTitle className="text-lg leading-7">
+            <OGDialogTitle>
               {localize('com_ui_admin_settings_section', { section: sectionName })}
             </OGDialogTitle>
             {descriptionKey && (
@@ -482,7 +482,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <div className="grid gap-2">
-                  <Label htmlFor={lockoutInputId}>
+                  <Label variant="field" htmlFor={lockoutInputId}>
                     {localize('com_ui_admin_lockout_confirm_label', { role: SystemRoles.ADMIN })}
                   </Label>
                   <Input

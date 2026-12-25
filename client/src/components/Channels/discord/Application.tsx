@@ -114,7 +114,9 @@ export default function Application({
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
+          <Label variant="field" htmlFor={id + '-app'}>
+            {localize('com_ui_discord_app_id')}
+          </Label>
           <Input
             id={id + '-app'}
             {...register('applicationId')}
@@ -126,7 +128,7 @@ export default function Application({
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={id + '-name'}>
+        <Label variant="field" htmlFor={id + '-name'}>
           {localize('com_ui_name')}{' '}
           <span className="text-text-secondary font-normal">{localize('com_ui_optional')}</span>
         </Label>
@@ -139,7 +141,7 @@ export default function Application({
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
-          <Label htmlFor={id + '-token'} className="w-fit">
+          <Label variant="field" htmlFor={id + '-token'} className="w-fit">
             {localize('com_ui_discord_bot_token')}
           </Label>
           {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
@@ -158,7 +160,7 @@ export default function Application({
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
-          <Label htmlFor={id + '-secret'} className="w-fit">
+          <Label variant="field" htmlFor={id + '-secret'} className="w-fit">
             {localize('com_ui_slack_apps_client_secret')}
           </Label>
           {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}

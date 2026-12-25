@@ -928,7 +928,7 @@ function Callback({ url }: { url: string }) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1.5">
-        <Label htmlFor={id} className="w-fit">
+        <Label variant="field" htmlFor={id} className="w-fit">
           {localize('com_ui_discord_oauth_callback')}
         </Label>
         <InfoHoverCard icon="info" text={localize('com_ui_discord_oauth_callback_help')} />

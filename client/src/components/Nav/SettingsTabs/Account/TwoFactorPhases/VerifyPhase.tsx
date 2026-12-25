@@ -48,7 +48,12 @@ export const VerifyPhase: React.FC<VerifyPhaseProps> = ({
           </InputOTPGroup>
         </InputOTP>
       </div>
-      <Button onClick={onNext} disabled={isVerifying || token.length !== 6} className="w-full">
+      <Button
+        variant="submit"
+        onClick={onNext}
+        disabled={isVerifying || token.length !== 6}
+        className="w-full"
+      >
         {localize('com_ui_verify')}
       </Button>
     </div>

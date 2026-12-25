@@ -142,6 +142,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
             </Button>
             <Button
               type="button"
+              variant="submit"
               size="sm"
               disabled={!applicable}
               onClick={() => {
