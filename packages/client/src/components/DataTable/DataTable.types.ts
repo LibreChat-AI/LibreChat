@@ -100,6 +100,8 @@ export interface DataTableProps<TData extends Record<string, unknown>, TValue> {
   className?: string;
   isLoading?: boolean;
   isFetching?: boolean;
+  /** Takes the place of the "no data" message when there are no rows, such as after a failed load. */
+  emptyState?: React.ReactNode;
   config?: DataTableConfig;
   onDelete?: (selectedRows: TData[]) => Promise<void>;
   filterValue?: string;

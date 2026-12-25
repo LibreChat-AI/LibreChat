@@ -23,9 +23,11 @@ import type { SortingState, Updater } from '@tanstack/react-table';
 import type { TableColumn } from '@librechat/client';
 import { formatDate, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useDeleteSharedLinkMutation, useSharedLinksQuery } from '~/data-provider';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import Row from '~/components/Nav/Settings/Row';
+import { LoadError } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -51,14 +53,18 @@ export default function SharedLinks() {
   const [deleteRow, setDeleteRow] = useState<SharedLinkItem | null>(null);
   const [queryParams, setQueryParams] = useState<SharedLinksListParams>(DEFAULT_PARAMS);
 
+  const listQuery = useSharedLinksQuery(queryParams, {
+    enabled: isOpen,
+    staleTime: 0,
+    cacheTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+  });
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isLoading, isFetching } =
-    useSharedLinksQuery(queryParams, {
-      enabled: isOpen,
-      staleTime: 0,
-      cacheTime: 5 * 60 * 1000,
-      refetchOnWindowFocus: false,
-      refetchOnMount: false,
-    });
+    listQuery;
+  const loadError = useLoadFailure(listQuery);
+  const failed = loadError != null;
+  const staleError = useStaleFailure(listQuery);
 
   const handleFilterChange = useCallback((value: string) => {
     setQueryParams((prev) => ({
@@ -310,20 +316,36 @@ export default function SharedLinks() {
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_nav_shared_links')}</OGDialogTitle>
           </OGDialogHeader>
+          {staleError != null && (
+            <LoadError
+              beside
+              title={localize('com_ui_shared_links_load_error')}
+              failure={staleError}
+            />
+          )}
           <VirtualizedDataTable
             columns={columns}
-            data={allLinks}
+            data={failed ? [] : allLinks}
             getRowId={getRowId}
             className="max-h-[60vh] min-h-80 scrollbar-gutter-stable"
-            hasNextPage={hasNextPage}
+            hasNextPage={!failed && hasNextPage}
             isFetchingNextPage={isFetchingNextPage}
-            isFetching={isFetching}
+            isFetching={!failed && isFetching}
             fetchNextPage={handleFetchNextPage}
             sorting={sorting}
             onSortingChange={handleSortingChange}
             onFilterChange={handleFilterChange}
             filterValue={queryParams.search}
-            isLoading={isLoading}
+            isLoading={!failed && isLoading}
+            emptyState={
+              failed ? (
+                <LoadError
+                  title={localize('com_ui_shared_links_load_error')}
+                  failure={loadError}
+                  className="h-auto min-h-0 flex-1"
+                />
+              ) : undefined
+            }
             config={{
               selection: { enableRowSelection: false, showCheckboxes: false },
               skeleton: { count: 6 },

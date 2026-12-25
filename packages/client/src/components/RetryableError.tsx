@@ -142,17 +142,11 @@ export function RetryableError({
             className={cn('min-w-[8rem]', isRetrying && 'opacity-50')}
             aria-describedby={detail ? detailId : undefined}
           >
-            {isRetrying ? (
-              <>
-                {labels.retrying}
-                <LoadingDots />
-              </>
-            ) : (
-              <>
-                <RotateCw className="size-4" aria-hidden={true} />
-                {labels.retry}
-              </>
-            )}
+            <RotateCw
+              className={cn('size-4', isRetrying && 'animate-spin motion-reduce:animate-none')}
+              aria-hidden={true}
+            />
+            {isRetrying ? labels.retrying : labels.retry}
           </Button>
 
           <Reveal open={showReload}>

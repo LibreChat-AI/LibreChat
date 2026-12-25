@@ -38,6 +38,7 @@ import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
+import { LoadError } from '~/components/ui';
 import { isEphemeralAgent } from '~/common';
 
 interface ToolsMarketplaceDialogProps {
@@ -57,7 +58,7 @@ export default function ToolsMarketplaceDialog({
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig } = useAgentPanelContext();
+  const { agentsConfig, catalogFailure } = useAgentPanelContext();
   const uninstallToolCredentials = useUninstallToolCredentials();
 
   /** Skills are excluded here — they have their own picker (`SkillsDialog`). */
@@ -339,15 +340,29 @@ export default function ToolsMarketplaceDialog({
               />
             )}
             <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
-              <MarketplaceCatalog
-                items={filtered}
-                selectedIds={selectedIds}
-                onToggle={handleCardClick}
-                onConfigure={handleConfigure}
-                view={view}
-                favoriteKeys={favoriteKeys}
-                onToggleFavorite={toggleFavorite}
-              />
+              {catalogFailure != null && !catalogFailure.stale && filtered.length === 0 ? (
+                <LoadError title={localize('com_ui_tools_load_error')} failure={catalogFailure} />
+              ) : (
+                <>
+                  {catalogFailure != null && (
+                    <LoadError
+                      beside
+                      className="mb-3"
+                      title={localize('com_ui_tools_load_error')}
+                      failure={catalogFailure}
+                    />
+                  )}
+                  <MarketplaceCatalog
+                    items={filtered}
+                    selectedIds={selectedIds}
+                    onToggle={handleCardClick}
+                    onConfigure={handleConfigure}
+                    view={view}
+                    favoriteKeys={favoriteKeys}
+                    onToggleFavorite={toggleFavorite}
+                  />
+                </>
+              )}
             </div>
           </div>
         </div>
