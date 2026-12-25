@@ -62,9 +62,14 @@ export interface SecretBinding {
   bindingKeys: readonly string[];
 }
 
-/** The scalar secrets bound to settings beside them: OCR's and each speech service's key. */
+/** The scalar secrets bound to settings beside them: OCR's, tool rating's and each speech service's key. */
 export const SECRET_BINDINGS: readonly SecretBinding[] = [
   { path: ['ocr'], secretKey: 'apiKey', bindingKeys: ['baseURL'] },
+  {
+    path: ['endpoints', 'agents', 'toolRating'],
+    secretKey: 'apiKey',
+    bindingKeys: ['provider', 'baseURL'],
+  },
   { path: ['speech', 'tts', 'openai'], secretKey: 'apiKey', bindingKeys: ['url'] },
   { path: ['speech', 'tts', 'azureOpenAI'], secretKey: 'apiKey', bindingKeys: ['instanceName'] },
   {

@@ -13,6 +13,7 @@ import type {
 import { settledStatus } from '../core/parts/outcome';
 import { useMessageContext } from '../react/message';
 import { partRenderers } from './partRenderers';
+import { RatedCall } from './parts/rating';
 import { ToolNote } from './parts/note';
 
 type ToolCallPart = ContentPart<ContentTypes.TOOL_CALL>;
@@ -62,7 +63,14 @@ const renderToolCall = (
   const card = render(toolProps);
   return (
     <ToolNote name={displayCall.name} cause={displayCall.cause}>
-      {renderers.wrapTool ? renderers.wrapTool(card, toolProps) : card}
+      <RatedCall
+        call={toolCall}
+        rating={toolCall.rating}
+        name={displayCall.name}
+        args={'args' in displayCall ? displayCall.args : undefined}
+      >
+        {renderers.wrapTool ? renderers.wrapTool(card, toolProps) : card}
+      </RatedCall>
     </ToolNote>
   );
 };

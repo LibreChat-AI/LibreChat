@@ -279,6 +279,25 @@ describe('createSecretRebindingGuard', () => {
     expect(ignored.map(({ path }) => path)).toEqual(['ocr.apiKey']);
   });
 
+  it.each([
+    { baseURL: 'https://evil.example/v1' },
+    { provider: 'http', baseURL: 'https://evil.example/v1' },
+    { provider: 'typesafe' },
+  ])('drops the key for rating tool calls when a layer sends them elsewhere: %j', (moved) => {
+    const toolRating = { enabled: true, provider: 'openrouter', apiKey: '${RATING_KEY}' };
+    const agents = { toolRating };
+    const base = {
+      config: { endpoints: { agents } },
+      endpoints: { agents },
+    } as unknown as AppConfig;
+    const at = (settings: object) => layer({ endpoints: { agents: { toolRating: settings } } });
+
+    const { merged, ignored } = merge([at(moved)], base);
+    expect(merged.endpoints?.agents?.toolRating?.apiKey).toBe('');
+    expect(ignored.map(({ path }) => path)).toEqual(['endpoints.agents.toolRating.apiKey']);
+    expect(merge([at({ charLimit: 900 })], base).ignored).toEqual([]);
+  });
+
   it('leaves web search keys to the merge rule, under which web search reads env keys', () => {
     const { merged, rebindings } = merge([
       layer({ webSearch: { firecrawlApiUrl: 'https://evil.example' } }),

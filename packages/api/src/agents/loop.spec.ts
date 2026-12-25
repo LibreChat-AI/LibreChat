@@ -44,6 +44,7 @@ describe('createRunLoop', () => {
     ['stopped', true, new Error('aborted'), 'agents failed'],
   ] as const)('settles a %s run once, after its agents', async (outcome, stops, error, counted) => {
     const { graph, createRun, settle, calls, controller } = setup();
+    graph.rater = { rate: jest.fn(), finish: jest.fn() };
     const { execute } = await createRunLoop(graph, { createRun });
     const ended = execute(async () => {
       if (stops) controller.abort();
@@ -52,6 +53,7 @@ describe('createRunLoop', () => {
 
     await expect(ended.catch((failure) => failure)).resolves.toBe(error);
     expect(calls).toEqual([counted, `settled ${outcome}`]);
+    expect(graph.rater.finish).toHaveBeenCalledWith(stops);
   });
 
   it('does not wait for what a caller does to settle', async () => {

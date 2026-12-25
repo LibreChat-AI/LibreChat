@@ -8,6 +8,7 @@ export * from './chat/context';
 export * from './chat/late';
 export * from './chat/memories';
 export * from './chat/origin';
+export * from './chat/rating';
 export * from './chat/state';
 export * from './chat/steer';
 export * from './chat/usage';

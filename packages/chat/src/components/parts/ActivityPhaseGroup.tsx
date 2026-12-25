@@ -39,8 +39,10 @@ import { HeaderActionSlotContext } from './slot';
 import { AttachmentGroup } from './Attachment';
 import { getSourceDomains } from './sources';
 import SearchVerticals from './verticals';
+import { useCallMarks } from './rating';
 import PhaseLabel from './PhaseLabel';
 import { useFoldParts } from './fold';
+import CallMarks from './CallMarks';
 import { QuietNote } from './note';
 
 type ActivityPhasePart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
@@ -456,19 +458,24 @@ export default function ActivityPhaseGroup({
 
   /** One click to the error from a closed card: open the card the way a
    *  toggle would, then ask every failed row below to open its own panel. */
-  const handleRevealFailed = useCallback(() => {
-    userOverrideRef.current = true;
-    cancelEntranceRef.current?.();
-    cancelEntranceRef.current = null;
-    mountBody();
-    setIsSettled(true);
-    if (!isExpanded) {
-      onExpansionChange?.(true);
-      setIsExpanded(true);
-      report?.({ kind: 'group', open: true, parts: held.current ?? [] });
-    }
-    requestReveal();
-  }, [mountBody, isExpanded, onExpansionChange, requestReveal, report]);
+  const openCalls = useCallback(
+    (target?: string) => {
+      userOverrideRef.current = true;
+      cancelEntranceRef.current?.();
+      cancelEntranceRef.current = null;
+      mountBody();
+      setIsSettled(true);
+      if (!isExpanded) {
+        onExpansionChange?.(true);
+        setIsExpanded(true);
+        report?.({ kind: 'group', open: true, parts: held.current ?? [] });
+      }
+      requestReveal(target);
+    },
+    [mountBody, isExpanded, onExpansionChange, requestReveal, report],
+  );
+  const handleRevealFailed = useCallback(() => openCalls(), [openCalls]);
+  const marks = useCallMarks(outcomeParts, attachmentsById);
 
   /** An open card is titled by its stable label: the rows themselves carry
    *  the live line now, and a header that kept tickering above them would
@@ -621,6 +628,7 @@ export default function ActivityPhaseGroup({
               aria-hidden="true"
             />
           </button>
+          <CallMarks marks={marks} onOpen={openCalls} />
           <FailedRevealPill count={failedCount} total={toolCount} onReveal={handleRevealFailed} />
           <span ref={setActionSlot} className="flex shrink-0 items-center empty:hidden" />
         </div>

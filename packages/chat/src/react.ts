@@ -234,6 +234,7 @@ export type {
   MarkdownVariant,
   MessageCopyInput,
   MessageFeedbackWrite,
+  RatingAccept,
   MessageFeedbackEvents,
   ForkPreferences,
   ForkConversation,

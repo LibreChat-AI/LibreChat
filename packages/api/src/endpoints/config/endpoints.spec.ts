@@ -319,6 +319,28 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.agents]).not.toHaveProperty('sdkRuntimes');
     });
 
+    it('sends nothing about the service that rates tool calls', async () => {
+      const toolRating = {
+        enabled: true,
+        provider: 'typesafe',
+        apiKey: 'private-rating-key',
+        apiKeyPreview: 'private-rating-preview',
+        baseURL: 'https://private-rating.example.com',
+      };
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest
+          .fn()
+          .mockResolvedValue(appConfig({ endpoints: { [EModelEndpoint.agents]: { toolRating } } })),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+
+      expect(result).toHaveProperty(EModelEndpoint.agents);
+      expect(JSON.stringify(result)).not.toMatch(/toolRating|private-rating/);
+    });
+
     it('tells the client that agents are served over A2A only with both switches on', async () => {
       const read = async (a2a: boolean, background: boolean) => {
         const remoteApi = {

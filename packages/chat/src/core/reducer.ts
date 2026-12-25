@@ -11,6 +11,7 @@ import {
   applyToolCallsStep,
   applyReasoningDelta,
   applySummarizeDelta,
+  applyToolRating,
   applyToolCallCompleted,
   isSkillAuthoringToolCall,
 } from './steps';
@@ -271,6 +272,20 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
 
   if (event.event === StepEvents.ON_RUN_STEP_CLOSED) {
     applyRunStepClosedTiming({ state, data: event.data, ctx, merge, editPrefixOffset });
+    return effects;
+  }
+
+  if (event.event === StepEvents.ON_TOOL_RATING) {
+    const { id, rating } = event.data;
+    const runStep = state.steps.get(id);
+    const responseMessageId = resolveResponseId(submission, runStep?.runId);
+    const response = state.messages.get(responseMessageId);
+    const updated =
+      runStep && response && applyToolRating(response, runStep, rating, editPrefixOffset);
+    if (updated) {
+      state.messages.set(responseMessageId, updated);
+      merge(updated, responseMessageId);
+    }
     return effects;
   }
 

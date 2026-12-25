@@ -12,6 +12,7 @@ const {
   requirePlayground,
   sendHistoryReadError,
   handleMessageEdit,
+  createAcceptRatingHandler,
   GenerationJobManager,
   countTokens,
   exportBrowserFeedback,
@@ -562,6 +563,12 @@ const messageEditDeps = {
 };
 router.put('/:conversationId/:messageId', messageMutationMiddleware, (req, res) =>
   handleMessageEdit(req, res, messageEditDeps),
+);
+
+router.put(
+  '/:conversationId/:messageId/rating',
+  messageMutationMiddleware,
+  createAcceptRatingHandler({ acceptToolRating: db.acceptToolRating, retentionStore }),
 );
 
 router.put(

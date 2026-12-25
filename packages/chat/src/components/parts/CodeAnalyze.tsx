@@ -6,6 +6,7 @@ import { useToolExpansion } from '../../react/parts/disclosure';
 import useProgress from '../../react/parts/useProgress';
 import MarkdownLite from '../markdown/Lite';
 import ProgressText from './ProgressText';
+import { RowNote } from './rating';
 
 export interface CodeAnalyzeProps {
   initialProgress: number;
@@ -73,6 +74,7 @@ export default function CodeAnalyze({
           }
         />
       </div>
+      <RowNote open={showCode && phase === 'completed'} />
       {showCode && (
         <div className="code-analyze-block bg-surface-code mt-0.5 mb-3 overflow-hidden rounded-xl">
           <MarkdownLite content={code ? `\`\`\`python\n${code}\n\`\`\`` : ''} />

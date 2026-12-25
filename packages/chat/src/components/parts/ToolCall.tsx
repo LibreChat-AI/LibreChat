@@ -30,6 +30,7 @@ import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
+import { RowNote, useRatedCall } from './rating';
 import { AttachmentGroup } from './Attachment';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
@@ -332,7 +333,9 @@ export default function ToolCall({
     },
     [expandRef],
   );
-  useFailedReveal(bare && phase === 'failed', revealBareFailure);
+  const callId = useRatedCall()?.key;
+  const isAsked = useCallback((target: string) => bare && target === callId, [bare, callId]);
+  useFailedReveal(bare && phase === 'failed', revealBareFailure, isAsked);
 
   const { shouldRenderBody, mountBody, handleTransitionEnd } = useLazyCollapseBody(showInfo);
 
@@ -575,6 +578,7 @@ export default function ToolCall({
           />
         </div>
       )}
+      <RowNote open={showInfo && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

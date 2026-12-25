@@ -1,9 +1,15 @@
 import { ContentTypes } from '@librechat/agents';
 import { ContentTypes as PartTypes } from 'librechat-data-provider';
-import type { ToolCause, SubagentIdentity, TMessageContentParts } from 'librechat-data-provider';
+import type {
+  ToolCause,
+  ToolRating,
+  SubagentIdentity,
+  TMessageContentParts,
+} from 'librechat-data-provider';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
   responseCauses,
+  responseRatings,
   responseSummary,
   responseSubagents,
   responseContextMeta,
@@ -461,10 +467,11 @@ describe('how a run counted and shortened its context', () => {
   });
 });
 
-describe('why the calls of a run gave no result', () => {
-  const reply = (id: string, cause?: ToolCause) => {
+describe('how the calls of a run ended', () => {
+  const reply = (id: string, cause?: ToolCause, rating?: ToolRating) => {
     const value = response([call(id + '-item', id), result(id + '-result', id, '[]')], 1, '0.1');
     if (cause) value[responseCauses] = new Map([[id, cause]]);
+    if (rating) value[responseRatings] = new Map([[id, rating]]);
     return value;
   };
   const restore = (from: Response) => {
@@ -484,6 +491,20 @@ describe('why the calls of a run gave no result', () => {
     const whole = combineResponseSegments(paused, reply('second', 'timeout'), 'resume');
     expect(causes(whole)).toEqual(['empty', 'timeout']);
     expect(JSON.stringify(whole)).not.toContain('timeout');
+  });
+
+  it('keeps the ratings with their calls in the same way', () => {
+    const paused = restore(reply('first', undefined, { verdict: 'yes', probability: 0.9 }));
+    const resumed = reply('second', undefined, { verdict: 'no', reason: 'wrong_target' });
+    const whole = combineResponseSegments(paused, resumed, 'resume');
+    const ratings = projectResponseMessage(whole).content.map((part) =>
+      'tool_call' in part ? part.tool_call?.rating : undefined,
+    );
+    expect(ratings).toEqual([
+      { verdict: 'yes', probability: 0.9 },
+      { verdict: 'no', reason: 'wrong_target' },
+    ]);
+    expect(JSON.stringify(whole)).not.toContain('verdict');
   });
 
   it('is absent for a call that gave one', () => {

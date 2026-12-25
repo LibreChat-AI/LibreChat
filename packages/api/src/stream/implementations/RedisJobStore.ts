@@ -11,7 +11,7 @@ import {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
-import type { Agents, ToolCause } from 'librechat-data-provider';
+import type { Agents, ToolCause, ToolRatingEvent } from 'librechat-data-provider';
 import type { StandardGraph } from '@librechat/agents';
 import type { Redis, Cluster } from 'ioredis';
 import type {
@@ -5222,6 +5222,16 @@ export class RedisJobStore implements IJobStoreV2 {
           if (durationMs != null) {
             part.tool_call.runStepDurationMs = durationMs;
           }
+        }
+        continue;
+      }
+
+      if (event.event === StepEvents.ON_TOOL_RATING) {
+        const { id, rating } = event.data as ToolRatingEvent;
+        const index = replayedStepIndices.get(id);
+        const part = index != null ? contentParts[index] : undefined;
+        if (part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
+          part.tool_call.rating = rating;
         }
         continue;
       }

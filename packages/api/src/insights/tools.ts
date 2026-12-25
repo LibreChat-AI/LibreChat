@@ -1,5 +1,6 @@
 import { GraphEvents, Constants as SdkConstants } from '@librechat/agents';
 import {
+  StepEvents,
   Tools,
   Constants,
   UNKNOWN_TOOL,
@@ -9,7 +10,9 @@ import {
   isMemoryFailureOutput,
 } from 'librechat-data-provider';
 import type { ToolCallRequest, ToolExecuteResult, EventHandler } from '@librechat/agents';
-import type { ToolCause } from 'librechat-data-provider';
+import type { ToolCause, ToolRatingEvent } from 'librechat-data-provider';
+import type { RatedCall } from '~/agents/rating/evidence';
+import type { ToolRater } from '~/agents/rating/rater';
 import type { TurnUsage } from './record';
 import { isInterruptedToolResult } from '~/agents/steering/tools';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
@@ -242,9 +245,17 @@ function subagentCause(output: string): ToolCause | undefined {
 
 type Handlers = Record<string, EventHandler>;
 
+/** The SDK does not know this event, so its own type of a handler has no payload for it. */
+interface RatingHandler {
+  handle(event: string, data: Data | ToolRatingEvent, ...rest: Rest): void | Promise<void>;
+}
+type HandlerArgs = Parameters<EventHandler['handle']>;
+type Data = HandlerArgs[1];
+type Rest = [HandlerArgs[2], HandlerArgs[3]];
+
 function isCompletedStep(
   data: unknown,
-): data is { result: { id?: string; tool_call: { name?: string; output?: unknown } } } {
+): data is { result: { id?: string; tool_call: Partial<Omit<RatedCall, 'stepId'>> } } {
   if (data == null || typeof data !== 'object' || !('result' in data)) return false;
   const { result } = data;
   return (
@@ -259,15 +270,20 @@ function isClosedStep(data: unknown): data is { id: string } {
 /**
  * Adds the cause of a call to the event that closes its step, which the chat, a stored message and
  * the Agents API all read. The SDK runs a `subagent` call itself, so how that one ended is seen
- * only when its step completes.
+ * only when its step completes. A call that gave a result is then rated, if the run has a rater.
+ * The rating event is LibreChat's own: its handler stays here, since a remote SDK runtime refuses a
+ * run that names an event it does not know.
  */
 export function reportCauses(
-  handlers: Handlers | undefined,
+  given: Handlers | undefined,
   execute: EventHandler | undefined,
   signal?: AbortSignal,
+  rater?: ToolRater,
 ): Handlers | undefined {
+  if (!given) return;
+  const { [StepEvents.ON_TOOL_RATING]: own, ...handlers } = given;
   const track = execute && tracks.get(execute);
-  if (!handlers || !track) return handlers;
+  if (!track) return handlers;
   const { causes, usage } = track;
 
   const complete = (data: unknown): void => {
@@ -282,6 +298,22 @@ export function reportCauses(
     keep(causes, id, cause);
     usage?.tool(name, cause);
   };
+  const rating: RatingHandler | undefined = own;
+  /** The results to rate, by step, until that step closes. */
+  const results = new Map<string, RatedCall | undefined>();
+  const collect = (data: unknown): void => {
+    if (!rater || !rating || !isCompletedStep(data)) return;
+    const { id: stepId, tool_call } = data.result;
+    const { name } = tool_call;
+    if (!stepId || !name) return;
+    results.set(stepId, results.has(stepId) ? undefined : { ...tool_call, name, stepId });
+  };
+  /** Follows the close of the step, so neither the run nor the model's next turn waits for it. */
+  const rate = (call: RatedCall, ...rest: Rest): void => {
+    void rater?.rate(call, (found) =>
+      rating?.handle(StepEvents.ON_TOOL_RATING, { id: call.stepId, rating: found }, ...rest),
+    );
+  };
   const close = <T>(data: T): T => {
     if (!isClosedStep(data)) return data;
     const cause = causes.get(data.id);
@@ -294,6 +326,7 @@ export function reportCauses(
     reporting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
       handle(event, data, metadata, graph) {
         complete(data);
+        collect(data);
         return completed.handle(event, data, metadata, graph);
       },
     };
@@ -301,7 +334,15 @@ export function reportCauses(
   const closed = handlers[GraphEvents.ON_RUN_STEP_CLOSED];
   if (closed) {
     reporting[GraphEvents.ON_RUN_STEP_CLOSED] = {
-      handle: (event, data, metadata, graph) => closed.handle(event, close(data), metadata, graph),
+      async handle(event, data, metadata, graph) {
+        const id = isClosedStep(data) ? data.id : '';
+        const result = results.get(id);
+        results.delete(id);
+        /** A call without a cause gave a result, and only a result can be rated. */
+        const call = causes.has(id) && !causes.get(id) ? result : undefined;
+        await closed.handle(event, close(data), metadata, graph);
+        if (call) rate(call, metadata, graph);
+      },
     };
   }
   const update = handlers[GraphEvents.ON_SUBAGENT_UPDATE];

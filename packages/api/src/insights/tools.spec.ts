@@ -1,12 +1,14 @@
-import { UNKNOWN_TOOL } from 'librechat-data-provider';
 import { Constants, GraphEvents, createToolSearch } from '@librechat/agents';
+import { StepEvents, ContentTypes, UNKNOWN_TOOL } from 'librechat-data-provider';
 import type {
   EventHandler,
   ToolCallRequest,
   ToolExecuteResult,
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
+import type { TMessageContentParts } from 'librechat-data-provider';
 import type { ToolExecuteOptions } from '~/agents/handlers';
+import type { ToolRater } from '~/agents/rating/rater';
 import { createMemoryTool, createDeleteMemoryTool } from '~/agents/memory';
 import { createAttachedWorkspaceBashTool } from '~/code/command';
 import { SteerToolInterrupt } from '~/agents/steering/tools';
@@ -14,6 +16,7 @@ import { createToolExecuteHandler } from '~/agents/handlers';
 import { WorkspaceToolHttpError } from '~/code/workspace';
 import { reportCauses, settleSubagent } from './tools';
 import { createBatchLoader } from '~/agents/batch';
+import { stampToolRating } from './rating';
 import { createTurnUsage } from './record';
 
 const later = () => new Promise((resolve) => setImmediate(resolve));
@@ -450,6 +453,92 @@ describe('the cause on the event that closes a step', () => {
       { id: 'step-list', status: 'completed', cause: 'empty' },
       { id: 'step-find', status: 'completed' },
       { id: 'step-nobody_has', status: 'completed', cause: 'unstarted' },
+    ]);
+  });
+
+  it('sends a rating after the close, only for a call that gave a result', async () => {
+    const rater: ToolRater = {
+      rate: jest.fn(async (_call, show) => void show({ verdict: 'yes', probability: 0.97 })),
+      finish: jest.fn(),
+    };
+    const execute = handlerFor(undefined, { find: returns('Found it'), list: returns('[]') });
+    const seen: unknown[] = [];
+    const handle = (event: string, data: unknown) => void seen.push([event, data]);
+    const handlers = reportCauses(
+      {
+        [GraphEvents.ON_RUN_STEP_COMPLETED]: { handle: () => undefined },
+        [GraphEvents.ON_RUN_STEP_CLOSED]: { handle },
+        [StepEvents.ON_TOOL_RATING]: { handle },
+      },
+      execute,
+      undefined,
+      rater,
+    )!;
+    await run(execute, [
+      { name: 'list', stepId: 'step-list' },
+      { name: 'find', stepId: 'step-find' },
+    ]);
+    const close = (id: string) =>
+      handlers[GraphEvents.ON_RUN_STEP_CLOSED].handle(GraphEvents.ON_RUN_STEP_CLOSED, {
+        id,
+      } as never);
+    const call = { name: 'find', args: '{"intent":"Finding it"}', output: 'Found it' };
+    for (const name of ['list', 'find']) {
+      handlers[GraphEvents.ON_RUN_STEP_COMPLETED].handle(GraphEvents.ON_RUN_STEP_COMPLETED, {
+        result: { id: 'step-' + name, tool_call: { ...call, id: 'call-' + name, name } },
+      } as never);
+      await close('step-' + name);
+    }
+    await close('step-find');
+    expect(rater.rate).toHaveBeenCalledTimes(1);
+    expect(rater.rate).toHaveBeenCalledWith(
+      { ...call, id: 'call-find', stepId: 'step-find' },
+      expect.any(Function),
+    );
+    expect(seen.map((entry) => (entry as [string])[0])).toEqual([
+      GraphEvents.ON_RUN_STEP_CLOSED,
+      GraphEvents.ON_RUN_STEP_CLOSED,
+      StepEvents.ON_TOOL_RATING,
+      GraphEvents.ON_RUN_STEP_CLOSED,
+    ]);
+    expect(seen.slice(2, 3)).toEqual([
+      [
+        StepEvents.ON_TOOL_RATING,
+        { id: 'step-find', rating: { verdict: 'yes', probability: 0.97 } },
+      ],
+    ]);
+  });
+
+  it.each([
+    ['with its own tools', handlerFor(undefined, {})],
+    ['without tools', undefined],
+  ])('names no event to the SDK that a remote runtime refuses, %s', (_name, execute) => {
+    const handle = () => undefined;
+    const handlers = reportCauses(
+      {
+        [GraphEvents.ON_RUN_STEP_CLOSED]: { handle },
+        [StepEvents.ON_TOOL_RATING]: { handle },
+      },
+      execute,
+    );
+    expect(Object.keys(handlers ?? {})).toEqual([GraphEvents.ON_RUN_STEP_CLOSED]);
+  });
+
+  it('keeps a rating on the part of its call', () => {
+    const call = (id: string): TMessageContentParts => ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id, name: 'find', args: '' },
+    });
+    const contentParts = [call('one'), call('two')];
+    const stepMap = new Map([['step', { index: 1 }]]);
+    stampToolRating({ contentParts, stepMap }, { id: 'step', rating: { verdict: 'yes' } });
+    stampToolRating({ contentParts, stepMap }, { id: 'other', rating: { verdict: 'no' } });
+    expect(contentParts).toEqual([
+      call('one'),
+      {
+        type: 'tool_call',
+        tool_call: { id: 'two', name: 'find', args: '', rating: { verdict: 'yes' } },
+      },
     ]);
   });
 

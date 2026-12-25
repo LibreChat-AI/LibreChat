@@ -448,6 +448,29 @@ describe('GET /api/config', () => {
       expect(response.body).toEqual({ error: 'Failed to load startup config' });
     });
 
+    it.each([
+      ['a signed-in person', mockUser],
+      ['an unauthenticated caller', null],
+    ])('should send %s nothing about the service that rates tool calls', async (_who, user) => {
+      const toolRating = {
+        enabled: true,
+        provider: 'typesafe',
+        apiKey: 'private-rating-key',
+        apiKeyPreview: 'private-rating-preview',
+        baseURL: 'https://private-rating.example.com',
+      };
+      mockGetAppConfig.mockResolvedValue({
+        ...baseAppConfig,
+        endpoints: { agents: { toolRating } },
+        config: { endpoints: { agents: { toolRating } } },
+      });
+
+      const response = await request(createApp(user)).get('/api/config');
+
+      expect(response.statusCode).toBe(200);
+      expect(response.text).not.toMatch(/toolRating|private-rating/);
+    });
+
     it('should not expose endpointsDropParamsMap to unauthenticated callers', async () => {
       mockGetAppConfig.mockResolvedValue({
         ...baseAppConfig,

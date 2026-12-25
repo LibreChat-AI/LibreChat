@@ -23,6 +23,8 @@ import type { MemoExoticComponent } from 'react';
  */
 export type FailedReveal = {
   tick: number;
+  /** The one call asked for. Absent when the request is for every failed one. */
+  target?: string;
   /** One row per request takes scroll and focus: the first failed row in
    *  document order to ask. Every other failed row still opens its panel.
    *  Null outside any provider. */
@@ -48,15 +50,15 @@ export const FailedRevealContext: React.Context<FailedReveal> = createContext<Fa
  */
 export function useFailedRevealTrigger(ready: boolean): {
   value: FailedReveal;
-  requestReveal: () => void;
+  requestReveal: (target?: string) => void;
 } {
   const outer = useContext(FailedRevealContext);
-  const [tick, setTick] = useState(0);
-  const [pending, setPending] = useState(false);
+  const [{ tick, target }, setRequest] = useState<{ tick: number; target?: string }>({ tick: 0 });
+  const [pending, setPending] = useState<{ target?: string } | null>(null);
   const claimedRef = useRef(false);
-  const requestReveal = useCallback(() => {
+  const requestReveal = useCallback((wanted?: string) => {
     claimedRef.current = false;
-    setPending(true);
+    setPending({ target: wanted });
   }, []);
   const ownClaim = useCallback(() => {
     if (claimedRef.current) {
@@ -69,11 +71,11 @@ export function useFailedRevealTrigger(ready: boolean): {
     if (!pending || !ready) {
       return;
     }
-    setPending(false);
-    setTick((previous) => previous + 1);
+    setPending(null);
+    setRequest((previous) => ({ tick: previous.tick + 1, target: pending.target }));
   }, [pending, ready]);
   const claimFocus = outer.claimFocus ?? ownClaim;
-  const value = useMemo(() => ({ tick, claimFocus }), [tick, claimFocus]);
+  const value = useMemo(() => ({ tick, target, claimFocus }), [tick, target, claimFocus]);
   return { value, requestReveal };
 }
 
@@ -85,19 +87,21 @@ export function useFailedRevealTrigger(ready: boolean): {
  */
 export function useFailedReveal(
   hasFailure: boolean,
-  onReveal: (claimFocus: () => boolean) => void,
+  onReveal: (claimFocus: () => boolean, target?: string) => void,
+  /** Whether a request for one call means this consumer. */
+  holds?: (target: string) => boolean,
 ): void {
-  const { tick, claimFocus } = useContext(FailedRevealContext);
+  const { tick, target, claimFocus } = useContext(FailedRevealContext);
   const seenRef = useRef(tick);
   useEffect(() => {
     if (tick === seenRef.current) {
       return;
     }
     seenRef.current = tick;
-    if (hasFailure) {
-      onReveal(claimFocus ?? (() => true));
+    if (target == null ? hasFailure : holds?.(target) === true) {
+      onReveal(claimFocus ?? (() => true), target);
     }
-  }, [tick, hasFailure, onReveal, claimFocus]);
+  }, [tick, target, hasFailure, onReveal, claimFocus, holds]);
 }
 
 /**

@@ -18,6 +18,7 @@ import SkillLearning from './SkillLearning';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
+import { RowNote } from './rating';
 
 type FileAuthoringToolName = 'create_file' | 'edit_file';
 
@@ -249,6 +250,7 @@ export default function FileAuthoringCall({
           />
         </div>
       )}
+      <RowNote open={showCode && phase === 'completed'} />
       {skillLearning && phase !== 'failed' && phase !== 'cancelled' && (
         <SkillLearning stamp={skillLearning} />
       )}

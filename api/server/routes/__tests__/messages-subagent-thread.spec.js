@@ -14,6 +14,7 @@ jest.mock('@librechat/api', () => ({
   handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createAcceptRatingHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
   withMessageToolCallPreviews: (_req, message) => message,
   withoutServerRecords: jest.fn((message) => message),

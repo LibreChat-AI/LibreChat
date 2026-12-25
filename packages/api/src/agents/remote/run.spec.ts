@@ -1,4 +1,5 @@
 import { createServer } from 'http';
+import { StepEvents } from 'librechat-data-provider';
 import { GraphEvents, StepTypes } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
@@ -8,6 +9,7 @@ import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { CodeExecutionContext } from '../execution';
 import type { RemoteRunSetup } from './setup';
+import type { createRun } from '../run';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { createSubagentUsageSink, recordFallbackTokenUsage } from '../usage';
@@ -623,6 +625,51 @@ describe('createRemoteRun', () => {
     expect(forwarded).toHaveBeenCalledTimes(4);
   });
 
+  it('rates only the first of two calls with the same id, whose result the answer keeps', async () => {
+    let input: Parameters<typeof createRun>[0] | undefined;
+    const rater = { rate: jest.fn(async () => undefined), finish: jest.fn() };
+    const run = await createRemoteRun(
+      {
+        ...createStep(),
+        rater,
+        messages: [new HumanMessage('Look both up')],
+        handlers: {},
+        collectedUsage: [],
+        settleUsage: jest.fn(async () => undefined),
+      },
+      createServices(),
+      {
+        createRun: async (params) => {
+          input = params;
+          return { processStream: async () => undefined } as unknown as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 1,
+      },
+    );
+    await run.execute();
+    const emit = (event: string, data: unknown) =>
+      input?.customHandlers?.[event]?.handle(event, data as never);
+    const call = { id: 'call_0', name: 'find', args: '{}' };
+    const rated = { ...call, output: 'Found it' };
+    ['first', 'second'].forEach((id, index) => {
+      const stepDetails = { type: StepTypes.TOOL_CALLS, tool_calls: [call] };
+      emit(GraphEvents.ON_RUN_STEP, { id, index, stepDetails });
+      const result = { id, index, type: 'tool_call', tool_call: { ...rated, progress: 1 } };
+      emit(GraphEvents.ON_RUN_STEP_COMPLETED, { result });
+    });
+    const show = jest.fn();
+    await input?.rater?.rate({ ...rated, stepId: 'second' }, show);
+    await input?.rater?.rate({ ...rated, stepId: 'first' }, show);
+    expect(rater.rate.mock.calls).toEqual([[{ ...rated, stepId: 'first' }, show]]);
+
+    emit(GraphEvents.ON_RUN_STEP_CLOSED, { id: 'second', status: 'completed', cause: 'failed' });
+    expect(run.readCauses().size).toBe(0);
+  });
+
   it('stamps failed ON_RUN_STEP_CLOSED status onto collected tool parts and updates preview tasks', async () => {
     let customHandlers: RemoteRunParams['handlers'] | undefined;
     const snapshots: Array<ReturnType<typeof answerTasks>> = [];
@@ -685,6 +732,11 @@ describe('createRemoteRun', () => {
       cause: 'empty',
     } as never);
     expect([...run.readCauses()]).toEqual([['tc-1', 'empty']]);
+    customHandlers?.[StepEvents.ON_TOOL_RATING]?.handle(StepEvents.ON_TOOL_RATING, {
+      id: 'step-other',
+      rating: { verdict: 'no' },
+    } as never);
+    expect(run.readRatings().size).toBe(0);
     expect(snapshots[snapshots.length - 1]).toEqual([
       { id: 'tc-1', name: 'query_logs', status: 'complete' },
       { id: 'tc-2', name: 'fetch_metrics', status: 'error' },

@@ -1859,7 +1859,7 @@ function isAzureGroupPath(segments: readonly string[]): boolean {
 /** Sections whose keys sit beside their own destination: OCR's and each speech service's. */
 const SCALAR_BOUND_SECTIONS = new Set<string>(['ocr', 'speech']);
 
-/** Whether a path names an OCR or speech key itself, or its preview: removing it moves nothing. */
+/** Whether a path names such a key itself, or its preview: removing it moves nothing. */
 function isScalarSecretPath(segments: readonly string[]): boolean {
   return SECRET_BINDINGS.some(
     ({ path, secretKey }) =>
@@ -1871,7 +1871,8 @@ function isScalarSecretPath(segments: readonly string[]): boolean {
 
 /**
  * Whether a path holds a key bound to the destination beside it, or that destination: OCR,
- * speech, or a custom endpoint (and `endpoints` whole). The key itself is not such a path.
+ * speech, tool rating, or a custom endpoint (and `endpoints` whole). The key itself is not such
+ * a path.
  */
 function isBoundKeyPath(segments: readonly string[]): boolean {
   if (isScalarSecretPath(segments)) {
@@ -1879,7 +1880,11 @@ function isBoundKeyPath(segments: readonly string[]): boolean {
   }
   return (
     SCALAR_BOUND_SECTIONS.has(segments[0]) ||
-    (segments[0] === 'endpoints' && (segments.length === 1 || segments[1] === 'custom'))
+    (segments[0] === 'endpoints' &&
+      (segments.length === 1 ||
+        segments[1] === 'custom' ||
+        (segments[1] === EModelEndpoint.agents &&
+          (segments.length === 2 || segments[2] === 'toolRating'))))
   );
 }
 
