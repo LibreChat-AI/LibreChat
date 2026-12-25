@@ -226,7 +226,7 @@ export default function Add({
             saved.length ? 'com_ui_slack_apps_in_use_hint' : 'com_ui_slack_apps_empty_hint',
           )}
           action={
-            <Button ref={addRef} type="button" disabled={disabled} onClick={open}>
+            <Button ref={addRef} type="button" variant="submit" disabled={disabled} onClick={open}>
               {label}
             </Button>
           }

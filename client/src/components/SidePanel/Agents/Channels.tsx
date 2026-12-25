@@ -466,6 +466,7 @@ function Channel({
         {channel.status !== 'active' && !setup && !modeView && (
           <Button
             type="button"
+            variant="submit"
             disabled={busy}
             onClick={() => {
               clearCredentials();
@@ -877,7 +878,7 @@ function OwnedChannels({
                     {workspaces.isSuccess && useWorkspace && (
                       <div className="space-y-3">
                         <div className="flex items-center gap-1.5">
-                          <Label htmlFor={`${id}-bot`} className="w-auto">
+                          <Label variant="field" htmlFor={`${id}-bot`} className="w-auto">
                             {localize('com_ui_channels_slack_bot')}
                           </Label>
                           <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
@@ -935,7 +936,9 @@ function OwnedChannels({
                     )}
                     {workspaces.isSuccess && !useWorkspace && (
                       <div className="space-y-2">
-                        <Label id={`${id}-mode`}>{localize('com_ui_channel_link_mode')}</Label>
+                        <Label variant="field" id={`${id}-mode`}>
+                          {localize('com_ui_channel_link_mode')}
+                        </Label>
                         <ChoiceCards
                           options={modeOptions(localize)}
                           value={credentialMode}
@@ -969,6 +972,7 @@ function OwnedChannels({
                     </Button>
                     <Button
                       type="button"
+                      variant="submit"
                       disabled={
                         create.isLoading ||
                         !workspaceReady ||

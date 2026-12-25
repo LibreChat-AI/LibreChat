@@ -158,6 +158,9 @@ export default function Binding({
   if (confirm && confirm === state?.revision) actionText = localize('com_ui_confirm');
   if (state?.occupied && !state.assignedToThisAgent && !confirm)
     actionText = localize('com_ui_discord_replace_assignment');
+  /* Assigning is the dialog's main action; removing turns red once it asks to be confirmed. */
+  let actionVariant: 'submit' | 'destructive' | 'outline' = 'submit';
+  if (state?.assignedToThisAgent) actionVariant = confirm ? 'destructive' : 'outline';
   const commit = () => {
     if (!state || !inspection || !channel || (!state.assignedToThisAgent && !inspection.canAssign))
       return;
@@ -378,7 +381,7 @@ export default function Binding({
           {actionable && (
             <Button
               type="button"
-              variant="outline"
+              variant={actionVariant}
               disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
               ref={actionRef}
               onClick={commit}

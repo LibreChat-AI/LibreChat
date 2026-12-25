@@ -352,6 +352,7 @@ export function SetupActions({
       {step < 3 ? (
         <Button
           type="button"
+          variant="submit"
           disabled={busy || (step === 2 && !canActivate)}
           onClick={() => onStep((step + 1) as SetupStep)}
         >

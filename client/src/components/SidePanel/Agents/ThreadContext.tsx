@@ -49,7 +49,9 @@ export function ThreadContextField({
   const id = useId();
   return (
     <div className="space-y-2">
-      <Label id={`${id}-label`}>{localize('com_ui_channels_thread_context')}</Label>
+      <Label variant="field" id={`${id}-label`}>
+        {localize('com_ui_channels_thread_context')}
+      </Label>
       <ChoiceCards
         aria-labelledby={`${id}-label`}
         value={value}

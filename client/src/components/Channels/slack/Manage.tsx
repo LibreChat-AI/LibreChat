@@ -242,7 +242,7 @@ export default function Manage({
                   description={emptyHint && localize(emptyHint)}
                   action={
                     addable && (
-                      <Button type="button" disabled={locked} onClick={add}>
+                      <Button type="button" variant="submit" disabled={locked} onClick={add}>
                         <Plus className="size-4" aria-hidden="true" />
                         {localize('com_ui_slack_add_workspace')}
                       </Button>
