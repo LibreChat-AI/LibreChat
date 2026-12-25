@@ -1,5 +1,7 @@
 import type { RunTrigger } from '~/agents/authority/trigger';
+import type { WaitSettings } from '~/agents/triggers/wait';
 import type * as Concurrency from './concurrency';
+import { MANUAL_SUBSCRIPTION_EVENT } from '~/agents/authority/context';
 
 const MINUTE = 60_000;
 
@@ -45,26 +47,6 @@ describe('concurrent message limit', () => {
     expect((await limiter.checkAndIncrementPendingRequest(request())).allowed).toBe(false);
   });
 
-  it('tells whose slot is free once another run can take it', async () => {
-    const [first, second] = [request(), request()];
-    await limiter.checkAndIncrementPendingRequest(first);
-    await limiter.checkAndIncrementPendingRequest(second);
-    const taken: Array<Promise<[string, boolean]>> = [];
-    const unsubscribe = limiter.onPlaceFreed((userId) =>
-      taken.push(
-        limiter
-          .checkAndIncrementPendingRequest(request())
-          .then(({ allowed }): [string, boolean] => [userId, allowed]),
-      ),
-    );
-    await limiter.decrementPendingRequest(first);
-    await limiter.decrementPendingRequest(first);
-    unsubscribe();
-    await limiter.decrementPendingRequest(second);
-
-    expect(await Promise.all(taken)).toEqual([['user-1', true]]);
-  });
-
   describe('for runs outside events start', () => {
     const event = async (
       id = 'user-1',
@@ -78,6 +60,34 @@ describe('concurrent message limit', () => {
     };
     const take = async (req: Concurrency.PendingRequest, resumed?: RunTrigger) =>
       (await limiter.checkAndIncrementPendingRequest(req, resumed)).allowed;
+
+    const limits = (runs: WaitSettings) =>
+      limiter.bindEventRunSettings(async () => ({
+        endpoints: { agents: { events: { enabled: true, runs } } },
+      }));
+
+    it('tells whose place is free once another run can take it, and nothing of a chat', async () => {
+      limits({ concurrentPerUser: 1, concurrent: 2 });
+      const [chat, first, other] = [request(), await event(), await event('user-2')];
+      for (const req of [chat, first, other]) await take(req);
+      const told: Array<Promise<[string, boolean | undefined, boolean]>> = [];
+      const unsubscribe = limiter.onPlaceFreed((userId, mayStart) =>
+        told.push(
+          (async (): Promise<[string, boolean | undefined, boolean]> => [
+            userId,
+            await mayStart?.('user-2'),
+            await take(await event(userId)),
+          ])(),
+        ),
+      );
+      await limiter.decrementPendingRequest(chat);
+      await limiter.decrementPendingRequest(first);
+      await limiter.decrementPendingRequest(first);
+      unsubscribe();
+      await limiter.decrementPendingRequest(other);
+
+      expect(await Promise.all(told)).toEqual([['user-1', false, true]]);
+    });
 
     it('keeps them apart from chats, two for each person', async () => {
       const first = await event();
@@ -95,7 +105,6 @@ describe('concurrent message limit', () => {
     });
 
     it('counts a run its owner asked for, and one the server made, as a chat', async () => {
-      const { MANUAL_SUBSCRIPTION_EVENT } = await import('~/agents/authority/context');
       expect(await take(await event('user-1', { type: MANUAL_SUBSCRIPTION_EVENT }))).toBe(true);
       expect(await take(await event('user-1', { source: 'internal' }))).toBe(true);
       expect(await take(request())).toBe(false);
@@ -115,43 +124,45 @@ describe('concurrent message limit', () => {
       );
     });
 
+    it('keeps a run an API key started an event’s after its pause, whatever type it was sent', async () => {
+      const delivery = { event: { id: 'evt', type: MANUAL_SUBSCRIPTION_EVENT, occurredAt: 1 } };
+      await take(request());
+      await take(request());
+      expect(await take(request(), { subject: { kind: 'key', id: 'k' }, delivery })).toBe(true);
+      expect(await take(request(), { subject: { kind: 'subscription', id: 's' }, delivery })).toBe(
+        false,
+      );
+    });
+
     it('lets an approved run go on past the limits, and the next event waits for both', async () => {
       const resumed: RunTrigger = {
         subject: { kind: 'subscription', id: 'sub' },
         delivery: { event: { id: 'evt', type: 'issue.opened', occurredAt: 1 } },
       };
-      const limited = <T extends object>(req: T) => ({
-        ...req,
-        config: {
-          endpoints: { agents: { events: { runs: { concurrentPerUser: 1, concurrent: 1 } } } },
-        },
-      });
-      const next = async () => limited(await event());
-      const [going, approved] = [await next(), limited(request())];
+      limits({ concurrentPerUser: 1, concurrent: 1 });
+      const [going, approved] = [await event(), request()];
       expect(await take(going)).toBe(true);
       expect(await take(approved, resumed)).toBe(true);
 
       await limiter.decrementPendingRequest(going);
-      expect(await take(await next())).toBe(false);
+      expect(await take(await event())).toBe(false);
       await limiter.decrementPendingRequest(approved);
-      expect(await take(await next())).toBe(true);
+      expect(await take(await event())).toBe(true);
     });
 
     it('stops at the deployment’s limit and gives back the person’s place', async () => {
-      const limited = async (id: string) => ({
-        ...(await event(id)),
-        config: { endpoints: { agents: { events: { runs: { concurrent: 1 } } } } },
-      });
-      const first = await limited('user-1');
+      limits({ concurrent: 1 });
+      const first = await event('user-1');
       const freed: string[] = [];
       const unsubscribe = limiter.onPlaceFreed((userId) => void freed.push(userId));
       expect(await take(first)).toBe(true);
-      expect(await take(await limited('user-2'))).toBe(false);
-      expect(await take(await limited('user-2'))).toBe(false);
+      expect(await take(await event('user-2'))).toBe(false);
+      expect(await take(await event('user-2'))).toBe(false);
       expect(freed).toEqual([]);
       await limiter.decrementPendingRequest(first);
       unsubscribe();
       expect(freed).toEqual(['user-1']);
+      limits({});
       expect(await take(await event('user-2'))).toBe(true);
       expect(await take(await event('user-2'))).toBe(true);
     });
@@ -160,10 +171,10 @@ describe('concurrent message limit', () => {
       process.env.LIMIT_CONCURRENT_MESSAGES = 'false';
       jest.resetModules();
       limiter = await import('./concurrency');
-      const run = async (concurrentPerUser?: number) => ({
-        ...(await event()),
-        config: { endpoints: { agents: { events: { runs: { concurrentPerUser } } } } },
-      });
+      const run = async (concurrentPerUser?: number) => {
+        limits({ concurrentPerUser });
+        return event();
+      };
       expect(await take(await run())).toBe(true);
       expect(await take(await run())).toBe(true);
       expect(await take(await run())).toBe(false);

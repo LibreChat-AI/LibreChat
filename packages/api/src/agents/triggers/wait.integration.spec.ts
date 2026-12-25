@@ -46,13 +46,19 @@ const lost: Failure = { code: 'NETWORK_ERROR', certainty: 'ambiguous' };
 const busy: Failure = { code: 'WATCH_CONVERSATION_BUSY', certainty: 'definite', defer: true };
 
 /** An event a trigger matched, in the lane of what it is about; answers its delivery's key. */
-async function queue(id: string, lane = id, waiting = true, minutes = 60): Promise<string> {
+async function queue(
+  id: string,
+  lane = id,
+  waiting = true,
+  minutes = 60,
+  user = owner,
+): Promise<string> {
   const envelope = createAgentTriggerEnvelope({
     mode: 'fire',
     requestId: `request-${id}`,
     deliveryId: id,
     receivedAt: clock,
-    principal: { id: owner },
+    principal: { id: user },
     target: { agentId: 'agent-1' },
     event: {
       id,
@@ -122,7 +128,7 @@ function server(
         });
       },
     },
-    { concurrency: 1, startWithinMs: 60 * MINUTE },
+    { concurrency: 1, startWithinMs: async () => 60 * MINUTE },
   );
   const tick = async () => {
     // A release may leave the next delivery of a lane due at once.
@@ -231,6 +237,43 @@ describe('an event run that waits for a free place', () => {
     expect(passes.map(({ woken }) => woken).sort()).toEqual([0, 1]);
     const parked = await Promise.all(keys.map(async (key) => (await row(key)).wait?.parkedUntil));
     expect(parked.map((until) => until != null)).toEqual([false, true, true]);
+  });
+
+  it('gives a place its owner has no use for to who waits longest and may start, one run each', async () => {
+    const [full, next, last] = Array.from({ length: 3 }, () =>
+      String(new mongoose.Types.ObjectId()),
+    );
+    const keys: string[] = [];
+    for (const [id, user] of [
+      ['full', full],
+      ['next', next],
+      ['next-2', next],
+      ['last', last],
+    ]) {
+      keys.push(await queue(id, id, true, 60, user));
+      clock += 1;
+    }
+    await server(() => refused).tick();
+    const free = async (user: string) =>
+      runAsSystem(async () =>
+        methods.wakeParkedAgentTriggerDeliveries({
+          now: new Date(clock),
+          limit: 50,
+          user,
+          others: async (id) => id !== full,
+        }),
+      );
+    const woken = async () => {
+      const rows = await Promise.all(keys.map(row));
+      return rows.map(({ wait }) => wait?.parkedUntil == null);
+    };
+
+    expect(await free(owner)).toMatchObject({ woken: 1 });
+    expect(await woken()).toEqual([false, true, false, false]);
+    expect(await free(owner)).toMatchObject({ woken: 1 });
+    expect(await woken()).toEqual([false, true, false, true]);
+    expect(await free(full)).toMatchObject({ woken: 1 });
+    expect(await woken()).toEqual([true, true, false, true]);
   });
 
   it('lets a woken run try before the line pass wakes the next, and waits for no lost server', async () => {
@@ -498,8 +541,10 @@ describe('an event run that waits for a free place', () => {
     const { captureChatTurnOrigin } = await import('~/agents/chat/origin');
     const places = await import('~/middleware/concurrency');
     process.env = env;
-    const config = { endpoints: { agents: { events: { runs: { concurrentPerUser: 1 } } } } };
-    const request = () => ({ user: { id: owner }, config });
+    places.bindEventRunSettings(async () => ({
+      endpoints: { agents: { events: { enabled: true, runs: { concurrentPerUser: 1 } } } },
+    }));
+    const request = () => ({ user: { id: owner } });
     const going: Array<ReturnType<typeof request>> = [];
     const { tick, tried } = server(async (id) => {
       const req = request();

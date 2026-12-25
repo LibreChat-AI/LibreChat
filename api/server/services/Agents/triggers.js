@@ -4,6 +4,7 @@ const {
   createSessionRunBudgetReader,
   isEnabled,
   onPlaceFreed,
+  bindEventRunSettings,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -136,6 +137,9 @@ service = createAgentTriggerService({
   settleGivenUp: (...args) => require('../Events/subject').giveUp(...args),
   authorizeKey: (...args) => require('../Responses').authorizeKey(...args),
   subscribePlaceFreed: (listener) => onPlaceFreed(listener),
+  getEventRuns: bindEventRunSettings((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),

@@ -24,6 +24,9 @@ export interface WaitSettings {
   maxWaitingPerUser?: number;
 }
 
+/** Reads `endpoints.agents.events.runs` as it stands now, so that a change to it needs no restart. */
+export type ReadWaitSettings = () => Promise<WaitSettings | undefined>;
+
 /** An event turned away because as many runs already wait to start as may. */
 export class AgentTriggerQueueFullError extends Error {
   constructor() {

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { CacheKeys, Time, ViolationTypes } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { RunTrigger, Subject } from '~/agents/authority/trigger';
 import type { RunSlotResult, RunSlots } from '~/agents/limits/slots';
-import type { RunTrigger } from '~/agents/authority/trigger';
+import type { ReadWaitSettings } from '~/agents/triggers/wait';
 import { cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
-import { MANUAL_SUBSCRIPTION_EVENT } from '~/agents/authority/context';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { getSafeErrorMetadata, isEnabled, math } from '~/utils';
 import { readChatTurnOrigin } from '~/agents/chat/origin';
 import { createRunSlots } from '~/agents/limits/slots';
@@ -20,6 +22,8 @@ const CONCURRENT_VIOLATION_SCORE = math(process.env.CONCURRENT_VIOLATION_SCORE, 
 /** The most runs outside events may have going at once, for one person and for the deployment. */
 const EVENT_RUNS_PER_USER_DEFAULT = 2;
 const EVENT_RUNS_DEFAULT = 20;
+const EVENT_RUNS = 'event_runs:';
+const ALL_EVENT_RUNS = `${EVENT_RUNS}all`;
 
 /**
  * How long a slot outlives its last renewal, which bounds how long a server that died keeps its
@@ -33,11 +37,6 @@ const onError = (error: unknown) =>
 /** The request whose run holds the slot. */
 export interface PendingRequest {
   user?: { id?: string };
-  config?: {
-    endpoints?: {
-      agents?: { events?: { runs?: { concurrentPerUser?: number; concurrent?: number } } };
-    };
-  };
 }
 
 /** A set of slots a run takes one of. */
@@ -55,10 +54,32 @@ interface Hold {
 
 let slots: RunSlots | undefined;
 const holds = new WeakMap<PendingRequest, Hold[]>();
-const freedListeners = new Set<(userId: string) => void>();
+const freedListeners = new Set<PlaceFreedListener>();
+let readSettings: ReadWaitSettings = async () => undefined;
 
-/** Tells `listener` whose run gave its slot back, once the slot is free, until unsubscribed. */
-export function onPlaceFreed(listener: (userId: string) => void): () => void {
+/**
+ * Reads the limits on event runs from the deployment's config, each time anew, and answers the
+ * reader, so that the queue of waiting runs goes by the same ones.
+ */
+export function bindEventRunSettings(
+  getAppConfig: (options: { baseOnly: true }) => Promise<Pick<AppConfig, 'endpoints'> | undefined>,
+): ReadWaitSettings {
+  readSettings = async () =>
+    (await getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events?.runs;
+  return readSettings;
+}
+
+/**
+ * Hears whose event run gave its place back. When it was one of the deployment's as well, someone
+ * else's run may have it, and `mayStart` says whether that person has a place of their own left.
+ */
+export type PlaceFreedListener = (
+  userId: string,
+  mayStart?: (userId: string) => Promise<boolean>,
+) => void;
+
+/** Tells `listener` of each place an event's run gives back, once it is free, until unsubscribed. */
+export function onPlaceFreed(listener: PlaceFreedListener): () => void {
   freedListeners.add(listener);
   return () => void freedListeners.delete(listener);
 }
@@ -87,6 +108,12 @@ export interface ViolationInfo {
   score: number;
 }
 
+/** The source of the events that start runs under a subject of each kind. */
+const EVENT_SOURCES: { [kind in Subject['kind']]?: string } = {
+  key: 'remote_api_key',
+  subscription: SUBSCRIPTION_SOURCE,
+};
+
 /**
  * Whether an outside event started the run: the one the trigger host sends now or, for a paused
  * run a person resumes, the one its job recorded. A turn that reports background work is not.
@@ -94,11 +121,9 @@ export interface ViolationInfo {
 function startedByEvent(req: PendingRequest, resumed?: RunTrigger): boolean {
   if (resumed) {
     const { subject, delivery, origin } = resumed;
-    return (
-      origin == null &&
-      (subject?.kind === 'key' || subject?.kind === 'subscription') &&
-      delivery?.event.type !== MANUAL_SUBSCRIPTION_EVENT
-    );
+    if (origin != null) return false;
+    const type = subject && EVENT_SOURCES[subject.kind];
+    return fromOutside({ type: delivery?.event.type, source: { type } });
   }
   const turn = readChatTurnOrigin(req);
   if (turn?.kind !== 'event') return false;
@@ -138,16 +163,32 @@ async function take(
   return { allowed: true, pendingRequests: result.held, limit };
 }
 
-/** Gives back every place the request's run holds, and says whether it held one. */
-async function giveBack(req: PendingRequest): Promise<boolean> {
+/** Gives back every place the request's run holds, and says of whose. */
+async function giveBack(req: PendingRequest): Promise<string[]> {
   const freed = await Promise.all(
     (holds.get(req) ?? []).map(async ({ owner, id, holder, stop }) => {
-      if (!(await stop())) return false;
+      if (!(await stop())) return [];
       await getSlots().release(owner, id, holder).catch(onError);
-      return true;
+      return [owner];
     }),
   );
-  return freed.includes(true);
+  return freed.flat();
+}
+
+/** What an event's run takes a place of: its owner's and the deployment's. */
+async function eventPools(userId: string): Promise<[Pool, Pool]> {
+  const { concurrentPerUser = EVENT_RUNS_PER_USER_DEFAULT, concurrent = EVENT_RUNS_DEFAULT } =
+    (await readSettings()) ?? {};
+  return [
+    { owner: `${EVENT_RUNS}user:${userId}`, limit: concurrentPerUser },
+    { owner: ALL_EVENT_RUNS, limit: concurrent },
+  ];
+}
+
+/** Whether one more event run of the person's stays within their own limit. */
+async function mayStart(userId: string): Promise<boolean> {
+  const [{ owner, limit }] = await eventPools(userId);
+  return limit <= 0 || (await getSlots().count(owner)) < limit;
 }
 
 /**
@@ -160,15 +201,14 @@ async function takeEventPlace(
   userId: string,
   resumed: boolean,
 ): Promise<PendingRequestResult> {
-  const {
-    concurrentPerUser: perUser = EVENT_RUNS_PER_USER_DEFAULT,
-    concurrent = EVENT_RUNS_DEFAULT,
-  } = req.config?.endpoints?.agents?.events?.runs ?? {};
-  const pools: Pool[] = [
-    { owner: `event_runs:user:${userId}`, limit: perUser },
-    { owner: 'event_runs:all', limit: concurrent },
-  ];
-  let result: PendingRequestResult = { allowed: true, pendingRequests: 0, limit: perUser };
+  let pools: Pool[];
+  try {
+    pools = await eventPools(userId);
+  } catch (error) {
+    onError(error);
+    return { allowed: resumed, pendingRequests: 0, limit: EVENT_RUNS_PER_USER_DEFAULT };
+  }
+  let result: PendingRequestResult = { allowed: true, pendingRequests: 0, limit: pools[0].limit };
   for (const pool of pools) {
     if (pool.limit <= 0) continue;
     try {
@@ -238,9 +278,13 @@ export async function checkAndIncrementPendingRequest(
  * A request that holds none, or freed them before, changes nothing. Never throws.
  */
 export async function decrementPendingRequest(req?: PendingRequest): Promise<void> {
-  if (!req || !(await giveBack(req))) return;
+  if (!req) return;
+  const freed = await giveBack(req);
   const userId = req.user?.id;
-  if (userId) freedListeners.forEach((listener) => listener(userId));
+  /** Nothing waits for a place to chat in. */
+  if (!userId || !freed.some((owner) => owner.startsWith(EVENT_RUNS))) return;
+  const others = freed.includes(ALL_EVENT_RUNS) ? mayStart : undefined;
+  freedListeners.forEach((listener) => listener(userId, others));
 }
 
 /**

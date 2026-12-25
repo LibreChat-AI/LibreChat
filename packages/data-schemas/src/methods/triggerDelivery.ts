@@ -546,13 +546,15 @@ export interface AgentTriggerDeliveryMethods {
   /**
    * Wakes deliveries put aside until a place frees: for each owner the one longest in line
    * whose lane is free. `user` asks for one owner; otherwise up to `limit` owners after the
-   * `after` cursor. Answers how many
+   * `after` cursor. When nothing of `user`'s can start, `others` lets the place go to whoever is
+   * longest in line of those it answers true for, of up to `limit` owners. Answers how many
    * it woke, how many owners it found waiting, and the cursor to go on from, absent at the end.
    */
   wakeParkedAgentTriggerDeliveries: (input: {
     now: Date;
     limit: number;
     user?: string | Types.ObjectId;
+    others?: (user: string) => Promise<boolean>;
     after?: string;
   }) => Promise<{ woken: number; owners: number; after?: string }>;
   completeAgentTriggerDelivery: (
@@ -2684,6 +2686,7 @@ export function createAgentTriggerDeliveryMethods(
     now,
     limit,
     user,
+    others,
     after,
   }: Parameters<AgentTriggerDeliveryMethods['wakeParkedAgentTriggerDeliveries']>[0]): Promise<{
     woken: number;
@@ -2695,7 +2698,11 @@ export function createAgentTriggerDeliveryMethods(
     let woken = 0;
     let owners = 0;
     if (user != null) {
-      return { woken: (await wakeFirstParked(user, now, true)) ? 1 : 0, owners: 1 };
+      const own = await wakeFirstParked(user, now, true);
+      if (own !== 'none' || others == null) {
+        return { woken: own === 'woken' ? 1 : 0, owners: 1 };
+      }
+      return wakeOtherParked(user, others, now, limit);
     }
     while (owners < limit) {
       const next = await Delivery()
@@ -2711,7 +2718,7 @@ export function createAgentTriggerDeliveryMethods(
       }
       owners += 1;
       cursor = String(next.user);
-      if (await wakeFirstParked(next.user, now, false)) {
+      if ((await wakeFirstParked(next.user, now, false)) === 'woken') {
         woken += 1;
       }
     }
@@ -2719,17 +2726,46 @@ export function createAgentTriggerDeliveryMethods(
   }
 
   /**
+   * Gives a place `user` has no run for to whoever is longest in line and may have it. An owner
+   * whose run was woken moments ago has a place coming, so theirs is not woken a second time.
+   */
+  async function wakeOtherParked(
+    user: string | Types.ObjectId,
+    may: (user: string) => Promise<boolean>,
+    now: Date,
+    limit: number,
+  ): Promise<{ woken: number; owners: number }> {
+    const seen = [user];
+    while (seen.length <= limit) {
+      const next = await Delivery()
+        .findOne({ ...parkedAt(now), user: { $nin: seen } })
+        .sort({ claimAvailableAt: 1, _id: 1 })
+        .select('user')
+        .lean<Pick<IAgentTriggerDelivery, 'user'>>();
+      if (next == null) break;
+      seen.push(next.user);
+      if (!(await may(String(next.user)))) continue;
+      const result = await wakeFirstParked(next.user, now, false);
+      if (result !== 'none') {
+        return { woken: result === 'woken' ? 1 : 0, owners: seen.length };
+      }
+    }
+    return { woken: 0, owners: seen.length };
+  }
+
+  /**
    * Moves the owner's longest waiting delivery whose lane is free, and only `availableAt`. Rows
    * are read as they are needed, so a long line costs no more than the part that cannot start.
    * One place wakes one run: whoever comes second to a row wakes no other. Without a place that
    * `freed` just now, a run woken moments ago is let try first; only its time is looked at, so a
-   * server that goes away with it holds nobody up for longer.
+   * server that goes away with it holds nobody up for longer. `taken` says that another caller
+   * moved the row, `none` that nothing of the owner's is to be woken now.
    */
   async function wakeFirstParked(
     user: string | Types.ObjectId,
     now: Date,
     freed: boolean,
-  ): Promise<boolean> {
+  ): Promise<'woken' | 'taken' | 'none'> {
     const rows = Delivery()
       .find({ ...parkedAt(now), user })
       .sort({ claimAvailableAt: 1, _id: 1 })
@@ -2760,7 +2796,7 @@ export function createAgentTriggerDeliveryMethods(
           if (!earlier.parked) held.add(row.orderingKey);
           continue;
         }
-        if (!freed && (await isTrying(user, now))) return false;
+        if (!freed && (await isTrying(user, now))) return 'none';
         const parkedUntil = row.wait?.parkedUntil;
         const moved = await Delivery().updateOne(
           {
@@ -2771,12 +2807,12 @@ export function createAgentTriggerDeliveryMethods(
           },
           { $set: { availableAt: now }, $unset: { 'wait.parkedUntil': 1 } },
         );
-        return moved.modifiedCount === 1;
+        return moved.modifiedCount === 1 ? 'woken' : 'taken';
       }
     } finally {
       await rows.close();
     }
-    return false;
+    return 'none';
   }
 
   /** Whether a run of the owner's that was refused a place was just woken to try again. */
