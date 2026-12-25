@@ -633,6 +633,31 @@ describe('Automations Activity page', () => {
     jest.useRealTimers();
   });
 
+  it('keeps asking by itself after a refusal left behind in the other scope', async () => {
+    jest.useFakeTimers();
+    service.getAgentEventSubscriptions.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    service.getAgentEventSetupActivity.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    renderActivity();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Everyone' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventSetupActivity.mock.calls.length).toBeGreaterThan(1);
+    jest.useRealTimers();
+  });
+
   it('surfaces inline error and refetches subscriptions when subscription lookup fails', async () => {
     service.getAgentEventSubscriptions
       .mockRejectedValueOnce(new Error('subscriptions failed'))

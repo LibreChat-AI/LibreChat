@@ -313,27 +313,16 @@ function AvailableAutomations({
   const loading =
     (canSchedules && schedules.isLoading) ||
     (canEvents && (subscriptions.isLoading || connections.isLoading));
-  const isError =
-    (canSchedules && schedules.isError && schedules.data == null) ||
-    (canEvents &&
-      ((subscriptions.isError && subscriptions.data == null) ||
-        (connections.isError && connections.data == null)));
+  /* Failed with nothing to show. Retry asks these and their errors decide whether it does so by
+     itself, so a refused refresh of another list is neither asked again nor in the way. */
+  const unanswered = [
+    ...(canSchedules ? [schedules] : []),
+    ...(canEvents ? [subscriptions, connections] : []),
+  ].filter((query) => query.isError && query.data == null);
+  const isError = unanswered.length > 0;
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
-  const loadError = leadingError(
-    canSchedules && schedules.data == null ? schedules.error : null,
-    canEvents && subscriptions.data == null ? subscriptions.error : null,
-    canEvents && connections.data == null ? connections.error : null,
-  );
-
-  const refetch = () => {
-    if (canSchedules) {
-      void schedules.refetch();
-    }
-    if (canEvents) {
-      void subscriptions.refetch();
-      void connections.refetch();
-    }
-  };
+  const loadError = leadingError(...unanswered.map((query) => query.error));
+  const refetch = () => unanswered.forEach((query) => void query.refetch());
   const retry = useRefresh({ isError, isFetching: retrying, refetch });
   const failure = useKeptFailure(loadError, retry);
   /* The event editor needs only these two, and keeps its failure while they are asked again. */

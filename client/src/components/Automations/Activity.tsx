@@ -315,12 +315,14 @@ function ActivityRuns() {
     (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
   const isError = accessFailed || scheduleFailed || eventFailed;
+  /* Only the requests of the scope on screen, which are the ones Retry asks: a query left behind
+     in the other scope keeps its error. */
   const loadError = leadingError(
-    access.error,
-    schedules.error,
-    history.error,
-    feed.error,
-    subscriptions.error,
+    accessFailed ? access.error : null,
+    includeScheduleRuns ? schedules.error : null,
+    includeScheduleRuns ? history.error : null,
+    includeEventFeed ? feed.error : null,
+    includeSubscriptions ? subscriptions.error : null,
   );
   const retrying =
     (needsAccessCheck && access.isFetching) ||

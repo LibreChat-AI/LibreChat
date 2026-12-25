@@ -33,6 +33,7 @@ let mockSchedulesState: {
   isError: boolean;
   isFetching: boolean;
   dataUpdatedAt: number;
+  error?: unknown;
   refetch: jest.Mock;
 };
 let mockSubsState: {
@@ -40,6 +41,7 @@ let mockSubsState: {
   isLoading: boolean;
   isError: boolean;
   isFetching: boolean;
+  error?: unknown;
   refetch: jest.Mock;
 };
 let mockConnectionsState: {
@@ -612,6 +614,38 @@ describe('AutomationsPanel', () => {
     }
 
     expect(mockRefetchSubs).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+
+  it('asks by itself only for what has nothing to show, leaving a refused refresh alone', () => {
+    jest.useFakeTimers();
+    const refused = { isAxiosError: true, response: { status: 403 } };
+    mockSchedulesState = {
+      data: { schedules: [], limits: { maxPerUser: 10 } },
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: refused,
+      dataUpdatedAt: 1,
+      refetch: mockRefetchSchedules,
+    };
+    mockSubsState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: { isAxiosError: true, response: { status: 500 } },
+      refetch: mockRefetchSubs,
+    };
+    renderPanel();
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(mockRefetchSubs).toHaveBeenCalled();
+    expect(mockRefetchSchedules).not.toHaveBeenCalled();
     jest.useRealTimers();
   });
 
