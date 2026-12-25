@@ -4,6 +4,7 @@ process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { recoverStuckCodeUploads } = require('@librechat/data-schemas');
 const { runCodeUploadRecoveryCommand } = require('@librechat/api');
+const { exitWhenFlushed } = require('./helpers');
 
 runCodeUploadRecoveryCommand(process.argv.slice(2), {
   connect: async () => {
@@ -30,4 +31,5 @@ runCodeUploadRecoveryCommand(process.argv.slice(2), {
   .catch(() => {
     console.error('Code upload recovery failed');
     process.exitCode = 1;
-  });
+  })
+  .finally(exitWhenFlushed);

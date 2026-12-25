@@ -3,6 +3,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { migrateMCPReservationIndex } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 
 (async () => {
   const dryRun = process.argv.includes('--dry-run');
@@ -23,5 +24,6 @@ const { migrateMCPReservationIndex } = require('@librechat/data-schemas');
     process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
+    await exitWhenFlushed();
   }
 })();

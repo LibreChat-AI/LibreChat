@@ -8,7 +8,7 @@ const {
   isCodeApiJwtAuthEnabled,
   assertCodeApiJwtSigningReady,
 } = require('@librechat/api');
-const { askQuestion } = require('./helpers');
+const { askQuestion, exitWhenFlushed } = require('./helpers');
 
 runCodeSetupCommand(process.argv.slice(2), {
   configPath: process.env.CONFIG_PATH || path.resolve(__dirname, '..', 'librechat.yaml'),
@@ -23,4 +23,5 @@ runCodeSetupCommand(process.argv.slice(2), {
   write: console.log,
 }).then((code) => {
   process.exitCode = code;
+  return exitWhenFlushed();
 });

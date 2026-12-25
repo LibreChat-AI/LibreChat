@@ -3,6 +3,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { migrateAzureBlobURLs } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 const { BlobServiceClient } = require('@azure/storage-blob');
 
 const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
@@ -33,5 +34,6 @@ if (connectionString) {
     process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
+    await exitWhenFlushed();
   }
 })();
