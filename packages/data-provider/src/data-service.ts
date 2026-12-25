@@ -2602,6 +2602,22 @@ export function saveArtifactMarkup(
   return request.post(endpoints.artifactMarkup(id, number), markup);
 }
 
+export function getArtifactNotes(id: string): Promise<ex.TArtifactNoteList> {
+  return request.get(endpoints.artifactNotes(id));
+}
+
+export function keepArtifactNotes(
+  id: string,
+  number: number,
+  notes: ex.TKeepArtifactNotes,
+): Promise<ex.TArtifactNoteList> {
+  return request.post(endpoints.artifactVersionNotes(id, number), notes);
+}
+
+export function deleteArtifactNote(id: string, noteId: string): Promise<void> {
+  return request.delete(endpoints.artifactNote(id, noteId));
+}
+
 export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
   return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }

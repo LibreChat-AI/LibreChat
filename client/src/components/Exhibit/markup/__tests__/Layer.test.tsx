@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AxiosError } from 'axios';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
@@ -11,10 +12,19 @@ import Layer from '../Layer';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
-  return { ...actual, dataService: { ...actual.dataService, saveArtifactMarkup: jest.fn() } };
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      saveArtifactMarkup: jest.fn(),
+      keepArtifactNotes: jest.fn(),
+    },
+  };
 });
 
 const save = jest.mocked(dataService.saveArtifactMarkup);
+const keep = jest.mocked(dataService.keepArtifactNotes);
+const onKept = jest.fn();
 const onAsk = jest.fn();
 const onClose = jest.fn();
 const fit = jest.fn();
@@ -39,7 +49,7 @@ function connect(stage: HTMLElement): MarkLink {
   };
 }
 
-function Host({ canEdit }: { canEdit: boolean }) {
+function Host({ canEdit, canKeep }: { canEdit: boolean; canKeep: boolean }) {
   const [link, setLink] = useState<MarkLink | null>(null);
   return (
     <>
@@ -52,6 +62,7 @@ function Host({ canEdit }: { canEdit: boolean }) {
           artifactId="one"
           canEdit={canEdit}
           onAsk={onAsk}
+          onKept={canKeep ? onKept : undefined}
           onClose={onClose}
         />
       )}
@@ -64,14 +75,14 @@ type Session = ContextType<typeof AuthContext>;
 /** Only what is read of it. */
 const signedIn = (id: string) => ({ user: { id } }) as Session;
 
-async function open({ canEdit = true, atoms = store(), account = 'ana' } = {}) {
+async function open({ canEdit = true, canKeep = false, atoms = store(), account = 'ana' } = {}) {
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
     >
       <Provider store={atoms}>
         <AuthContext.Provider value={signedIn(account)}>
-          <Host canEdit={canEdit} />
+          <Host canEdit={canEdit} canKeep={canKeep} />
         </AuthContext.Provider>
       </Provider>
     </QueryClientProvider>,
@@ -363,4 +374,88 @@ it('takes no more marks than the server', async () => {
   }
   expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(30);
   expect(screen.getByText('30 marks are the most a drawing can have.')).toBeVisible();
+});
+
+describe('keeping the notes on the artifact', () => {
+  it('keeps them with their places and nothing that the page has said', async () => {
+    answers.start = { page: 101, part: 0 };
+    answers.look = { page: 101, part: 50, isInPart: true, element: { name: 'h1', text: 'Sales' } };
+    keep.mockResolvedValue({ notes: [] });
+    await open({ canKeep: true });
+    await press('Box');
+    draw([80, 60], [400, 300]);
+    await userEvent.type(note(1), ' Bigger ');
+    await screen.findByRole('button', { name: /^Mark 1: Box Sales/ });
+    act(() => tell({ params: { page: 101, part: 50, isMoving: false } }));
+    draw([80, 60], [400, 300]);
+    await screen.findByRole('button', { name: /^Mark 2: Box Sales/ });
+    await press('Keep on artifact');
+    await waitFor(() => expect(onKept).toHaveBeenCalledTimes(1));
+    const box = {
+      type: 'box',
+      points: [
+        [100, 100],
+        [500, 500],
+      ],
+      isInPart: true,
+    };
+    expect(keep.mock.calls).toEqual([
+      [
+        'one',
+        3,
+        {
+          size: [800, 600],
+          marks: [
+            { ...box, scroll: 104, note: 'Bigger' },
+            { ...box, scroll: 152 },
+          ],
+        },
+      ],
+    ]);
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listitem')).toBeNull();
+  });
+
+  it('says only roughly where a place is that the page has named', async () => {
+    answers.show = { page: 0, part: 0, x: 0.4321, y: 0.9876, element: { name: 'button' } };
+    keep.mockResolvedValue({ notes: [] });
+    await open({ canKeep: true });
+    await press('Note on a place');
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buy' }));
+    await press('Keep on artifact');
+    await waitFor(() => expect(keep).toHaveBeenCalled());
+    expect(keep.mock.calls[0][2].marks[0].points).toEqual([[406, 969]]);
+  });
+
+  it('is not there for whoever may not, and says who reads it for whoever may', async () => {
+    const { unmount } = await open();
+    expect(screen.queryByRole('button', { name: 'Keep on artifact' })).toBeNull();
+    expect(screen.queryByText(/with your name/)).toBeNull();
+    unmount();
+    await open({ canKeep: true });
+    expect(screen.getByText(/with your name/)).toBeVisible();
+  });
+
+  it('changes nothing while they are on their way', async () => {
+    keep.mockReturnValueOnce(new Promise(() => undefined));
+    await open({ canKeep: true });
+    draw([80, 60], [200, 200]);
+    await press('Keep on artifact');
+    await waitFor(() => expect(note(1)).toHaveAttribute('readonly'));
+    expect(screen.getByRole('button', { name: 'Add to message' })).toBeDisabled();
+  });
+
+  it('has the marks still when they could not be kept', async () => {
+    keep.mockRejectedValueOnce(
+      Object.assign(new AxiosError('full'), {
+        response: { status: 409, data: { error: { code: 'notes_full' } } },
+      }),
+    );
+    await open({ canKeep: true });
+    draw([80, 60], [200, 200]);
+    await press('Keep on artifact');
+    expect(await screen.findByText(/too many notes/)).toBeVisible();
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(onKept).not.toHaveBeenCalled();
+  });
 });

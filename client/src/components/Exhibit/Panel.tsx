@@ -45,7 +45,7 @@ import Viewer from './Viewer';
 import Code from './Code';
 
 const Live = lazyWithRecovery(() => import('./live/Live'));
-const Layer = lazyWithRecovery(() => import('./markup/Layer'));
+const Markup = lazyWithRecovery(() => import('./markup/Markup'));
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
@@ -119,6 +119,8 @@ export interface PanelProps {
   fileLimit?: number;
   /** People may draw on artifacts here, to show an agent what they mean. */
   canMark?: boolean;
+  /** Notes can be kept on artifacts here, for everybody who sees them. */
+  canNote?: boolean;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
@@ -137,6 +139,7 @@ export default function Panel({
   absent,
   fileLimit,
   canMark = false,
+  canNote = false,
 }: PanelProps) {
   const localize = useLocalize();
   const [isCode, setCode] = useState(false);
@@ -169,7 +172,7 @@ export default function Panel({
         drop();
         hide();
       }));
-  const isMarking = marked !== null && canMark && onAsk !== undefined;
+  const isMarking = marked !== null && canMark;
   /**
    * The version being edited stays on screen, even when another one is published meanwhile. So does
    * the one that is drawn on.
@@ -218,6 +221,9 @@ export default function Panel({
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
+  const canKeep = canNote && can(PermissionBits.COMMENT | PermissionBits.EDIT);
+  const isNoted = canNote && known?.isNoted === true;
+  const markLabel = localize(isNoted ? 'com_ui_exhibit_notes' : 'com_ui_exhibit_mark');
   const lost = endedOf(known) ?? (isRefused ? 'gone' : undefined);
   const ended = isUnsaved ? lost : undefined;
   /** An edit with nothing changed would stay behind, and open by itself once the right is back. */
@@ -300,14 +306,20 @@ export default function Panel({
           isMarking && shown === marked.number
             ? (link, isAway) => (
                 <Suspense fallback={null}>
-                  <Layer
+                  <Markup
                     link={link}
                     isAway={isAway}
                     version={marked.number}
                     artifactId={artifactId}
                     title={known?.title ?? title}
                     canEdit={can(PermissionBits.EDIT)}
+                    canKeep={canKeep}
+                    isNoted={isNoted}
                     onAsk={onAsk}
+                    onVersion={(next) => {
+                      show(next);
+                      setMarked({ shown: next, number: next });
+                    }}
                     onClose={() => setMarked(null)}
                   />
                 </Suspense>
@@ -382,26 +394,33 @@ export default function Panel({
                   }
                 />
               )}
-              {canMark && onAsk && !isMarking && !isCode && address.status === 'ready' && (
-                <TooltipAnchor
-                  side="bottom"
-                  description={localize('com_ui_exhibit_mark')}
-                  render={
-                    <Button
-                      size="icon"
-                      type="button"
-                      variant="ghost"
-                      onClick={() =>
-                        shown !== undefined && setMarked({ shown: version, number: shown })
-                      }
-                      aria-label={localize('com_ui_exhibit_mark')}
-                      className="size-9"
-                    >
-                      <Highlighter className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
-                />
-              )}
+              {canMark &&
+                (onAsk || canKeep || isNoted) &&
+                !isMarking &&
+                !isCode &&
+                address.status === 'ready' && (
+                  <TooltipAnchor
+                    side="bottom"
+                    description={markLabel}
+                    render={
+                      <Button
+                        size="icon"
+                        type="button"
+                        variant="ghost"
+                        onClick={() =>
+                          shown !== undefined && setMarked({ shown: version, number: shown })
+                        }
+                        aria-label={markLabel}
+                        className="relative size-9"
+                      >
+                        <Highlighter className="size-4" aria-hidden="true" />
+                        {isNoted && (
+                          <span className="bg-status-info ring-presentation absolute end-1 top-1 size-2 rounded-full ring-2" />
+                        )}
+                      </Button>
+                    }
+                  />
+                )}
               <TooltipAnchor
                 side="bottom"
                 description={codeLabel}

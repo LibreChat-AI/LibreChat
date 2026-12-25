@@ -21,6 +21,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { credentialsOf } from './origin/viewer';
 import { parseMarkup } from './markup';
 import { parseReport } from './report';
+import { parseNotes } from './notes';
 
 /** Codes that are not simply a bad request. */
 const statuses: Partial<Record<TArtifactErrorCode, number>> = {
@@ -33,6 +34,8 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   report_too_large: 413,
   markup_too_large: 413,
   markup_disabled: 403,
+  notes_full: 409,
+  note_not_found: 404,
   version_conflict: 409,
   revision_conflict: 409,
   live_disabled: 403,
@@ -86,6 +89,10 @@ export interface ArtifactHandlers {
   report: Handler;
   /** Keeps where the person marked a version, for their agent. */
   markup: Handler;
+  listNotes: Handler;
+  /** Keeps notes on a version, for everybody who sees the artifact. */
+  keepNotes: Handler;
+  removeNote: Handler;
   getFile: Handler;
 }
 
@@ -296,6 +303,24 @@ export function createArtifactHandlers({
         ? await service.markup(caller, param(req, 'id'), number, input.value)
         : input;
       send(res, saved, 201);
+    }),
+    listNotes: handle('Note list', async (req, res, caller) => {
+      send(res, await service.notes.list(caller, param(req, 'id')));
+    }),
+    keepNotes: handleNumber('Notes', async (req, res, caller, number) => {
+      const input = parseNotes(req.body);
+      const kept = input.ok
+        ? await service.notes.keep(caller, param(req, 'id'), number, input.value)
+        : input;
+      send(res, kept, 201);
+    }),
+    removeNote: handle('Note deletion', async (req, res, caller) => {
+      const removed = await service.notes.remove(caller, param(req, 'id'), param(req, 'noteId'));
+      if (!removed.ok) {
+        sendFailure(res, removed.error);
+        return;
+      }
+      res.status(204).end();
     }),
     getFile: handleNumber('File', async (req, res, caller, number) => {
       const file = await service.getFile(caller, param(req, 'id'), number, param(req, 'path'));

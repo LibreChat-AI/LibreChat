@@ -31,6 +31,9 @@ test.beforeAll(async () => {
     panel: true,
     versions: {
       prices: page(prices),
+      /** Notes are kept on these, so each test has its own. */
+      shared: page(prices),
+      sideways: page(prices),
       /** A bar that stays while the page scrolls, and a long list below it. */
       fixed: page(
         `${prices}<header id="bar" style="position: fixed; right: 0; top: 0; width: 200px; height: 60px; background: #cdf">Bar</header>`,
@@ -338,3 +341,99 @@ for (const [reducedMotion, count] of [
     expect(await tab.evaluate(() => Number(document.body.dataset.moved ?? 0))).toBe(count);
   });
 }
+
+const sketchOf = (tab: Page) => tab.getByTestId('exhibit-sketch');
+/** Nothing can be drawn while the page moves, and for a moment after. */
+const settled = (tab: Page) => tab.waitForTimeout(600);
+const place = async (tab: Page, id: string) =>
+  (await artifact(tab).locator(id).boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+
+test('shows what one person kept in the same places to another with a smaller panel', async ({
+  page: tab,
+  context,
+}) => {
+  await tab.goto(`${server.url}/panel/?state=shelved-shared&mark&notes`);
+  await expect(artifact(tab).getByText('Pro')).toBeVisible();
+  await button(tab, 'Mark for the agent').click();
+  const sketch = sketchOf(tab);
+  await expect(sketch).toHaveClass(/touch-none/);
+  await button(tab, 'Box').click();
+  await drag(tab, sketch, [40, 160], [280, 280]);
+  await notes(tab).fill('Make this bigger');
+  await expect(button(tab, /^Mark 1: Box Pro/)).toBeVisible();
+  /** Far down, so that the other person does not see it at first. No multiple of 8. */
+  await artifact(tab)
+    .locator('body')
+    .evaluate(() => window.scrollTo(0, 1_203));
+  await settled(tab);
+  await button(tab, 'Point').click();
+  await drag(tab, sketch, [200, 100], [200, 100]);
+  await notes(tab).nth(1).fill('Empty here');
+  const sent = tab.waitForRequest((request) => request.url().endsWith('/notes'));
+  await button(tab, 'Keep on artifact').click();
+  const { marks } = (await sent).postDataJSON();
+  expect(marks).toMatchObject([{ scroll: 0 }, { scroll: 1_200 }]);
+  /** No word of the page, only of the person. */
+  expect(JSON.stringify(marks)).not.toMatch(/Pro|card|section/);
+  await expect(tab.getByRole('region', { name: 'Notes' })).toBeVisible();
+
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 800, height: 700 });
+  const asked: string[] = [];
+  other.on('request', (request) => asked.push(new URL(request.url()).pathname));
+  await other.goto(`${server.url}/panel/?state=shelved-shared&mark&notes`);
+  await expect(artifact(other).getByText('Pro')).toBeVisible();
+  await expect(button(other, 'Notes')).toBeVisible();
+  const lists = () => asked.filter((path) => path.endsWith('/notes')).length;
+  expect(asked.some((path) => path.endsWith('/view'))).toBe(true);
+  expect(lists()).toBe(0);
+  await button(other, 'Notes').click();
+  await expect.poll(lists).toBe(1);
+  await button(other, /Empty here/).click();
+  await expect
+    .poll(async () => (await sketchOf(other).locator('[data-mark="2"]').boundingBox())?.y)
+    .toBeGreaterThan(0);
+  await button(other, /Make this bigger/).click();
+  await expect.poll(() => distance(other, '#pro')).toBeLessThan(6);
+  const [pro, whole] = [await place(other, '#pro'), await sketchOf(other).boundingBox()];
+  expect(pro.width).toBeLessThan(230);
+  expect(whole!.width).toBeLessThanOrEqual(800);
+
+  /** What is there is read from the page of whoever asks the agent. */
+  const { marks: told, message } = await send(other);
+  expect(told).toMatchObject([
+    { type: 'box', element: { name: 'section#pro.card' } },
+    { type: 'pin', element: { name: 'body' } },
+  ]);
+  expect(message).toContain('1. Ana: "Make this bigger"\n2. Ana: "Empty here"\n\n(markup mk_');
+});
+
+test('keeps a note on a row of a list in its place, and forgets one that is deleted', async ({
+  page: tab,
+}) => {
+  await tab.goto(`${server.url}/panel/?state=shelved-sideways&mark&notes`);
+  await expect(artifact(tab).getByText('Pro')).toBeVisible();
+  await button(tab, 'Mark for the agent').click();
+  const sketch = sketchOf(tab);
+  await expect(sketch).toHaveClass(/touch-none/);
+  await artifact(tab)
+    .locator('#list')
+    .evaluate((list) => list.scrollTo(0, 400));
+  await settled(tab);
+  await button(tab, 'Box').click();
+  await drag(tab, sketch, [42, 342], [320, 398]);
+  await expect(button(tab, /^Mark 1: Box Row 7/)).toBeVisible();
+  const before = await distance(tab, '#row-7');
+  await button(tab, 'Keep on artifact').click();
+  await tab.reload();
+  await expect(artifact(tab).getByText('Pro')).toBeVisible();
+  await button(tab, 'Notes').click();
+  await button(tab, /Marked without a note/).click();
+  await expect.poll(() => distance(tab, '#row-7')).toBeLessThan(before + 5);
+  await button(tab, 'Delete note 1').click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(button(tab, /Marked without a note/)).toBeHidden();
+  await expect(tab.locator('[data-testid=exhibit-sketch] path')).toHaveCount(0);
+  await tab.getByRole('region', { name: 'Notes' }).getByRole('button', { name: 'Close' }).click();
+  await expect(button(tab, 'Mark for the agent')).toBeVisible();
+});

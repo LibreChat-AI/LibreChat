@@ -36,11 +36,16 @@ export interface SketchProps {
   chosen: string | null;
   /** What is written at a mark. */
   noteOf: (mark: Mark) => string | undefined;
-  onDraw: (shape: Shape) => void;
+  /** Whose mark it is, if it is somebody else's. */
+  authorOf?: (mark: Mark) => string | undefined;
+  /** By the place among the marks. Counts from 1 without it. */
+  numberOf?: (index: number) => number;
+  /** Without a tool nothing is drawn, so the rest is left out as well. */
+  onDraw?: (shape: Shape) => void;
   /** `points` are where the mark is now, on the page as it is scrolled now. */
-  onMove: (id: string, points: readonly Point[]) => void;
-  onChoose: (id: string) => void;
-  onScroll: (x: number, y: number, by: number) => void;
+  onMove?: (id: string, points: readonly Point[]) => void;
+  onChoose?: (id: string) => void;
+  onScroll?: (x: number, y: number, by: number) => void;
 }
 
 /**
@@ -55,6 +60,8 @@ export default function Sketch({
   driftOf,
   chosen,
   noteOf,
+  authorOf,
+  numberOf = (index) => index + 1,
   onDraw,
   onMove,
   onChoose,
@@ -131,9 +138,9 @@ export default function Sketch({
     const { mark, live: made } = held;
     if (mark) {
       if (made) {
-        onMove(mark.id, made.points);
+        onMove?.(mark.id, made.points);
       } else {
-        onChoose(mark.id);
+        onChoose?.(mark.id);
       }
       return;
     }
@@ -145,7 +152,7 @@ export default function Sketch({
     const isDrawn = Math.max(width * size.width, height * size.height) >= MIN_SIDE;
     if (type === 'pin' || isDrawn) {
       setNewest(marks.length + 1);
-      onDraw({ type, points: type === 'pen' ? simplify(points) : points });
+      onDraw?.({ type, points: type === 'pen' ? simplify(points) : points });
     }
   };
 
@@ -155,8 +162,9 @@ export default function Sketch({
       <Figure
         key={mark.id}
         size={size}
-        number={i + 1}
+        number={numberOf(i)}
         type={mark.type}
+        author={authorOf?.(mark)}
         isNew={i + 1 === newest}
         isChosen={isMoved || mark.id === chosen}
         points={isMoved ? live.points : mark.points}
@@ -171,6 +179,7 @@ export default function Sketch({
       id: mark.id,
       type: mark.type,
       text: noteOf(mark)?.trim() ?? '',
+      author: authorOf?.(mark),
       from: pixelOf(points[0]),
       to: pixelOf(points[points.length - 1]),
       box: [...pixelOf([left, top]), ...pixelOf([width, height])] as const,
@@ -194,7 +203,7 @@ export default function Sketch({
       onPointerCancel={drop}
       onWheel={(event) => {
         const [x, y] = pointAt(event.currentTarget.getBoundingClientRect(), event);
-        onScroll(x, y, event.deltaY * (event.deltaMode === 0 ? 1 : LINE_PX));
+        onScroll?.(x, y, event.deltaY * (event.deltaMode === 0 ? 1 : LINE_PX));
       }}
     >
       {figures}

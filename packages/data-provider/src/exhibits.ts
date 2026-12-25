@@ -172,3 +172,6 @@ export const includeArtifactResult = ({
   title,
 }: ArtifactResult & ArtifactVersionRef): string =>
   JSON.stringify({ shared: true, artifact_id: artifactId, version, kind, title });
+
+/** Pixels. What a kept note says of how far the page was scrolled is no finer than this. */
+export const ARTIFACT_NOTE_STEP = 8;

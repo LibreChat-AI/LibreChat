@@ -943,6 +943,11 @@ export const artifactReport = (id: string, number: number) =>
 
 export const artifactMarkup = (id: string, number: number) =>
   `${artifactVersion(id, number)}/markup`;
+export const artifactNotes = (id: string) => `${artifact(id)}/notes`;
+export const artifactNote = (id: string, noteId: string) =>
+  `${artifactNotes(id)}/${encodeURIComponent(noteId)}`;
+export const artifactVersionNotes = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/notes`;
 export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
 export const artifactQuestion = (id: string, number: number) =>
   `${artifactVersion(id, number)}/consent`;

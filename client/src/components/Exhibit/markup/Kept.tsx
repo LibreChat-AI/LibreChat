@@ -1,0 +1,377 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
+import { createPortal } from 'react-dom';
+import { Highlighter, Trash2, X } from 'lucide-react';
+import { Button, IconButton, OGDialog, OGDialogTemplate } from '@librechat/client';
+import type { TArtifactMark, TArtifactNote } from 'librechat-data-provider';
+import type { KeyboardEvent } from 'react';
+import type { Mark, Point, Size } from './model';
+import type { MarkLink } from '../bridge';
+import type { Answer } from './page';
+import { useArtifactNotesQuery, useDeleteArtifactNoteMutation } from './useNotes';
+import { useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
+import { MAX_MARKS, aimOf, toSent } from './model';
+import useLocalize from '~/hooks/useLocalize';
+import { useFit, useRoom } from './useFit';
+import { lookAt } from './page';
+import usePage from './usePage';
+import Sketch from './Sketch';
+import { cn } from '~/utils';
+
+/** Outlives the list, which goes while another version loads. */
+const chosenAtom = atom<string | null>(null);
+
+const sizeOf = ({ size: [width, height] }: TArtifactNote): Size => ({ width, height });
+const isAlike = (a: Size, b: Size): boolean => a.width === b.width && a.height === b.height;
+
+function toMark({ noteId, type, points, scroll, isInPart = false }: TArtifactNote): Mark {
+  return {
+    id: noteId,
+    type,
+    points: points.map(([x, y]): Point => [x / 1_000, y / 1_000]),
+    /** The part of the page is in it already, where the mark moves with that. */
+    scroll: { page: scroll, part: 0 },
+    look: { isInPart },
+  };
+}
+
+/** Its number, which it has in the list too, however many are not on the page right now. */
+type Numbered = { note: TArtifactNote; number: number; mark: Mark };
+
+function Row({
+  note,
+  number,
+  isShown,
+  isChosen,
+  isElsewhere,
+  canDelete,
+  onChoose,
+  onDelete,
+}: Omit<Numbered, 'mark'> & {
+  isShown: boolean;
+  isChosen: boolean;
+  isElsewhere: boolean;
+  canDelete: boolean;
+  onChoose: () => void;
+  onDelete: () => void;
+}) {
+  const localize = useLocalize();
+  const kept = new Date(note.createdAt);
+  const about = [
+    note.isOwn ? localize('com_ui_you') : (note.author ?? localize('com_ui_unknown')),
+    kept.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+    isElsewhere && localize('com_ui_exhibit_version', { 0: note.version }),
+  ];
+  return (
+    <li className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={onChoose}
+        aria-pressed={isChosen}
+        className={cn(
+          'flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1 text-start',
+          isChosen ? 'bg-surface-active' : 'hover:bg-surface-hover',
+        )}
+      >
+        <span
+          className={cn(
+            'w-6 shrink-0 text-center text-sm',
+            isShown ? 'text-text-primary font-semibold' : 'text-text-secondary',
+          )}
+        >
+          {number}
+        </span>
+        <span className="min-w-0 text-sm">
+          <span className="text-text-secondary block text-xs">
+            {about.filter(Boolean).join(' · ')}
+          </span>
+          <span className="text-text-primary block break-words">
+            {note.note ?? localize('com_ui_exhibit_mark_no_note')}
+          </span>
+        </span>
+      </button>
+      {canDelete && (
+        <IconButton
+          size="touch"
+          shape="square"
+          onClick={onDelete}
+          label={localize('com_ui_exhibit_notes_delete', { 0: String(number) })}
+        >
+          <Trash2 className="size-4" aria-hidden="true" />
+        </IconButton>
+      )}
+    </li>
+  );
+}
+
+export interface KeptProps {
+  link: MarkLink;
+  isAway?: boolean;
+  artifactId: string;
+  version: number;
+  title: string;
+  /** May delete the notes of others. */
+  canEdit: boolean;
+  /** May keep notes, and not only draw for an agent. */
+  canKeep: boolean;
+  /** See `Layer`. */
+  onAsk?: (request: string) => void;
+  /** Begins a drawing. */
+  onMark?: () => void;
+  /** Shows the version that a note is on. */
+  onVersion: (version: number) => void;
+  onClose: () => void;
+}
+
+/** What people have kept on the artifact, with the marks of this version on the page. */
+export default function Kept({
+  link,
+  isAway = false,
+  artifactId,
+  version,
+  title,
+  canEdit,
+  canKeep,
+  onAsk,
+  onMark,
+  onVersion,
+  onClose,
+}: KeptProps) {
+  const localize = useLocalize();
+  const { data, isError, refetch } = useArtifactNotesQuery(artifactId);
+  const deletion = useDeleteArtifactNoteMutation(artifactId);
+  const save = useSaveArtifactMarkupMutation(artifactId);
+  const [chosen, setChosen] = useAtom(chosenAtom);
+  const [asked, setAsked] = useState<Numbered | null>(null);
+  const [isLooking, setLooking] = useState(false);
+  const { page, last, now, moved, isStill, isReady } = usePage(link);
+  const room = useRoom(link.stage);
+
+  const all = useMemo<Numbered[]>(
+    () => (data?.notes ?? []).map((note, i) => ({ note, number: i + 1, mark: toMark(note) })),
+    [data],
+  );
+  const here = all.filter(({ note }) => note.version === version);
+  /** The page has one size at a time, so the marks that were drawn at another one wait. */
+  const lead = here.find(({ note }) => note.noteId === chosen) ?? here[here.length - 1];
+  const size = lead ? sizeOf(lead.note) : room;
+  const shown = here.filter(({ note }) => isAlike(sizeOf(note), size));
+  const marks = shown.map(({ mark }) => mark);
+  const notes = new Map(shown.map(({ note }) => [note.noteId, note]));
+  const authorOf = ({ id }: Mark): string | undefined => {
+    const note = notes.get(id);
+    return !note || note.isOwn ? undefined : (note.author ?? localize('com_ui_unknown'));
+  };
+  const scale = useFit(link, room, size, false);
+  const drift = ({ scroll, look }: Mark, at = now): number =>
+    scroll.page - at.page - (look?.isInPart ? at.part : 0);
+
+  const dock = useRef<HTMLDivElement>(null);
+  useEffect(() => dock.current?.focus(), []);
+
+  const reveal = (mark: Mark) => {
+    const [x, y] = mark.points[0];
+    const away = drift(mark, last.current);
+    if (away !== 0) {
+      page.current?.scroll(x, y, away);
+    }
+  };
+  const lost = marks.find(({ id }) => id === chosen);
+  const isFound = useRef<string | null>(null);
+  useEffect(() => {
+    if (isReady && lost && isFound.current !== lost.id) {
+      isFound.current = lost.id;
+      reveal(lost);
+    }
+  });
+  const choose = ({ note }: Numbered) => {
+    isFound.current = null;
+    setChosen(note.noteId);
+    if (note.version !== version) {
+      onVersion(note.version);
+    }
+  };
+
+  const added = here.slice(-MAX_MARKS);
+  /** The person's own page says what is there: nothing of it was kept with the notes. */
+  const lookAgain = async (mark: Mark): Promise<Answer | null> => {
+    reveal(mark);
+    const answer = (await page.current?.ask(lookAt(aimOf(mark)))) ?? null;
+    if (answer && !answer.isPlain) {
+      moved(answer.scroll);
+    }
+    return answer;
+  };
+  const send = async (ask: (request: string) => void) => {
+    setLooking(true);
+    const sent: TArtifactMark[] = [];
+    let isTalking = true;
+    /** One after the other: each has to be in view for its question. */
+    for (const { mark } of added) {
+      const isDrawn = marks.some(({ id }) => id === mark.id);
+      const answer = isTalking && isDrawn ? await lookAgain(mark) : null;
+      /** A page that is silent once is not waited for again. */
+      isTalking = isTalking && (!isDrawn || (answer !== null && !answer.isPlain));
+      sent.push(toSent({ ...mark, look: isTalking && answer ? answer : mark.look }));
+    }
+    setLooking(false);
+    save.mutate(
+      { version, markup: { size: [size.width, size.height], marks: sent } },
+      {
+        onSuccess: ({ markupId }) => {
+          const lines = added.map(({ note: { author, note } }, i) => {
+            const said = note ? JSON.stringify(note) : localize('com_ui_exhibit_mark_no_note');
+            return `${i + 1}. ${author ?? localize('com_ui_unknown')}: ${said}`;
+          });
+          const intro = localize('com_ui_exhibit_notes_request', { 0: title, 1: String(version) });
+          onClose();
+          ask([intro, ...lines, '', `(markup ${markupId})`].join('\n'));
+        },
+      },
+    );
+  };
+
+  const statusOf = () => {
+    if (deletion.isError) {
+      return localize('com_ui_exhibit_notes_delete_failed');
+    }
+    if (save.isError) {
+      return localize('com_ui_exhibit_mark_failed');
+    }
+    return (
+      onAsk &&
+      here.length > MAX_MARKS &&
+      localize('com_ui_exhibit_notes_newest', { 0: String(MAX_MARKS) })
+    );
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.defaultPrevented && asked === null) {
+      /** Otherwise the panel would close as well. */
+      event.preventDefault();
+      onClose();
+    }
+  };
+  return (
+    <>
+      {createPortal(
+        <div
+          className={cn(
+            'pointer-events-none absolute inset-0',
+            (isAway || !isStill) && 'invisible',
+          )}
+        >
+          <Sketch
+            tool={null}
+            size={size}
+            marks={marks}
+            scale={scale}
+            chosen={chosen}
+            driftOf={(mark) => drift(mark)}
+            numberOf={(i) => shown[i].number}
+            noteOf={({ id }) => notes.get(id)?.note}
+            authorOf={authorOf}
+          />
+        </div>,
+        link.stage,
+      )}
+      <OGDialog open={asked !== null} onOpenChange={(open) => !open && setAsked(null)}>
+        <OGDialogTemplate
+          title={localize('com_ui_exhibit_notes_delete', { 0: String(asked?.number) })}
+          className="max-w-[450px]"
+          main={
+            <p className="text-text-primary text-sm break-words">
+              {asked?.note.note ?? localize('com_ui_exhibit_mark_no_note')}
+            </p>
+          }
+          selection={
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (asked) {
+                  deletion.mutate(asked.note.noteId);
+                }
+                setAsked(null);
+              }}
+            >
+              {localize('com_ui_delete')}
+            </Button>
+          }
+        />
+      </OGDialog>
+      <section
+        ref={dock}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        aria-label={localize('com_ui_exhibit_notes')}
+        className="border-border-light bg-surface-primary flex h-48 shrink-0 flex-col border-t focus-visible:outline-hidden"
+      >
+        <div className="flex shrink-0 items-center px-3 pt-1">
+          <h3 className="text-text-primary text-sm font-semibold">
+            {localize('com_ui_exhibit_notes')}
+          </h3>
+          <IconButton
+            size="touch"
+            shape="square"
+            onClick={onClose}
+            className="ms-auto"
+            label={localize('com_ui_close')}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </IconButton>
+        </div>
+        {isError && !data ? (
+          <div className="m-auto flex items-center gap-2 px-4 text-sm">
+            <p role="alert">{localize('com_ui_exhibit_notes_error')}</p>
+            <Button size="sm" type="button" variant="outline" onClick={() => void refetch()}>
+              {localize('com_ui_retry')}
+            </Button>
+          </div>
+        ) : (
+          <ol className="min-h-0 flex-1 overflow-y-auto px-2" aria-busy={!data}>
+            {data && all.length === 0 && onMark && (
+              <li className="text-text-secondary px-4 py-6 text-center text-sm">
+                {localize('com_ui_exhibit_mark_empty')}
+              </li>
+            )}
+            {all.map((entry) => (
+              <Row
+                key={entry.note.noteId}
+                note={entry.note}
+                number={entry.number}
+                isShown={shown.includes(entry)}
+                isChosen={entry.note.noteId === chosen}
+                isElsewhere={entry.note.version !== version}
+                canDelete={canEdit || entry.note.isOwn}
+                onChoose={() => choose(entry)}
+                onDelete={() => setAsked(entry)}
+              />
+            ))}
+          </ol>
+        )}
+        <div className="flex shrink-0 items-center justify-end gap-2 px-2 pt-1 pb-2">
+          <p role="status" className="text-text-secondary min-w-0 flex-1 text-xs">
+            {statusOf()}
+          </p>
+          {onAsk && (
+            <Button
+              size="sm"
+              type="button"
+              variant="outline"
+              onClick={() => void send(onAsk)}
+              disabled={here.length === 0 || !isReady || isLooking || save.isLoading}
+            >
+              {localize('com_ui_exhibit_mark_send')}
+            </Button>
+          )}
+          {onMark && (
+            <Button size="sm" type="button" variant="submit" onClick={onMark}>
+              <Highlighter className="size-4" aria-hidden="true" />
+              {localize(canKeep ? 'com_ui_exhibit_mark_note' : 'com_ui_exhibit_mark')}
+            </Button>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}

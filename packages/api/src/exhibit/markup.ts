@@ -10,17 +10,12 @@ import type { TArtifactError, TArtifactMarkup, TExhibitsConfig } from 'librechat
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { LimiterDependencies } from '~/middleware/limiter';
 import type { Parsed } from './input';
+import { MAX_BYTES, MAX_MARKS, UNSEEN, side, thousandth } from './marks';
 import { createLimiter } from '~/middleware/limiter';
 
-/** Not settings: the editor keeps to the same numbers, and an agent pays for every mark. */
-const MAX_BYTES = 64 * 1024;
-const MAX_MARKS = 30;
 const MAX_INSIDE = 6;
 const MAX_TEXT = 80;
-const MAX_SIDE = 20_000;
 
-/** Control characters, line breaks, and marks that turn the direction of the text around. */
-const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 /** Half of a character that was cut in two. */
 const CUT = /[\uD800-\uDBFF]$/;
 
@@ -29,8 +24,6 @@ const text = z
   .string()
   .transform((value) => value.replace(UNSEEN, ' ').trim().slice(0, MAX_TEXT).replace(CUT, ''));
 const element = z.object({ name: text, text: text.optional() });
-const thousandth = z.number().int().min(0).max(1_000);
-const side = z.number().int().min(1).max(MAX_SIDE);
 
 const markupSchema = z.object({
   size: z.tuple([side, side]),

@@ -5929,6 +5929,8 @@ export type TStartupConfig = {
   exhibitsLive?: { cacheSeconds: number; minRefreshSeconds: number };
   /** People may draw on artifacts for their agent. */
   exhibitsMarkup?: true;
+  /** Notes can be kept on an artifact, for everybody who may see it. */
+  exhibitsNotes?: true;
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
@@ -7294,13 +7296,18 @@ export const exhibitsConfigSchema = z
     markup: z
       .object({
         enabled: z.boolean().default(false),
-        /** The most days a drawing lasts, even if its chat is still there. */
+        /**
+         * Notes can also be kept on the artifact. Whoever sees it reads them, except through a public
+         * link. Turning this off hides them and deletes none.
+         */
+        keep: z.boolean().default(false),
+        /** The most days a drawing lasts, even if its chat is still there. Kept notes stay. */
         retentionDays: z.number().int().min(1).max(3_650).optional(),
-        /** Drawings one person may send in a minute. */
+        /** Drawings one person may send or keep in a minute. */
         maxPerMinute: z.number().int().min(1).max(1_000).default(30),
       })
       .strict()
-      .default({ enabled: false, maxPerMinute: 30 }),
+      .default({ enabled: false, keep: false, maxPerMinute: 30 }),
     /**
      * Links that open one artifact for people without an account. Only who may share the artifact,
      * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.

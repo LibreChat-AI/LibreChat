@@ -447,7 +447,7 @@ test('the layer that people draw on artifacts with stays small', async () => {
       oxc: { jsx: { runtime: 'automatic' } },
       build: {
         outDir,
-        lib: { entry: path.join(markup, 'Layer.tsx'), formats: ['es'], fileName: 'layer' },
+        lib: { entry: path.join(markup, 'Markup.tsx'), formats: ['es'], fileName: 'layer' },
         rollupOptions: {
           /** Only what is in this folder. The app has loaded the rest before. */
           external: (id) => !id.startsWith('.') && !path.isAbsolute(id),
@@ -477,5 +477,5 @@ test('nothing but the layer itself is loaded from its folder, and only on demand
     /** A type loads nothing. */
     found.push(...lines.filter((line) => !line.startsWith('import type ')));
   }
-  assert.deepEqual(found, ["const Layer = lazyWithRecovery(() => import('./markup/Layer'));"]);
+  assert.deepEqual(found, ["const Markup = lazyWithRecovery(() => import('./markup/Markup'));"]);
 });

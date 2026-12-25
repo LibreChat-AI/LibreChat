@@ -32,6 +32,8 @@ export interface IArtifact {
   currentVersion: number;
   /** Whether the page of the live version may make calls. */
   isLive?: boolean;
+  /** When a note was kept on it last, while there is one. Saves opening it a query. */
+  notedAt?: Date;
   /** Highest version number handed to a writer, published or not. */
   lastNumber: number;
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
@@ -311,6 +313,44 @@ export interface IArtifactMarkup {
   tenantId?: string;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * One note that a person has kept on a version, with its mark. Everybody who sees the artifact reads
+ * it, and the author of the page may be one of them. So nothing here was written by the page, and the
+ * positions that come from it are in coarse steps.
+ */
+export interface IArtifactNote {
+  noteId: string;
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  /** Width and height of what was visible, in CSS pixels. */
+  size: number[];
+  type: ArtifactMarkupMark['type'];
+  /** Across and down, in thousandths of what was visible. */
+  points: number[][];
+  /** How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. */
+  scroll: number;
+  isInPart?: boolean;
+  note?: string;
+  tenantId?: string;
+  createdAt: Date;
+}
+
+export type LeanArtifactNote = IArtifactNote & { _id: Types.ObjectId };
+
+export type ArtifactNoteMark = Pick<
+  IArtifactNote,
+  'type' | 'points' | 'scroll' | 'isInPart' | 'note'
+>;
+
+export interface KeepArtifactNotesInput {
+  artifactId: string;
+  number: number;
+  user: string;
+  size: number[];
+  marks: ArtifactNoteMark[];
 }
 
 export type LeanArtifactMarkup = IArtifactMarkup & { _id: Types.ObjectId };
