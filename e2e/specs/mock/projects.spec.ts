@@ -852,6 +852,20 @@ test.describe('a refused message and the project in the address', () => {
     await expect(messagesView(page).getByText(typed)).toHaveCount(0);
   });
 
+  test('stays when another model is picked for the retry', async ({ page }) => {
+    test.setTimeout(90_000);
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept across models ${projectId}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
+    await expectKept(page, typed, projectId);
+  });
+
   test('opens a project again once access to it is back', async ({ page }) => {
     test.setTimeout(90_000);
     const name = uniqueName('E2E Refused');
@@ -877,7 +891,7 @@ test.describe('a refused message and the project in the address', () => {
 
     away = false;
     await page
-      .getByRole('button', { name: `New chat in ${name}` })
+      .getByRole('link', { name: `New chat in ${name}` })
       .first()
       .click();
     await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
