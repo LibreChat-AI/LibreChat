@@ -30,12 +30,6 @@ export const isUnavailableError = (error: unknown): boolean => {
   return status === 400 || status === 403 || status === 404;
 };
 
-/** The server's answer that the thing is not there for this person, unlike a failure to ask. */
-export const isAbsentError = (error: unknown): boolean => {
-  const status = getResponseStatus(error);
-  return status === 403 || status === 404 || status === 410;
-};
-
 /** A failure that asking again can fix: no answer at all, a timeout or a server error. */
 export const isTransientError = (error: unknown): boolean => {
   const status = getResponseStatus(error);

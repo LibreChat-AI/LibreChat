@@ -69,7 +69,9 @@ export default function MCPServerPage({
           onLeave={onLeave}
           onSaveAndLeave={(leave) => leave()}
         />
-        <LoadError title={localize('com_ui_mcp_servers_load_error')} failure={loadError} />
+        <div data-page-banner="">
+          <LoadError beside title={localize('com_ui_mcp_servers_load_error')} failure={loadError} />
+        </div>
       </>
     );
   } else if (!isNew && isLoading) {

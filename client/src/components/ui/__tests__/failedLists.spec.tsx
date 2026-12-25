@@ -26,7 +26,6 @@ import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
 import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
 import Marketplace from '~/components/Agents/Marketplace';
 import { useStaleFailure } from '~/hooks/useLoadFailure';
-import PromptPage from '~/components/Prompts/page/Page';
 import SkillPage from '~/components/Skills/page/Page';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import ShareView from '~/components/Share/ShareView';
@@ -46,7 +45,6 @@ const api = {
   skills: jest.fn(),
   skill: jest.fn(),
   promptGroups: jest.fn(),
-  promptGroup: jest.fn(),
   conversations: jest.fn(),
   sharedLinks: jest.fn(),
   sharedMessages: jest.fn(),
@@ -68,7 +66,6 @@ const routes: [RegExp, keyof typeof api][] = [
   [/\/api\/skills$/, 'skills'],
   [/\/api\/skills\/[^/]+$/, 'skill'],
   [/\/api\/prompts\/groups$/, 'promptGroups'],
-  [/\/api\/prompts\/groups\/[^/]+$/, 'promptGroup'],
   [/\/api\/convos$/, 'conversations'],
   [/\/api\/share$/, 'sharedLinks'],
   [/\/api\/share\/[^/]*$/, 'sharedMessages'],
@@ -312,14 +309,7 @@ const pages = [
     Page: () => <SkillPage skillId="skill-1" onLeave={jest.fn()} onOpen={jest.fn()} />,
     item: 'skill',
     failed: en.com_ui_skill_load_error,
-    gone: en.com_ui_skill_not_found_description,
-  },
-  {
-    name: 'prompt',
-    Page: () => <PromptPage promptId="prompt-1" onLeave={jest.fn()} onOpen={jest.fn()} />,
-    item: 'promptGroup',
-    failed: en.com_ui_prompt_load_error,
-    gone: en.com_ui_prompt_not_found_description,
+    gone: en.com_ui_unavailable_description,
   },
 ] as const;
 

@@ -55,7 +55,7 @@ import { projectPath } from '~/components/Projects/links';
 import AnalyticsConsent from '../System/AnalyticsConsent';
 import { hasAnalyticsGtmId } from '~/store/analytics';
 import useLoadFailure from '~/hooks/useLoadFailure';
-import { isAbsentError } from '~/utils/errors';
+import { isUnavailableError } from '~/utils/errors';
 import AppChatSurface from '../Chat/Surface';
 import { LoadError } from '~/components/ui';
 import { ShareContext } from '~/Providers';
@@ -93,7 +93,7 @@ function SharedView() {
   const data = projectId ? projectData : link.data;
   /** A link the server could not be asked about, which is not the same as one that is gone. */
   const linkError = useLoadFailure(link);
-  const loadError = !projectId && !isAbsentError(linkError?.error) ? linkError : null;
+  const loadError = !projectId && !isUnavailableError(linkError?.error) ? linkError : null;
   const dataTree = data && buildTree({ messages: data.messages });
   const messagesTree = dataTree?.length === 0 ? null : (dataTree ?? null);
 

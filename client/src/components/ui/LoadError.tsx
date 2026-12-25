@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { TriangleAlert } from 'lucide-react';
-import { RetryableError } from '@librechat/client';
+import { Button, RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
 import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
@@ -13,8 +13,10 @@ interface LoadErrorProps {
   title: string;
   /** From `useLoadFailure`, or `useStaleFailure` for a line beside rows already shown. */
   failure: LoadFailure;
-  /** One line with a Retry, for a list that still has rows to show. */
+  /** One line with a Retry: beside rows still shown, or on the page or dialog of a single item. */
   beside?: boolean;
+  /** For the Retry of the one line, so a dialog can move focus to it. */
+  id?: string;
   className?: string;
 }
 
@@ -23,7 +25,13 @@ interface LoadErrorProps {
  * rows it still has. It stays mounted while it retries, and hands the focus to its host when the
  * content takes its place.
  */
-export default function LoadError({ title, failure, beside = false, className }: LoadErrorProps) {
+export default function LoadError({
+  title,
+  failure,
+  beside = false,
+  id,
+  className,
+}: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
   const localize = useLocalize();
   const ref = useRef<HTMLDivElement>(null);
@@ -70,19 +78,24 @@ export default function LoadError({ title, failure, beside = false, className }:
         <ErrorCard
           className={cn('shrink-0', className)}
           message={title}
-          action={{
-            label: (
-              <>
+          actions={
+            /* The wrapper dims a retry in flight. The button itself is never `disabled`, which
+               would drop the focus it holds while it asks. */
+            <span className={cn('flex shrink-0', isRetrying && 'pointer-events-none opacity-50')}>
+              <Button
+                id={id}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={retry}
+                aria-disabled={isRetrying}
+                aria-busy={isRetrying}
+              >
                 <Refresh spinning={isRetrying} />
                 {localize('com_ui_retry')}
-              </>
-            ),
-            onClick: retry,
-            className: cn(isRetrying && 'opacity-50'),
-            /* aria-disabled, not disabled: keeps the focus on the button while it asks. */
-            'aria-disabled': isRetrying,
-            'aria-busy': isRetrying,
-          }}
+              </Button>
+            </span>
+          }
         />
       ) : (
         <RetryableError

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import SkillState from '~/components/Skills/display/SkillState';
-import Refresh, { useRefresh } from '~/components/ui/Refresh';
+import { useRefresh } from '~/components/ui/Refresh';
+import Notice from '~/components/ui/LoadError';
 import { isUnavailableError } from '~/utils';
-import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 /** The ids focus moves to when a dialog's item cannot be shown. */
@@ -55,22 +55,13 @@ export function LoadError({
   message: string;
   retry: ReturnType<typeof useRefresh>;
 }) {
-  const localize = useLocalize();
   return (
-    <ErrorCard
-      message={message}
-      action={{
-        id: RETRY_ID,
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
+    <Notice
+      beside
+      id={RETRY_ID}
+      title={message}
+      /* The one-line form never asks by itself, so it has no use for the error. */
+      failure={{ error: null, isRetrying: retry.busy, retry: retry.run }}
     />
   );
 }
