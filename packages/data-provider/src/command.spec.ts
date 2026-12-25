@@ -1,4 +1,4 @@
-import { parseCommandOutput } from '../command';
+import { parseCommandOutput } from './command';
 
 describe('parseCommandOutput', () => {
   it('reads a successful run', () => {

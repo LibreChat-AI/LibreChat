@@ -714,6 +714,29 @@ export function workspaceErrorKind(error: unknown): ToolErrorKind | undefined {
     : undefined;
 }
 
+const NOT_STARTED_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_QUARANTINED',
+  'WORKER_OFFLINE',
+  'WORKER_BUSY',
+  'WORKER_QUEUE_FULL',
+  'WORKER_UNAUTHORIZED',
+]);
+
+/** What a workspace failure says about the call, when it says more than that it failed. */
+export function workspaceCause(error: unknown): 'timeout' | 'unstarted' | undefined {
+  if (!(error instanceof WorkspaceToolHttpError)) return undefined;
+  const { reason, upstreamStatus, upstreamBody, upstreamBodyTruncated, upstreamCode } = error;
+  if (reason === 'timeout') return 'timeout';
+  if (reason === 'insufficient_time' || reason === 'generation_lease_unavailable') {
+    return 'unstarted';
+  }
+  return reason === 'rejected' &&
+    (getWorkspaceAdmissionRejection(upstreamStatus, upstreamBody, upstreamBodyTruncated) != null ||
+      (upstreamCode != null && NOT_STARTED_CODES.has(upstreamCode)))
+    ? 'unstarted'
+    : undefined;
+}
+
 function waitForWorkspaceAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {

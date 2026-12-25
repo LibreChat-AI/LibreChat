@@ -254,6 +254,7 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
     { userId, parentConversationId: conversationId, ...(tenantId ? { tenantId } : {}) },
     {
       agentUsage: toolExecuteOptions.turnUsage?.agents,
+      turnUsage: toolExecuteOptions.turnUsage,
       completionWakeups: run.completionWakeupsEnabled,
       requestScopedConnections: getMCPRequestContext(req),
       scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req))?.identity,

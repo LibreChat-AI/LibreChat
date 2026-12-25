@@ -33,13 +33,39 @@ describe('createConfiguredTurnUsage', () => {
     );
   });
 
-  it('records nothing for a resumed turn', () => {
+  it('counts only tools on a resumed turn, whose first part counted the rest', async () => {
+    const write = jest.fn().mockResolvedValue(undefined);
     const usage = createConfiguredTurnUsage(
       { usageStats: true },
       { user, isResume: true },
-      { getSecret: () => 'key', write: jest.fn() },
+      { getSecret: () => 'key', write },
     );
+    expect(usage?.agents).toBeUndefined();
+    usage?.skill('skill-1');
+    usage?.prompt('prompt-1');
+    usage?.mcp('server-1', false);
+    usage?.tool('lookup');
+    await new Promise((resolve) => setImmediate(resolve));
 
-    expect(usage).toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ kind: 'tool', itemId: 'lookup' }));
+  });
+
+  it('writes an MCP call and its tool together', async () => {
+    const write = jest.fn().mockResolvedValue(undefined);
+    const usage = createConfiguredTurnUsage(
+      { usageStats: true },
+      { user },
+      { getSecret: () => 'key', write },
+    );
+    usage?.mcp('server-1', true);
+    usage?.tool('lookup_mcp_server', 'failed');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'mcp', itemId: 'server-1', failed: true }),
+      expect.objectContaining({ kind: 'tool', itemId: 'lookup_mcp_server', cause: 'failed' }),
+    );
   });
 });

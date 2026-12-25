@@ -28,4 +28,19 @@ export type UsageComparison = UsagePeriod & {
   order?: 'asc' | 'desc';
 };
 export type UsagePage = { items: UsageRow[]; page: number; hasMore: boolean };
+/** Why a tool call gave no result. `exit` stands apart: a command often ends that way on purpose. */
+export const toolCauses = ['failed', 'timeout', 'empty', 'unstarted', 'exit'] as const;
+export type ToolCause = (typeof toolCauses)[number];
+/** Stands for every tool name the agent does not have. No real tool can have this name. */
+export const UNKNOWN_TOOL = '?';
+
+export type ToolResults = Record<ToolCause, number> &
+  Pick<UsageTotals, 'uses' | 'users'> & { name: string };
+export type ToolResultsParams = UsagePeriod & { page?: number; order?: 'count' | 'share' };
+export type ToolResultsPage = {
+  items: ToolResults[];
+  page: number;
+  hasMore: boolean;
+  partial: boolean;
+};
 export type UsageSection = ItemUsage & { kind: UsageKind; items: UsageRow[] };

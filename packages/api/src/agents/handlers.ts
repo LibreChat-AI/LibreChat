@@ -49,6 +49,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
+import type { ToolCause } from 'librechat-data-provider';
 import type {
   WorkspaceAdmissionOptions,
   WorkspaceEditResult,
@@ -133,6 +134,7 @@ import {
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceCause,
   workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
@@ -198,6 +200,7 @@ import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities'
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { bindToolUsage, createCallUsage } from '~/insights/tools';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -1022,7 +1025,7 @@ function toolFailureResult(
   errorMessage: string,
   error: unknown,
 ): ToolExecuteResult {
-  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind; cause?: ToolCause } = {
     toolCallId: tc.id,
     status: 'error',
     content: '',
@@ -1030,6 +1033,8 @@ function toolFailureResult(
   };
   const kind = workspaceErrorKind(error);
   if (kind != null) result.errorKind = kind;
+  const cause = workspaceCause(error);
+  if (cause != null) result.cause = cause;
   return result;
 }
 
@@ -1343,6 +1348,16 @@ const MIME_MAP: Readonly<Record<string, string>> = Object.freeze({
   '.ini': 'text/ini',
   '.svg': 'image/svg+xml',
 });
+
+/** The file tools this handler runs itself, so their names are not in a loaded tool map. */
+const HOST_FILE_TOOLS = [
+  Constants.SKILL_TOOL,
+  Constants.READ_FILE,
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+];
 
 function errorResult(tc: ToolCallRequest, errorMessage: string): ToolExecuteResult {
   return {
@@ -6213,6 +6228,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
        * {@link createSkillFilesHandoff}); `undefined` leaves every other batch
        * fully concurrent. */
       let skillFilesHandoff: SkillFilesHandoff | undefined;
+      const calls = createCallUsage(options.turnUsage, toolCalls, runSignal);
       /** Reports a settled result so the agent graph can emit that call's
        * completion immediately instead of waiting for the whole batch;
        * `resolve` below remains the authoritative batch outcome. */
@@ -6221,6 +6237,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
          * the one place that observes a `skill` call settling whatever path
          * produced its result, including the filtered and error paths. */
         skillFilesHandoff?.record(result);
+        calls?.report(result);
         try {
           onResult?.(result);
         } catch (callbackError) {
@@ -6342,6 +6359,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               );
             }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
+            calls?.know([...toolMap.keys(), ...(mcpSignIns?.keys() ?? []), ...HOST_FILE_TOOLS]);
             const loadedConfigurable = toolConfigurable as Record<string, unknown> | undefined;
             const authoredScopeKey = JSON.stringify(authoredScope);
             let resumedSkillConfigurable = resumedSkillConfigurables.get(authoredScopeKey);
@@ -6519,9 +6537,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             };
             /** Provenance is the resolved tool instance, never the output. */
             const recordAttachedCommand = (tc: ToolCallRequest, tool: unknown): void => {
-              if (tc.stepId && isAttachedWorkspaceBashTool(tool)) {
-                attachedCommandStepIds?.add(tc.stepId);
-              }
+              if (!isAttachedWorkspaceBashTool(tool)) return;
+              calls?.command(tc.id);
+              if (tc.stepId) attachedCommandStepIds?.add(tc.stepId);
             };
             const authoringQueues = new Map<string, Promise<void>>();
             const sandboxAuthoringContexts = new Map<string, SandboxSessionContext>();
@@ -6621,6 +6639,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   ? undefined
                   : backgroundTaskRegistry.reserveCapacity(registration);
               if (capacityAdmission != null && 'atCapacity' in capacityAdmission) {
+                calls?.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6659,6 +6678,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               if (detachedReservation?.status === 'terminal') {
+                calls?.skip(tc.id);
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
@@ -6681,6 +6701,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (capacityPermit != null) {
                   backgroundTaskRegistry.releaseCapacity(capacityPermit);
                 }
+                calls?.skip(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6714,6 +6735,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (detachedReservation?.status === 'reserved') {
                   throw new Error('Detached Event Actor lost its pre-admitted background capacity');
                 }
+                calls?.refuse(tc.id);
                 return {
                   toolCallId: tc.id,
                   status: 'success' as const,
@@ -6721,6 +6743,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
               }
               const { task, isNew } = created;
+              if (!isNew) calls?.skip(tc.id);
               let completionPreregistered = task.completionWakeup === true;
               let completionAdmission: BackgroundToolWakeupAdmission | undefined;
               if (isNew) {
@@ -7188,6 +7211,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 invokePromise = invokePromise.finally(() =>
                   finishToolApprovalDispatch(approvalDispatch),
                 );
+                calls?.settle(tc.id, invokePromise, () => backgroundAbortSource);
                 const persistDetachedTerminal = async (
                   input:
                     | { status: 'succeeded'; result: unknown }
@@ -7942,6 +7966,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   const signIn = mcpSignIns?.get(tc.name);
                   if (signIn) {
                     try {
+                      calls?.start(tc.id);
                       const { content, toolAdditions } = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         () =>
@@ -8006,6 +8031,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     let handlerResult: ToolExecuteResult;
                     try {
+                      calls?.start(tc.id);
                       handlerResult = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         async () => {
@@ -8374,6 +8400,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    calls?.start(tc.id);
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
                       () =>
@@ -8600,6 +8627,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  bindToolUsage(handler, handlerOptions.turnUsage);
   bindCalculatorLoader(handler, loadTools, (call, req, content) =>
     content === undefined
       ? filteredToolArgumentsResult(call, req, call.args) != null

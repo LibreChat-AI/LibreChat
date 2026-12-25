@@ -4,6 +4,7 @@ import {
   ContentTypes,
   ToolCallTypes,
   A2A_STEP_TOOL,
+  parseCommandOutput,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
@@ -23,7 +24,6 @@ import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
 import { isUnreported, readA2AStep } from './steps';
 import { isMemoryFailureOutput } from './memory';
-import { parseCommandOutput } from './command';
 import { isError } from './output';
 
 /**

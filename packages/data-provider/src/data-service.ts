@@ -93,6 +93,16 @@ import type {
   ChannelLinkRevoked,
 } from './types/providerLinks';
 import type {
+  UsageComparison,
+  ToolResultsPage,
+  ToolResultsParams,
+  UsageSection,
+  UsagePeriod,
+  UsageDetail,
+  UsagePage,
+  UsageKind,
+} from './types/usage';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
@@ -111,14 +121,6 @@ import type {
   TPublishPreview,
   TPublishListingResponse,
 } from './marketplace';
-import type {
-  UsageComparison,
-  UsageSection,
-  UsagePeriod,
-  UsageDetail,
-  UsagePage,
-  UsageKind,
-} from './types/usage';
 import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
@@ -574,6 +576,7 @@ function insightsQuery(
   params:
     | TInsightsConversationsParams
     | UsageComparison
+    | ToolResultsParams
     | (UsagePeriod & { kind: UsageKind; itemId: string }),
 ): string {
   const query = new URLSearchParams();
@@ -602,6 +605,10 @@ export function getUsageComparison(params: UsageComparison): Promise<UsagePage> 
 
 export function getUsageSections(period: UsagePeriod): Promise<UsageSection[]> {
   return request.get(`${endpoints.usage()}/sections${insightsQuery(period)}`);
+}
+
+export function getToolResults(params: ToolResultsParams): Promise<ToolResultsPage> {
+  return request.get(`${endpoints.usage()}/tools${insightsQuery(params)}`);
 }
 
 export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {

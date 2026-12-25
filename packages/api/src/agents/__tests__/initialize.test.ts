@@ -1789,8 +1789,8 @@ describe('initializeAgent — current content policy preflight', () => {
       enabled: true,
       user: req.user,
       secret: 'test',
-      write: async ({ itemId }) => {
-        uses.push(itemId);
+      write: async (...written) => {
+        uses.push(...written.map(({ itemId }) => itemId));
       },
     });
     const run = (resume: boolean) =>
