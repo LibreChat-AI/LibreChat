@@ -128,7 +128,7 @@ test.describe('connecting an account for agent events from the app', () => {
      * The old Connections link opens Settings > Integrations (a tab on desktop, the drilled-in
      * panel on phones); GitHub opens as its own dialog.
      */
-    const settings = page.getByRole('dialog', { name: /Settings/ });
+    const settings = page.getByRole('dialog', { name: /Settings/i });
     await expect(
       settings.getByRole('tabpanel').getByRole('heading', { name: 'Integrations', level: 3 }),
     ).toBeAttached();
@@ -178,7 +178,7 @@ test.describe('connecting an account for agent events from the app', () => {
     await page.getByTestId('agent-automations').getByTestId('automations-new').click();
     await expect(page.getByRole('menuitem', { name: 'GitHub' })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(again.getByText('This agent is not subscribed to any events.')).toBeVisible();
+    await expect(again.getByText('This agent is not subscribed to any events')).toBeVisible();
 
     /** Removing asks first, and says what would stop. */
     await again.getByRole('button', { name: 'Manage connections' }).click();

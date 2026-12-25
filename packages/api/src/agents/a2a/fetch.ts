@@ -19,7 +19,9 @@ export type A2AFetch = typeof globalThis.fetch;
 
 /** Our own refusal of a request, or of a response that is too large. */
 export class A2AFetchError extends Error {
-  constructor(reason: 'origin' | 'address' | 'plaintext' | 'size' | 'request' | 'event') {
+  constructor(
+    public readonly reason: 'origin' | 'address' | 'plaintext' | 'size' | 'request' | 'event',
+  ) {
     super(`A2A request blocked: ${reason}`);
     this.name = 'A2AFetchError';
   }

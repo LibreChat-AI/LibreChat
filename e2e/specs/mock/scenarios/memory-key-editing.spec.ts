@@ -74,7 +74,7 @@ test.describe('memory key validation and editing', () => {
       const card = page.locator('.group').filter({ hasText: DIGIT_KEY }).first();
       await card.getByRole('button', { name: 'Edit' }).click();
 
-      const dialog = page.getByRole('dialog', { name: 'Edit Memory' });
+      const dialog = page.getByRole('dialog', { name: 'Edit memory' });
       await expect(dialog).toBeVisible();
       const keyInput = dialog.locator('#memory-key');
       const valueInput = dialog.locator('#memory-value');
@@ -125,7 +125,7 @@ test.describe('memory key validation and editing', () => {
       const card = page.locator('.group').filter({ hasText: LEGACY_KEY }).first();
       await card.getByRole('button', { name: 'Edit' }).click();
 
-      const dialog = page.getByRole('dialog', { name: 'Edit Memory' });
+      const dialog = page.getByRole('dialog', { name: 'Edit memory' });
       await expect(dialog).toBeVisible();
       const keyInput = dialog.locator('#memory-key');
       const valueInput = dialog.locator('#memory-value');

@@ -140,7 +140,7 @@ describe('TextAttachment (via Attachment default export)', () => {
   it('renders an expand button with aria-expanded=false when content overflows', () => {
     setScrollHeight(800); // > COLLAPSED_MAX_HEIGHT (320)
     render(<Attachment attachment={textAttachment()} />);
-    const button = screen.getByRole('button', { name: 'Show All' });
+    const button = screen.getByRole('button', { name: 'Show all' });
     expect(button).toHaveAttribute('aria-expanded', 'false');
     expect(button).toHaveAttribute('aria-controls');
   });
@@ -148,7 +148,7 @@ describe('TextAttachment (via Attachment default export)', () => {
   it('toggles aria-expanded and label when the button is clicked', () => {
     setScrollHeight(800);
     render(<Attachment attachment={textAttachment()} />);
-    const button = screen.getByRole('button', { name: 'Show All' });
+    const button = screen.getByRole('button', { name: 'Show all' });
     act(() => {
       fireEvent.click(button);
     });
@@ -160,11 +160,11 @@ describe('TextAttachment (via Attachment default export)', () => {
     setScrollHeight(300);
     mockRemScale = 1.5;
     const { container, rerender } = render(<Attachment attachment={textAttachment()} />);
-    expect(screen.queryByRole('button', { name: 'Show All' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
 
     mockRemScale = 0.5;
     rerender(<Attachment attachment={textAttachment()} />);
-    expect(screen.getByRole('button', { name: 'Show All' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Show all' })).toHaveAttribute(
       'aria-expanded',
       'false',
     );
@@ -172,7 +172,7 @@ describe('TextAttachment (via Attachment default export)', () => {
 
     mockRemScale = 1.5;
     rerender(<Attachment attachment={textAttachment()} />);
-    expect(screen.queryByRole('button', { name: 'Show All' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
     expect(container.querySelector('pre')?.style.maxHeight).toBe('');
   });
 
@@ -270,7 +270,7 @@ describe('AttachmentGroup', () => {
     const pre = container.querySelector('pre');
     expect(pre).not.toBeNull();
     expect(pre).toHaveStyle({ maxHeight: '320px' });
-    const previewToggle = screen.getByRole('button', { name: 'Show All' });
+    const previewToggle = screen.getByRole('button', { name: 'Show all' });
     expect(previewToggle).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.click(previewToggle);

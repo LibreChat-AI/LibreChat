@@ -69,7 +69,7 @@ async function openServerDialog(page: Page, agentName: string): Promise<Locator>
   await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
 
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await expect(library).toBeVisible();
   await library.getByRole('textbox', { name: 'Search tools…' }).fill(SERVER);
   await library.getByRole('button', { name: 'Configure', exact: true }).first().click();

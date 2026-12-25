@@ -62,7 +62,7 @@ const renderDialog = async (
     </QueryClientProvider>,
   );
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Admin Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Admin settings' }));
   });
 };
 
@@ -125,7 +125,7 @@ describe('AdminSettingsDialog admin lockout guard', () => {
       name: 'Turn off Memories for admins?',
     });
     const confirmButton = within(confirmDialog).getByRole('button', {
-      name: 'Turn Off for Admins',
+      name: 'Turn off for admins',
     });
     const input = within(confirmDialog).getByLabelText('Type ADMIN to confirm');
     expect(input).toHaveFocus();
@@ -189,7 +189,7 @@ describe('AdminSettingsDialog admin lockout guard', () => {
       target: { value: 'ADMIN' },
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Turn Off for Admins' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Turn off for admins' }));
     });
     expect(mockMutate).toHaveBeenLastCalledWith({ roleName: 'ADMIN', updates: { USE: false } });
 
@@ -251,7 +251,7 @@ describe('AdminSettingsDialog sharing section', () => {
       </QueryClientProvider>,
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Admin Settings' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Admin settings' }));
     });
   };
 

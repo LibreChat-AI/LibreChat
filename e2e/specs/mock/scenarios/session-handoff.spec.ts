@@ -39,7 +39,7 @@ test('does not send handoff requests on a disabled deployment', async ({ page })
   await source(page);
   await openMenu(page);
   await expect(page.getByRole('menuitem', { name: 'Export', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Hand Off Session' })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Hand off session' })).toHaveCount(0);
   expect(requests).toEqual([]);
 });
 
@@ -70,12 +70,12 @@ test('reviews the pinned text and confirms once, even after losing the HTTP ackn
       await request.abort();
     });
     await openMenu(page);
-    await page.getByRole('menuitem', { name: 'Hand Off Session' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Hand Off Session' });
+    await page.getByRole('menuitem', { name: 'Hand off session' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand off session' });
     await expect(dialog.getByRole('option', { name })).toBeAttached();
     await dialog.getByLabel('Target agent').selectOption(agent.id);
     await dialog.getByLabel('New input').fill('E2E_REPLY:handoff-copy');
-    await dialog.getByRole('button', { name: 'Review Selection' }).click();
+    await dialog.getByRole('button', { name: 'Review selection' }).click();
     await expect(
       dialog
         .getByRole('list', { name: 'Selected transcript (oldest first)' })
@@ -91,7 +91,7 @@ test('reviews the pinned text and confirms once, even after losing the HTTP ackn
     const capture = process.env.E2E_HANDOFF_CAPTURE;
     if (capture) await dialog.screenshot({ path: path.join(capture, 'handoff-confirmation.png') });
     expect(confirmations).toBe(0);
-    await dialog.getByRole('button', { name: 'Copy and Start Agent' }).click();
+    await dialog.getByRole('button', { name: 'Copy and start agent' }).click();
     await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
     await expect(page).toHaveURL(original);
     await expect(page.getByTestId('messages-view').getByText('E2E reply handoff-copy')).toHaveCount(
@@ -99,18 +99,18 @@ test('reviews the pinned text and confirms once, even after losing the HTTP ackn
     );
     await page.reload();
     await openMenu(page);
-    await page.getByRole('menuitem', { name: 'Hand Off Session' }).click();
+    await page.getByRole('menuitem', { name: 'Hand off session' }).click();
     await expect
       .poll(async () => {
         const status = await dialog.getByRole('status').textContent();
         if (status?.includes('reply was saved')) return true;
-        const check = dialog.getByRole('button', { name: 'Check Status' });
+        const check = dialog.getByRole('button', { name: 'Check status' });
         if (await check.isEnabled().catch(() => false)) await check.click();
         return false;
       })
       .toBe(true);
-    await expect(dialog.getByRole('button', { name: 'Copy and Start Agent' })).toHaveCount(0);
-    await dialog.getByRole('link', { name: 'Open Copied Chat' }).click();
+    await expect(dialog.getByRole('button', { name: 'Copy and start agent' })).toHaveCount(0);
+    await dialog.getByRole('link', { name: 'Open copied chat' }).click();
     await expect(
       page.getByTestId('messages-view').getByText('E2E reply handoff-copy'),
     ).toBeVisible();

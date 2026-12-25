@@ -7,7 +7,6 @@ import {
   Button,
   Dialog,
   DIALOG_OVERLAY_CLASSES,
-  DIALOG_FRAME_CLASSES,
   MorphIcon,
   TooltipAnchor,
   useLocalize,
@@ -639,10 +638,7 @@ export default function DialogImage({
         <DialogPrimitive.Content
           ref={dialogContentRef}
           aria-describedby={undefined}
-          className={cn(
-            DIALOG_FRAME_CLASSES,
-            'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
-          )}
+          className="bg-surface-dialog motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             closeButtonRef.current?.focus();
@@ -807,8 +803,10 @@ export default function DialogImage({
             <div
               data-side-panel
               className={cn(
-                'bg-surface-primary border-text-on-media/10 fixed inset-e-0 top-0 z-30 h-full w-80 max-w-full transform border-s shadow-2xl transition-transform duration-300 motion-reduce:transition-none',
-                isPromptOpen ? 'translate-x-0' : 'translate-x-full rtl:-translate-x-full',
+                'bg-surface-primary border-text-on-media/10 fixed inset-e-0 top-0 z-30 h-full w-80 max-w-full transform border-s transition-transform duration-300 motion-reduce:transition-none',
+                isPromptOpen
+                  ? 'translate-x-0 shadow-2xl'
+                  : 'translate-x-full rtl:-translate-x-full',
               )}
               onClick={(e) => e.stopPropagation()}
             >

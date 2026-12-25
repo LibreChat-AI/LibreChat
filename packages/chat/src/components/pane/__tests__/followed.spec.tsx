@@ -423,7 +423,7 @@ describe('FollowedThread', () => {
 
       fireEvent.click(earlier()!);
       expect(await screen.findByRole('alert')).toHaveTextContent(
-        "Earlier messages couldn't be loaded.",
+        "Earlier messages couldn't be loaded",
       );
       expect(rows()).toHaveLength(2);
 

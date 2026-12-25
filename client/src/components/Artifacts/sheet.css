@@ -3,6 +3,28 @@
   transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
+/* Phone safe-area insets: env(safe-area-inset-*) has no theme spacing token,
+ * so the chrome keeps its regular padding when zero and clears notches / home
+ * indicators when present without adding outer padding to the sheet itself. */
+[data-artifact-sheet-handle][data-full-height] {
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px));
+}
+
+[data-artifact-sheet-header] {
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+[data-artifact-sheet-header][data-fullscreen] {
+  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+}
+
+[data-artifact-sheet-footer] {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
 [data-artifact-panel] {
   transition-property: transform, translate, opacity;
   transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);

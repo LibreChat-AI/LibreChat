@@ -33,7 +33,7 @@ test.describe('account settings passkeys', () => {
     await page.getByTestId('nav-user').click();
     await page.getByRole('menuitem', { name: 'Settings' }).click();
 
-    const settingsDialog = page.getByRole('dialog', { name: /Settings/ });
+    const settingsDialog = page.getByRole('dialog', { name: /Settings/i });
     await settingsDialog.getByRole('tab', { name: 'Account' }).click();
     await settingsDialog.getByRole('button', { name: 'Passkeys', exact: true }).click();
 

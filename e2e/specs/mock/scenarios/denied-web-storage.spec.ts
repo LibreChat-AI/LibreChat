@@ -37,7 +37,7 @@ function collectPageErrors(page: Page): string[] {
 }
 
 async function expectNoErrorBoundary(page: Page, errors: string[]) {
-  await expect(page.getByText('Oops! Something Unexpected Occurred')).toHaveCount(0);
+  await expect(page.getByText('Oops! Something unexpected occurred')).toHaveCount(0);
   expect(errors, `Unexpected runtime errors: ${errors.join(', ')}`).toEqual([]);
 }
 

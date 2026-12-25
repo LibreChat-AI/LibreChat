@@ -380,7 +380,7 @@ test('a message queued in a side chat is sent when the panel is opened again aft
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const reopened = page.getByRole('region', { name: 'Side chat' });
   await expect(reopened).toContainText(SLOW_REPLY_LAST_CHUNK, { timeout: 30_000 });

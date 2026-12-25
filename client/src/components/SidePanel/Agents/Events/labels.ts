@@ -298,6 +298,18 @@ export const reasonLabels: Record<string, TranslationKeys> = {
   stopped: 'com_ui_events_reason_stopped',
   step_limit: 'com_ui_events_reason_step_limit',
   error_response: 'com_ui_events_reason_error_response',
+  a2a_unavailable: 'com_error_a2a_unavailable',
+  a2a_task_failed: 'com_error_a2a_task_failed',
+  a2a_rejected: 'com_error_a2a_rejected',
+  a2a_too_large: 'com_error_a2a_too_large',
+  a2a_files_unsupported: 'com_error_a2a_files_unsupported',
+  a2a_question_unsupported: 'com_error_a2a_question_unsupported',
+  a2a_history_unsupported: 'com_error_a2a_history_unsupported',
+  sdk_runtime_forbidden: 'com_error_sdk_runtime_forbidden',
+  sdk_runtime_unavailable: 'com_error_sdk_runtime_unavailable',
+  sdk_runtime_invalid: 'com_error_sdk_runtime_invalid',
+  sdk_runtime_tools_unsupported: 'com_error_sdk_runtime_tools_unsupported',
+  sdk_runtime_composition_unsupported: 'com_error_sdk_runtime_composition_unsupported',
 };
 
 /** Why a run went without its agent's tools, by the server's code. */

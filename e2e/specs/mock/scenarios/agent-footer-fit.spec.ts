@@ -81,7 +81,7 @@ test.describe('Agent Builder footer', () => {
         await page.getByRole('option', { name }).click();
 
         const actions = form.getByRole('group', { name: 'Agent actions' });
-        for (const action of ['Delete Agent', 'Publish to marketplace', 'Duplicate Agent']) {
+        for (const action of ['Delete agent', 'Publish to marketplace', 'Duplicate agent']) {
           await expect(actions.getByRole('button', { name: action })).toBeVisible();
         }
 

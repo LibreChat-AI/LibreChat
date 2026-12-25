@@ -450,7 +450,7 @@ export const DIALOG_OVERLAY_CLASSES: string = cn(
   'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
 );
 
-/** The same frame for dialogs with separate positioning or transition owners. */
+/** Centered dialog frame for dialogs with separate positioning or transition owners. Do not apply to full-bleed sheets or lightboxes. */
 export const DIALOG_FRAME_CLASSES =
   'rounded-theme-surface border-(length:--theme-dialog-stroke) border-border-light bg-surface-dialog py-6 px-theme-dialog-x shadow-lg high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none';
 

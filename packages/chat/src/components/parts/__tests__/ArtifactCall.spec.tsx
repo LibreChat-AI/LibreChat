@@ -122,7 +122,7 @@ describe('the guide a model reads before it writes', () => {
 
   it('has no row when it worked, so the artifact has the only one', () => {
     draw([guide('# How to write artifacts'), call({ output: saved() })]);
-    expect(screen.queryByText(/Artifact Guide/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Artifact guide/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Ran 2 actions/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Created Report/ })).toBeInTheDocument();
     expect(links()).toHaveLength(1);
@@ -130,14 +130,14 @@ describe('the guide a model reads before it writes', () => {
 
   it('leaves the reply waiting, not blank, while the guide is all it has', () => {
     const { container } = draw([guide('# How to write artifacts')], withPanel(), true);
-    expect(screen.queryByText(/Artifact Guide/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Artifact guide/)).not.toBeInTheDocument();
     expect(container.querySelector('.result-thinking')).toBeInTheDocument();
   });
 
   it('keeps its row when it failed', () => {
     draw([guide('Error processing tool artifact_guide: unavailable'), call({ output: saved() })]);
     expect(screen.getByText(/Ran 2 actions/)).toBeInTheDocument();
-    expect(screen.getByText(/Artifact Guide/)).toBeInTheDocument();
+    expect(screen.getByText(/Artifact guide/)).toBeInTheDocument();
   });
 });
 
@@ -330,9 +330,9 @@ describe('an artifact that was not shared with the chat', () => {
   });
 
   it.each([
-    ['list_artifacts', 'List Artifacts'],
-    ['inspect_artifact', 'Check Artifact'],
-    ['update_artifact', 'Update Artifact'],
+    ['list_artifacts', 'List artifacts'],
+    ['inspect_artifact', 'Check artifact'],
+    ['update_artifact', 'Update artifact'],
   ])('leaves the name of the tool when nothing else is known: %s', (name, label) => {
     draw([locked(name, '{"artifacts":[]}')]);
     expect(screen.getByText(label)).toBeInTheDocument();

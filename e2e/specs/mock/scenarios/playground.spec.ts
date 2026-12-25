@@ -173,7 +173,7 @@ for (const [action, endpoint] of [
         await settings.getByRole('button', { name: action }).click();
         const archive = action === 'Archive all chats';
         await page
-          .getByRole('dialog', { name: archive ? 'Confirm Archive' : 'Confirm Clear' })
+          .getByRole('dialog', { name: archive ? 'Confirm archive' : 'Confirm clear' })
           .getByRole('button', { name: archive ? 'Archive' : 'Delete', exact: true })
           .click();
         return;
@@ -194,7 +194,7 @@ for (const [action, endpoint] of [
     const dialog = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
-    if (bulk) await page.getByRole('button', { name: 'Close Settings' }).click();
+    if (bulk) await page.getByRole('button', { name: 'Close settings' }).click();
     expect(requests).toHaveLength(0);
     await expect(page).toHaveURL(address);
     await expect(draft).toHaveValue('Keep this draft');

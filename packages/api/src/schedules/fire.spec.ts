@@ -905,14 +905,17 @@ describe('fireSchedule', () => {
   it('records the balance skip normally while the claim is still valid', async () => {
     const { methods, calls } = makeMethods();
     mockFetch(async () => okResponse());
+    const isOutOfBalance = jest.fn(async () => true);
+    const schedule = makeSchedule();
 
     const result = await fireSchedule(
-      makeDeps(methods, { isOutOfBalance: async () => true }),
-      makeSchedule(),
+      makeDeps(methods, { isOutOfBalance }),
+      schedule,
       LIMITS,
       dueAt(),
     );
 
+    expect(isOutOfBalance).toHaveBeenCalledWith(expect.any(Object), schedule.agent_id);
     expect(result.skipped).toBe('balance');
     expect(calls.skipped).toEqual(['skipped_balance']);
   });

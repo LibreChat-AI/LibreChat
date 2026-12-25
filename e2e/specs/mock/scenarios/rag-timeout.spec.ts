@@ -76,7 +76,7 @@ test.describe('outbound timeouts on file deletion', () => {
     await enableFileSearch(page);
 
     const fileName = `${uniqueName('stalled-delete')}.csv`;
-    const upload = await uploadViaLegacyOption(page, 'Upload for File Search', {
+    const upload = await uploadViaLegacyOption(page, 'Upload for file search', {
       name: fileName,
       mimeType: 'text/csv',
       content: 'k,v\nfoo,bar\n',

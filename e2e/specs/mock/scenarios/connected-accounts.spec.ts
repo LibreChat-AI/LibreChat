@@ -39,7 +39,7 @@ async function openConnectedAccounts(page: Page) {
   await page.goto('/c/new', { timeout: 10000 });
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  const settings = page.getByRole('dialog', { name: /Settings/ });
+  const settings = page.getByRole('dialog', { name: /Settings/i });
   await settings.getByRole('tab', { name: 'Integrations' }).click();
   await settings.getByTestId('integration-github').click();
   const github = page.getByRole('dialog', { name: 'GitHub', exact: true });

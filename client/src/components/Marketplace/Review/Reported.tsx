@@ -22,6 +22,7 @@ import {
   useListingReportsQuery,
   useReportedListingsQuery,
 } from '~/data-provider/Marketplace/review';
+import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import PageError, { usePageRetry } from '../PageError';
 import { ContentBody, Disclosure } from './Content';
 import { KINDS, REASON_LABELS } from '../meta';
@@ -203,12 +204,11 @@ export default function Reported() {
 
   if (query.isLoading) {
     return (
-      <div className="flex flex-col gap-2" aria-busy="true">
+      <div aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-12 w-full" />
-        <Skeleton className="h-12 w-full" />
+        <TableSkeletons count={3} />
       </div>
     );
   }

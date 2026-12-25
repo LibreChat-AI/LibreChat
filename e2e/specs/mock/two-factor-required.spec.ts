@@ -93,10 +93,10 @@ test.describe('required two-factor enrollment', () => {
     );
     await page.reload();
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
-    const generateButton = page.getByRole('button', { name: 'Generate QR Code' });
+    const generateButton = page.getByRole('button', { name: 'Generate QR code' });
     await generateButton.click();
 
-    await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Scan QR code' })).toBeVisible();
     await expect(page.getByText('ABC1 23', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Next' }).click();
     await page.getByLabel('Enter your 2FA code to continue').fill('123456');

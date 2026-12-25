@@ -812,5 +812,93 @@ describe('A2A run', () => {
       release();
       await running;
     });
+
+    it('reports a response over maxResponseBytes as too large', async () => {
+      const server = await serve((script) => {
+        script.artifact('x'.repeat(12_000), { last: true });
+        script.status(TaskState.TASK_STATE_COMPLETED);
+      });
+      const { start } = await build({
+        server,
+        options: { maxArtifactBytes: 1024, maxFileBytes: 1024 },
+      });
+      await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_TOO_LARGE });
+    });
+
+    it('re-reads a cached card after a call fails against its old interface', async () => {
+      let version = 1;
+      let cardReads = 0;
+      const { createServer, request: httpRequest } = await import('node:http');
+      const live = await serve(answering('Updated.'));
+      const liveUrl = new URL(`${live.origin}/rpc`);
+      const proxy = createServer((req, res) => {
+        if (req.url === '/.well-known/agent-card.json') {
+          cardReads += 1;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              name: 'Rotating',
+              description: 'Rotates its RPC path',
+              version: String(version),
+              capabilities: { streaming: true },
+              defaultInputModes: ['text/plain'],
+              defaultOutputModes: ['text/plain'],
+              skills: [],
+              supportedInterfaces: [
+                {
+                  url: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/rpc-v${version}`,
+                  protocolBinding: 'JSONRPC',
+                  protocolVersion: '1.0',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (req.url !== `/rpc-v${version}`) {
+          res.writeHead(404).end();
+          return;
+        }
+        const upstream = httpRequest(
+          {
+            hostname: liveUrl.hostname,
+            port: liveUrl.port,
+            path: liveUrl.pathname,
+            method: 'POST',
+            headers: { ...req.headers, host: liveUrl.host },
+          },
+          (upstreamRes) => {
+            res.writeHead(upstreamRes.statusCode ?? 500, upstreamRes.headers);
+            upstreamRes.pipe(res);
+          },
+        );
+        req.pipe(upstream);
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+      const { port } = proxy.address() as { port: number };
+      const address = `127.0.0.1:${port}`;
+      const options = {
+        card: `http://${address}/.well-known/agent-card.json`,
+        allowedAddresses: [address],
+        cardTtlMs: 60_000,
+      };
+      try {
+        const first = await build({ server: live, options });
+        await first.start();
+        expect(first.answer()).toBe('Updated.');
+        expect(cardReads).toBe(1);
+
+        version = 2;
+        const stale = await build({ server: live, options });
+        await expect(stale.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+
+        const refreshed = await build({ server: live, options });
+        await refreshed.start();
+        expect(refreshed.answer()).toBe('Updated.');
+        expect(cardReads).toBe(2);
+      } finally {
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      }
+    });
   });
 });

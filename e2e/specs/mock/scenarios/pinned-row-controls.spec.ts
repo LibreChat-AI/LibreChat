@@ -90,7 +90,7 @@ test.describe('pinned row controls', () => {
     const restingRadius = await borderRadius(row);
 
     await row.hover();
-    const trigger = row.getByRole('button', { name: 'Conversation Menu Options' });
+    const trigger = row.getByRole('button', { name: 'Conversation menu options' });
     await expect(trigger).toBeVisible();
     await trigger.hover();
 
@@ -156,7 +156,7 @@ test.describe('pinned row controls', () => {
     const badge = row.getByTestId('convo-unpin-button');
     await row.hover();
 
-    const trigger = row.getByRole('button', { name: 'Conversation Menu Options' });
+    const trigger = row.getByRole('button', { name: 'Conversation menu options' });
     await expect(trigger).toBeVisible();
     await trigger.click();
     const menu = page.getByRole('menu').last();
@@ -210,7 +210,7 @@ test.describe('pinned row controls', () => {
     const immediatelyAfterEnterX = immediatelyAfterEnter?.x;
     expect(immediatelyAfterEnterX).toBeDefined();
 
-    const trigger = row.getByRole('button', { name: 'Conversation Menu Options' });
+    const trigger = row.getByRole('button', { name: 'Conversation menu options' });
     await expect(trigger).toBeVisible();
     await nextFrame(page);
     const afterTriggerMounted = await badge.boundingBox();

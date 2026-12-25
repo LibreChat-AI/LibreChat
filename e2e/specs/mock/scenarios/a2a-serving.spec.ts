@@ -186,7 +186,7 @@ test('the builder shows the address of an agent where its API access is managed 
     await page.getByRole('option', { name: served.name }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(served.name);
 
-    await form.getByRole('button', { name: 'API Access' }).click();
+    await form.getByRole('button', { name: 'API access' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('button', { name: 'Copy A2A address' })).toBeVisible();
     const url = (await dialog.getByText(address).textContent()) ?? '';
@@ -210,7 +210,7 @@ test('the builder shows the address of an agent where its API access is managed 
       .first()
       .click();
     await expect(form.getByLabel('Agent name')).toHaveValue(/Calling agent/);
-    await form.getByRole('button', { name: 'API Access' }).click();
+    await form.getByRole('button', { name: 'API access' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Copy A2A address' })).toHaveCount(0);
   });

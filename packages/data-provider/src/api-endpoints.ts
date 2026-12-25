@@ -664,7 +664,9 @@ export const fixedScheduleStream = (conversationId: string) =>
 
 export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
 
-export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
+/** With the id of a chat as `scheduled`, the answer also says what schedules plan for it. */
+export const activeJobs = (params: { scheduled?: string } = {}) =>
+  `${BASE_URL}/api/agents/chat/active${buildQuery(params)}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2 | 3) =>

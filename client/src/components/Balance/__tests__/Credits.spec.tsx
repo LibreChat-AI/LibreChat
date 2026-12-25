@@ -352,8 +352,8 @@ describe('sidebar credits', () => {
     expect(await within(card).findByTestId('balance-refill')).toHaveTextContent(
       "Doesn't refill automatically",
     );
-    const settings = render(<AutoRefill />, { wrapper: harness.Wrapper });
-    expect(await within(settings.container).findByText('Auto-Refill is disabled.')).toBeVisible();
+    const settings = render(<AutoRefill alone />, { wrapper: harness.Wrapper });
+    expect(await within(settings.container).findByText('Auto-refill is disabled')).toBeVisible();
     expect(settings.container).not.toHaveTextContent('Error loading auto-refill settings.');
   });
 

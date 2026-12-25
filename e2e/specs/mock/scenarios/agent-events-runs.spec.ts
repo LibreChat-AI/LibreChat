@@ -410,7 +410,7 @@ test.describe('agent events that start runs', () => {
     /** Nothing has arrived, and the deployment can record a run: no notice about an upgrade. */
     expect((await listSubscriptions(request, token, staged.agent.id)).recorded).not.toBe(false);
     let editor = await openAgentEventEditor(page, staged.agent.name);
-    await expect(editor.getByText('No event has arrived yet.')).toBeVisible();
+    await expect(editor.getByText('No event has arrived yet')).toBeVisible();
     await expect(editor.getByText('Events cannot start runs on this deployment')).toHaveCount(0);
 
     /** An event that runs to the end. */

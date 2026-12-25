@@ -42,7 +42,7 @@ async function openActionAuthDialog(page: Page, agentName: string): Promise<Loca
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agentName, exact: true }).click();
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await expect(library).toBeVisible();
   await library.getByRole('button', { name: 'Create new…' }).click();
   await page.getByRole('menuitem', { name: 'Actions' }).click();
@@ -90,7 +90,7 @@ test.describe('segmented controls wrap in narrow dialogs', () => {
         const dialog = await openActionAuthDialog(page, name);
         await dialog.getByRole('radio', { name: 'OAuth' }).click();
         await expect(
-          dialog.getByRole('radiogroup', { name: 'Token Exchange Method' }),
+          dialog.getByRole('radiogroup', { name: 'Token exchange method' }),
         ).toBeVisible();
         await expectGroupsContained(dialog, width);
       } finally {
@@ -124,7 +124,7 @@ test.describe('segmented controls wrap in narrow dialogs', () => {
         .filter({ visible: true })
         .first()
         .click();
-      const dialog = page.getByRole('dialog', { name: 'Create API Key' });
+      const dialog = page.getByRole('dialog', { name: 'Create API key' });
       await expect(dialog.getByRole('radiogroup', { name: 'Expiration' })).toBeVisible();
       await expectGroupsContained(dialog, width);
     }

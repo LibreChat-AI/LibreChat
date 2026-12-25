@@ -229,7 +229,7 @@ test.describe('workspace sections', () => {
       }
 
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
-      const pane = page.getByRole('complementary', { name: 'Version History' });
+      const pane = page.getByRole('complementary', { name: 'Version history' });
       const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
       const show = page.getByRole('button', { name: 'Show version history', exact: true });
       const paneWidth = async () => (await pane.boundingBox())?.width ?? 0;
@@ -385,7 +385,7 @@ test.describe('workspace sections', () => {
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
       const open = page.getByRole('button', { name: 'Parameters', exact: true });
       await open.click();
-      const dialog = page.getByRole('dialog', { name: 'Model Parameters' });
+      const dialog = page.getByRole('dialog', { name: 'Model parameters' });
       await expect(dialog).toBeVisible({ timeout: 30000 });
 
       const effort = dialog.getByRole('slider', { name: 'Effort', exact: true });

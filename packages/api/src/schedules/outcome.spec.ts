@@ -34,6 +34,16 @@ describe('completedOutcome', () => {
     expect(JSON.stringify(outcome)).not.toContain('PRIVATE');
   });
 
+  it('keeps the fixed reason for an A2A error part', () => {
+    const content = [
+      { type: ContentTypes.ERROR, error: JSON.stringify({ type: ErrorTypes.A2A_TOO_LARGE }) },
+    ];
+    expect(completedOutcome({ content })).toEqual({
+      status: 'error',
+      error: 'The message or the answer is too large for the remote agent.',
+    });
+  });
+
   it.each([
     ['stopped', { stopped: true }, 'Scheduled run was stopped'],
     ['preempted', { preempted: true }, 'Scheduled run was interrupted before completion'],

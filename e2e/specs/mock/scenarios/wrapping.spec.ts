@@ -51,7 +51,7 @@ async function openAddServerDialog(page: Page, width: number): Promise<Locator> 
   await page.goto('/c/new');
   await openPanel(page, 'mcp-builder', 'MCP Servers');
   await page.getByRole('button', { name: 'New MCP server', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add MCP Server' });
+  const dialog = page.getByRole('dialog', { name: 'Add MCP server' });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -266,9 +266,9 @@ test.describe('prose wraps between words', () => {
     ] as const) {
       const row = page.getByRole('listitem').filter({ hasText: name });
       /** Row actions reveal on hover; the keyboard reaches them the way a user would. */
-      await row.getByRole('button', { name: 'Delete Bookmark', exact: true }).focus();
+      await row.getByRole('button', { name: 'Delete bookmark', exact: true }).focus();
       await page.keyboard.press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'Delete Bookmark' });
+      const dialog = page.getByRole('dialog', { name: 'Delete bookmark' });
       await expect(dialog).toBeVisible();
       const strong = dialog.locator('strong', { hasText: name });
       await expect(strong).toBeVisible();

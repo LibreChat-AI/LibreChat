@@ -48,7 +48,7 @@ async function selectAgent(page: Page, name: string): Promise<void> {
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name }).click();
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }
 
 async function approveRemembered(page: Page, notice: RegExp, tag: string): Promise<void> {

@@ -50,9 +50,12 @@ import type {
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
+import type { BalanceAgentLookup } from '../agents/a2a/context';
 import type { RunBalanceStore } from '../middleware/runBalance';
+import type { cancelPausedA2ATasks } from '../agents/a2a/run';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
+import type { A2APausedTask } from '../agents/a2a/model';
 import {
   resolveScheduleProjectId,
   DEFAULT_RUN_HISTORY_PAGE,
@@ -89,6 +92,7 @@ import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { startScheduleErasureSweep } from './erasure';
 import { isPrivateScheduleStream } from './private';
 import { canOpenProject } from '~/projects/access';
@@ -136,8 +140,13 @@ function jobMatchesIdentity(
 export async function recordExpiredScheduleApproval(
   streamId: string,
   job: SerializableJobData,
-  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'>,
+  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'> &
+    Partial<Pick<SchedulesService, 'cancelPausedA2A'>>,
 ): Promise<void> {
+  const pausedTasks = job.a2aPausedTasks ?? job.pendingAction?.a2aPausedTasks;
+  if (pausedTasks?.length) {
+    getService().cancelPausedA2A?.(pausedTasks, job);
+  }
   if (!job.scheduleId || !job.scheduledFor) return;
   const input: RecordScheduleOutcomeInput = {
     scheduleId: job.scheduleId,
@@ -165,6 +174,7 @@ export async function recordExpiredScheduleApproval(
 export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
+    getAgent?: BalanceAgentLookup;
     getRoleByName: (
       role?: string,
     ) => Promise<{ permissions?: Record<string, Record<string, boolean | undefined>> } | null>;
@@ -215,6 +225,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
+  /** Tells paused remote A2A agents to cancel their task on schedule stop or expiry. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
    *  reconciliation's live-vs-dead delivery check. */
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
@@ -236,6 +248,10 @@ export interface SchedulesService extends ScheduleExecutionMethods {
     input: RecordScheduleOutcomeInput,
     job: SerializableJobData,
   ) => Promise<boolean>;
+  cancelPausedA2A: (
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ) => void;
   recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
   getMCPReceiptRetryPolicy: (
     input: ScheduleMCPFailureInput,
@@ -733,7 +749,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: createRunBalanceCheck(deps),
+    isOutOfBalance: createRunBalanceCheck({ ...deps, getAgent: deps.methods.getAgent }),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
@@ -844,6 +860,15 @@ export function createSchedulesService(
       // run, or a job that vanished before the transition does not.
       if (!isStopConfirmed(aborted)) {
         return false;
+      }
+      if (aborted.success || aborted.jobData?.status === 'aborted') {
+        cancelPausedA2A(
+          aborted.jobData?.a2aPausedTasks ??
+            aborted.jobData?.pendingAction?.a2aPausedTasks ??
+            job.a2aPausedTasks ??
+            job.pendingAction?.a2aPausedTasks,
+          job,
+        );
       }
       // Read again after the exact provider/pause drain; evidence may have arrived during it.
       const current = await store.getJob(conversationId);
@@ -2405,6 +2430,15 @@ export function createSchedulesService(
             awaitProviderDrain: true,
           });
           if (!isStopConfirmed(result) || result.persistenceFailed) return false;
+          if (result.success || result.jobData?.status === 'aborted') {
+            cancelPausedA2A(
+              result.jobData?.a2aPausedTasks ??
+                result.jobData?.pendingAction?.a2aPausedTasks ??
+                job.a2aPausedTasks ??
+                job.pendingAction?.a2aPausedTasks,
+              job,
+            );
+          }
           job = await getFixedDrainJob(ref, methods, store);
           if (job?.createdAt !== createdAt || job.providerExecutionId !== providerExecutionId)
             return false;
@@ -2885,12 +2919,32 @@ export function createSchedulesService(
     await methods.restoreUserSchedulesFromDeletion(userId, token);
   }
 
+  function cancelPausedA2A(
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ): void {
+    if (!tasks?.length || !deps.cancelPausedA2A) return;
+    const cancel = deps.cancelPausedA2A;
+    const options: GetAppConfigOptions = { baseOnly: true, failClosed: true };
+    void tenantStorage
+      .run({ userId: job.userId, tenantId: job.tenantId }, () => deps.getAppConfig(options))
+      .then(
+        (appConfig) => cancel(tasks, appConfig),
+        (error) =>
+          logger.debug(
+            '[schedules] Could not load config to cancel paused remote task',
+            getSafeErrorMetadata(error),
+          ),
+      );
+  }
+
   return {
     getLimits,
     wake: () => engine?.wake(),
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    cancelPausedA2A,
     recordFixedApprovalExpiry: (input, job) =>
       tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
         recordScheduleOutcome(input, job),

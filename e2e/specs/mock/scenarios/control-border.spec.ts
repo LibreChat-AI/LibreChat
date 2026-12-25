@@ -246,11 +246,11 @@ test.describe('form control outline', () => {
       const menu = page.locator('#bookmark-menu-button');
       await expect(menu).toBeVisible({ timeout: 15000 });
       await menu.click();
-      await page.getByRole('menuitem', { name: 'New Bookmark' }).click();
+      await page.getByRole('menuitem', { name: 'New bookmark' }).click();
 
       const dialog = page.getByRole('dialog');
       const field = dialog.getByRole('textbox', { name: 'Description' });
-      await dialog.getByRole('textbox', { name: 'Title' }).click();
+      await dialog.getByRole('textbox', { name: 'Name' }).click();
 
       const toRgb = (channels: string) => `rgb(${channels.split(/\s+/).join(', ')})`;
       const control = toRgb(await themeValue(page, '--border-control'));

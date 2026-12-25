@@ -40,6 +40,7 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { TileSkeletons } from '~/components/Workspace/Skeletons';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
@@ -82,6 +83,10 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
 }
 
 function ListSkeleton() {
+  const workspace = useWorkspace();
+  if (workspace) {
+    return <TileSkeletons />;
+  }
   return (
     <div className="flex flex-col gap-1 px-2">
       {Array.from({ length: 5 }, (_, index) => (
@@ -209,7 +214,9 @@ function AvailableAutomations({
     setPendingTarget(null);
   }, [workspace, pendingTarget, setPendingTarget]);
 
-  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name || agentId, [agents]);
+  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? '', [agents]);
+  const describe = (item: AutomationItem) =>
+    [item.when, nameOf(item.agentId)].filter(Boolean).join(' · ');
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
   const items = useMemo<AutomationItem[]>(() => {
@@ -492,8 +499,7 @@ function AvailableAutomations({
                   key={`${item.kind}:${item.id}`}
                   icon={tileIcon(item)}
                   title={item.name}
-                  description={`${item.when} · ${nameOf(item.agentId)}`}
-                  singleLine={true}
+                  description={describe(item)}
                   badge={renderTileBadge(item, localize)}
                   actionsGutter="pe-20"
                   actions={
@@ -539,8 +545,7 @@ function AvailableAutomations({
                 key={`${item.kind}:${item.id}`}
                 icon={tileIcon(item)}
                 title={item.name}
-                description={`${item.when} · ${nameOf(item.agentId)}`}
-                singleLine={true}
+                description={describe(item)}
                 badge={renderTileBadge(item, localize)}
                 onClick={() => handleOpenItem(item)}
               />
@@ -848,7 +853,7 @@ function AvailableAutomations({
         titleId={titleId}
         action={headerAction}
         search={
-          items.length > 0 ? (
+          loading || items.length > 0 ? (
             <div role="search">
               <FilterInput
                 inputId="automations-panel-filter"
@@ -863,7 +868,9 @@ function AvailableAutomations({
         {agentFilter != null && agentFilter !== '' && (
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-text-secondary truncate text-xs">
-              {localize('com_ui_automations_filtered_agent', { 0: nameOf(agentFilter) })}
+              {localize('com_ui_automations_filtered_agent', {
+                0: nameOf(agentFilter) || localize('com_ui_agent'),
+              })}
             </span>
             <Button
               type="button"

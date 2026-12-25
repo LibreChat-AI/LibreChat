@@ -298,7 +298,7 @@ export default function Row({
                   : 'text-text-secondary',
               )}
             >
-              {item.note ?? `${item.when} · ${agentName}`}
+              {item.note ?? [item.when, agentName].filter(Boolean).join(' · ')}
             </span>
           </span>
         </span>

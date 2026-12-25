@@ -229,7 +229,7 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
       />,
     );
 
-    const toggle = screen.getByRole('button', { name: 'Show Image Details' });
+    const toggle = screen.getByRole('button', { name: 'Show image details' });
     fireEvent.click(toggle);
 
     const dialog = screen.getByRole('dialog');

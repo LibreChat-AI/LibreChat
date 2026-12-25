@@ -20,6 +20,7 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { AnswerPreview } from '../remote/preview';
 import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
@@ -65,6 +66,7 @@ import {
 import { markNativeCodeToolApprovalRequests, resolveStoredCodeApprovalMode } from '../hitl/byom';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
+import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { buildAggregatedOutput, generateResponseId } from './service';
 import { PreflightError, refusedMCP } from '../authority/readiness';
@@ -86,10 +88,11 @@ import { isNothingToSendError } from '../remote/empty';
 import { collectReachableAgents } from '../traversal';
 import { copySubagentBuffers } from '../aggregation';
 import { readChatTurnState } from '../chat/state';
-import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
+import { SdkAgentRuntimeError } from '../sdk';
 import { withTimeout } from '~/utils/promise';
 import { mergeResponseFiles } from './files';
+import { A2ARunError } from '../a2a/errors';
 import { responseTenantId } from './scope';
 import { isRunOfPerson } from './person';
 
@@ -226,7 +229,7 @@ export interface ResponseExecutionRuntime {
 }
 
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
-function backgroundFailure(error: unknown, message: string): ResponseError {
+export function backgroundFailure(error: unknown, message: string): ResponseError {
   if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
@@ -235,6 +238,14 @@ function backgroundFailure(error: unknown, message: string): ResponseError {
       code: error.code,
       message,
     };
+  if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) {
+    const meta = getAgentErrorMetadata(error);
+    return {
+      type: meta?.status != null && meta.status < 500 ? 'invalid_request' : 'server_error',
+      code: meta?.code ?? error.code,
+      message,
+    };
+  }
   if (isNothingToSendError(error))
     return { type: 'invalid_request', code: ErrorTypes.EMPTY_MESSAGES, message };
   return { type: 'server_error', code: 'execution_failed', message };
@@ -256,6 +267,7 @@ function storedFailure(error: unknown, describe: (error: unknown) => string): Re
 export async function retireWorkerResponse(
   req: Request,
   jobs: Parameters<typeof createResponseRetirement>[0]['jobs'],
+  cancelPausedA2A?: typeof cancelPausedA2ATasks,
 ): Promise<void> {
   const admission = getBackgroundResponseWorkerAdmission(req);
   if (!admission) return;
@@ -265,6 +277,9 @@ export async function retireWorkerResponse(
     storage,
     getFileCipher,
     cleanupCheckpoint: cleanupResponseCheckpoint,
+    cancelPausedA2A: cancelPausedA2A
+      ? (tasks) => cancelPausedA2A(tasks, (req as ServerRequest).config)
+      : undefined,
   });
   if ((await retire(record, record.responseId)) !== 'stopped')
     throw new Error('Background response retirement is pending');
@@ -306,6 +321,7 @@ export function createResponseExecutionRuntime(
     /** Skill learning lookups, loaded only when an interactive run builds the gate. */
     skillLearningDeps?: Parameters<typeof resolveSkillLearningRun>[0]['deps'];
     getAgentApiKeyById?: RunKeyReader['getAgentApiKeyById'];
+    cancelPausedA2A?: typeof cancelPausedA2ATasks;
   },
 ): ResponseExecutionRuntime {
   const admission = getBackgroundResponseWorkerAdmission(req);
@@ -521,6 +537,9 @@ export function createResponseExecutionRuntime(
             recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
+            cancelPausedA2A: continuation.cancelPausedA2A
+              ? (tasks) => continuation.cancelPausedA2A?.(tasks, (req as ServerRequest).config)
+              : undefined,
           })(admission.record, admission.record.responseId);
           if (stopped !== 'stopped')
             throw new Error('Background response pause retirement is pending');

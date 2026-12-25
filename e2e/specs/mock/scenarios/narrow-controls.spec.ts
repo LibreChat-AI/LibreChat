@@ -59,8 +59,8 @@ async function openApiKeysDialog(page: Page): Promise<Locator> {
     .or(settings.getByRole('button', { name: 'Data controls' }))
     .first();
   await dataNav.click();
-  await settings.getByRole('button', { name: 'Agent API Keys' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Agent API Keys' });
+  await settings.getByRole('button', { name: 'Agent API keys' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Agent API keys' });
   await expect(dialog).toBeVisible({ timeout: 15_000 });
   return dialog;
 }
@@ -403,11 +403,11 @@ test.describe('narrow viewport, zoom, RTL, and date-format controls', () => {
     });
 
     // Pending Create button keeps exact width and stays busy until resolved
-    await dialog.getByRole('button', { name: 'Create API Key' }).click();
-    const createDialog = page.getByRole('dialog', { name: 'Create API Key' });
+    await dialog.getByRole('button', { name: 'Create API key' }).click();
+    const createDialog = page.getByRole('dialog', { name: 'Create API key' });
     await expect(createDialog).toBeVisible();
     await page.waitForTimeout(350);
-    await createDialog.getByLabel('Key Name').fill('Synthetic Key');
+    await createDialog.getByLabel('Key name').fill('Synthetic Key');
     const createButton = createDialog.getByRole('button', { name: 'Create' });
     const createBefore = (await createButton.boundingBox())!.width;
     await createButton.click();
@@ -421,7 +421,7 @@ test.describe('narrow viewport, zoom, RTL, and date-format controls', () => {
 
     // Pending Delete confirmation stays open and preserves Delete button width
     await dialog.getByRole('button', { name: 'Delete API key Fresh CI Runner Key' }).click();
-    const deleteDialog = page.getByRole('dialog', { name: 'Delete API Key' });
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete API key' });
     await expect(deleteDialog).toBeVisible();
     await page.waitForTimeout(350);
     const deleteButton = deleteDialog.getByRole('button', { name: 'Delete' });

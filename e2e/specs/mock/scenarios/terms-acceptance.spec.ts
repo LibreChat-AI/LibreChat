@@ -200,7 +200,7 @@ test.describe('Server-enforced terms acceptance', () => {
     expect(((await read.json()) as { termsAccepted: boolean }).termsAccepted).toBe(false);
 
     await signIn(page);
-    const dialog = page.getByRole('dialog', { name: 'Terms and Conditions' });
+    const dialog = page.getByRole('dialog', { name: 'Terms and conditions' });
     await expect(dialog).toBeVisible({ timeout: 20000 });
     await expect(dialog.getByText('E2E terms body')).toBeVisible();
   });
@@ -226,7 +226,7 @@ test.describe('Server-enforced terms acceptance', () => {
     request,
   }) => {
     await signIn(page);
-    const dialog = page.getByRole('dialog', { name: 'Terms and Conditions' });
+    const dialog = page.getByRole('dialog', { name: 'Terms and conditions' });
     await expect(dialog).toBeVisible({ timeout: 20000 });
     await dialog.getByRole('button', { name: 'I accept' }).click();
     await expect(dialog).toBeHidden();

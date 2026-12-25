@@ -81,7 +81,7 @@ const ROW_REM = 2.25;
 const CHAT_SKELETON_ROWS = ['w-44', 'w-56', 'w-40', 'w-52', 'w-36', 'w-48'];
 
 const ChatListSkeleton = () => (
-  <div className="flex flex-col gap-1" role="status" aria-busy="true">
+  <div className="flex flex-col" role="status" aria-busy="true">
     {CHAT_SKELETON_ROWS.map((widthClass, index) => (
       <div key={index} className="flex items-center gap-2.5 px-2 py-2.5" aria-hidden="true">
         <Skeleton className="size-4 shrink-0 rounded" />

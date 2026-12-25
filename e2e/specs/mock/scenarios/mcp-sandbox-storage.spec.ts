@@ -242,7 +242,7 @@ test.describe('MCP App opaque View storage and cookie stand-ins', () => {
         .getByRole('button', { name: 'Open app: jira_widget (1)', exact: true })
         .click();
 
-      const firstOuter = page.locator('iframe[title="MCP App: jira_widget"]');
+      const firstOuter = page.locator('iframe[title="MCP app: jira_widget"]');
       await expect(firstOuter).toBeVisible();
       const firstInnerElement = firstOuter.contentFrame().locator('iframe');
       await expect(firstInnerElement).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
@@ -257,7 +257,7 @@ test.describe('MCP App opaque View storage and cookie stand-ins', () => {
         .getByRole('button', { name: 'Open app: jira_peer (2)', exact: true })
         .click();
 
-      const secondOuter = page.locator('iframe[title="MCP App: jira_peer"]');
+      const secondOuter = page.locator('iframe[title="MCP app: jira_peer"]');
       await expect(secondOuter).toBeVisible();
       const secondInnerElement = secondOuter.contentFrame().locator('iframe');
       await expect(secondInnerElement).toHaveAttribute('sandbox', 'allow-scripts allow-forms');

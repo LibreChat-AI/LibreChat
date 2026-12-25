@@ -34,6 +34,7 @@ import {
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { RowSkeletons } from '~/components/Workspace/Skeletons';
 import CreateButton from '~/components/Workspace/CreateButton';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
@@ -91,7 +92,6 @@ const ProjectItem = memo(function ProjectItem({
   );
 });
 
-const SKELETON_ROWS_PAGE = 9;
 const SKELETON_GROUPS_PANEL = [4, 3];
 
 /** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
@@ -118,16 +118,7 @@ function ProjectsSkeleton() {
       </div>
     );
   }
-  return (
-    <div className="flex flex-col gap-px" aria-hidden="true">
-      {Array.from({ length: SKELETON_ROWS_PAGE }, (_, index) => (
-        <div key={index} className="flex h-11 items-center gap-3 px-3">
-          <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
-          <Skeleton className="ms-auto h-3 w-14 shrink-0 rounded" />
-        </div>
-      ))}
-    </div>
-  );
+  return <RowSkeletons />;
 }
 
 /** The projects section. On `/workspace/projects`, search, sort and create sit in the page bar

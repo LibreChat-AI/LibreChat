@@ -143,7 +143,7 @@ async function uploadFile(
   const uploadResponse = waitForFilesResponse(page);
   await openPalette(page);
   const sourceRow = palette(page).getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(sourceRow).toBeVisible();
   const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), sourceRow.click()]);

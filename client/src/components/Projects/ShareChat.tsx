@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getToolDisplayLabel } from '@librechat/chat';
 import {
   Alert,
   Label,
@@ -128,11 +129,12 @@ function Audience({ projectId }: { projectId: string }) {
 
 function Contents({ status: { messages, tools } }: { status: TProjectChatStatus }) {
   const localize = useLocalize();
+  const names = [...new Set(tools.map((tool) => getToolDisplayLabel(tool, localize)))];
   return (
     <p className="text-text-secondary text-sm wrap-anywhere">
       {localize('com_ui_project_chat_messages', { count: messages })}{' '}
       {tools.length > 0 && (
-        <>{localize('com_ui_project_chat_tools', { tools: tools.join(', ') })} </>
+        <>{localize('com_ui_project_chat_tools', { tools: names.join(', ') })} </>
       )}
       {localize('com_ui_project_chat_copies')}
     </p>

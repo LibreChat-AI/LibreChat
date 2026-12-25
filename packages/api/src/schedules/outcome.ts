@@ -1,4 +1,5 @@
 import { isFailurePart } from 'librechat-data-provider';
+import { getA2AFailureMessage } from '~/agents/a2a/errors';
 
 /** How a scheduled generation that reached its terminal response write ended. */
 export interface Completion {
@@ -9,7 +10,7 @@ export interface Completion {
   /** The graph ran out of steps for the turn. */
   stepLimit?: boolean;
   /** The content parts the run persisted as its response. */
-  content?: ReadonlyArray<{ type?: string } | null | undefined> | null;
+  content?: ReadonlyArray<{ type?: string; error?: unknown } | null | undefined> | null;
 }
 
 export interface CompletedOutcome {
@@ -45,8 +46,12 @@ export function completedOutcome({
       error: 'Scheduled run reached its tool call limit before completion',
     };
   }
-  if (content?.some(isFailurePart)) {
-    return { status: 'error', error: 'Scheduled run ended with an error response' };
+  const failure = content?.find(isFailurePart);
+  if (failure) {
+    return {
+      status: 'error',
+      error: getA2AFailureMessage(failure) ?? 'Scheduled run ended with an error response',
+    };
   }
   return { status: 'success' };
 }

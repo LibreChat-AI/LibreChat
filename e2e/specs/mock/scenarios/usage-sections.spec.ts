@@ -105,5 +105,5 @@ test('comparison sorts, filters, and rechecks the item on open @scenario:usage-c
   await page.getByRole('option', { name: 'Skill', exact: true }).click();
   await expect(table.getByText('Weekly recap')).toHaveCount(0);
   await table.getByRole('button', { name: 'Research brief' }).press('Enter');
-  await expect(page.getByRole('dialog')).toContainText('This item is no longer available.');
+  await expect(page.getByRole('dialog')).toContainText('This item is no longer available');
 });
