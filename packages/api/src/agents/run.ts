@@ -70,7 +70,14 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { AppConfig, IAgentFadingTier } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
-import type { A2ABinding, A2AChildHost, A2AFileHost, A2AParent, A2APausedTask, A2ATurn } from './a2a';
+import type {
+  A2ABinding,
+  A2AChildHost,
+  A2AFileHost,
+  A2AParent,
+  A2APausedTask,
+  A2ATurn,
+} from './a2a';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from '~/agents/hitl/hooks';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
