@@ -313,17 +313,19 @@ describe('a shared chat that could not be fetched', () => {
   });
 });
 
-function infinite(fetch: (context: { pageParam?: number }) => Promise<number>) {
-  const client = new QueryClient({
+function infinite(
+  fetch: (context: { pageParam?: number }) => Promise<number>,
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
-  });
-  return renderHook(
+  }),
+) {
+  const view = renderHook(
     () => {
       const query = useInfiniteQuery(['list'], fetch, {
         getNextPageParam: (page) => (page < 2 ? page + 1 : undefined),
+        refetchOnMount: false,
       });
-      /* Read while rendering, as the lists' own scrolling does. */
       return { query, paging: query.isFetchingNextPage, failure: useStaleFailure(query) };
     },
     {
@@ -332,6 +334,7 @@ function infinite(fetch: (context: { pageParam?: number }) => Promise<number>) {
       ),
     },
   );
+  return { ...view, client };
 }
 
 describe('a list whose next page failed', () => {
@@ -358,6 +361,33 @@ describe('a list whose next page failed', () => {
 
     await waitFor(() => expect(result.current.query.data?.pages).toEqual([1, 2]));
     expect(result.current.failure).toBeNull();
+  });
+});
+
+describe('a next page that failed before the view was closed', () => {
+  it('is still what Retry asks for when the view is opened again', async () => {
+    let down = true;
+    let fail: (error: Error) => void = () => undefined;
+    const fetch = jest.fn(({ pageParam = 1 }: { pageParam?: number }) =>
+      pageParam === 2 && down
+        ? new Promise<number>((_, reject) => (fail = reject))
+        : Promise.resolve(pageParam),
+    );
+    const first = infinite(fetch);
+    await waitFor(() => expect(first.result.current.query.data?.pages).toEqual([1]));
+    act(() => {
+      void first.result.current.query.fetchNextPage();
+    });
+    await waitFor(() => expect(first.result.current.paging).toBe(true));
+    act(() => fail(httpError(500)));
+    await waitFor(() => expect(first.result.current.failure).not.toBeNull());
+    first.unmount();
+
+    const { result } = infinite(fetch, first.client);
+    down = false;
+    act(() => result.current.failure?.retry());
+
+    await waitFor(() => expect(result.current.query.data?.pages).toEqual([1, 2]));
   });
 });
 

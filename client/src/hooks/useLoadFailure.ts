@@ -1,4 +1,6 @@
-import { useRef } from 'react';
+import { useContext, useRef } from 'react';
+import { defaultContext } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { useRefresh } from '~/components/ui/Refresh';
 
 /** A failed load as handed from the owner of the queries to whoever shows it. */
@@ -17,28 +19,32 @@ interface LoadQuery {
   isFetching?: boolean;
   errorUpdatedAt?: number;
   isPreviousData?: boolean;
-  isFetchingNextPage?: boolean;
   refetch?: (options: { cancelRefetch: boolean }) => unknown;
   fetchNextPage?: (options: { cancelRefetch: boolean }) => unknown;
 }
 
+/**
+ * Whether the fetch that raised `error` asked for a next page. A React Query v4 result does not
+ * say so, but the cached query keeps it until its next fetch, however often the view remounts.
+ */
+const failedNextPage = (client: QueryClient | undefined, error: unknown) =>
+  error != null &&
+  client
+    ?.getQueryCache()
+    .findAll()
+    .find(({ state }) => state.error === error)?.state.fetchMeta?.fetchMore?.direction ===
+    'forward';
+
 /** The Retry of a failed query: busy while it asks, and for `useRefresh`'s hold at the least. */
 function useRetry(query: LoadQuery, failed: boolean) {
-  /** React Query v4 does not say which fetch failed, so the data held while a next page is asked
-   *  for is noted. The same data afterwards means that page never arrived; any other fetch, or
-   *  another list's data, forgets it. */
-  const asked = useRef<unknown>(undefined);
-  if (query.isFetchingNextPage === true) {
-    asked.current = query.data;
-  } else if (asked.current !== undefined && query.isFetching === true) {
-    asked.current = undefined;
-  }
+  /* Read without `useQueryClient`, which throws where a view is rendered with its data handed in. */
+  const client = useContext(defaultContext);
   const { busy, run } = useRefresh({
     isError: failed,
     /* Read only while failed, so React Query does not report every fetch to a healthy list. */
     isFetching: failed && query.isFetching === true,
     refetch: () =>
-      asked.current !== undefined && asked.current === query.data
+      failedNextPage(client, query.error)
         ? query.fetchNextPage?.({ cancelRefetch: false })
         : query.refetch?.({ cancelRefetch: false }),
   });
