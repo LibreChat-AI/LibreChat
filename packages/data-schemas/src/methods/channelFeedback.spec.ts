@@ -121,7 +121,7 @@ beforeAll(async () => {
     replSet: { count: 1 },
     instanceOpts: [{ args: ['--nounixsocket'] }],
   });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   storage = createChannelFeedbackStorage(mongoose);

@@ -84,7 +84,7 @@ beforeAll(async () => {
 
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 
   // Initialize all models
   createModels(mongoose);

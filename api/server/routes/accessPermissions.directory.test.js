@@ -71,7 +71,7 @@ describe('Shared-link directory principal provisioning', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     ({ User, Group, AclEntry } = mongoose.models);
     /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */

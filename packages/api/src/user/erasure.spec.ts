@@ -55,7 +55,7 @@ let methods: ReturnType<typeof createMethods>;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   methods = createMethods(mongoose);
 });
 

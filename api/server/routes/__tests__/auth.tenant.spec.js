@@ -45,7 +45,7 @@ describe.each([false, true])('pre-auth tenant routes (strict=%s)', (strictMode) 
     schemas = require('@librechat/data-schemas');
     api = require('@librechat/api');
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     schemas.createModels(mongoose);
     models = require('~/models');
     originalFindUser = models.findUser;

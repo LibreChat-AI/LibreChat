@@ -108,9 +108,9 @@ const read = (subscription: Subscription, query = '', user = OWNER) =>
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
-  await mongoose.models.ScheduleRun.init();
+  await mongoose.models.ScheduleRun.createIndexes();
   for (const name of LEGACY)
     await mongoose.models.ScheduleRun.collection.dropIndex(name).catch(() => undefined);
 }, DB_SETUP_TIMEOUT_MS);

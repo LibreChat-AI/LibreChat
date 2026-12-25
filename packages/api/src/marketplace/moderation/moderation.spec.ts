@@ -121,7 +121,7 @@ const stateOf = (id: string) =>
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
   await mongoose.models.Role.create({

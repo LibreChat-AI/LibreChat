@@ -155,7 +155,7 @@ describe('forkConversation with excludeFiles (database)', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   });
 
   beforeEach(async () => {

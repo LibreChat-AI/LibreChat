@@ -340,7 +340,7 @@ let saver;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   mockMethods = createMethods(mongoose);
   await mockMethods.ensureScheduleIndexes();
