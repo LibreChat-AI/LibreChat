@@ -47,7 +47,9 @@ export type ActivityRow = {
   statusLabel: string;
   tone: ActivityTone;
   bucket: Exclude<ActivityResultFilter, 'all'>;
+  /** When it started, or while it waits when it came due or arrived. */
   at: string;
+  waits?: boolean;
   conversationId?: string;
 } & Record<string, unknown>;
 
@@ -176,6 +178,7 @@ export function buildActivityRows({
       tone: 'neutral',
       bucket: 'progress',
       at,
+      waits: true,
     });
   }
 
@@ -244,6 +247,7 @@ export function buildActivityRows({
       tone,
       bucket,
       at: entry.receivedAt,
+      waits: entry.run == null && entry.outcome === 'queued',
       conversationId:
         entry.run?.conversationId != null && CHAT_RUNS.has(entry.run.status)
           ? entry.run.conversationId

@@ -502,6 +502,40 @@ describe('Automations Activity page', () => {
     }
   });
 
+  it.each(['desktop', 'phone'])('gives no start time to what still waits on %s', async (size) => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: size === 'phone' && query.includes('max-width'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    const at = '2020-01-01T08:00:00Z';
+    service.getSchedules.mockResolvedValue({
+      schedules: [{ ...sampleSchedule, nextRunAt: at, waiting: true }],
+      limits: { maxPerUser: 10 },
+    } as never);
+    const [event] = firstEventPage.activity;
+    service.getAgentEventActivity.mockResolvedValue({
+      activity: [
+        { ...event, receivedAt: at },
+        { ...event, id: 'evt-waits', receivedAt: at, run: undefined },
+      ],
+    });
+    try {
+      renderActivity();
+      const table = await screen.findByRole('table');
+      await waitFor(() => expect(within(table).getAllByText(/result_waiting/)).toHaveLength(2));
+      for (const waiting of within(table).getAllByText(/result_waiting/)) {
+        expect(waiting.closest('tr')).not.toHaveTextContent(/ago/);
+      }
+      // The schedule's earlier run and the event that started one.
+      expect(within(table).getAllByText(/ago/)).toHaveLength(2);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('offers the filters in one menu on a phone and keeps the choices on desktop', async () => {
     const original = window.matchMedia;
     let phone = true;
