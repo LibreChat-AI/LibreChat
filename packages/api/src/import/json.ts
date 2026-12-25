@@ -281,11 +281,14 @@ function finalizeFlatTree(tree: ParsedTree): Record<string, unknown>[] {
   const result: Record<string, unknown>[] = [];
   for (let i = 0; i < tree.nodes.length; i++) {
     if (!tree.isMessage[i]) {
-      continue;
+      throw new ConversationImportError('Invalid LibreChat file format', 400);
     }
     const parentIdx = tree.parentIndices[i];
     const inheritedParent = parentIdx === -1 ? Constants.NO_PARENT : effectiveParentIds[parentIdx];
     const msg = tree.nodes[i] as Record<string, unknown>;
+    if (msg.children != null && msg.children !== CHILDREN_SENTINEL) {
+      throw new ConversationImportError('Invalid LibreChat file format', 400);
+    }
     delete msg.children;
     if (!hasMessageBody(msg)) {
       effectiveParentIds[i] = inheritedParent;
@@ -645,12 +648,15 @@ export function flattenLibreChatMessages(messages: readonly unknown[]): Record<s
     const node = stackNodes.pop();
     const parentId = stackParents.pop() ?? Constants.NO_PARENT;
     if (!record(node)) {
-      continue;
+      throw new ConversationImportError('Invalid LibreChat file format', 400);
     }
     if (visited.has(node)) {
       throw new ConversationImportError('Invalid LibreChat message tree', 400);
     }
     visited.add(node);
+    if (node.children != null && !Array.isArray(node.children)) {
+      throw new ConversationImportError('Invalid LibreChat file format', 400);
+    }
     if (!hasMessageBody(node)) {
       if (Array.isArray(node.children) && node.children.length > 0) {
         for (let i = node.children.length - 1; i >= 0; i--) {
@@ -691,7 +697,7 @@ export function flattenLibreChatMessages(messages: readonly unknown[]): Record<s
 export function extractLibreChatMessages(
   jsonData: Record<string, unknown>,
 ): Record<string, unknown>[] {
-  const messagesToImport = jsonData.messagesTree || jsonData.messages;
+  const messagesToImport = jsonData.messagesTree ?? jsonData.messages;
   if (!Array.isArray(messagesToImport)) {
     throw new ConversationImportError('Invalid LibreChat file format', 400);
   }
