@@ -596,7 +596,8 @@ interface:
   #   enabled: true
   #   limit: 8
   insights: true
-  # Record daily item usage for 90 days. No historical activity is imported.
+  # Record daily item usage, and how tool calls end, for 90 days. Only counts are kept. No
+  # historical activity is imported.
   usageStats: false
   # Set a shorter lifetime for new buckets (1 to 90 UTC days).
   usageStatsRetentionDays: 90

@@ -10,6 +10,14 @@ export interface GivenTools {
   toolDefinitions?: readonly Pick<LCTool, 'name'>[];
 }
 
+/** Whether an agent was given a tool, by its registry or by what its model was offered. */
+export function isGivenTool(name: string, { toolRegistry, toolDefinitions }: GivenTools): boolean {
+  return (
+    toolRegistry?.has(name) === true ||
+    toolDefinitions?.some((definition) => definition.name === name) === true
+  );
+}
+
 export interface ToolScope {
   toolNames: string[];
   /** The names that the executing agent was not given. Absent when there are none. */

@@ -1,4 +1,4 @@
-import { COMMAND_RESULT_MARKER, COMMAND_RESULT_TRAILER } from 'librechat-data-provider';
+import { COMMAND_RESULT_MARKER, COMMAND_RESULT_TRAILER } from './previews';
 
 /**
  * Reads the verdict the attached-workspace `bash_tool` writes into its output

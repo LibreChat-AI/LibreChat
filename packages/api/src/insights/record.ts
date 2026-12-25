@@ -1,16 +1,23 @@
 import { logger } from '@librechat/data-schemas';
 import type { createMethods } from '@librechat/data-schemas';
+import type { ToolCause } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 
 import { createAgentUsage } from './runs';
 
 export type UsageWriter = ReturnType<typeof createMethods>['recordItemUsage'];
+type Uses = Parameters<UsageWriter>;
 
 export type TurnUsage = {
-  agents: ReturnType<typeof createAgentUsage>;
+  /** Absent on a resumed turn, whose first part already counted its agents. */
+  agents?: ReturnType<typeof createAgentUsage>;
   skill(id: string): void;
   prompt(id: string): void;
   mcp(id: string, failed: boolean): void;
+  /** One call of a tool, with the cause when it gave no result. */
+  tool(name: string, cause?: ToolCause): void;
+  /** The cause a background call ended with. The call itself was counted when it was sent. */
+  settle(name: string, cause: ToolCause | undefined, sent: Date): void;
 };
 
 type Options = {
@@ -32,7 +39,7 @@ export function createTurnUsage({
   write,
 }: Options): TurnUsage | undefined {
   const userId = user?.id;
-  if (enabled !== true || isResume || !userId) {
+  if (enabled !== true || !userId) {
     return;
   }
   if (!secret || !write) {
@@ -42,28 +49,47 @@ export function createTurnUsage({
 
   const tenantId = user?.tenantId;
   const skills = new Set<string>();
-  const record = (kind: 'agent' | 'skill' | 'prompt' | 'mcp', itemId: string, failed = false) => {
-    const at = new Date();
-    setImmediate(() => {
-      void Promise.resolve()
-        .then(() => write({ kind, itemId, userId, tenantId, secret, at, retentionDays, failed }))
-        .catch(() => logger.warn('[usage] Dropped item usage write', { kind }));
-    });
+  const actor = { userId, tenantId, secret, retentionDays };
+  let due: Uses = [];
+  /** Uses recorded in the same moment, such as an MCP call and its tool, share one write. */
+  const flush = () => {
+    const uses = due;
+    due = [];
+    void Promise.resolve()
+      .then(() => write(...uses))
+      .catch(() => {
+        const kind = [...new Set(uses.map((use) => use.kind))].join();
+        logger.warn('[usage] Dropped item usage write', { kind });
+      });
   };
+  const record = (use: Omit<Uses[number], keyof typeof actor>) => {
+    if (due.length === 0) setImmediate(flush);
+    due.push({ at: new Date(), failed: false, ...use, ...actor });
+  };
+  const tools = {
+    tool(name: string, cause?: ToolCause) {
+      record({ kind: 'tool', itemId: name, cause });
+    },
+    settle(name: string, cause: ToolCause | undefined, sent: Date) {
+      if (cause) record({ kind: 'tool', itemId: name, cause, at: sent, uses: 0 });
+    },
+  };
+  if (isResume) return { ...tools, skill() {}, prompt() {}, mcp() {} };
 
   return {
-    agents: createAgentUsage((id, failed) => record('agent', id, failed)),
+    ...tools,
+    agents: createAgentUsage((itemId, failed) => record({ kind: 'agent', itemId, failed })),
     skill(id) {
       if (!skills.has(id)) {
         skills.add(id);
-        record('skill', id);
+        record({ kind: 'skill', itemId: id });
       }
     },
     mcp(id, failed) {
-      record('mcp', id, failed);
+      record({ kind: 'mcp', itemId: id, failed });
     },
     prompt(id) {
-      record('prompt', id);
+      record({ kind: 'prompt', itemId: id });
     },
   };
 }

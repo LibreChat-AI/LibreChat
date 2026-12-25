@@ -4,7 +4,7 @@ import type { ToolDispatchOptions } from './turnContext/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { CodeExecutionContext } from './execution';
 import type { InitializedAgent } from './initialize';
-import { splitUngivenTools } from '~/tools/scope';
+import { isGivenTool, splitUngivenTools } from '~/tools/scope';
 
 type LoadedBatch = Awaited<ReturnType<ToolBatchLoader>>;
 
@@ -70,7 +70,14 @@ export function createBatchLoader<TContext extends AgentToolContext>({
   load,
   enrich,
 }: ToolBatchHost<TContext>): ToolBatchLoader {
-  return async (toolNames, agentId, _configurable, projection, signal, execution) => {
+  const loader: ToolBatchLoader = async (
+    toolNames,
+    agentId,
+    _configurable,
+    projection,
+    signal,
+    execution,
+  ) => {
     const ctx = getContext(agentId, execution);
     const scope = splitUngivenTools(toolNames, ctx);
     const result = await load({
@@ -95,4 +102,14 @@ export function createBatchLoader<TContext extends AgentToolContext>({
     const enriched = await enrich({ result, ctx });
     return scope.refused ? { ...enriched, refused: scope.refused } : enriched;
   };
+  loader.given = (toolNames, agentId, execution) => {
+    try {
+      const ctx = getContext(agentId, execution);
+      return toolNames.filter((name) => isGivenTool(name, ctx));
+    } catch {
+      // Loading the batch meets the same refusal and reports it.
+      return [];
+    }
+  };
+  return loader;
 }
