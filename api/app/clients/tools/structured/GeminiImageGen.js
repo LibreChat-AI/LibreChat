@@ -474,13 +474,14 @@ function createGeminiImageTool(fields = {}) {
         logger.error('[GeminiImageGen] Failed to record token usage:', error);
       });
 
+      const signing = {
+        toolName: geminiImageGenTool.name,
+        setting: req?.config?.fileConfig?.imageGeneration,
+      };
       const artifact = attachProviderImage(
-        attachArea({ content, file_ids }),
+        attachArea({ content, file_ids }, signing),
         { buffer: rawBuffer, contents },
-        {
-          toolName: geminiImageGenTool.name,
-          setting: req?.config?.fileConfig?.imageGeneration,
-        },
+        signing,
       );
       return [textResponse, artifact];
     },

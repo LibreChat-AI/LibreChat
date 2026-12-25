@@ -14,6 +14,9 @@ import { BUILTIN_IMAGE_GENERATION_TOOLS, isMcpImageToolName } from '../watermark
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 
+/** The IPTC term for a picture a model changed, as the signing worker states it. */
+const EDITED_SOURCE =
+  'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_SIZE_MB = 50;
 /** One pixel, enough to learn whether the C2PA module accepts a certificate. */
@@ -28,7 +31,7 @@ const SIGNABLE_TYPES: ReadonlySet<string> = new Set([
   'image/gif',
 ]);
 
-type CredentialsSetting =
+export type CredentialsSetting =
   | string
   | (Pick<TImageGenerationConfig, 'keepOriginal'> & {
       contentCredentials?: TImageCredentialsConfig;
@@ -193,11 +196,13 @@ export async function signImage(params: {
   /** The bytes the tool returned, described from the bytes themselves. */
   original: ImageShape;
   provider?: ProviderImage;
+  /** The picture an area edit was made from. */
+  parent?: ImageShape;
   labelled: boolean;
   toolName: string;
   setting?: CredentialsSetting;
 }): Promise<Buffer | null> {
-  const { image, original, toolName } = params;
+  const { image, original, parent, toolName } = params;
   const settings = getSettings(params.setting);
   if (!image.type || !SIGNABLE_TYPES.has(image.type)) {
     warnUnsigned('unsupported_format');
@@ -211,8 +216,16 @@ export async function signImage(params: {
       type: image.type,
       original: original.buffer.length <= maxBytes ? original.buffer : undefined,
       originalType: original.type,
+      parent: parent && {
+        data: parent.buffer.length <= maxBytes ? parent.buffer : undefined,
+        type: parent.type,
+      },
       source: resolveSource(toolName, params.provider),
-      actions: describeActions(image, original, params.labelled),
+      actions: [
+        /* The parent is the person's picture, so only this says that a model changed it. */
+        ...(parent ? [{ action: 'c2pa.edited', digitalSourceType: EDITED_SOURCE }] : []),
+        ...describeActions(image, original, params.labelled),
+      ],
       version: String(Constants.VERSION),
       timestampUrl,
     },
