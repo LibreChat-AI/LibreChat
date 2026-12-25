@@ -26,6 +26,8 @@ import Reported from './Reported';
 import { cn } from '~/utils';
 import Jobs from './Jobs';
 import Item from './Item';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 
 const blank = <Skeleton className="h-3 w-14 rounded" />;
 
@@ -33,6 +35,7 @@ function Queue() {
   const localize = useLocalize();
   const query = useReviewQueueQuery(true);
   const paging = usePageRetry(query);
+  const loadError = useLoadFailure(query);
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   /** A minute bucket, so a row's memo holds between renders. */
   const now = Math.floor(Date.now() / 60000) * 60000;
@@ -63,6 +66,9 @@ function Queue() {
     </TableHeader>
   );
 
+  if (loadError && items.length === 0) {
+    return <LoadError title={localize('com_marketplace_review_error')} failure={loadError} />;
+  }
   if (query.isLoading) {
     return (
       <div aria-busy="true">

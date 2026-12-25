@@ -6,9 +6,11 @@ import type { TArtifact, TArtifactEntry } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { Dialog } from './Menu';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
-import { ErrorCard, PanelContent, Refresh, VirtualGrid, useRefresh } from '~/components/ui';
+import { PanelContent, VirtualGrid, useRefresh } from '~/components/ui';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useArtifactsQuery } from '~/data-provider/Exhibits';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import useLocalize from '~/hooks/useLocalize';
 import Dialogs from './Dialogs';
 import Row from './Row';
@@ -78,6 +80,7 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
     { isError: list.isError, isFetching, refetch: isPageFailed ? loadMore : refetch },
     query,
   );
+  const failure = useKeptFailure(list.error, retry);
 
   useEffect(() => {
     scroller.current?.scrollTo?.({ top: 0 });
@@ -124,21 +127,8 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
   const isEmpty = entries.length === 0;
   const isWaiting = !retry.failed && isEmpty && (list.isLoading || isPreviousData);
 
-  const problem = retry.failed && (
-    <ErrorCard
-      message={localize('com_ui_exhibits_error')}
-      action={{
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
-    />
+  const problem = failure && (
+    <LoadError beside={!isEmpty} title={localize('com_ui_exhibits_error')} failure={failure} />
   );
   const nothing = query ? (
     <EmptyState
@@ -206,9 +196,7 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
             ))}
           </VirtualGrid>
         )}
-        {problem && (
-          <div className={isEmpty ? 'mx-auto my-auto w-full max-w-md' : 'mt-4 px-3'}>{problem}</div>
-        )}
+        {problem && (isEmpty ? problem : <div className="mt-4 px-3">{problem}</div>)}
         {isEmpty && !problem && nothing}
         {asking && <Dialogs {...asking} triggerRef={trigger} onClose={() => setAsking(null)} />}
       </div>

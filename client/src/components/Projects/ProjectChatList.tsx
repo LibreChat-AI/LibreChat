@@ -14,7 +14,9 @@ import type { TConversation } from 'librechat-data-provider';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
-import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui';
+import { OverflowTooltip, useRefresh } from '~/components/ui';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import ProjectChatOptions from './ProjectChatOptions';
@@ -33,6 +35,8 @@ interface ProjectChatListProps {
   isFetchingNextPage: boolean;
   hasNextPage: boolean;
   isError?: boolean;
+  /** Why it failed, so a refusal is not asked again by itself. */
+  error?: unknown;
   isRetrying?: boolean;
   sortBy: ChatSortField;
   emptyLabel: string;
@@ -204,6 +208,7 @@ const ProjectChatList = ({
   isFetchingNextPage,
   hasNextPage,
   isError = false,
+  error,
   isRetrying = false,
   sortBy,
   emptyLabel,
@@ -227,7 +232,7 @@ const ProjectChatList = ({
     },
     sortBy,
   );
-  const showError = retry.failed;
+  const failure = useKeptFailure(error, retry);
   const chatTimestamps = useMemo(
     () =>
       conversations.map((conversation) =>
@@ -342,29 +347,12 @@ const ProjectChatList = ({
     [flattenedItems.length, hasNextPage, isError, isFetchingNextPage, throttledLoadMore],
   );
 
-  const errorCard = (
-    <ErrorCard
-      message={localize('com_ui_chats_load_error')}
-      action={
-        onRetry
-          ? {
-              label: (
-                <>
-                  <Refresh spinning={retry.busy} />
-                  {localize('com_ui_retry')}
-                </>
-              ),
-              onClick: retry.run,
-              disabled: retry.busy,
-              'aria-busy': retry.busy,
-            }
-          : undefined
-      }
-    />
-  );
-
-  if (showError && !isLoading && !conversations.length) {
-    return <div className="flex min-h-[280px] flex-1 items-center justify-center">{errorCard}</div>;
+  if (failure && !isLoading && !conversations.length) {
+    return (
+      <div className="flex min-h-[280px] flex-1 flex-col">
+        <LoadError title={localize('com_ui_chats_load_error')} failure={failure} />
+      </div>
+    );
   }
 
   if (isLoading && !conversations.length) {
@@ -407,7 +395,11 @@ const ProjectChatList = ({
           )}
         </AutoSizer>
       </div>
-      {showError ? <div className="mt-2 shrink-0">{errorCard}</div> : null}
+      {failure ? (
+        <div className="mt-2 shrink-0">
+          <LoadError beside title={localize('com_ui_chats_load_error')} failure={failure} />
+        </div>
+      ) : null}
     </div>
   );
 };

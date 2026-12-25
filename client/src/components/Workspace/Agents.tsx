@@ -81,7 +81,10 @@ export default function Agents() {
   const offline =
     rows.length === 0 && (agents.fetchStatus === 'paused' || (!online && agents.isLoading));
   const errorCard = (
-    <div className="w-full pt-2 pb-5">
+    <div
+      data-empty-state={rows.length === 0 ? '' : undefined}
+      className={cn('w-full pt-2 pb-5', rows.length === 0 && 'flex flex-1 flex-col justify-center')}
+    >
       <ErrorDisplay
         error={
           offline
@@ -146,7 +149,12 @@ export default function Agents() {
       ) : (
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}>
+            <div
+              className={cn(
+                'min-h-0 flex-1 overflow-y-auto has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col',
+                fadeInset,
+              )}
+            >
               {agents.isLoading && !offline && (
                 <>
                   <span className="sr-only" role="status">
@@ -171,7 +179,8 @@ export default function Agents() {
               {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
-                  title={localize('com_agents_empty_state_heading')}
+                  title={localize('com_agents_none_title')}
+                  description={canCreate ? localize('com_agents_none_hint') : undefined}
                 />
               )}
               {rows.length > 0 && (

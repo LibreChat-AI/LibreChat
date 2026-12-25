@@ -22,15 +22,9 @@ import {
   groupProjectsByDate,
   resolveProjectSortTimestamp,
 } from './format';
-import {
-  ErrorCard,
-  GridHeading,
-  PanelContent,
-  PanelHeader,
-  Refresh,
-  VirtualGrid,
-  useRefresh,
-} from '~/components/ui';
+import { GridHeading, PanelContent, PanelHeader, VirtualGrid, useRefresh } from '~/components/ui';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -257,8 +251,9 @@ export default function ProjectsView() {
     scopeKey,
   );
   const showError = retry.failed;
+  const failure = useKeptFailure(error, retry);
 
-  /** When recovery removes the ErrorCard holding focus, restore focus to the list host
+  /** When recovery removes the error block holding focus, restore focus to the list host
    *  so keyboard users continue at the results instead of jumping back to document.body. */
   const previousErrorRef = useRef(showError);
   useEffect(() => {
@@ -291,25 +286,8 @@ export default function ProjectsView() {
   };
 
   const errorStatus = showError ? getProjectErrorStatus(error) : undefined;
-  const errorCard = (
-    <ErrorCard
-      message={
-        errorStatus === 403
-          ? localize('com_ui_projects_permission_error')
-          : localize('com_ui_projects_load_error')
-      }
-      action={{
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
-    />
+  const errorTitle = localize(
+    errorStatus === 403 ? 'com_ui_projects_permission_error' : 'com_ui_projects_load_error',
   );
 
   const showSkeleton = !showError && (isLoading || (isPreviousData && projects.length === 0));
@@ -428,9 +406,9 @@ export default function ProjectsView() {
         tabIndex={-1}
         className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
       >
-        {showError && projects.length === 0 && (
-          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-            {errorCard}
+        {failure && projects.length === 0 && (
+          <div className="flex flex-1 flex-col">
+            <LoadError title={errorTitle} failure={failure} />
           </div>
         )}
         {projects.length > 0 && (
@@ -443,7 +421,11 @@ export default function ProjectsView() {
                 {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
               </p>
             )}
-            {showError && <div className="mt-4">{errorCard}</div>}
+            {failure && (
+              <div className="mt-4">
+                <LoadError beside title={errorTitle} failure={failure} />
+              </div>
+            )}
           </>
         )}
         {showEmpty && empty}

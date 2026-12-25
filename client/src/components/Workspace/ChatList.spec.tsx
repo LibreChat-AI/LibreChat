@@ -6,6 +6,9 @@ import ChatList from './ChatList';
 let mockActiveJobIds: string[] = [];
 
 jest.mock('@librechat/client', () => ({
+  Alert: jest.requireActual('@librechat/client').Alert,
+  Button: jest.requireActual('@librechat/client').Button,
+  RetryableError: jest.requireActual('@librechat/client').RetryableError,
   EmptyState: ({ title, description, action }) => (
     <div>
       {title != null && <p>{title}</p>}
@@ -22,11 +25,6 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-}));
-
-jest.mock('~/components/Agents/ErrorDisplay', () => ({
-  __esModule: true,
-  default: ({ onRetry }) => <button type="button" aria-label="com_ui_retry" onClick={onRetry} />,
 }));
 
 jest.mock('~/hooks', () => ({

@@ -32,6 +32,8 @@ import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
 import Retry from '../Retry';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 
 function Reports({ id }: { id: string }) {
   const localize = useLocalize();
@@ -200,8 +202,12 @@ export default function Reported() {
   const localize = useLocalize();
   const query = useReportedListingsQuery(true);
   const paging = usePageRetry(query);
+  const loadError = useLoadFailure(query);
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
 
+  if (loadError && items.length === 0) {
+    return <LoadError title={localize('com_marketplace_reported_error')} failure={loadError} />;
+  }
   if (query.isLoading) {
     return (
       <div aria-busy="true">

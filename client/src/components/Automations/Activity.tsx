@@ -13,7 +13,6 @@ import {
   Workflow,
 } from 'lucide-react';
 import {
-  Alert,
   Button,
   Chip,
   Dropdown,
@@ -44,7 +43,9 @@ import WorkspaceTabs from '~/components/Workspace/Tabs';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './fixed/route';
-import { FilterMenu } from '~/components/ui';
+import { FilterMenu, useRefresh } from '~/components/ui';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { subscriptionTitle } from './items';
 import { resultWords } from './results';
 import Line from './Line';
@@ -313,7 +314,9 @@ function ActivityRuns() {
   const eventFailed =
     (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
-  const failed = accessFailed || scheduleFailed || eventFailed;
+  const isError = accessFailed || scheduleFailed || eventFailed;
+  const loadError =
+    access.error ?? schedules.error ?? history.error ?? feed.error ?? subscriptions.error;
   const retrying =
     (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||
@@ -358,7 +361,7 @@ function ActivityRuns() {
     await Promise.all(tasks);
   }, [includeScheduleRuns, includeEventFeed, scope, history, feed]);
 
-  const retry = () => {
+  const refetch = () => {
     if (accessFailed) {
       void access.refetch();
     }
@@ -392,6 +395,8 @@ function ActivityRuns() {
       }
     }
   };
+  const retry = useRefresh({ isError, isFetching: retrying, refetch }, scope);
+  const failure = useKeptFailure(loadError, retry);
 
   const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(() => {
     const reviews = (item: ActivityRow) => canReviewFixed && item.fixedPauseRunId != null;
@@ -522,15 +527,8 @@ function ActivityRuns() {
   }, [localize, i18n.language, hour12, canReviewFixed, mobile]);
 
   const renderContent = () => {
-    if (failed && allRows.length === 0) {
-      return (
-        <div className="flex flex-col items-start gap-2 pt-2">
-          <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-          <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      );
+    if (failure && allRows.length === 0) {
+      return <LoadError title={localize('com_ui_automations_activity_error')} failure={failure} />;
     }
     if (!loading && allRows.length === 0) {
       return (
@@ -541,12 +539,9 @@ function ActivityRuns() {
         />
       );
     }
-    const errorBanner = failed ? (
-      <div className="mb-3 flex flex-col items-start gap-2">
-        <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-        <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-          {localize('com_ui_retry')}
-        </Button>
+    const errorBanner = failure ? (
+      <div className="mb-3">
+        <LoadError beside title={localize('com_ui_automations_activity_error')} failure={failure} />
       </div>
     ) : null;
 

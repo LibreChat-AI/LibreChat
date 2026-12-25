@@ -181,7 +181,7 @@ it('explains an empty search and recovers when cleared', () => {
 it('invites creating the first agent when there are none', () => {
   mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
   mount();
-  expect(screen.getByText('com_agents_empty_state_heading')).toBeInTheDocument();
+  expect(screen.getByText('com_agents_none_title')).toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: 'com_ui_agent_new' }).length).toBeGreaterThan(0);
 });
 it('hands the whole page to the editor, which brings its own bar', () => {

@@ -83,3 +83,18 @@ export function useStaleFailure(query: LoadQuery): LoadFailure | null {
   const retry = useRetry(query, failed);
   return failed ? { error: query.error, stale: true, ...retry } : null;
 }
+
+/**
+ * The failure of a page that already holds its own `useRefresh`, or `null`. The error is kept
+ * while the page asks again, so the automatic retries are not started over by their own request.
+ */
+export function useKeptFailure(
+  error: unknown,
+  retry: { failed: boolean; busy: boolean; run: () => void },
+): LoadFailure | null {
+  const seen = useRef<unknown>(null);
+  if (error != null) {
+    seen.current = error;
+  }
+  return retry.failed ? { error: seen.current, isRetrying: retry.busy, retry: retry.run } : null;
+}

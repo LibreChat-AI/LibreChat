@@ -164,7 +164,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const mainAlert = page
       .getByRole('main')
       .getByRole('alert')
-      .filter({ hasText: 'Could not load projects' });
+      .filter({ hasText: "Couldn't load your projects" });
     await expect(mainAlert).toBeVisible({ timeout: 25000 });
     await expect(page.getByRole('main').getByText('No projects yet')).toHaveCount(0);
 
@@ -198,7 +198,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const page2Alert = page
       .getByRole('main')
       .getByRole('alert')
-      .filter({ hasText: 'Could not load projects' });
+      .filter({ hasText: "Couldn't load your projects" });
     await expect(page2Alert).toBeVisible({ timeout: 25000 });
     expect(await page.locator('main [role="listitem"][aria-posinset] > a').count()).toBeGreaterThan(
       0,
@@ -224,7 +224,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
           : fulfillJson(route, 404, { error: 'Project not found' }),
     );
     await page.goto('/projects/syn-proj-err', { timeout: 15000 });
-    const wsAlert = page.getByRole('alert').filter({ hasText: 'Could not load this project' });
+    const wsAlert = page.getByRole('alert').filter({ hasText: "Couldn't load this project" });
     await expect(wsAlert).toBeVisible({ timeout: 25000 });
     await expect(page.getByText('Project not found')).toHaveCount(0);
 

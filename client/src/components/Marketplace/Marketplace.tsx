@@ -34,6 +34,8 @@ import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 
 function ReviewDot() {
   const localize = useLocalize();
@@ -119,6 +121,7 @@ export default function Marketplace() {
   const filters = { kind, category, q: q || undefined, sort, mine, shared };
   const list = useListingsInfiniteQuery(filters);
   const queryClient = useQueryClient();
+  const loadError = useLoadFailure(list);
   const paging = usePageRetry(list, JSON.stringify(filters), () =>
     queryClient.resetQueries([QueryKeys.listings, filters]),
   );
@@ -189,7 +192,13 @@ export default function Marketplace() {
   /** The v1 list has no shared-only filter, so it would contradict the selected control; it needs agent access. */
   const legacy = kind === 'agent' && !shared && agents;
   let results: React.ReactNode;
-  if (list.isError && (!data || items.length === 0)) {
+  if (loadError && items.length === 0) {
+    results = (
+      <div className="flex min-h-64 flex-1 flex-col">
+        <LoadError title={localize('com_marketplace_error_load')} failure={loadError} />
+      </div>
+    );
+  } else if (list.isError && (!data || items.length === 0)) {
     results = (
       <PageError
         message="com_marketplace_error_load"

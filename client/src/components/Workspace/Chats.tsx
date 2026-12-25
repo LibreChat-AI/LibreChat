@@ -138,6 +138,7 @@ export default function Chats() {
           isFetchingNextPage={listing.isFetchingNextPage}
           hasNextPage={!suspended && listing.hasNextPage === true}
           isError={listing.isError}
+          error={listing.error}
           suspended={suspended}
           query={query}
           scrollKey={scrollKey}

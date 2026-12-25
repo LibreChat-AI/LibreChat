@@ -125,7 +125,12 @@ describe('Insights side panel', () => {
   });
 
   it('offers a retry when the access lookup fails, rather than calling it a refusal', () => {
-    mockAccess.mockImplementation(() => ({ ...granted, data: undefined, isError: true }));
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      data: undefined,
+      isError: true,
+      error: new Error('Network Error'),
+    }));
     renderPanel();
 
     expect(screen.getByText('com_insights_load_error')).toBeInTheDocument();

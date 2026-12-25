@@ -31,7 +31,9 @@ import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
-import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
+import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -311,14 +313,18 @@ function AvailableAutomations({
   const loading =
     (canSchedules && schedules.isLoading) ||
     (canEvents && (subscriptions.isLoading || connections.isLoading));
-  const failed =
+  const isError =
     (canSchedules && schedules.isError && schedules.data == null) ||
     (canEvents &&
       ((subscriptions.isError && subscriptions.data == null) ||
         (connections.isError && connections.data == null)));
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
+  const loadError =
+    (canSchedules && schedules.data == null ? schedules.error : null) ??
+    (canEvents && subscriptions.data == null ? subscriptions.error : null) ??
+    (canEvents && connections.data == null ? connections.error : null);
 
-  const retry = () => {
+  const refetch = () => {
     if (canSchedules) {
       void schedules.refetch();
     }
@@ -327,6 +333,8 @@ function AvailableAutomations({
       void connections.refetch();
     }
   };
+  const retry = useRefresh({ isError, isFetching: retrying, refetch });
+  const failure = useKeptFailure(loadError, retry);
 
   const maxPerUser = schedules.data?.limits.maxPerUser;
   /** A finished one has given its place back. */
@@ -596,15 +604,8 @@ function AvailableAutomations({
   };
 
   const renderBody = () => {
-    if (failed && items.length === 0) {
-      return (
-        <div className="flex flex-col items-start gap-2 px-2 pt-2">
-          <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-          <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      );
+    if (failure && items.length === 0) {
+      return <LoadError title={localize('com_ui_automations_load_error')} failure={failure} />;
     }
     if (items.length === 0) {
       return (
@@ -617,12 +618,9 @@ function AvailableAutomations({
     }
     return (
       <>
-        {failed && (
-          <div className="mb-3 flex flex-col items-start gap-2">
-            <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-            <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-              {localize('com_ui_retry')}
-            </Button>
+        {failure && (
+          <div className="mb-3">
+            <LoadError beside title={localize('com_ui_automations_load_error')} failure={failure} />
           </div>
         )}
         {renderList()}
@@ -743,12 +741,16 @@ function AvailableAutomations({
             }
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <div className="flex flex-col items-start gap-2 pt-2">
-              <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-              <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-                {localize('com_ui_retry')}
-              </Button>
-            </div>
+            <LoadError
+              title={localize('com_ui_automations_load_error')}
+              failure={
+                failure ?? {
+                  error: connections.error ?? subscriptions.error,
+                  isRetrying: retrying,
+                  retry: retry.run,
+                }
+              }
+            />
           </PanelContent>
         </section>
       );
@@ -840,7 +842,7 @@ function AvailableAutomations({
         titleId={titleId}
         action={headerAction}
         search={
-          loading || items.length > 0 ? (
+          loading || failure != null || items.length > 0 ? (
             <div role="search">
               <FilterInput
                 inputId="automations-panel-filter"
@@ -872,7 +874,11 @@ function AvailableAutomations({
           </div>
         )}
       </PanelHeader>
-      <PanelContent isLoading={loading} skeleton={<ListSkeleton />} className="px-3 pb-3">
+      <PanelContent
+        isLoading={loading && !failure}
+        skeleton={<ListSkeleton />}
+        className="px-3 pb-3"
+      >
         {rowError != null && (
           <div className="mb-3 flex flex-col gap-2">
             <Alert variant="error">
