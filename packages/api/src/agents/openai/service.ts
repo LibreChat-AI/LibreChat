@@ -333,6 +333,10 @@ export function validateRequest(
   if (request.parent_message_id !== undefined && typeof request.parent_message_id !== 'string') {
     return { valid: false, error: 'parent_message_id must be a string' };
   }
+  /** The web chat applies the same rule to this id. */
+  if (request.parent_message_id !== undefined && /[\r\n\0]/.test(request.parent_message_id)) {
+    return { valid: false, error: 'parent_message_id must not contain line breaks' };
+  }
 
   if (!invokesSkill(request) && hasNothingToSend(request.messages as ChatMessage[], agent)) {
     return { valid: false, error: NOTHING_TO_SEND_MESSAGE };
