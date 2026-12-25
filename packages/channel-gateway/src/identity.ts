@@ -14,8 +14,8 @@ import type {
 import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelBundle, Logger } from './types';
 import type { ChannelClient } from './client';
+import { UNDELIVERED, sendNotice, told } from './notice';
 import { expectedServiceFailure } from './transport';
-import { sendNotice } from './notice';
 import { logger } from './types';
 
 const confirmationSchema = z
@@ -184,7 +184,7 @@ export class IdentityFlow {
     button?: Button,
     signal?: AbortSignal,
     thread?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     return sendNotice(
       this.slack,
       bundle.credentials.botToken,
@@ -232,9 +232,9 @@ export class IdentityFlow {
     bundle: ChannelBundle,
     signal?: AbortSignal,
     thread?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!safePrivateURL(url)) throw new Error('Invalid sign-in address');
-    await this.answer(
+    return this.answer(
       channelId,
       actorId,
       'This bot needs its own sign-in to act as you while you are not in LibreChat. Yours is missing or has ended. Sign in, then send your message again.',
@@ -270,13 +270,13 @@ export class IdentityFlow {
     signal: AbortSignal | undefined,
     work: () => Promise<T>,
     thread?: string,
-  ): Promise<T | 'link_unavailable'> {
+  ): Promise<T | 'link_unavailable' | typeof UNDELIVERED> {
     try {
       return await work();
     } catch (error) {
       if (!expectedServiceFailure(error)) throw error;
-      await this.unavailable(channelId, actorId, bundle, signal, thread);
-      return 'link_unavailable';
+      const sent = await this.unavailable(channelId, actorId, bundle, signal, thread);
+      return sent ? 'link_unavailable' : UNDELIVERED;
     }
   }
 
@@ -292,12 +292,16 @@ export class IdentityFlow {
       /** Thread of the person's message. */
       thread?: string;
     },
-  ): Promise<'asked_to_link' | 'asked_to_confirm' | 'not_authorized' | 'link_unavailable'> {
+  ): Promise<
+    | 'asked_to_link'
+    | 'asked_to_confirm'
+    | 'not_authorized'
+    | 'link_unavailable'
+    | typeof UNDELIVERED
+  > {
     const thread = options?.thread;
-    const unavailable = async () => {
-      await this.unavailable(channelId, actorId, bundle, signal, thread);
-      return 'link_unavailable' as const;
-    };
+    const unavailable = () =>
+      told(this.unavailable(channelId, actorId, bundle, signal, thread), 'link_unavailable');
     const work = async () => {
       const current = await this.client.identity<ChannelLinkView | null>(
         actorId,
@@ -314,19 +318,19 @@ export class IdentityFlow {
         )
           throw new Error('Accepted account identity cannot be safely confirmed');
         const message = channelLinkMessage(view);
-        await sendNotice(
+        const sent = sendNotice(
           this.slack,
           bundle.credentials.botToken,
           { channel: channelId, user: actorId, thread, ...message },
           this.log,
           signal,
         );
-        return 'asked_to_confirm' as const;
+        return told(sent, 'asked_to_confirm');
       }
       if (view?.state === 'active') {
         if (!validActorView(view, this.client.config.CHANNEL_TENANT_ID, actorId, bundle))
           throw new Error('Channel account link changed');
-        await this.answer(
+        const sent = this.answer(
           channelId,
           actorId,
           'Your account is linked, but this channel has not authorized this request. Check your channel access with its owner, then retry your mention.',
@@ -335,7 +339,7 @@ export class IdentityFlow {
           signal,
           thread,
         );
-        return 'not_authorized' as const;
+        return told(sent, 'not_authorized');
       }
       const userInfo = await this.slack.getUserInfo(bundle.credentials.botToken, actorId, signal);
       const actorHandle =
@@ -378,7 +382,7 @@ export class IdentityFlow {
         promptText =
           'Connect your LibreChat account to use this bot. Your message will run automatically once you confirm.';
       }
-      await this.answer(
+      const sent = this.answer(
         channelId,
         actorId,
         promptText,
@@ -392,7 +396,7 @@ export class IdentityFlow {
         signal,
         thread,
       );
-      return 'asked_to_link' as const;
+      return told(sent, 'asked_to_link');
     };
     return this.withAvailability(channelId, actorId, bundle, signal, work, thread);
   }

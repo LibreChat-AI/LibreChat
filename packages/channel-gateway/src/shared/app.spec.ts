@@ -576,6 +576,60 @@ function parity(enabled: boolean | undefined) {
       ['slack_event', { type: 'message.im', app: 'A1', decision: 'already_answered' }],
     ]);
   });
+  it.each([
+    ['direct chat', 'refused for good', 200, 1],
+    ['direct chat', 'of unknown outcome', 503, 2],
+    ['direct chat', 'aborted before sending', 503, 2],
+    ['direct chat', 'deferred', 503, 2],
+    ['channel', 'refused for good', 200, 1],
+    ['channel', 'of unknown outcome', 503, 2],
+    ['channel', 'aborted before sending', 503, 2],
+    ['channel', 'deferred', 503, 2],
+  ])(
+    'remembers a notice in a %s that is %s only when Slack has had its say (%i)',
+    async (chat, failure, status, writes) => {
+      current.setUnmapped();
+      const method = chat === 'direct chat' ? 'postMessage' : 'ephemeral';
+      const real = SlackClient.prototype[method] as (...args: unknown[]) => Promise<never>;
+      const write = jest.spyOn(SlackClient.prototype, method) as jest.Mock;
+      write.mockResolvedValue({ channel: 'D1', ts: '2.000002' });
+      write.mockImplementationOnce(function (this: SlackClient, token: string, message: object) {
+        if (failure === 'aborted before sending')
+          return real.call(this, token, message, AbortSignal.abort());
+        const outcomes = { 'refused for good': 'permanent', deferred: 'retryable' } as const;
+        const outcome = outcomes[failure as keyof typeof outcomes] ?? 'unknown';
+        return Promise.reject(new SlackWriteError(outcome));
+      });
+      const delivery = chat === 'direct chat' ? direct() : envelope();
+      expect((await send(delivery)).status).toBe(status);
+      expect((await send(delivery)).status).toBe(200);
+      expect(write).toHaveBeenCalledTimes(writes);
+    },
+  );
+  it.each([
+    ['', 'unknown', 503, 2],
+    ['', 'retryable', 503, 2],
+    ['hello', 'unknown', 200, 1],
+  ] as const)(
+    'has Slack send a message again when its attachment notice was all it got (%j, %s)',
+    async (text, outcome, status, writes) => {
+      const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+        channel: 'D1',
+        ts: '2.000002',
+      });
+      post.mockRejectedValueOnce(new SlackWriteError(outcome));
+      const delivery = direct();
+      Object.assign(delivery.event, {
+        text,
+        subtype: 'file_share',
+        files: [{ id: 'F1', mode: 'external' }],
+      });
+      expect((await send(delivery)).status).toBe(status);
+      current.setAdmission(200, { runId: 'durable-run', duplicate: true });
+      expect((await send(delivery)).status).toBe(200);
+      expect(post).toHaveBeenCalledTimes(writes);
+    },
+  );
   it.each(['file', 'file_comment', 'invalid'])(
     'acknowledges unsupported %s reactions without routing or admission',
     async (type) => {

@@ -16,8 +16,8 @@ import { parseSignedWebhook, parseSlashCommand, normalizeEvent, isSlackMessage }
 import { SHORTCUT_ASK_BLOCK_ID, SHORTCUT_MODAL_CALLBACK_ID } from '../shortcuts';
 import { ingressReaders, resolveGatewayConfig } from '../config';
 import { GatewayApp, interactionSchema } from '../app';
+import { Answers, sendNotice, told } from '../notice';
 import { recorded, ignoredReason } from '../record';
-import { Answers, sendNotice } from '../notice';
 import { ServiceError } from '../transport';
 import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
@@ -200,20 +200,23 @@ export class SharedGatewayApp {
             record.decide('ignored', ignoredReason(homeEvent));
             return { status: 200, body: {} };
           }
-          record.decide('handled');
           const actor = { appId, teamId: request.envelope.team_id, externalUserId: homeEvent.user };
           let snapshot;
           try {
             if ((homeEvent.tab ?? 'home') === 'home') {
               await publishHome(tenantId, actor, signal, homeEvent.view?.hash);
+              record.decide('handled');
               return { status: 200, body: {} };
             }
             snapshot = await client.home(tenantId, actor, signal);
           } catch (error) {
-            if (error instanceof ServiceError && error.status === 404)
+            if (error instanceof ServiceError && error.status === 404) {
+              record.decide('workspace_not_found');
               return { status: 200, body: {} };
+            }
             throw error;
           }
+          record.decide('handled');
           if (
             snapshot.botToken &&
             snapshot.nativeSessions &&
@@ -244,7 +247,10 @@ export class SharedGatewayApp {
               : undefined;
           if (parsedAction.success && action && WORKSPACE_HOME_ACTION_IDS.has(action.action_id)) {
             const cb = parsedAction.data;
-            if (cb.api_app_id !== appId) return { status: 400, body: { error: 'invalid_payload' } };
+            if (cb.api_app_id !== appId) {
+              record.decide('invalid_payload', 'workspace_or_app_mismatch');
+              return { status: 400, body: { error: 'invalid_payload' } };
+            }
             record.decide('handled');
             if (action.action_id === HOME_ACTION_IDS.OPEN_THREAD) return { status: 200, body: {} };
             const reset = action.action_id === HOME_ACTION_IDS.RESET_INLINE;
@@ -340,7 +346,6 @@ export class SharedGatewayApp {
           const { botToken } = route;
           const tell = (channel: string, user: string, thread?: string) =>
             sendNotice(slack, botToken, { channel, user, text: routeMessage, thread }, log, signal);
-          record.decide(decision);
           if (request.kind === 'event') {
             const event = adapter
               ? adapter.normalize(request.envelope, route.workspace.botUserId)
@@ -348,15 +353,13 @@ export class SharedGatewayApp {
             if (event?.kind === 'message') {
               const { externalChannelId, externalThreadKey, actor, eventId } = event.admission;
               const thread = externalThreadKey.slice(externalChannelId.length + 1);
-              const sent = await answers.once(
-                `${actor.appId}:${actor.teamId}:${eventId}`,
-                async () => {
-                  await tell(externalChannelId, actor.externalUserId, thread);
-                  return true;
-                },
+              const sent = await answers.once(`${actor.appId}:${actor.teamId}:${eventId}`, () =>
+                told(tell(externalChannelId, actor.externalUserId, thread), decision),
               );
-              if (!sent) record.decide('already_answered');
-            } else if (!event) {
+              record.decide(sent ?? 'already_answered');
+            } else if (event) {
+              record.decide(decision);
+            } else {
               record.decide(
                 'ignored',
                 ignoredReason(request.envelope.event, route.workspace.botUserId),
@@ -369,6 +372,7 @@ export class SharedGatewayApp {
               parsedShortcut.data.type === 'view_submission' &&
               parsedShortcut.data.view?.callback_id === SHORTCUT_MODAL_CALLBACK_ID
             ) {
+              record.decide(decision);
               return {
                 status: 200,
                 body: {
@@ -383,7 +387,10 @@ export class SharedGatewayApp {
               parsedShortcut.data.channel?.id
             ) {
               const { channel, user, message } = parsedShortcut.data;
-              await tell(channel.id, user.id, message?.thread_ts ?? message?.ts);
+              const thread = message?.thread_ts ?? message?.ts;
+              record.decide(await told(tell(channel.id, user.id, thread), decision));
+            } else {
+              record.decide(decision);
             }
           }
           return { status: 200, body: {} };

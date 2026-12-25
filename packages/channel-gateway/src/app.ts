@@ -34,8 +34,8 @@ import {
 import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './home';
 import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
+import { Answers, UNDELIVERED, sendNotice, told } from './notice';
 import { EventRecord, ignoredReason, recorded } from './record';
-import { Answers, sendNotice } from './notice';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
@@ -470,7 +470,6 @@ export class GatewayApp {
         return;
       }
       if (event.kind === 'app_home_opened') {
-        line.decide('handled');
         try {
           const snapshot = await this.client.home(event.actor, signal);
           if (event.tab === 'home') {
@@ -504,13 +503,14 @@ export class GatewayApp {
               this.log.warn('slack_assistant_prompts_unavailable');
             }
           }
+          line.decide('handled');
         } catch (error) {
           if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
             throw error;
           this.log.warn('slack_home_rejected');
+          line.decide('refused');
         }
       } else if (event.kind === 'assistant_thread') {
-        line.decide('handled');
         try {
           const result = await this.client.assistantThread(
             {
@@ -543,10 +543,12 @@ export class GatewayApp {
               this.log.warn('slack_assistant_prompts_unavailable');
             }
           }
+          line.decide('handled');
         } catch (error) {
           if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
             throw error;
           this.log.warn('slack_assistant_thread_rejected');
+          line.decide('refused');
         }
       } else if (event.kind === 'stop') {
         if (event.eventAt > Date.now()) this.log.warn('native_stop_future_timestamp');
@@ -577,18 +579,20 @@ export class GatewayApp {
         await this.reaction(event.reaction, signal);
         line.decide('recorded');
       } else if (!event.admission.input && !event.admission.files?.length) {
-        const sent = await this.answers.once(this.answerKey(event.admission), async () => {
-          await this.attachmentNotice(event, bundle, signal);
-          return true;
-        });
-        line.decide(sent ? 'attachment_notice' : 'already_answered');
+        // The notice is all this message gets, so its failure reaches Slack for another try.
+        const decision = await this.answers.once(this.answerKey(event.admission), () =>
+          told(this.attachmentNotice(event, bundle, signal), 'attachment_notice'),
+        );
+        line.decide(decision ?? 'already_answered');
       } else {
         try {
           const admitted = await this.client.admit(event.admission, signal);
           if (!admitted.runId) throw new Error('Admission not confirmed');
           line.decide(admitted.duplicate ? 'already_accepted' : 'run_started');
           if (event.unreadableFiles && !admitted.duplicate)
-            await this.attachmentNotice(event, bundle, signal);
+            await this.attachmentNotice(event, bundle, signal).catch(() =>
+              this.log.warn('slack_attachment_notice_failed'),
+            );
         } catch (error) {
           line.decide(
             await this.answerRefusal(error, event.admission, bundle, signal, {
@@ -629,7 +633,7 @@ export class GatewayApp {
     const thread = threadOf(admission);
     const decision = await this.answers.once(this.answerKey(admission), async () => {
       if (signIn) {
-        await this.identity.promptSignIn(
+        const sent = this.identity.promptSignIn(
           channel,
           actor.externalUserId,
           signIn,
@@ -637,7 +641,7 @@ export class GatewayApp {
           signal,
           thread,
         );
-        return 'asked_to_sign_in';
+        return told(sent, 'asked_to_sign_in');
       }
       return this.identity.prompt(channel, actor.externalUserId, bundle, signal, {
         ...link,
@@ -669,17 +673,19 @@ export class GatewayApp {
     this.shortcutPrompts.set(eventId, { prompt, expiresAt: now + SHORTCUT_PROMPT_CACHE_TTL_MS });
   }
 
+  /** Resolves false when a refusal could not be told to the sender. */
   private async admitShortcutRun(
     admission: Admission,
     bundle: ChannelBundle,
     signal: AbortSignal,
     line: EventRecord,
     fallbackHandle?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const admitted = await this.client.admit(admission, signal);
       if (!admitted.runId) throw new Error('Admission not confirmed');
       line.decide(admitted.duplicate ? 'already_accepted' : 'run_started');
+      return true;
     } catch (error) {
       if (
         error instanceof ServiceError &&
@@ -689,14 +695,17 @@ export class GatewayApp {
       ) {
         this.log.info('slack_shortcut_summarize_already_admitted');
         line.decide('already_accepted');
-        return;
+        return true;
       }
-      line.decide(
-        await this.answerRefusal(error, admission, bundle, signal, {
-          pendingPrompt: admission,
-          ...(fallbackHandle ? { fallbackHandle } : {}),
-        }),
-      );
+      const decision = await this.answerRefusal(error, admission, bundle, signal, {
+        pendingPrompt: admission,
+        ...(fallbackHandle ? { fallbackHandle } : {}),
+      });
+      line.decide(decision);
+      if (decision !== UNDELIVERED) return true;
+      // A window stays open to show this, so its next submit has to answer again.
+      this.answers.forget(this.answerKey(admission));
+      return false;
     }
   }
 
@@ -864,7 +873,7 @@ export class GatewayApp {
           ].join(':'),
         )
         .digest('hex');
-    await this.admitShortcutRun(
+    const answered = await this.admitShortcutRun(
       {
         eventId,
         externalChannelId: metadata.channelId,
@@ -883,38 +892,41 @@ export class GatewayApp {
       sanitizeSlackActorHandle(callback.user.username) ??
         sanitizeSlackActorHandle(callback.user.name),
     );
-    return undefined;
+    if (answered) return undefined;
+    return {
+      response_action: 'errors',
+      errors: {
+        [SHORTCUT_ASK_BLOCK_ID]:
+          'I can’t send you a message in this conversation. Send me a direct message instead.',
+      },
+    };
   }
 
-  /** Said to the sender alone. The run is already admitted, so a failed notice never undoes it. */
-  private async attachmentNotice(
+  /** Said to the sender alone: see `sendNotice` for what it returns and throws. */
+  private attachmentNotice(
     { admission }: SlackMessage,
     bundle: ChannelBundle,
     signal: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const thread = threadOf(admission);
-    try {
-      await sendNotice(
-        this.slack,
-        bundle.credentials.botToken,
-        {
-          channel: admission.externalChannelId,
-          user: admission.actor.externalUserId,
-          text: admission.input
-            ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
-            : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.',
-          thread,
-          // Slack shows a private message in a thread only once the thread has replies.
-          ...(admission.externalThreadKey !== admission.externalMessageKey && {
-            channelThread: thread,
-          }),
-        },
-        this.log,
-        signal,
-      );
-    } catch {
-      this.log.warn('slack_attachment_notice_failed');
-    }
+    return sendNotice(
+      this.slack,
+      bundle.credentials.botToken,
+      {
+        channel: admission.externalChannelId,
+        user: admission.actor.externalUserId,
+        text: admission.input
+          ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
+          : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.',
+        thread,
+        // Slack shows a private message in a thread only once the thread has replies.
+        ...(admission.externalThreadKey !== admission.externalMessageKey && {
+          channelThread: thread,
+        }),
+      },
+      this.log,
+      signal,
+    );
   }
 
   bindSocketApp(appId: string): void {

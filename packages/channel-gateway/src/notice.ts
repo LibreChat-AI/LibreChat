@@ -17,6 +17,17 @@ export interface Notice {
 const ANSWERS_TTL_MS = 10 * 60_000;
 const ANSWERS_MAX_ENTRIES = 5000;
 
+/** What a delivery was decided as when Slack refused its notice for good. */
+export const UNDELIVERED = 'notice_undelivered';
+
+/** The decision for a notice `sendNotice` was asked to deliver. */
+export async function told<T extends string>(
+  sent: Promise<boolean>,
+  decision: T,
+): Promise<T | typeof UNDELIVERED> {
+  return (await sent) ? decision : UNDELIVERED;
+}
+
 /** In a direct message with the app nobody else reads along. */
 export function isDirectMessage(channel: string): boolean {
   return channel.startsWith('D');
@@ -28,30 +39,12 @@ function refusal(error: unknown): string | undefined {
 }
 
 /**
- * Posts in a direct message. A write Slack may have carried out is never repeated, so only a
- * deferred one is thrown for the caller to try again.
- */
-async function post(
-  slack: SlackClient,
-  token: string,
-  message: Parameters<SlackClient['postMessage']>[1],
-  log: Logger,
-  signal?: AbortSignal,
-): Promise<void> {
-  try {
-    await slack.postMessage(token, message, signal);
-  } catch (error) {
-    if (!(error instanceof SlackWriteError) || error.outcome === 'retryable') throw error;
-    const reason = refusal(error);
-    if (reason) log.warn('slack_notice_undelivered', { reason });
-    else log.warn('slack_notice_unconfirmed');
-  }
-}
-
-/**
  * A direct message is answered with a normal message, which Slack keeps and always delivers.
  * A channel gets a private reply, and never a message everyone reads, since a notice can carry
  * an account-link ticket.
+ *
+ * Returns false when Slack refuses the notice for good. Every other failure is thrown, also one
+ * that leaves open whether Slack received it: a notice is better said twice than never.
  */
 export async function sendNotice(
   slack: SlackClient,
@@ -59,35 +52,26 @@ export async function sendNotice(
   notice: Notice,
   log: Logger,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   signal?.throwIfAborted();
   const { channel, user, text, blocks, thread, channelThread } = notice;
-  if (isDirectMessage(channel)) {
-    await post(
-      slack,
-      token,
-      { channel, text, ...(blocks ? { blocks } : {}), ...(thread ? { thread_ts: thread } : {}) },
-      log,
-      signal,
-    );
-    return;
-  }
+  const direct = isDirectMessage(channel);
+  const threadTs = direct ? thread : channelThread;
+  const message = {
+    channel,
+    text,
+    ...(blocks ? { blocks } : {}),
+    ...(threadTs ? { thread_ts: threadTs } : {}),
+  };
   try {
-    await slack.ephemeral(
-      token,
-      {
-        channel,
-        user,
-        text,
-        ...(blocks ? { blocks } : {}),
-        ...(channelThread ? { thread_ts: channelThread } : {}),
-      },
-      signal,
-    );
+    if (direct) await slack.postMessage(token, message, signal);
+    else await slack.ephemeral(token, { ...message, user }, signal);
+    return true;
   } catch (error) {
     const reason = refusal(error);
     if (!reason) throw error;
-    log.warn('slack_private_reply_refused', { reason });
+    log.warn(direct ? 'slack_notice_undelivered' : 'slack_private_reply_refused', { reason });
+    return false;
   }
 }
 
@@ -97,6 +81,11 @@ export async function sendNotice(
  */
 export class Answers {
   private readonly entries = new Map<string, { work: Promise<unknown>; expiresAt: number }>();
+
+  /** Lets the next `once` of a key answer again. */
+  forget(key: string): void {
+    this.entries.delete(key);
+  }
 
   /** Runs `work` for a new key; a repeated one waits for the first and yields nothing. */
   async once<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
