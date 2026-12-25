@@ -9,8 +9,8 @@ import {
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
+import { readTerminalHistory, showHistory } from './history';
 import { isInitialNewConversation } from './messages';
-import { readTerminalHistory } from './history';
 import { getRecoverySteerId } from './start';
 
 /**
@@ -156,7 +156,7 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
     return;
   }
   if (persistedMessages) {
-    host.messages.set(persistedMessages);
+    showHistory(host, sub.userMessage?.messageId, persistedMessages);
   }
   sub.retired = true;
   host.pane.setIsSubmitting(false);

@@ -216,6 +216,25 @@ describe('mountSubmission', () => {
     expect(host.stream.reconnectToStream).not.toHaveBeenCalled();
   });
 
+  it('shows the saved reply when a new chat starts already settled', async () => {
+    const { host, run } = setup();
+    (host.start as jest.Mock).mockResolvedValue({
+      status: 'settled',
+      conversationId: 'c-1',
+      generationProtocolVersion: 2,
+    });
+    const reply = [
+      { ...newChat.userMessage, conversationId: 'c-1' },
+      { messageId: 'r-1', parentMessageId: 'u-1', conversationId: 'c-1', error: true },
+    ] as TMessage[];
+    (host.cache.fetchConversation as jest.Mock).mockResolvedValue({ conversationId: 'c-1' });
+    (host.cache.fetchMessages as jest.Mock).mockResolvedValue(reply);
+    mountSubmission(run, host, newChat);
+    await flush();
+    await flush();
+    expect(host.messages.get()).toEqual(reply);
+  });
+
   it('hands a lost predecessor fence to the live replacement', async () => {
     const { host, run, fetchStatus } = setup();
     const error = Object.assign(new Error('mismatch'), {

@@ -1,5 +1,6 @@
 import type { TMessage } from 'librechat-data-provider';
 import type { TerminalContext } from './terminal';
+import type { ResumableHost } from './host';
 import { supportsGenerationProtocolV2, GENERATION_PROTOCOL_VERSION } from '../protocol';
 import { handoffToReplacement } from './terminal';
 
@@ -89,4 +90,21 @@ export async function readTerminalHistory(
     sub.finalReceived = true;
   }
   return { deferred: false };
+}
+
+/**
+ * Puts the history read after a run onto the pane. A pane on `/c/new` reads the new-chat list,
+ * which no history query fills, so the read has to be written there or the reply stays blank.
+ * History that lacks the sent message the pane still shows (nothing saved) is left off.
+ */
+export function showHistory(
+  host: ResumableHost,
+  sent: string | undefined,
+  history: TMessage[],
+): void {
+  const holds = (rows?: TMessage[] | null) => rows?.some((row) => row.messageId === sent) === true;
+  if (!holds(history) && holds(host.messages.get())) {
+    return;
+  }
+  host.messages.set(history);
 }
