@@ -426,23 +426,17 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         structuredClone(resource),
       ]),
     );
-    const checkRecipient: RunGrantExecution<Identity>['checkRecipient'] = (
-      serverName,
-      config,
-      agentId,
-    ) => {
+    const matchesRecipient = (serverName: string, config: ParsedServerConfig): boolean => {
       const resource = resources.get(serverName);
-      if (!resource) {
-        if (config.obo) throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
-        return;
-      }
+      if (!resource) return !config.obo;
       try {
-        if (getRunGrantConfigurationRevision(config, resource) === resource.configurationRevision)
-          return;
+        return (
+          getRunGrantConfigurationRevision(config, resource) === resource.configurationRevision
+        );
       } catch (error) {
         if (!(error instanceof RunGrantError)) throw error;
+        return false;
       }
-      throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
     };
     const granted = new Map<string, Map<string, ReadonlySet<string>>>(
       (snapshot.enrollment?.consents ?? []).map(({ resource, permittedTools }) => [
@@ -630,7 +624,11 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
-      checkRecipient,
+      checkRecipient: (serverName, config, agentId) => {
+        if (!matchesRecipient(serverName, config)) {
+          throw new RunGrantPolicyError('binding_mismatch', serverName, agentId);
+        }
+      },
       lapsed: (serverName: string) => {
         const grant = snapshot.enrollment;
         if (!grant) return undefined;
@@ -779,7 +777,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               return;
             }
             if (!resource) deny('tool_policy_denied');
-            checkRecipient(serverName, serverConfig, agentId);
+            if (!matchesRecipient(serverName, serverConfig)) deny('binding_mismatch');
             // Resolve the actual upstream operation, including legacy and prefix-stripped keys.
             if (
               selectionName !== toolName &&
