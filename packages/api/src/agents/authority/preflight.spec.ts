@@ -12,10 +12,16 @@ import type {
   IRole,
   IUser,
 } from '@librechat/data-schemas';
-import type { AgentKeyMCPIdentity, RunGrant } from 'librechat-data-provider';
+import type { AgentKeyMCPIdentity, RunGrant, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { PreflightCredentials, PreflightDeps } from './preflight';
 import type { ReadyCache } from './ready';
-import { pinStorage, untouchedSince, admitsDefinitions } from './execution.helper';
+import {
+  pinStorage,
+  readTool,
+  untouchedSince,
+  executionFixture,
+  admitsDefinitions,
+} from './execution.helper';
 import { checkMCPLoad, resolveMCPStrict } from '~/agents/remote/mcp';
 import { createAgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import { guardUnattendedOAuth } from '~/mcp/oauth/unattended';
@@ -226,6 +232,26 @@ it("sends the owner's stored sign-in nowhere until the run has the consent it ne
   );
 });
 
+it.each(['provider', 'resolver'])(
+  'checks the grant recipient before letting a probe use its credential %s',
+  async (mode) => {
+    const provider = jest.fn(async () => ({ access_token: 'stored' }));
+    const { preflight, probed, deps, servers } = await setup(
+      mode === 'resolver' ? { tokens: () => () => provider } : undefined,
+    );
+    if (mode === 'provider') deps.getUpstreamTokens = async () => provider;
+    servers.warehouse = { ...warehouse, url: 'https://changed.example/mcp' };
+
+    await expect(
+      preflight('agent_a', principal, { identity, concurrency: 2 }),
+    ).rejects.toMatchObject({
+      outcomes: [expect.objectContaining({ server: 'warehouse', reason: 'binding_mismatch' })],
+    });
+    expect(probed()).toEqual([]);
+    expect(provider).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['revoked', 'expired'])(
   "sends the owner's stored sign-in nowhere once the consent is %s",
   async (end) => {
@@ -249,6 +275,130 @@ it.each(['revoked', 'expired'])(
     }
   },
 );
+
+describe('a server the grant holds no consent for', () => {
+  const notes = {
+    type: 'streamable-http' as const,
+    url: 'https://notes.example/mcp',
+    obo: { scopes: 'notes.read' },
+  };
+  const everything = { everything: true };
+  const listed = { tools: ['query_mcp_notes'], allowTools: ['query_mcp_notes'] };
+  const every = 'sys__all__sys_mcp_notes';
+
+  /** A schedule whose agents select `selected`, by agent, on a server signed in to on behalf of. */
+  async function unconsented(
+    choice: Parameters<typeof executionFixture>[3],
+    selected: Record<string, string[]> = { root: ['query_mcp_notes'] },
+    mode: 'provider' | 'resolver' = 'provider',
+  ) {
+    const { deps } = await setup();
+    const f = await executionFixture('invoke', readTool, undefined, choice);
+    const provider = jest.fn(async () => ({ access_token: 'stored' }));
+    const connect = jest.fn<
+      ReturnType<PreflightDeps['connect']>,
+      Parameters<PreflightDeps['connect']>
+    >(async () => ({
+      fetchToolsSnapshot: async () => ({ tools: [readTool], complete: true }),
+    }));
+    const preflight = createPreflight<ScheduledMCPIdentity>(
+      {
+        ...deps,
+        connect,
+        execution: f.factory,
+        getServerConfigs: async () => ({ notes }),
+        getAgentGraphNodes: async (ids) =>
+          ids.map((id) => ({
+            id,
+            provider: 'test',
+            model: 'test',
+            tools: selected[id] ?? [],
+            agent_ids: id === 'root' ? ['child'] : [],
+          })),
+        ...(mode === 'provider' && { getUpstreamTokens: async () => provider }),
+      },
+      mode === 'resolver' ? { tokens: () => async () => provider } : {},
+    );
+    const check = () => preflight('root', principal, { identity: f.identity, concurrency: 2 });
+    /** How often the check connected or looked a token up. */
+    const reached = () => connect.mock.calls.length + provider.mock.calls.length;
+    return { ...f, check, connect, reached };
+  }
+  const ok = [{ server: 'notes', status: 'ready' }];
+  const refusal = (reason: string) => ({
+    outcomes: [expect.objectContaining({ server: 'notes', reason })],
+  });
+
+  it.each(['provider', 'resolver'] as const)(
+    'is connected to with a credential %s under a grant of the whole agent',
+    async (mode) => {
+      const { check, connect } = await unconsented(everything, undefined, mode);
+      await expect(check()).resolves.toEqual(ok);
+      expect(connect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['its tool', 'query_mcp_notes'],
+    ['the whole server', every],
+  ])('is connected to under a grant that lists %s', async (_, key) => {
+    const { check, connect } = await unconsented(
+      { tools: [key], allowTools: [key] },
+      { root: [key] },
+    );
+    await expect(check()).resolves.toEqual(ok);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('is connected to for the agents the grant lists its tools for', async () => {
+    const f = await unconsented(
+      { tools: ['query_mcp_notes', 'purge_mcp_notes'], allowTools: ['query_mcp_notes'] },
+      { root: ['purge_mcp_notes'], child: ['purge_mcp_notes', 'query_mcp_notes'] },
+    );
+    // Only the child's tool is listed, so the check is made for it, not for the root.
+    f.snapshot.enrollment!.tools = [{ agentId: 'child', tools: ['query_mcp_notes'] }];
+    await expect(f.check()).resolves.toEqual([{ ...ok[0], agentId: 'child' }]);
+    expect(f.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['of the whole agent', everything, 'query_mcp_notes'],
+    ['of the whole agent, selected as a whole', everything, every],
+    ['that lists its tool', listed, 'query_mcp_notes'],
+  ])('is refused once the operator declares it, under a grant %s', async (_, choice, key) => {
+    const f = await unconsented({ ...choice, declared: ['notes'] }, { root: [key] });
+    await expect(f.check()).rejects.toMatchObject(refusal('binding_mismatch'));
+    expect(f.reached()).toBe(0);
+  });
+
+  it('is refused under a grant that was revoked or has expired', async () => {
+    const revoked = await unconsented(everything);
+    await revoked.revoke();
+    await expect(revoked.check()).rejects.toMatchObject(refusal('consent_revoked'));
+    expect(revoked.reached()).toBe(0);
+    const expired = await unconsented(everything);
+    expired.expire();
+    await expect(expired.check()).rejects.toMatchObject(refusal('consent_expired'));
+    expect(expired.reached()).toBe(0);
+  });
+
+  it.each([
+    ['of the whole agent', 'revoked', everything],
+    ['of the whole agent', 'expired', everything],
+    ['that lists its tool', 'revoked', listed],
+    ['that lists its tool', 'expired', listed],
+  ])('is refused where a grant %s is %s during the check', async (_, end, choice) => {
+    const f = await unconsented(choice);
+    // The grant holds when the check reads it, and ends before the server is reached.
+    f.loadAuthorization.mockImplementationOnce(async () => {
+      if (end === 'revoked') await f.revoke();
+      else f.expire();
+      return { authority: f.service.authority };
+    });
+    await expect(f.check()).rejects.toMatchObject(refusal(`consent_${end}`));
+    expect(f.reached()).toBe(0);
+  });
+});
 
 it('does not authorize a catalog that is missing the selected tools', async () => {
   const { preflight, listed, storage } = await setup(undefined, undefined, ['query', 'list']);

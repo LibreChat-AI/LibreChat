@@ -54,6 +54,11 @@ export interface RunGrantInvocation<Identity extends RunGrantIdentity = Schedule
     toolCallId?: string;
     /** A readiness check, which calls nothing. Anything else must hold the owner's approval. */
     readiness?: true;
+    /**
+     * A readiness check made before its server is connected to. It decides whether the grant
+     * lets this run reach the server as configured, and lists no tools.
+     */
+    connecting?: true;
   }) => Promise<void>;
   /** Tells the subject a call found the server refusing, or asking for, the owner's sign-in. */
   readonly rejected?: (serverName: string) => void;
@@ -692,6 +697,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
             signal,
             toolCallId,
             readiness,
+            connecting,
           }: Parameters<RunGrantInvocation<Identity>['authorize']>[0]): Promise<void> {
             signal?.throwIfAborted();
             const deny = (reason: ConstructorParameters<typeof RunGrantPolicyError>[0]): never => {
@@ -764,6 +770,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               if (error instanceof RunGrantError) deny('binding_mismatch');
               throw error;
             }
+            if (readiness === true && connecting === true) return;
             // Resolve the actual upstream operation, including legacy and prefix-stripped keys.
             if (
               selectionName !== toolName &&

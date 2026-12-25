@@ -287,12 +287,21 @@ it('refuses an unselected child and a changed transport binding', async () => {
   await expect(f.invocation('stranger').authorize(input)).rejects.toMatchObject({
     failure: { reason: 'tool_policy_denied' },
   });
-  await expect(
-    f.invocation().authorize({
-      ...input,
-      serverConfig: { type: 'streamable-http', url: 'https://other.example/mcp' },
-    }),
-  ).rejects.toMatchObject({ failure: { reason: 'binding_mismatch' } });
+  const withheld = jest.fn();
+  const run = (await f.factory.resolve(f.identity, 'invoke', { withheld }))!;
+  const changed = {
+    ...input,
+    serverConfig: { type: 'streamable-http' as const, url: 'https://other.example/mcp' },
+  };
+  const invocation = run.bind('root', 'query');
+  await expect(invocation.authorize({ ...changed, readiness: true })).rejects.toMatchObject({
+    failure: { reason: 'binding_mismatch' },
+  });
+  expect(withheld).not.toHaveBeenCalled();
+  await expect(invocation.authorize(changed)).rejects.toMatchObject({
+    failure: { reason: 'binding_mismatch' },
+  });
+  expect(withheld).toHaveBeenCalledWith('binding_mismatch');
 });
 
 it('fences revocation and expiry that land during catalog loading', async () => {
