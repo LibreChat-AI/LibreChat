@@ -17,6 +17,7 @@ import {
   resolveLibreChatImportTarget,
 } from '~/conversations/defaults';
 import { buildChatGptConversation, linkChatGptCitations } from '~/conversations/chatgpt';
+import { extractLibreChatMessages } from './json';
 
 export interface LegacyImportBatch {
   conversations: unknown[];
@@ -182,34 +183,6 @@ export function normalizeLibreChatMessages(messages: unknown): Record<string, un
     normalized.push(message);
   }
   return normalized;
-}
-
-function flattenRecursiveMessages(
-  messages: unknown,
-  parentMessageId: string = Constants.NO_PARENT,
-  flatMessages: Record<string, unknown>[] = [],
-): Record<string, unknown>[] {
-  for (const message of normalizeLibreChatMessages(messages)) {
-    if (!message.text && !message.content) {
-      continue;
-    }
-    flatMessages.push({
-      ...message,
-      parentMessageId,
-      isUserSubmitted: true,
-      children: undefined,
-    });
-    if (Array.isArray(message.children) && message.children.length > 0) {
-      flattenRecursiveMessages(
-        message.children,
-        typeof message.messageId === 'string' ? message.messageId : Constants.NO_PARENT,
-        flatMessages,
-      );
-    } else if (message.children != null && !Array.isArray(message.children)) {
-      throw new ConversationImportError('Invalid LibreChat file format', 400);
-    }
-  }
-  return flatMessages;
 }
 
 /**
@@ -513,10 +486,7 @@ export function createConversationImporters(deps: ConversationImportersDeps): {
 
       importBatchBuilder.startConversation(target.endpoint);
 
-      const rawMessages = record.messagesTree ?? record.messages;
-      const messagesToImport = record.recursive
-        ? flattenRecursiveMessages(rawMessages)
-        : normalizeLibreChatMessages(rawMessages);
+      const messagesToImport = normalizeLibreChatMessages(extractLibreChatMessages(record));
 
       const { createdAt, updatedAt } = importDates(
         messagesToImport as Array<{ createdAt?: Date | string | number | null }>,

@@ -1,7 +1,8 @@
-import { EModelEndpoint, openAISettings } from 'librechat-data-provider';
+import { conversationImportsSchema, EModelEndpoint, openAISettings } from 'librechat-data-provider';
 import { createImportDefaults, resolveLibreChatImportTarget } from '~/conversations/defaults';
 import { createConversationImporters, normalizeLibreChatMessages } from './importers';
 import { isConversationImportError } from '~/conversations/import';
+import { getPrecomputedImportDigest, parse } from './json';
 
 function makeDefaults(
   endpoints: Record<string, unknown> | null,
@@ -409,5 +410,110 @@ describe('resolveLibreChatImportTarget', () => {
         saveBatch: jest.fn(),
       })),
     ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('parses and imports a deep (>maxDepth) export with unknown endpoint, preserving digest, reparenting, and deep updatedAt normalization', async () => {
+    const { resolveImportEndpoint } = makeDefaults(
+      { [EModelEndpoint.agents]: {}, StandIn: { type: 'custom' } },
+      { StandIn: ['standin-1'] },
+    );
+    const { getImporter } = createConversationImporters({
+      createImportBatchBuilder: () => {
+        throw new Error('unused');
+      },
+      resolveImportEndpoint,
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+
+    const total = 200;
+    const parts = [
+      '{"conversationId":"deep-parsed","endpoint":"nonexistent_provider","recursive":true,"options":{"endpoint":"nonexistent_provider","model":"unknown-99"},"messages":[',
+    ];
+    for (let i = 0; i < total; i++) {
+      let extra = `,"text":"msg ${i}"`;
+      if (i === 100) {
+        extra = ',"text":""';
+      } else if (i === 101) {
+        extra = ',"text":"","files":[{"file_id":"f1"}]';
+      } else if (i === 150) {
+        extra = ',"text":"msg 150","updatedAt":"garbage"';
+      }
+      parts.push(
+        `{"messageId":"m-${i}","sender":"User","isCreatedByUser":true,"endpoint":"nonexistent_provider"${extra},"children":[`,
+      );
+    }
+    for (let i = 0; i < total; i++) {
+      parts.push(']}');
+    }
+    parts.push(']}');
+
+    const limits = conversationImportsSchema.parse({ maxDepth: 128 });
+    const parsed = parse(Buffer.from(parts.join('')), limits) as Record<string, unknown>;
+    const digestBefore = getPrecomputedImportDigest(parsed);
+    expect(digestBefore).toBeDefined();
+
+    const savedMessages: Record<string, unknown>[] = [];
+    const savedConvos: Array<{ options?: Record<string, unknown> }> = [];
+    const batch = {
+      conversations: savedConvos,
+      messages: savedMessages,
+      startConversation: jest.fn(),
+      addUserMessage: jest.fn(),
+      addGptMessage: jest.fn(),
+      saveMessage: jest.fn((m: Record<string, unknown>) => savedMessages.push(m)),
+      finishConversation: jest.fn(
+        (_title?: string, _createdAt?: Date, options?: Record<string, unknown>) =>
+          savedConvos.push({ options }),
+      ),
+      saveBatch: jest.fn(async () => {}),
+    };
+
+    await getImporter(parsed)(parsed, 'u1', () => batch, 'USER');
+
+    expect(savedConvos[0].options).toMatchObject({
+      endpoint: 'StandIn',
+      endpointType: 'custom',
+      model: 'standin-1',
+    });
+    expect(savedMessages).toHaveLength(total - 1);
+    expect(savedMessages.every((m) => m.endpoint === 'StandIn')).toBe(true);
+    expect(savedMessages.every((m) => m.updatedAt === undefined)).toBe(true);
+    expect(savedMessages[100].files).toEqual([{ file_id: 'f1' }]);
+    expect(savedMessages[100].parentMessageId).toBe('m-99');
+    expect(getPrecomputedImportDigest(parsed)).toBe(digestBefore);
+
+    for (const badRecursive of [
+      { conversationId: 'c1', recursive: true, messages: [null] },
+      {
+        conversationId: 'c2',
+        recursive: true,
+        messages: [{ messageId: 'm1', text: 'hi', children: [null] }],
+      },
+      {
+        conversationId: 'c3',
+        recursive: true,
+        messages: [{ messageId: 'm1', text: 'hi', children: 'not-array' }],
+      },
+    ]) {
+      await expect(
+        getImporter(badRecursive)(badRecursive, 'u1', () => batch, 'USER'),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    }
+
+    // Deep (>maxDepth) recursive export with non-array children must also fail with 400
+    const deepBadParts = ['{"conversationId":"deep-bad-children","recursive":true,"messages":['];
+    for (let i = 0; i < 70; i++) {
+      deepBadParts.push(`{"messageId":"m-${i}","text":"msg ${i}","children":[`);
+    }
+    deepBadParts.push(
+      '{"messageId":"m-70","text":"leaf","children":{"messageId":"lost","text":"x"}}',
+    );
+    for (let i = 0; i < 70; i++) {
+      deepBadParts.push(']}');
+    }
+    deepBadParts.push(']}');
+    expect(() => parse(Buffer.from(deepBadParts.join('')), limits)).toThrow(
+      /Invalid LibreChat file format/,
+    );
   });
 });
