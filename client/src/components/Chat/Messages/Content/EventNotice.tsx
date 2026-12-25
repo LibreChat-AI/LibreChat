@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { EventNoticeSlotProps } from '@librechat/chat/react';
@@ -6,8 +6,8 @@ import type { Subscription } from 'librechat-data-provider';
 import { useEventGrant, useEventConnections, useEventSubscriptions } from '~/data-provider/Events';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
+import { ChatContext, useChatContext } from '~/Providers/ChatContext';
 import { subscriptionTitle } from '~/components/Automations/items';
-import { useChatContext } from '~/Providers/ChatContext';
 import { useHasAccess, useLocalize } from '~/hooks';
 import useEventsOffered from './useEventsOffered';
 
@@ -88,11 +88,13 @@ function Latest({ subscription, agentId }: { subscription: string; agentId: stri
 
 /**
  * Says on an event's turn that the agent could read the event but use no tools, with the way to
- * allow them. Only on the latest turn: an older one is past acting on.
+ * allow them. Only on the latest turn: an older one is past acting on. A shared chat has no live
+ * chat around it, and its reader has nothing to allow.
  */
 export default function EventNotice({ subscription, agentId, messageId }: EventNoticeSlotProps) {
-  const { latestMessageId, getMessages } = useChatContext();
-  if (!agentId || latestMessageId == null || getMessages == null) return null;
+  const chat = useContext(ChatContext);
+  if (!agentId || chat?.latestMessageId == null || chat.getMessages == null) return null;
+  const { latestMessageId, getMessages } = chat;
   const latest =
     latestMessageId === messageId ||
     getMessages()?.find((message) => message.messageId === latestMessageId)?.parentMessageId ===

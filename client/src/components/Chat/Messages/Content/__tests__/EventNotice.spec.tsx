@@ -1,5 +1,6 @@
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
+import { ChatContext } from '~/Providers/ChatContext';
 import EventNotice from '../EventNotice';
 
 let mockState = 'missing';
@@ -13,18 +14,22 @@ jest.mock('~/hooks', () => ({
   useHasAccess: () => mockCreate,
 }));
 jest.mock('../useEventsOffered', () => ({ __esModule: true, default: () => true }));
-jest.mock('~/Providers/ChatContext', () => ({
-  useChatContext: () => ({
+jest.mock('~/Providers/ChatContext', () => {
+  const { createContext, useContext } = jest.requireActual<typeof import('react')>('react');
+  const ChatContext = createContext<object | null>({
     ask: mockAsk,
     isSubmitting: false,
-    latestMessageId: mockLatest,
+    get latestMessageId() {
+      return mockLatest;
+    },
     getMessages: () => [
       { messageId: 'event', parentMessageId: null },
       { messageId: 'reply', parentMessageId: 'event' },
       { messageId: 'later', parentMessageId: 'reply' },
     ],
-  }),
-}));
+  });
+  return { ChatContext, useChatContext: () => useContext(ChatContext) };
+});
 jest.mock('~/data-provider/Events', () => ({
   useEventSubscriptions: () => ({ data: [{ id: 'sub_1', connection: 'c1', events: [] }] }),
   useEventConnections: () => ({ data: [] }),
@@ -86,4 +91,14 @@ it('offers no choice to someone who may not make it', () => {
   show();
   expect(screen.getByRole('status')).toBeInTheDocument();
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('says nothing where there is no live chat, as in a shared one', () => {
+  const { container } = render(
+    <ChatContext.Provider value={null}>
+      <EventNotice subscription="sub_1" agentId="agent_1" messageId="event" />
+    </ChatContext.Provider>,
+  );
+  expect(container).toBeEmptyDOMElement();
+  expect(mockGrant).not.toHaveBeenCalled();
 });
