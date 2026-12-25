@@ -7,6 +7,7 @@ import {
   clearAllConversationStorage,
   isLocalStorageOwnedByAnotherUser,
 } from '../localStorage';
+import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
 import { getDraft, getFilesDraft, setDraft, setFilesDraft } from '../drafts';
 import { mcpPinnedAtom, mcpValuesAtomFamily } from '~/store/mcp';
 import { PRODUCT_SESSION_END_EVENT } from '../productSession';
@@ -154,6 +155,8 @@ describe('cross-account storage write guard', () => {
     setFileSearchChoice('new', true);
     jotaiStore.set(mcpValuesAtomFamily('new'), ['alice-mcp']);
     jotaiStore.set(mcpPinnedAtom, false);
+    const upload = beginFileSearchUpload('fs-file-1', 'new');
+    completeFileSearchUpload('fs-file-1', 'new', upload.choiceRevision);
 
     // Guard continues to hold during teardown after clearAuthSessionIdentity({ retainOwner: true }).
     request.clearAuthSessionIdentity({ retainOwner: true });
@@ -170,5 +173,6 @@ describe('cross-account storage write guard', () => {
     ]);
     expect(JSON.parse(localStorage.getItem(LocalStorageKeys.PIN_MCP_) ?? 'false')).toBe(true);
     expect(localStorage.getItem('file-search-choice:new')).toBeNull();
+    expect(localStorage.getItem(`${LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_}new`)).toBeNull();
   });
 });
