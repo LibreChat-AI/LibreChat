@@ -293,6 +293,7 @@
           {
             "tool_call": {
               "args": "{\"value\":\"one\"}",
+              "cause": "failed",
               "id": "call_golden_101_1",
               "mcpServerName": "plain",
               "name": "echo_mcp_plain",
