@@ -130,12 +130,15 @@ describe('runs that wait for a place', () => {
     expect(await ended()).toEqual(['mine:API_KEY_GONE']);
   });
 
-  it('end when their agent is deleted', async () => {
+  it.each([
+    ['their agent is deleted', () => methods.deleteAgent({ id: 'agent_1' })],
+    ["their agent's owner is deleted", () => methods.deleteUserAgents(String(owner))],
+  ])('end when %s', async (_what, remove) => {
     const provider = 'openAI';
     await methods.createAgent({ id: 'agent_1', provider, model: 'gpt', author: owner });
     await queue('mine', 'any-trigger');
     await queue('other', 'any-trigger', { envelope: { target: { agentId: 'agent_2' } } });
-    await methods.deleteAgent({ id: 'agent_1' });
+    await remove();
 
     expect(await ended()).toEqual(['mine:START_DENIED']);
   });

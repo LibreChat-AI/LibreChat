@@ -1,19 +1,20 @@
 import type { Model, Mongoose, QueryFilter } from 'mongoose';
 import type { IAgentTriggerDelivery } from '~/types/triggerDelivery';
+import { tenantRows } from '~/models/plugins/tenantIsolation';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 /** Why runs that wait for a place will not start: what they were to run under is gone. */
 type Reason = 'START_CHANGED' | 'START_OFF' | 'START_DENIED' | 'API_KEY_GONE';
 
-/** Whose waiting runs end: those of one trigger or API key, or every one for an agent. */
+/** Whose waiting runs end: those of one trigger or API key, or every one for some agents. */
 type Scope =
   | {
       user: string;
       source: string;
       /** Runs queued for this revision or later still start. */ before?: number;
     }
-  | { agentId: string; tenantId?: string | null };
+  | { agentIds: string[]; tenantId?: string | null };
 
 /**
  * Ends the runs that wait for a free place and can no longer start, so that they give up their
@@ -29,8 +30,8 @@ export async function endWaitingRuns(
   const Delivery = mongoose.models.AgentTriggerDelivery as Model<IAgentTriggerDelivery>;
   const now = new Date();
   const whose: QueryFilter<IAgentTriggerDelivery> =
-    'agentId' in scope
-      ? { 'envelope.target.agentId': scope.agentId, tenantId: scope.tenantId ?? null }
+    'agentIds' in scope
+      ? { 'envelope.target.agentId': { $in: scope.agentIds }, ...tenantRows(scope.tenantId) }
       : {
           user: scope.user,
           'envelope.event.source.id': scope.source,

@@ -2395,8 +2395,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
-      const { id: agentId, tenantId } = agent;
-      await endWaitingRuns(mongoose, { agentId, tenantId }, 'START_DENIED');
+      const { id, tenantId } = agent;
+      await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
@@ -2524,7 +2524,10 @@ export function createAgentMethods(
       await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
-      for (const [tenant, ids] of idsByTenant) await purgeUsage(mongoose, 'agent', ids, tenant);
+      for (const [tenantId, agentIds] of idsByTenant) {
+        await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
+        await purgeUsage(mongoose, 'agent', agentIds, tenantId);
+      }
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
         resourceType: { $in: [ResourceType.AGENT, ResourceType.REMOTE_AGENT] },
