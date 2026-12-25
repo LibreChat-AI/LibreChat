@@ -677,11 +677,18 @@ it('closes the connect dialog with a toast once the Discord tab it opened has an
   expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_install_incomplete'));
 
   await connect();
-  announceInstall({ applicationId: '123' });
+  /* Another tab connecting the same bot ends its own flow, not this one. */
+  announceInstall({
+    applicationId: '123',
+    flowId: 'another',
+    failure: 'com_ui_discord_install_disabled',
+  });
+  announceInstall({ applicationId: '123', flowId: 'flow' });
   await gone();
   expect(mockToast).toHaveBeenCalledWith(
     expect.objectContaining({ message: 'com_ui_discord_server_connected', status: 'success' }),
   );
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_install_disabled'));
   Reflect.deleteProperty(window, 'BroadcastChannel');
 });
 

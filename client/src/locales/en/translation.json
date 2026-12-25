@@ -1125,6 +1125,7 @@
   "com_ui_discord_install_settings": "The Discord application configuration changed. Review it in Settings before trying again.",
   "com_ui_discord_manage_settings": "Open Discord settings",
   "com_ui_discord_install_incomplete": "Discord setup did not finish.",
+  "com_ui_discord_install_denied": "Discord did not approve the connection.",
   "com_ui_discord_install_verified": "Connected to {{0}}.",
   "com_ui_discord_install_gone": "This server is unavailable. Check your Discord settings.",
   "com_ui_discord_return_chat": "Return to LibreChat",

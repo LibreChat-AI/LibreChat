@@ -47,6 +47,7 @@ function Result() {
     );
   const failure = params.get('error');
   const failureMessages = {
+    discord_access_denied: 'com_ui_discord_install_denied',
     discord_forbidden: 'com_ui_discord_install_forbidden',
     discord_invalid_state: 'com_ui_discord_install_expired',
     discord_application_changed: 'com_ui_discord_install_settings',
@@ -60,12 +61,19 @@ function Result() {
   if (signedIn && !connected) outcome = 'failed';
   else if (signedIn && guild) outcome = 'connected';
   const applicationId = application.success ? application.data : undefined;
+  const flowId = params.get('flowId') ?? undefined;
   /* The tab that opened Discord says how it ended and closes its connect dialog. */
   useEffect(() => {
     if (!outcome || !applicationId) return;
-    announceInstall({ applicationId, ...(outcome === 'failed' ? { failure: message } : {}) });
-  }, [outcome, applicationId, message]);
+    announceInstall({
+      applicationId,
+      flowId,
+      ...(outcome === 'failed' ? { failure: message } : {}),
+    });
+  }, [outcome, applicationId, flowId, message]);
   const afterLogin = new URLSearchParams(retry ? search : undefined);
+  /* Signing in first must not lose which flow this page answers. */
+  if (flowId && retry) afterLogin.set('flowId', flowId);
   if (connected) afterLogin.set('result', 'connected');
   else if (failure && Object.hasOwn(failureMessages, failure)) afterLogin.set('error', failure);
   return (

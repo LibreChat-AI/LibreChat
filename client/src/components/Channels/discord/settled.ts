@@ -5,6 +5,8 @@ const CHANNEL = 'librechat-discord-install';
 /** How a server connection ended, told by the return page to the tab that opened Discord. */
 export type InstallOutcome = {
   applicationId: string;
+  /** The flow that ended, when the server named it. */
+  flowId?: string;
   /** Why it did not connect; absent after a connection. */
   failure?: TranslationKeys;
 };

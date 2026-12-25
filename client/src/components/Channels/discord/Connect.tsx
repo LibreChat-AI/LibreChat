@@ -98,6 +98,7 @@ export default function Connect({
     return onInstallOutcome((outcome) => {
       /* Only the tab that opened Discord reports it, so one result makes one toast. */
       if (!handedOff.current || outcome.applicationId !== applicationId) return;
+      if (outcome.flowId && outcome.flowId !== flow.current) return;
       handedOff.current = false;
       flow.current = null;
       session.current++;

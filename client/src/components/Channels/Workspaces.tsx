@@ -200,11 +200,10 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         }
         current.flowId = result.flowId;
         if (current.cancelling) {
-          if (await retireAttempt(current)) cancelled();
-          else if (mounted.current && attempt.current === current) {
-            finish();
-            notify.error('com_ui_slack_cancel_failed');
-          }
+          /* The popup never got the address, so nothing can finish this flow: it is cancelled
+             even when the server cannot be told to drop it, and it expires there. */
+          await retireAttempt(current);
+          if (mounted.current && attempt.current === current) cancelled();
           return;
         }
         let destination: URL | undefined;
