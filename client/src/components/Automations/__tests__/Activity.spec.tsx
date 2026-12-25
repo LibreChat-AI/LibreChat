@@ -17,6 +17,12 @@ import { AuthContext } from '~/hooks/AuthContext';
 import FixedRunReview from '../fixed/Review';
 import Activity from '../Activity';
 
+/** The page's frame is real; only the chat it hosts for prompt previews is left out. */
+jest.mock('~/components/Workspace/Host', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 jest.mock('react-i18next', () => ({
   Trans: ({ children }: { children?: ReactNode }) => children ?? null,
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
@@ -438,8 +444,8 @@ describe('Automations Activity page', () => {
   it('shows Mine/Everyone scope for managers, isolates tenant queries, and ignores Everyone for non-managers', async () => {
     const manager = renderActivity({ initialEntry: '/automations?scope=everyone' });
 
-    const everyoneRadio = await screen.findByRole('radio', { name: 'Everyone' });
-    expect(everyoneRadio).toBeChecked();
+    const everyoneTab = await screen.findByRole('tab', { name: 'Everyone' });
+    expect(everyoneTab).toHaveAttribute('aria-selected', 'true');
     await waitFor(() => expect(service.getAgentEventSetupActivity).toHaveBeenCalledWith(undefined));
     expect(service.getSchedules).not.toHaveBeenCalled();
     expect(service.getScheduleRunHistory).not.toHaveBeenCalled();
@@ -447,7 +453,7 @@ describe('Automations Activity page', () => {
     expect(service.getAgentEventActivity).not.toHaveBeenCalled();
     expect(await within(screen.getByRole('table')).findByText(/acme\/app#9/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Mine' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Mine' }));
     expect(
       await within(screen.getByRole('table')).findByText('Morning briefing'),
     ).toBeInTheDocument();
@@ -461,7 +467,7 @@ describe('Automations Activity page', () => {
 
     const table = await screen.findByRole('table');
     expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'Everyone' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Everyone' })).not.toBeInTheDocument();
     expect(service.getAgentEventActivity).toHaveBeenCalledWith(undefined);
     expect(service.getAgentEventSetupActivity).not.toHaveBeenCalled();
   });
@@ -551,9 +557,8 @@ describe('Automations Activity page', () => {
     try {
       renderActivity();
       fireEvent.click(await screen.findByRole('button', { name: 'com_marketplace_filters' }));
-      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Everyone' }));
-      expect(screen.getByRole('menuitemradio', { name: 'Everyone' })).toBeChecked();
-      expect(screen.queryByRole('menuitemradio', { name: 'Morning briefing' })).toBeNull();
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Morning briefing' }));
+      expect(screen.getByRole('menuitemradio', { name: 'Morning briefing' })).toBeChecked();
       fireEvent.click(screen.getByRole('menuitemradio', { name: 'Skipped' }));
       expect(screen.getByRole('button', { name: 'com_ui_filters_active' })).toHaveTextContent('2');
 
@@ -561,14 +566,16 @@ describe('Automations Activity page', () => {
         phone = false;
         listeners.forEach((listener) => listener());
       });
-      expect(await screen.findByRole('radio', { name: 'Everyone' })).toBeChecked();
+      expect(await screen.findByTestId('activity-filter-automation')).toHaveTextContent(
+        'Morning briefing',
+      );
       expect(screen.getByTestId('activity-filter-result')).toHaveTextContent('Skipped');
     } finally {
       window.matchMedia = original;
     }
   });
 
-  it('leaves the scope out of the phone menu without the right to see every run', async () => {
+  it('offers no filter by automation on a phone while every run is shown', async () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       matches: query.includes('max-width'),
@@ -576,13 +583,12 @@ describe('Automations Activity page', () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     })) as unknown as typeof window.matchMedia;
-    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
     try {
       renderActivity({ initialEntry: '/automations?scope=everyone' });
-      await screen.findAllByText('Morning briefing');
+      await screen.findByRole('tab', { name: 'Everyone' });
       fireEvent.click(screen.getByRole('button', { name: 'com_marketplace_filters' }));
       expect(await screen.findByRole('menuitemradio', { name: 'All results' })).toBeChecked();
-      expect(screen.queryByRole('menuitemradio', { name: 'Everyone' })).toBeNull();
+      expect(screen.queryByRole('menuitemradio', { name: 'Morning briefing' })).toBeNull();
     } finally {
       window.matchMedia = original;
     }

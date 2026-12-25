@@ -157,7 +157,7 @@ describe('Marketplace browse', () => {
     wrap(<Marketplace />);
     expect(await screen.findByText('Listing any-1')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Skills' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Skills' }));
 
     expect(await screen.findByText('Listing skill-1')).toBeInTheDocument();
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'skill' }));
@@ -268,7 +268,7 @@ describe('Marketplace browse', () => {
     await screen.findByText(en.com_marketplace_empty);
     expect(screen.queryByText(en.com_marketplace_shared_with_you)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Agents' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Agents' }));
 
     expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
     expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
@@ -285,7 +285,7 @@ describe('Marketplace promoted rail', () => {
     ]);
     mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
     wrap(<Marketplace />);
-    await userEvent.click(await screen.findByRole('radio', { name: 'Agents' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Agents' }));
 
     await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_filters }));
 
