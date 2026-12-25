@@ -8,13 +8,7 @@ import { useForm, FormProvider } from 'react-hook-form';
 import { Button, ToastProvider } from '@librechat/client';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
-import {
-  dataService,
-  SystemRoles,
-  roleDefaults,
-  Permissions,
-  PermissionTypes,
-} from 'librechat-data-provider';
+import { SystemRoles, roleDefaults, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { NavLink, TAuthContext } from '~/common';
 import ArchivedChatsTable from '~/components/Nav/SettingsTabs/General/ArchivedChatsTable';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
@@ -36,55 +30,78 @@ import SidePanelNav from '~/components/SidePanel/Nav';
 import ShareView from '~/components/Share/ShareView';
 import { AuthContext } from '~/hooks/AuthContext';
 import LoadError from '~/components/ui/LoadError';
-
-jest.mock('librechat-data-provider', () => {
-  const actual = jest.requireActual('librechat-data-provider');
-  return {
-    ...actual,
-    dataService: {
-      ...actual.dataService,
-      getMCPServers: jest.fn(),
-      getMCPTools: jest.fn(),
-      getMCPConnectionStatus: jest.fn(),
-      getAllEffectivePermissions: jest.fn(),
-      getStartupConfig: jest.fn(),
-      listSkills: jest.fn(),
-      getPromptGroups: jest.fn(),
-      listConversations: jest.fn(),
-      listSharedLinks: jest.fn(),
-      getSkill: jest.fn(),
-      getPromptGroup: jest.fn(),
-      getSharedStartupConfig: jest.fn(),
-      getAvailableTools: jest.fn(),
-      getActions: jest.fn(),
-      getConversationTags: jest.fn(),
-    },
-  };
-});
-
-jest.mock('~/hooks/useLocalize', () => ({
-  __esModule: true,
-  default: () => (key: string) => key,
-}));
+import en from '~/locales/en/translation.json';
 
 const httpError = (status: number) =>
   Object.assign(new Error(`HTTP ${status}`), { isAxiosError: true, response: { status } });
+
+/* The server, answered at the HTTP client: everything above it is the app's own. */
+const api = {
+  mcpServers: jest.fn(),
+  mcpTools: jest.fn(),
+  mcpStatus: jest.fn(),
+  permissions: jest.fn(),
+  skills: jest.fn(),
+  skill: jest.fn(),
+  promptGroups: jest.fn(),
+  promptGroup: jest.fn(),
+  conversations: jest.fn(),
+  sharedLinks: jest.fn(),
+  sharedMessages: jest.fn(),
+  sharedConfig: jest.fn(),
+  tools: jest.fn(),
+  actions: jest.fn(),
+  tags: jest.fn(),
+  principals: jest.fn(),
+};
+
+const routes: [RegExp, keyof typeof api][] = [
+  [/\/api\/mcp\/servers$/, 'mcpServers'],
+  [/\/api\/mcp\/tools$/, 'mcpTools'],
+  [/\/api\/mcp\/connection\/status$/, 'mcpStatus'],
+  [/\/api\/permissions\/\w+\/effective\/all$/, 'permissions'],
+  [/\/api\/permissions\/search-principals$/, 'principals'],
+  [/\/api\/skills$/, 'skills'],
+  [/\/api\/skills\/[^/]+$/, 'skill'],
+  [/\/api\/prompts\/groups$/, 'promptGroups'],
+  [/\/api\/prompts\/groups\/[^/]+$/, 'promptGroup'],
+  [/\/api\/convos$/, 'conversations'],
+  [/\/api\/share$/, 'sharedLinks'],
+  [/\/api\/share\/[^/]*$/, 'sharedMessages'],
+  [/\/api\/share\/[^/]*\/config$/, 'sharedConfig'],
+  [/\/api\/agents\/tools$/, 'tools'],
+  [/\/api\/agents\/actions$/, 'actions'],
+  [/\/api\/tags$/, 'tags'],
+];
+
+/** Anything no case here reads is not there. */
+async function serve(url: string) {
+  const path = url.split('?')[0];
+  const route = routes.find(([pattern]) => pattern.test(path));
+  if (!route) {
+    throw httpError(404);
+  }
+  return { data: await api[route[1]]() };
+}
+
+const retryName = new RegExp(en.com_ui_retry);
+const countdown = /Retrying automatically in \d+s/;
 
 const panels = [
   {
     name: 'MCP servers',
     Panel: MCPBuilderPanel,
-    list: 'getMCPServers',
-    failed: 'com_ui_mcp_servers_load_error',
-    empty: 'com_ui_no_mcp_servers',
+    list: 'mcpServers',
+    failed: en.com_ui_mcp_servers_load_error,
+    empty: en.com_ui_no_mcp_servers,
     nothing: {},
   },
   {
     name: 'skills',
     Panel: SkillsSidePanel,
-    list: 'listSkills',
-    failed: 'com_ui_skills_list_load_error',
-    empty: 'com_ui_skills_empty',
+    list: 'skills',
+    failed: en.com_ui_skills_list_load_error,
+    empty: en.com_ui_skills_empty,
     nothing: { skills: [], has_more: false, after: null },
   },
   {
@@ -94,9 +111,9 @@ const panels = [
         <GroupSidePanel />
       </PromptGroupsProvider>
     ),
-    list: 'getPromptGroups',
-    failed: 'com_ui_prompts_load_error',
-    empty: 'com_ui_no_prompts_title',
+    list: 'promptGroups',
+    failed: en.com_ui_prompts_load_error,
+    empty: en.com_ui_no_prompts_title,
     nothing: { promptGroups: [], has_more: false, after: null },
   },
 ] as const;
@@ -150,7 +167,11 @@ function open(Panel: React.ComponentType) {
   return client;
 }
 
+afterEach(() => jest.restoreAllMocks());
+
 beforeEach(() => {
+  Object.values(api).forEach((answer) => answer.mockReset().mockRejectedValue(httpError(404)));
+  jest.spyOn(axios, 'get').mockImplementation(serve);
   /* Every test starts with the catalogs held back, as after signing in. */
   resetCatalogWarmup();
   global.ResizeObserver = class {
@@ -158,17 +179,17 @@ beforeEach(() => {
     unobserve() {}
     disconnect() {}
   };
-  jest.mocked(dataService.getMCPTools).mockResolvedValue({ servers: {} });
-  jest.mocked(dataService.getMCPConnectionStatus).mockResolvedValue({
+  api.mcpTools.mockResolvedValue({ servers: {} });
+  api.mcpStatus.mockResolvedValue({
     success: true,
     connectionStatus: {},
   });
-  jest.mocked(dataService.getAllEffectivePermissions).mockResolvedValue({});
-  jest.mocked(dataService.getSharedStartupConfig).mockResolvedValue({} as never);
+  api.permissions.mockResolvedValue({});
+  api.sharedConfig.mockResolvedValue({} as never);
 });
 
 describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing }) => {
-  const request = () => jest.mocked(dataService[list] as () => Promise<unknown>);
+  const request = () => api[list];
 
   it('says the list failed, keeps saying so while it retries, then shows what loaded', async () => {
     request().mockRejectedValue(httpError(500));
@@ -179,7 +200,7 @@ describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing 
 
     let answer: (value: unknown) => void = () => undefined;
     request().mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    const retry = screen.getByRole('button', { name: /com_ui_retry/ });
+    const retry = screen.getByRole('button', { name: retryName });
     await userEvent.click(retry);
 
     expect(screen.getByRole('alert')).toHaveTextContent(failed);
@@ -195,7 +216,7 @@ describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing 
   it('stays failed when the retry fails too', async () => {
     request().mockRejectedValue(httpError(500));
     open(Panel);
-    const retry = await screen.findByRole('button', { name: /com_ui_retry/ });
+    const retry = await screen.findByRole('button', { name: retryName });
     const asked = request().mock.calls.length;
 
     await userEvent.click(retry);
@@ -220,7 +241,7 @@ describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing 
     expect(await screen.findByRole('alert')).toHaveTextContent(failed);
 
     request().mockResolvedValue(nothing);
-    await userEvent.click(screen.getByRole('button', { name: /com_ui_retry/ }));
+    await userEvent.click(screen.getByRole('button', { name: retryName }));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByText(empty)).toBeInTheDocument();
   });
@@ -230,7 +251,7 @@ describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing 
     open(Panel);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(failed);
-    expect(screen.queryByText('com_agents_error_retry_countdown')).not.toBeInTheDocument();
+    expect(screen.queryByText(countdown)).not.toBeInTheDocument();
   });
 });
 
@@ -239,22 +260,22 @@ const dialogs = [
     name: 'archived chats',
     Table: ArchivedChatsTable,
     trigger: null,
-    list: 'listConversations',
-    failed: 'com_ui_archived_chats_load_error',
+    list: 'conversations',
+    failed: en.com_ui_archived_chats_load_error,
     nothing: { conversations: [], nextCursor: null },
   },
   {
     name: 'shared links',
     Table: SharedLinks,
-    trigger: 'com_nav_shared_links',
-    list: 'listSharedLinks',
-    failed: 'com_ui_shared_links_load_error',
+    trigger: en.com_nav_shared_links,
+    list: 'sharedLinks',
+    failed: en.com_ui_shared_links_load_error,
     nothing: { links: [], hasNextPage: false, nextCursor: undefined },
   },
 ] as const;
 
 describe.each(dialogs)('the $name table', ({ Table, trigger, list, failed, nothing }) => {
-  const request = () => jest.mocked(dataService[list] as () => Promise<unknown>);
+  const request = () => api[list];
 
   it('says the list failed instead of having no data, then shows what a retry loads', async () => {
     request().mockRejectedValue(httpError(500));
@@ -267,7 +288,7 @@ describe.each(dialogs)('the $name table', ({ Table, trigger, list, failed, nothi
     expect(screen.queryByText('Nothing here yet')).not.toBeInTheDocument();
 
     request().mockResolvedValue(nothing);
-    await userEvent.click(screen.getByRole('button', { name: /com_ui_retry/ }));
+    await userEvent.click(screen.getByRole('button', { name: retryName }));
 
     expect(await screen.findByText('Nothing here yet')).toBeInTheDocument();
     expect(screen.queryByText(failed)).not.toBeInTheDocument();
@@ -279,21 +300,21 @@ const pages = [
   {
     name: 'skill',
     Page: () => <SkillPage skillId="skill-1" onLeave={jest.fn()} onOpen={jest.fn()} />,
-    item: 'getSkill',
-    failed: 'com_ui_skill_load_error',
-    gone: 'com_ui_skill_not_found_description',
+    item: 'skill',
+    failed: en.com_ui_skill_load_error,
+    gone: en.com_ui_skill_not_found_description,
   },
   {
     name: 'prompt',
     Page: () => <PromptPage promptId="prompt-1" onLeave={jest.fn()} onOpen={jest.fn()} />,
-    item: 'getPromptGroup',
-    failed: 'com_ui_prompt_load_error',
-    gone: 'com_ui_prompt_not_found_description',
+    item: 'promptGroup',
+    failed: en.com_ui_prompt_load_error,
+    gone: en.com_ui_prompt_not_found_description,
   },
 ] as const;
 
 describe.each(pages)('the $name page', ({ Page, item, failed, gone }) => {
-  const request = () => jest.mocked(dataService[item] as () => Promise<unknown>);
+  const request = () => api[item];
 
   it('says it could not be loaded when the server fails', async () => {
     request().mockRejectedValue(httpError(500));
@@ -313,13 +334,11 @@ describe.each(pages)('the $name page', ({ Page, item, failed, gone }) => {
 });
 
 describe('a shared chat that could not be fetched', () => {
-  /* The page's own hook runs; only the request it sends is answered here. */
-  const request = () => jest.spyOn(axios, 'get');
-  afterEach(() => jest.restoreAllMocks());
+  const request = () => api.sharedMessages;
 
   it.each([
-    [500, 'com_ui_shared_link_load_error', 'com_ui_shared_link_not_found'],
-    [404, 'com_ui_shared_link_not_found', 'com_ui_shared_link_load_error'],
+    [500, en.com_ui_shared_link_load_error, en.com_ui_shared_link_not_found],
+    [404, en.com_ui_shared_link_not_found, en.com_ui_shared_link_load_error],
   ])('answers a %s with %s', async (status, shown, hidden) => {
     request().mockRejectedValue(httpError(status));
     open(ShareView);
@@ -450,7 +469,7 @@ describe('a failed list in a sidebar panel that is folded away', () => {
     [true, 1],
     [false, 0],
   ])('counts down to its next attempt only while on screen (%s)', async (expanded, countdowns) => {
-    jest.mocked(dataService.listSkills).mockRejectedValue(httpError(500));
+    api.skills.mockRejectedValue(httpError(500));
     open(() => (
       <ActivePanelProvider>
         <SidePanelNav links={links} expanded={expanded} />
@@ -458,9 +477,9 @@ describe('a failed list in a sidebar panel that is folded away', () => {
     ));
 
     expect(await screen.findByRole('alert', { hidden: true })).toHaveTextContent(
-      'com_ui_skills_list_load_error',
+      en.com_ui_skills_list_load_error,
     );
-    expect(screen.queryAllByText('com_agents_error_retry_countdown')).toHaveLength(countdowns);
+    expect(screen.queryAllByText(countdown)).toHaveLength(countdowns);
   });
 });
 
@@ -476,8 +495,8 @@ describe('the MCP server page without its server list', () => {
       />
     ));
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_mcp_servers_load_error');
-    expect(screen.queryByText('com_ui_mcp_server_not_found')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_mcp_servers_load_error);
+    expect(screen.queryByText(en.com_ui_mcp_server_not_found)).not.toBeInTheDocument();
   });
 });
 
@@ -494,9 +513,9 @@ describe('the agent builder tool catalog', () => {
   }
 
   it('does not ask again by itself when one of the failed sources refused for now', async () => {
-    jest.mocked(dataService.getMCPServers).mockResolvedValue({});
-    jest.mocked(dataService.getAvailableTools).mockRejectedValue(httpError(500));
-    jest.mocked(dataService.getActions).mockRejectedValue(httpError(429));
+    api.mcpServers.mockResolvedValue({});
+    api.tools.mockRejectedValue(httpError(500));
+    api.actions.mockRejectedValue(httpError(429));
     const client = open(() => (
       <AgentPanelProvider>
         <Notice />
@@ -505,13 +524,13 @@ describe('the agent builder tool catalog', () => {
 
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(await screen.findByRole('alert')).toHaveTextContent('short');
-    expect(screen.queryByText('com_agents_error_retry_countdown')).not.toBeInTheDocument();
+    expect(screen.queryByText(countdown)).not.toBeInTheDocument();
   });
 
   it('is marked short when the tools could not be loaded, until a retry brings them', async () => {
-    jest.mocked(dataService.getMCPServers).mockResolvedValue({});
-    jest.mocked(dataService.getActions).mockResolvedValue([]);
-    jest.mocked(dataService.getAvailableTools).mockRejectedValue(httpError(500));
+    api.mcpServers.mockResolvedValue({});
+    api.actions.mockResolvedValue([]);
+    api.tools.mockRejectedValue(httpError(500));
     const client = open(() => (
       <AgentPanelProvider>
         <Catalog />
@@ -519,49 +538,47 @@ describe('the agent builder tool catalog', () => {
     ));
 
     const retry = await screen.findByRole('button', { name: 'short' });
-    jest.mocked(dataService.getAvailableTools).mockResolvedValue([]);
+    api.tools.mockResolvedValue([]);
     await userEvent.click(retry);
     expect(await screen.findByRole('button', { name: 'whole' })).toBeInTheDocument();
 
     /* Tools already loaded stay, and a refresh that fails leaves the catalog short too. */
-    jest.mocked(dataService.getAvailableTools).mockRejectedValue(httpError(500));
+    api.tools.mockRejectedValue(httpError(500));
     await act(() => client.refetchQueries());
     expect(await screen.findByRole('button', { name: 'short' })).toBeInTheDocument();
   });
 });
 
 describe('a people search that failed', () => {
-  afterEach(() => jest.restoreAllMocks());
-
   it('does not say nobody matches, and searches again on request', async () => {
-    const get = jest.spyOn(axios, 'get').mockRejectedValue(httpError(500));
+    api.principals.mockRejectedValue(httpError(500));
     open(() => <UnifiedPeopleSearch onAddPeople={jest.fn()} />);
     await userEvent.type(screen.getByRole('combobox'), 'des');
 
-    expect(await screen.findByText('com_ui_search_error')).toBeInTheDocument();
-    expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
+    expect(await screen.findByText(en.com_ui_search_error)).toBeInTheDocument();
+    expect(screen.queryByText(en.com_ui_no_results_found)).not.toBeInTheDocument();
 
-    get.mockResolvedValue({ data: { results: [] } });
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    await waitFor(() => expect(screen.queryByText('com_ui_search_error')).not.toBeInTheDocument());
+    api.principals.mockResolvedValue({ results: [] });
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
+    await waitFor(() => expect(screen.queryByText(en.com_ui_search_error)).not.toBeInTheDocument());
     expect(screen.getByRole('combobox')).toHaveFocus();
   });
 });
 
 describe('a bookmark filter whose bookmarks could not be loaded', () => {
   it('does not say there are none, and offers to load them again', async () => {
-    const request = jest.mocked(dataService.getConversationTags);
+    const request = api.tags;
     request.mockRejectedValue(httpError(500));
     open(() => <ChatFilterMenu />);
     await userEvent.click(screen.getByTestId('chat-filter-menu'));
     await userEvent.click(await screen.findByTestId('chat-filter-facets'));
     await userEvent.click(await screen.findByTestId('chat-filter-bookmarks'));
 
-    expect(await screen.findByText('com_ui_bookmarks_load_error')).toBeInTheDocument();
-    expect(screen.queryByText('com_ui_no_bookmarks_title')).not.toBeInTheDocument();
+    expect(await screen.findByText(en.com_ui_bookmarks_load_error)).toBeInTheDocument();
+    expect(screen.queryByText(en.com_ui_no_bookmarks_title)).not.toBeInTheDocument();
 
     const asked = request.mock.calls.length;
-    await userEvent.click(screen.getByRole('menuitem', { name: 'com_ui_retry' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: en.com_ui_retry }));
     await waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(asked));
   });
 });
@@ -577,9 +594,9 @@ describe('a skills dialog whose skills could not be loaded', () => {
   }
 
   it('says so instead of finding none', async () => {
-    jest.mocked(dataService.listSkills).mockRejectedValue(httpError(500));
+    api.skills.mockRejectedValue(httpError(500));
     open(Dialog);
 
-    expect(await screen.findByText('com_ui_skills_list_load_error')).toBeInTheDocument();
+    expect(await screen.findByText(en.com_ui_skills_list_load_error)).toBeInTheDocument();
   });
 });
