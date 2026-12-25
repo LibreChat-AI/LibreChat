@@ -67,7 +67,7 @@
   const readAll = (entries, names, max = MAX_ENTRIES) =>
     Array.isArray(entries) ? entries.slice(0, max).map((entry) => read(entry, names)) : [];
 
-  /** What the page has where somebody draws on it, and how far it is scrolled. */
+  /** What the page has where somebody draws on it. */
   const passMarked = ({ id, params }) => {
     const { element, inside, places } = params ?? {};
     const about = ['name', 'text'];
@@ -182,7 +182,7 @@
 
   const fromHost = ({ data }) => {
     if (data?.method === 'exhibit/mark') {
-      /** A picture or a text has no script that could answer. */
+      /** A picture or a text cannot answer. */
       if (page) {
         page.postMessage(data);
       } else {

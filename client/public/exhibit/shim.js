@@ -166,7 +166,7 @@
     }
   };
 
-  /** Somebody draws on the page. What answers is loaded with the first question. */
+  /** For who draws on the page. Loaded on demand. */
   let marker;
   const passMark = async ({ id, params }) => {
     marker ??= new Promise((resolve) => {
