@@ -343,7 +343,17 @@ export default function Activity() {
       const run = reviews(item) ? item.fixedPauseRunId : undefined;
       const search = run ? `?${new URLSearchParams({ [FIXED_RUN_PARAM]: run })}` : '';
       return (
-        <Button asChild variant="ghost" size="sm" className={cn(mobile && '-ms-3 self-start')}>
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className={cn(
+            mobile && '-ms-3 mt-1 self-start',
+            mobile &&
+              run &&
+              'h-auto min-h-9 max-w-[calc(100%+1.5rem)] text-start whitespace-normal',
+          )}
+        >
           <GuardedLink to={`/c/${encodeURIComponent(cid)}${search}`}>
             {localize(run ? 'com_ui_fixed_run_review' : 'com_ui_automations_open_chat')}
           </GuardedLink>

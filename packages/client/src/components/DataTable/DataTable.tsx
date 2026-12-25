@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useMemo, useCallback, useLayoutEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { JSX } from 'react/jsx-runtime';
 import { Inbox, SearchX } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -327,6 +327,14 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
     rowVirtualizer.measure();
   }, [rowHeight, rowVirtualizer]);
 
+  /** Without measuring every row has the one height again. Turning it on has nothing to drop, and
+   *  would lose what the mounted rows just measured. */
+  const measuredRef = useRef(measureRows);
+  useEffect(() => {
+    if (measuredRef.current && !measureRows) rowVirtualizer.measure();
+    measuredRef.current = measureRows;
+  }, [measureRows, rowVirtualizer]);
+
   // Only read the virtualizer when active; the non-virtualized branch renders rows directly,
   // so engaging it for small tables is wasted render-phase work.
   const virtualRows = virtualizationActive ? rowVirtualizer.getVirtualItems() : [];
@@ -446,60 +454,17 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
     rowVirtualizer.calculateRange();
   }, [data.length, finalSorting, columnVisibility, virtualizationActive, rowVirtualizer]);
 
-  const [topRow, setTopRow] = useState<{ index: number } | null>(null);
-  /** Drops every measured height and takes those of the mounted rows again; the row on top stays
-   *  there, since the rows above it go back to the estimate until they are mounted. */
-  const remeasureRows = useCallback(() => {
-    const container = tableContainerRef.current;
-    if (!container) return;
-    /* Both are from before the change; by now the browser may have scrolled to follow a row. */
-    const offset = rowVirtualizer.scrollOffset ?? 0;
-    const top =
-      offset > 0 ? rowVirtualizer.measurementsCache.find(({ end }) => end > offset) : undefined;
-    rowVirtualizer.measure();
-    /* Rebuilds the offsets: a height is only stored where it differs from the known one. */
-    rowVirtualizer.getTotalSize();
-    if (measureRows) {
-      container
-        .querySelectorAll<HTMLTableRowElement>('tr[data-index]')
-        .forEach((row) => rowVirtualizer.measureElement(row));
-    }
-    const start = top && rowVirtualizer.getOffsetForIndex(top.index, 'start')?.[0];
-    if (top == null || start == null) return;
-    /* The rows to mount follow the new offset at once, the scroll follows those rows: before that
-     * the browser would still hold on to a row of the old layout. */
-    rowVirtualizer.scrollOffset = start;
-    setTopRow({ index: top.index });
-  }, [measureRows, rowVirtualizer]);
-
-  useLayoutEffect(() => {
-    if (topRow != null) rowVirtualizer.scrollToIndex(topRow.index, { align: 'start' });
-  }, [topRow, rowVirtualizer]);
-
-  const measuredRowsRef = useRef(measureRows);
-  useLayoutEffect(() => {
-    if (!virtualizationActive || measuredRowsRef.current === measureRows) return;
-    measuredRowsRef.current = measureRows;
-    remeasureRows();
-  }, [measureRows, virtualizationActive, remeasureRows]);
-
   // Recalculate when container is resized
   useEffect(() => {
     if (!virtualizationActive) return;
     const container = tableContainerRef.current;
     if (!container) return;
-    let width = container.offsetWidth;
     const ro = new ResizeObserver(() => {
-      /* Another width wraps the text of measured rows elsewhere; another height does not. */
-      if (measureRows && container.offsetWidth !== width) {
-        width = container.offsetWidth;
-        remeasureRows();
-      }
       rowVirtualizer.calculateRange();
     });
     ro.observe(container);
     return () => ro.disconnect();
-  }, [virtualizationActive, rowVirtualizer, measureRows, remeasureRows]);
+  }, [virtualizationActive, rowVirtualizer]);
 
   const handleScroll = useCallback(() => {
     if (scrollRAFRef.current) cancelAnimationFrame(scrollRAFRef.current);
