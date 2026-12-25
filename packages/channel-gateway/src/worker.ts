@@ -40,6 +40,7 @@ import {
 } from './render';
 import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
+import { isDirectMessage, sendNotice } from './notice';
 import { SlackClient, SlackWriteError } from './slack';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
@@ -1659,12 +1660,13 @@ export class ChannelWorker {
   ): Promise<void> {
     const { externalChannelId, actor } = run.admission;
     try {
-      await new IdentityFlow(this.client, this.slack).promptSignIn(
+      await new IdentityFlow(this.client, this.slack, this.log).promptSignIn(
         externalChannelId,
         actor.externalUserId,
         url,
         bundle,
         signal,
+        address(run).thread_ts,
       );
     } catch {
       this.log.warn('sign_in_prompt_unavailable');
@@ -1746,16 +1748,19 @@ export class ChannelWorker {
     if (stagedAny && willProceed && hasNoticeableSkips) {
       try {
         const target = address(current);
-        await this.slack.ephemeral(
+        await sendNotice(
+          this.slack,
           bundle.credentials.botToken,
           {
             channel: target.channel,
             user: current.admission.actor.externalUserId,
-            ...(current.admission.externalThreadKey !== current.admission.externalMessageKey
-              ? { thread_ts: target.thread_ts }
-              : {}),
             text: formatSkippedFilesNotice(current),
+            thread: target.thread_ts,
+            ...(current.admission.externalThreadKey !== current.admission.externalMessageKey
+              ? { channelThread: target.thread_ts }
+              : {}),
           },
+          this.log,
           signal,
         );
       } catch {
@@ -1922,16 +1927,20 @@ export class ChannelWorker {
       }
       markHandled();
       try {
-        await this.slack.ephemeral(
-          bundle.credentials.botToken,
-          {
-            channel: target.channel,
-            user: run.admission.actor.externalUserId,
-            thread_ts: target.thread_ts,
-            ...card,
-          },
-          signal,
-        );
+        // In a direct message a normal message is just as private, and Slack keeps it.
+        if (isDirectMessage(target.channel))
+          await this.slack.postMessage(bundle.credentials.botToken, { ...target, ...card }, signal);
+        else
+          await this.slack.ephemeral(
+            bundle.credentials.botToken,
+            {
+              channel: target.channel,
+              user: run.admission.actor.externalUserId,
+              thread_ts: target.thread_ts,
+              ...card,
+            },
+            signal,
+          );
       } catch (error) {
         if (error instanceof SlackWriteError && error.outcome === 'retryable') {
           if (error.retryAfterMs > 0) markHandled(Date.now() + error.retryAfterMs);

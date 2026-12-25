@@ -5,6 +5,7 @@ import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
 import type { ChannelBundle } from './types';
 import { loadConfig, resolveGatewayConfig } from './config';
+import { buildAskShortcutModal } from './shortcuts';
 import { ChannelClient } from './client';
 import { connectSocket } from './socket';
 import { SlackClient } from './slack';
@@ -220,7 +221,7 @@ describe('durable Slack ingress', () => {
     );
     if (status === 400) await expect(dispatch).rejects.toThrow();
     else await dispatch;
-    expect(log.warn.mock.calls).toEqual([
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
       [status === 400 ? 'native_stop_invalid_request' : 'native_stop_forbidden'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private');
@@ -238,7 +239,7 @@ describe('durable Slack ingress', () => {
     await expect(
       app.dispatch(envelope({ type: 'agent_session_stopped', event_ts: '1793000001.1' }), false),
     ).rejects.toThrow();
-    expect(log.warn.mock.calls).toEqual([
+    expect(log.warn.mock.calls.filter(([name]) => name !== 'slack_event')).toEqual([
       [
         'native_stop_binding_rejected',
         { app: 'match', team: 'other', contextTeam: 'missing', authorizedTeam: 'missing' },
@@ -272,6 +273,7 @@ describe('durable Slack ingress', () => {
         'native_stop_binding_rejected',
         { app: 'match', team: 'organization', contextTeam: 'match', authorizedTeam: 'other' },
       ],
+      ['slack_event', { type: 'agent_session_stopped', app: 'A1', decision: 'failed' }],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/E0ORG|T0AWAY/);
   });
@@ -452,7 +454,9 @@ describe('durable Slack ingress', () => {
       slack.mockImplementation(async () => json({ ok: false, error: 'channel_not_found' }));
       await app.dispatch(shared('Which month was best?', [{ id: 'F1', mode: 'external' }]), false);
       expect(admissions(backend)).toHaveLength(1);
-      expect(log.warn.mock.calls).toEqual([['slack_attachment_notice_failed']]);
+      expect(log.warn.mock.calls).toEqual([
+        ['slack_private_reply_refused', { reason: 'channel_not_found' }],
+      ]);
     });
   });
 
@@ -620,6 +624,59 @@ describe('durable Slack ingress', () => {
     backend.mockImplementation(async () => json(bundle));
     await expect(app.dispatch(envelope({ bot_id: 'bot' }), false)).resolves.toBeUndefined();
   });
+});
+
+test.each([
+  ['a direct chat of two other people, to link', 'D9', { error: 'channel_link_required' }],
+  [
+    'a direct chat of two other people, to sign in',
+    'D9',
+    { error: 'channel_sign_in_required', url: 'https://chat.example/sign-in' },
+  ],
+  ['a channel the app is not in, to link', 'C9', { error: 'channel_link_required' }],
+])('shows in the Ask window that Slack refused the notice: %s', async (_name, channel, refused) => {
+  const { app, backend, slack, bundle } = setup();
+  const ticket = {
+    linkId: 'link',
+    attempt: 'b'.repeat(64),
+    url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+    expiresAtMs: Date.now() + 60_000,
+  };
+  backend.mockImplementation(async (url) => {
+    const target = String(url);
+    if (target.includes('/service/slack/')) return json(bundle);
+    if (target.endsWith('/runs')) return json(refused, 403);
+    return json({ ok: true, value: target.endsWith('/ticket') ? ticket : null });
+  });
+  slack.mockImplementation(async (url) =>
+    json(
+      String(url).includes('chat.post') ? { ok: false, error: 'channel_not_found' } : { ok: true },
+    ),
+  );
+  const modal = buildAskShortcutModal(
+    { channelId: channel, messageTs: '1.000001', threadTs: '1.000001' },
+    'LibreChat',
+  );
+  const submission = {
+    type: 'view_submission',
+    team: { id: 'T1' },
+    api_app_id: 'A1',
+    user: { id: 'U1' },
+    view: {
+      id: 'V1',
+      callback_id: modal.callback_id,
+      private_metadata: modal.private_metadata,
+      state: { values: { ask_prompt: { question: { value: 'What happened?' } } } },
+    },
+  };
+  const shown = {
+    response_action: 'errors',
+    errors: { ask_prompt: expect.stringContaining('direct message') },
+  };
+  const submit = () => app.dispatch(submission, true, undefined, bundle);
+  await expect(Promise.all([submit(), submit()])).resolves.toEqual([shown, shown]);
+  // The window stays open, so its next submit is answered the same way.
+  await expect(app.dispatch(submission, true, undefined, bundle)).resolves.toEqual(shown);
 });
 
 describe('signed webhook boundary', () => {

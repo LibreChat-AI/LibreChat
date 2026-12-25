@@ -6,6 +6,7 @@ import type { GatewayRuntimeConfig } from './config';
 import type { GatewayConfig } from './config';
 import type { GatewayApp } from './app';
 import type { Logger } from './types';
+import { recorded } from './record';
 
 const quiet = {
   debug() {},
@@ -172,6 +173,13 @@ export async function connectSocket(
       app.connected = false;
     });
   socket.on('error', () => log.warn('slack_socket_transport_error'));
+  const command = recorded(log, async (record, body: unknown) => {
+    record.installation(appId);
+    record.describe('command');
+    const reply = await app.dispatchCommand('', undefined, signal, body);
+    record.decide('handled');
+    return reply;
+  });
   socket.on('slack_event', (input: unknown) => {
     if (!app.connected || signal.aborted) return;
     const delivery = event.safeParse(input);
@@ -184,7 +192,7 @@ export async function connectSocket(
       log.info('slack_native_stop_received');
     const work =
       delivery.data.type === 'slash_commands'
-        ? app.dispatchCommand('', undefined, signal, delivery.data.body)
+        ? command(delivery.data.body)
         : app.dispatch(delivery.data.body, delivery.data.type === 'interactive', signal);
     void work
       .then((payload) => delivery.data.ack(payload))
