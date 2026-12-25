@@ -318,27 +318,28 @@ const BookmarkChoices = memo(() => {
 
   const bookmarks = useMemo(() => selectableBookmarks(data, tags), [data, tags]);
 
-  if (failed) {
-    return (
-      <ListStatus
-        errorKey="com_ui_bookmarks_load_error"
-        loadingKey="com_ui_loading"
-        testId="chat-filter-bookmarks-status"
-        failed={true}
-        fetching={isFetching}
-        onRetry={() => void refetch()}
-      />
-    );
-  }
+  const status = failed && (
+    <ListStatus
+      errorKey="com_ui_bookmarks_load_error"
+      loadingKey="com_ui_loading"
+      testId="chat-filter-bookmarks-status"
+      failed={true}
+      fetching={isFetching}
+      onRetry={() => void refetch()}
+    />
+  );
 
+  /* The choices already made stay listed above a failure, so each can be switched off. */
   if (bookmarks.length === 0) {
     return (
-      <Ariakit.MenuItem
-        disabled={true}
-        className={cn(itemClassName, 'text-text-secondary cursor-default')}
-      >
-        <EmptyState icon={Bookmark} title={localize('com_ui_no_bookmarks_title')} />
-      </Ariakit.MenuItem>
+      status || (
+        <Ariakit.MenuItem
+          disabled={true}
+          className={cn(itemClassName, 'text-text-secondary cursor-default')}
+        >
+          <EmptyState icon={Bookmark} title={localize('com_ui_no_bookmarks_title')} />
+        </Ariakit.MenuItem>
+      )
     );
   }
 
@@ -369,6 +370,7 @@ const BookmarkChoices = memo(() => {
           </Ariakit.MenuItem>
         );
       })}
+      {status}
     </>
   );
 });

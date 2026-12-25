@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import axios from 'axios';
-import { Provider } from 'jotai';
 import { RecoilRoot } from 'recoil';
+import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { useForm, FormProvider } from 'react-hook-form';
@@ -13,6 +13,7 @@ import type { NavLink, TAuthContext } from '~/common';
 import ArchivedChatsTable from '~/components/Nav/SettingsTabs/General/ArchivedChatsTable';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import UnifiedPeopleSearch from '~/components/Sharing/PeoplePicker/UnifiedPeopleSearch';
+import { toggleChatFilterTagAtom } from '~/components/Conversations/chatFilters';
 import MCPBuilderPanel from '~/components/SidePanel/MCPBuilder/MCPBuilderPanel';
 import SkillsDialog from '~/components/SidePanel/Agents/Tools/SkillsDialog';
 import SkillsSidePanel from '~/components/Skills/sidebar/SkillsSidePanel';
@@ -589,6 +590,29 @@ describe('a bookmark filter whose bookmarks could not be loaded', () => {
     const asked = request.mock.calls.length;
     await userEvent.click(screen.getByRole('menuitem', { name: en.com_ui_retry }));
     await waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(asked));
+  });
+});
+
+describe('a bookmark filter with a choice made, whose bookmarks could not be loaded', () => {
+  function Filtered() {
+    const toggle = useSetAtom(toggleChatFilterTagAtom);
+    useEffect(() => toggle('travel'), [toggle]);
+    return <ChatFilterMenu />;
+  }
+
+  it('still lists the choice, so it can be switched off', async () => {
+    api.tags.mockRejectedValue(httpError(500));
+    open(Filtered);
+    await userEvent.click(screen.getByTestId('chat-filter-menu'));
+    await userEvent.click(await screen.findByTestId('chat-filter-facets'));
+    await userEvent.click(await screen.findByTestId('chat-filter-bookmarks'));
+
+    expect(await screen.findByText(en.com_ui_bookmarks_load_error)).toBeInTheDocument();
+    const choice = screen.getByRole('menuitemcheckbox', { name: /travel/ });
+    expect(choice).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(choice);
+    expect(screen.queryByRole('menuitemcheckbox', { name: /travel/ })).not.toBeInTheDocument();
   });
 });
 
