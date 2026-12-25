@@ -112,6 +112,16 @@ const open = (tab: Page, state: string) => tab.goto(`${server.url}/panel/?state=
 const artifact = (tab: Page): FrameLocator =>
   tab.frameLocator('section iframe').frameLocator('iframe');
 const dialog = (tab: Page): Locator => tab.getByRole('dialog', { name: 'Open this link?' });
+/** Right after it is uncovered, the browser may still give the mouse to the page around it. */
+const clickLink = async (tab: Page) => {
+  const link = artifact(tab).locator('a');
+  await expect(async () => {
+    await tab.mouse.move(0, 0);
+    await link.hover();
+    expect(await link.evaluate((element) => element.matches(':hover'))).toBe(true);
+  }).toPass();
+  await link.click();
+};
 const retry = (tab: Page): Locator => tab.getByRole('button', { name: 'Retry' });
 
 test('shows an artifact, also when its first address has expired', async ({ page: tab }) => {
@@ -233,7 +243,7 @@ test('follows a change of theme', async ({ page: tab }) => {
 test('asks before it opens a link', { tag: '@chrome' }, async ({ page: tab }) => {
   await tab.context().route(`${LINK}*`, (route) => route.fulfill({ body: 'elsewhere' }));
   await open(tab, 'links');
-  await artifact(tab).locator('a').click();
+  await clickLink(tab);
   await expect(dialog(tab).getByText(LINK)).toBeFocused();
   expect(tab.context().pages()).toHaveLength(1);
 
@@ -242,7 +252,7 @@ test('asks before it opens a link', { tag: '@chrome' }, async ({ page: tab }) =>
   await expect(tab.locator('section')).toHaveCount(1);
 
   await tab.waitForTimeout(1_100);
-  await artifact(tab).locator('a').click();
+  await clickLink(tab);
   const opened = tab.context().waitForEvent('page');
   await dialog(tab).getByRole('link', { name: 'Open link' }).click();
   const other = await opened;
@@ -256,7 +266,7 @@ test(
   { tag: '@chrome' },
   async ({ page: tab }) => {
     await open(tab, 'shelved-grabbing');
-    await artifact(tab).locator('a').click();
+    await clickLink(tab);
     await expect(dialog(tab)).toBeVisible();
     /** Long enough for the page to try more than once. */
     await tab.waitForTimeout(500);
@@ -273,7 +283,7 @@ for (const key of ['Enter', 'Space']) {
     async ({ page: tab }) => {
       await tab.context().route(`${LINK}*`, (route) => route.fulfill({ body: 'elsewhere' }));
       await open(tab, 'shelved-grabbing');
-      await artifact(tab).locator('a').click();
+      await clickLink(tab);
       /** Not awaited: the browser may never confirm a key when the artifact closes before it. */
       for (let time = 0; time < 20; time++) {
         void tab.keyboard.press(key).catch(() => undefined);
