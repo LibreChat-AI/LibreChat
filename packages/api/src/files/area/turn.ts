@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ImageEditErrorCode, imageEditSchema } from 'librechat-data-provider';
+import { FileSources, ImageEditErrorCode, imageEditSchema } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { TImageEdit } from 'librechat-data-provider';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -14,6 +14,14 @@ export const AREA_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
   'image/webp',
 ]);
+/** The storage the image tools can read an original from. */
+export const AREA_SOURCE_STORAGE: ReadonlySet<string> = new Set([
+  FileSources.local,
+  FileSources.s3,
+  FileSources.cloudfront,
+  FileSources.azure_blob,
+  FileSources.firebase,
+]);
 
 export interface AreaSourceFile {
   file_id: string;
@@ -22,6 +30,8 @@ export interface AreaSourceFile {
   width?: number;
   height?: number;
   tenantId?: string | null;
+  source?: string | null;
+  expiredAt?: Date | string | null;
 }
 
 export interface ImageAreaDeps {
@@ -29,7 +39,7 @@ export interface ImageAreaDeps {
   getMessages: (
     filter: { user: string; conversationId: string; messageId: string },
     select: string,
-  ) => Promise<Array<{ imageEdit?: unknown }> | null>;
+  ) => Promise<Array<{ imageEdit?: unknown; parentMessageId?: string | null }> | null>;
 }
 
 export interface ImageAreaOwner {
@@ -71,10 +81,20 @@ export async function checkImageArea(
   }
   const edit = parsed.data;
   const [file] = (await getFiles({ user: user.id, file_id: edit.file_id })) ?? [];
-  if (!file || (file.tenantId ?? undefined) !== (user.tenantId ?? undefined)) {
+  if (
+    !file ||
+    (file.tenantId ?? undefined) !== (user.tenantId ?? undefined) ||
+    (file.expiredAt != null && new Date(file.expiredAt).getTime() <= Date.now())
+  ) {
     return { ok: false, code: ImageEditErrorCode.sourceNotFound };
   }
-  if (!file.type || !AREA_SOURCE_TYPES.has(file.type) || !file.width || !file.height) {
+  if (
+    !file.type ||
+    !AREA_SOURCE_TYPES.has(file.type) ||
+    !file.width ||
+    !file.height ||
+    (file.source && !AREA_SOURCE_STORAGE.has(file.source))
+  ) {
     return { ok: false, code: ImageEditErrorCode.unsupportedImage };
   }
   if (
@@ -88,45 +108,69 @@ export async function checkImageArea(
 }
 
 /**
+ * The area of the message a replayed turn answers again, found the way the client finds that
+ * message: an edited or continued reply answers its own parent, a regeneration the named one.
+ */
+async function findStoredArea(
+  req: Request,
+  user: ImageAreaOwner,
+  getMessages: ImageAreaDeps['getMessages'],
+): Promise<unknown> {
+  const { conversationId, editedContent, responseMessageId, overrideParentMessageId } = req.body;
+  const find = async (messageId: unknown) => {
+    if (typeof conversationId !== 'string' || typeof messageId !== 'string' || !messageId) {
+      return undefined;
+    }
+    const filter = { user: user.id, conversationId, messageId };
+    return (await getMessages(filter, 'imageEdit parentMessageId'))?.[0];
+  };
+  if (!editedContent) {
+    return (await find(overrideParentMessageId))?.imageEdit;
+  }
+  const reply = await find(responseMessageId);
+  return (await find(reply?.parentMessageId))?.imageEdit;
+}
+
+function refuse(res: Response, code: ImageEditErrorCode): void {
+  res
+    .status(code === ImageEditErrorCode.checkFailed ? 500 : 400)
+    .json({ code, error: 'The image area cannot be edited' });
+}
+
+/**
  * Admits a chat turn's area before the model runs. A new message brings its own; a replayed one
- * (regenerate, continue) uses what was stored on it, whatever the request says.
+ * (regenerate, edited or continued reply) uses what was stored on it, whatever the request says.
  */
 export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const user = req.user as ImageAreaOwner | undefined;
-    const { imageEdit, conversationId, overrideParentMessageId: replayed } = req.body ?? {};
-    const isReplay = typeof replayed === 'string' && replayed.length > 0;
+    const { imageEdit, editedContent, overrideParentMessageId: replayed } = req.body ?? {};
+    const isReplay = Boolean(editedContent) || (typeof replayed === 'string' && replayed !== '');
     if (!user || (!isReplay && imageEdit == null)) {
       next();
       return;
     }
     try {
-      let value: unknown = imageEdit;
-      if (isReplay) {
-        value = undefined;
-        if (typeof conversationId === 'string') {
-          const filter = { user: user.id, conversationId, messageId: replayed };
-          const [message] = (await getMessages(filter, 'imageEdit')) ?? [];
-          value = message?.imageEdit;
-        }
-      }
+      const value: unknown = isReplay ? await findStoredArea(req, user, getMessages) : imageEdit;
       if (value == null) {
+        /* A replay takes no new area, so one it cannot honor is refused, not dropped. */
+        if (imageEdit != null) {
+          refuse(res, ImageEditErrorCode.invalid);
+          return;
+        }
         next();
         return;
       }
       const area = await checkImageArea(value, user, getFiles);
       if (!area.ok) {
-        res.status(400).json({ code: area.code, error: 'The image area cannot be edited' });
+        refuse(res, area.code);
         return;
       }
       (req as AreaRequest)[IMAGE_AREA] = area;
       next();
     } catch (error) {
       logger.error('[imageArea] Failed to check the image area', getSafeErrorMetadata(error));
-      res.status(500).json({
-        code: ImageEditErrorCode.checkFailed,
-        error: 'The image area could not be checked',
-      });
+      refuse(res, ImageEditErrorCode.checkFailed);
     }
   };
 }

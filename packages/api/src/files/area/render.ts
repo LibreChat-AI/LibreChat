@@ -17,8 +17,16 @@ export type AreaImageResult =
   | { ok: true; image: AreaImage }
   | { ok: false; code: ImageEditErrorCode };
 
-/** Checks the source by its own bytes and applies its rotation. */
+/** Checks the source by its own bytes and applies its rotation. A damaged file is unsupported. */
 export async function readAreaImage(buffer: Buffer): Promise<AreaImageResult> {
+  try {
+    return await decodeAreaImage(buffer);
+  } catch {
+    return { ok: false, code: ImageEditErrorCode.unsupportedImage };
+  }
+}
+
+async function decodeAreaImage(buffer: Buffer): Promise<AreaImageResult> {
   if (buffer.length > MAX_AREA_SOURCE_BYTES) {
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
@@ -52,17 +60,38 @@ function drawShape(shape: TImageEditShape, width: number, height: number): strin
   return `<polyline points="${points.join(' ')}" fill="none" stroke-width="${size}"/>`;
 }
 
+/**
+ * The most pixels an area is drawn at before it is scaled to the image. The cost of drawing long,
+ * wide strokes grows with the pixels they cover, and a selection needs no finer edge than this.
+ */
+const MAX_DRAWN_PIXELS = 500_000;
+
 /** The selected pixels of a `width` by `height` image: one byte each, 255 inside the area. */
 export async function drawArea(
   shapes: TImageEditShape[],
   width: number,
   height: number,
 ): Promise<Buffer> {
-  const drawn = shapes.map((shape) => drawShape(shape, width, height)).join('');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="#000"/><g fill="#fff" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${drawn}</g></svg>`;
-  return sharp(Buffer.from(svg), { limitInputPixels: false })
+  const scale = Math.min(1, Math.sqrt(MAX_DRAWN_PIXELS / (width * height)));
+  const size = {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+  const drawn = shapes.map((shape) => drawShape(shape, size.width, size.height)).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}"><rect width="${size.width}" height="${size.height}" fill="#000"/><g fill="#fff" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${drawn}</g></svg>`;
+  const area = await sharp(Buffer.from(svg), { limitInputPixels: false })
     .extractChannel(0)
     .threshold(1)
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer();
+  if (scale === 1) {
+    return area;
+  }
+  /* Below half, so scaling never trims the selection; it grows by under one drawn pixel. */
+  return sharp(area, { raw: { ...size, channels: 1 } })
+    .resize(width, height, { fit: 'fill', kernel: 'linear' })
+    .threshold(64)
     .toColourspace('b-w')
     .raw()
     .toBuffer();

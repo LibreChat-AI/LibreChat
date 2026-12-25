@@ -25,6 +25,13 @@ describe('image area drawing', () => {
     expect(await alphaAt(mask, 100, 90)).toBe(255);
   });
 
+  it('keeps the edges of the selection on a large image', async () => {
+    const mask = await drawMask([{ type: 'rect', x: 0, y: 0, width: 0.5, height: 1 }], 4000, 3000);
+
+    expect(await alphaAt(mask, 1996, 1500)).toBe(0);
+    expect(await alphaAt(mask, 2010, 1500)).toBe(255);
+  });
+
   it('turns a rotated photo upright before its area is drawn', async () => {
     const photo = await sharp({
       create: { width: 40, height: 20, channels: 3, background: '#fff' },

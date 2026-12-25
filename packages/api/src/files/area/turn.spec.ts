@@ -10,6 +10,15 @@ const files: Array<AreaSourceFile & { user: string }> = [
   { file_id: 'huge', user: 'ana', type: 'image/png', width: 9000, height: 9000, bytes: 100 },
   { file_id: 'long', user: 'ana', type: 'image/png', width: 40000, height: 600, bytes: 100 },
   { file_id: 'other-org', user: 'ana', tenantId: 'b', type: 'image/png', width: 64, height: 64 },
+  {
+    file_id: 'expired',
+    user: 'ana',
+    type: 'image/png',
+    width: 64,
+    height: 64,
+    expiredAt: new Date(0),
+  },
+  { file_id: 'remote', user: 'ana', type: 'image/png', width: 64, height: 64, source: 'openai' },
 ];
 
 const getFiles = async ({ user, file_id }: { user: string; file_id: string }) =>
@@ -33,7 +42,7 @@ async function admit(body: object, stored?: object) {
   let admitted = false;
   const gate = createImageAreaGate({
     getFiles,
-    getMessages: async () => [{ imageEdit: stored }],
+    getMessages: async () => [{ imageEdit: stored, parentMessageId: 'm1' }],
   });
   await gate(req, res, () => {
     admitted = true;
@@ -59,6 +68,8 @@ describe('image area admission', () => {
     ['an image of another organization', 'other-org', ImageEditErrorCode.sourceNotFound],
     ['a deleted image', 'gone', ImageEditErrorCode.sourceNotFound],
     ['an SVG', 'drawing', ImageEditErrorCode.unsupportedImage],
+    ['an expired image', 'expired', ImageEditErrorCode.sourceNotFound],
+    ['an image the tools cannot read', 'remote', ImageEditErrorCode.unsupportedImage],
     ['an image over the pixel limit', 'huge', ImageEditErrorCode.imageTooLarge],
     ['an image too long to draw a mask for', 'long', ImageEditErrorCode.imageTooLarge],
   ])('refuses %s before the model runs', async (_name, file_id, code) => {
@@ -92,10 +103,23 @@ describe('image area admission', () => {
   });
 
   it('gives a regenerated message without an area none', async () => {
-    const body = { overrideParentMessageId: 'm1', conversationId: 'c1', imageEdit: edit('mine') };
+    const body = { overrideParentMessageId: 'm1', conversationId: 'c1' };
     const { admitted, area } = await admit(body);
     expect(admitted).toBe(true);
     expect(area).toBeUndefined();
+  });
+
+  it('refuses a new area on a replayed message that has none', async () => {
+    const body = { overrideParentMessageId: 'm1', conversationId: 'c1', imageEdit: edit('mine') };
+    const { admitted, sent } = await admit(body);
+    expect(admitted).toBe(false);
+    expect(sent.body?.code).toBe(ImageEditErrorCode.invalid);
+  });
+
+  it('uses the stored area of an edited reply, found through the message it answers', async () => {
+    const body = { editedContent: {}, conversationId: 'c1', responseMessageId: 'r1' };
+    const { area } = await admit(body, edit('mine'));
+    expect(area).toEqual({ ok: true, edit: edit('mine') });
   });
 
   it('keeps a failed check on resume, so the edit is not run without its area', async () => {
