@@ -66,6 +66,7 @@ function props(over: Partial<React.ComponentProps<typeof ChatList>> = {}) {
     conversations: many,
     sort: { field: 'updatedAt', direction: 'desc' },
     isLoading: false,
+    isFetching: false,
     isFetchingNextPage: false,
     hasNextPage: true,
     isError: false,

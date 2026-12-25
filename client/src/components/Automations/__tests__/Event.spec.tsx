@@ -283,6 +283,44 @@ describe('Event full-page route', () => {
     expect(service.runAgentEventSubscription).toHaveBeenCalledTimes(1);
   });
 
+  it('does not ask a refused request again by itself beside one that may answer later', async () => {
+    jest.useFakeTimers();
+    service.getAgentEventSubscriptions.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    service.getAgentEventConnections.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id="sub-lin" onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_automations_item_load_error',
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventConnections).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('surfaces connection-loading errors for an existing subscription and recovers on Retry', async () => {
     const user = userEvent.setup();
     service.getAgentEventConnections

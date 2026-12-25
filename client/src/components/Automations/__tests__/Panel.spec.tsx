@@ -1,7 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '../state';
@@ -591,6 +591,28 @@ describe('AutomationsPanel', () => {
 
     guard.mock.calls[0][0]();
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
+  });
+
+  it('does not ask a refused list again by itself beside one that may answer later', () => {
+    jest.useFakeTimers();
+    const failed = (status: number) => ({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: { isAxiosError: true, response: { status } },
+    });
+    mockSchedulesState = { ...failed(500), dataUpdatedAt: 1, refetch: mockRefetchSchedules };
+    mockSubsState = { ...failed(403), refetch: mockRefetchSubs };
+    renderPanel();
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(mockRefetchSubs).not.toHaveBeenCalled();
+    jest.useRealTimers();
   });
 
   it('keeps the failed state of an event editor while it is asked for again', () => {

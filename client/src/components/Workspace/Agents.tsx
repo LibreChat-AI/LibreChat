@@ -4,12 +4,13 @@ import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
 import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
 import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
-import { useListAgentsInfiniteQuery, useGetStartupConfig } from '~/data-provider';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
 import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import { useListAgentsInfiniteQuery } from '~/data-provider';
+import useRetryDelays from '~/components/Marketplace/delays';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import LoadError from '~/components/ui/LoadError';
 import useAnchor from '~/components/ui/anchor';
@@ -68,7 +69,7 @@ export default function Agents() {
   const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
   const failure = useLoadFailure(agents);
   const stale = useStaleFailure(agents);
-  const { data: startupConfig } = useGetStartupConfig();
+  const delays = useRetryDelays();
   const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
   const anchor = useAnchor<HTMLDivElement>(rows.length === 0);
   if (agentId === 'new' && !canCreate) {
@@ -78,8 +79,6 @@ export default function Agents() {
    *  through every retry. The browser's offline flag is only trusted when it says offline. */
   const offline =
     rows.length === 0 && (agents.fetchStatus === 'paused' || (!online && agents.isLoading));
-  /** The operator's cadence for asking the agent lists again, when one is set. */
-  const delays = startupConfig?.interface?.marketplace?.retryDelaysMs;
   /* An empty list whose refresh failed says so too, rather than that there are none. */
   const lost = failure ?? (rows.length === 0 ? stale : null);
   const kept = rows.length > 0 ? (stale ?? failure) : null;

@@ -189,6 +189,30 @@ describe('workspace chats page', () => {
     jest.useRealTimers();
   });
 
+  it('waits for the answer before asking an emptied list again', () => {
+    jest.useFakeTimers();
+    const failed = {
+      data: { pages: [{ conversations: [], nextCursor: null }] },
+      hasNextPage: false,
+      isError: true,
+      error: { isAxiosError: true, response: { status: 500 } },
+    };
+    mockConversations.mockReturnValue(listing(failed));
+    const view = mount();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    mockConversations.mockReturnValue(listing({ ...failed, isFetching: true }));
+    view.rerender(page());
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(refetchListing).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('narrows the one list to the chosen tab', () => {
     mount();
     const lastParams = () => mockConversations.mock.calls.at(-1)?.[0];

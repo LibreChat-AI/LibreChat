@@ -2,6 +2,7 @@ import { useContext, useRef } from 'react';
 import { defaultContext } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { useRefresh } from '~/components/ui/Refresh';
+import { isTransientError } from '~/utils/errors';
 
 /** A failed load as handed from the owner of the queries to whoever shows it. */
 export interface LoadFailure {
@@ -84,6 +85,15 @@ export function useStaleFailure(query: LoadQuery): LoadFailure | null {
   return failed ? { error: query.error, stale: true, ...retry } : null;
 }
 
+/**
+ * The error that speaks for several failed queries, or `null`. A retry asks all of them again, so
+ * one refusal among them is enough to stop the automatic attempts.
+ */
+export function leadingError(...errors: unknown[]): unknown {
+  const failed = errors.filter((error) => error != null);
+  return failed.find((error) => !isTransientError(error)) ?? failed[0] ?? null;
+}
+
 /** One failure for a page that needs several queries: its Retry asks each failed one again. */
 export function joinFailures(...failures: (LoadFailure | null)[]): LoadFailure | null {
   const failed = failures.filter((failure): failure is LoadFailure => failure != null);
@@ -91,7 +101,7 @@ export function joinFailures(...failures: (LoadFailure | null)[]): LoadFailure |
     return null;
   }
   return {
-    error: failed[0].error,
+    error: leadingError(...failed.map((failure) => failure.error)),
     isRetrying: failed.some((failure) => failure.isRetrying),
     retry: () => failed.forEach((failure) => failure.retry()),
   };

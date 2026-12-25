@@ -34,6 +34,7 @@ import { useGetStartupConfig, useScheduleRunHistory, useSchedulesQuery } from '~
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { buildActivityRows, filterActivityRows } from './activityRows';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
+import { leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -41,7 +42,6 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import WorkspaceShell from '~/components/Workspace/Shell';
 import { FilterMenu, useRefresh } from '~/components/ui';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
-import { useKeptFailure } from '~/hooks/useLoadFailure';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
 import LoadError from '~/components/ui/LoadError';
@@ -315,8 +315,13 @@ function ActivityRuns() {
     (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
   const isError = accessFailed || scheduleFailed || eventFailed;
-  const loadError =
-    access.error ?? schedules.error ?? history.error ?? feed.error ?? subscriptions.error;
+  const loadError = leadingError(
+    access.error,
+    schedules.error,
+    history.error,
+    feed.error,
+    subscriptions.error,
+  );
   const retrying =
     (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||

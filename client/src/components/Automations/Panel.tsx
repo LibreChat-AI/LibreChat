@@ -25,8 +25,8 @@ import {
   useEventGrantStates,
   useEventSetupAccess,
 } from '~/data-provider/Events';
+import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
-import useLoadFailure, { joinFailures, useKeptFailure } from '~/hooks/useLoadFailure';
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
@@ -319,10 +319,11 @@ function AvailableAutomations({
       ((subscriptions.isError && subscriptions.data == null) ||
         (connections.isError && connections.data == null)));
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
-  const loadError =
-    (canSchedules && schedules.data == null ? schedules.error : null) ??
-    (canEvents && subscriptions.data == null ? subscriptions.error : null) ??
-    (canEvents && connections.data == null ? connections.error : null);
+  const loadError = leadingError(
+    canSchedules && schedules.data == null ? schedules.error : null,
+    canEvents && subscriptions.data == null ? subscriptions.error : null,
+    canEvents && connections.data == null ? connections.error : null,
+  );
 
   const refetch = () => {
     if (canSchedules) {

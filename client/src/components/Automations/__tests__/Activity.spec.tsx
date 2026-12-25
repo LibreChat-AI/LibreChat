@@ -611,6 +611,28 @@ describe('Automations Activity page', () => {
     expect(service.getAgentEventActivity).not.toHaveBeenCalled();
   });
 
+  it('does not ask a refused feed again by itself beside runs that may answer later', async () => {
+    jest.useFakeTimers();
+    service.getScheduleRunHistory.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    service.getAgentEventActivity.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    renderActivity();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventActivity).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('surfaces inline error and refetches subscriptions when subscription lookup fails', async () => {
     service.getAgentEventSubscriptions
       .mockRejectedValueOnce(new Error('subscriptions failed'))

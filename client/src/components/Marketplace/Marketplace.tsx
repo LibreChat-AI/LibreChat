@@ -34,6 +34,7 @@ import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
+import useRetryDelays from './delays';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
 
@@ -122,6 +123,7 @@ export default function Marketplace() {
   const list = useListingsInfiniteQuery(filters);
   const queryClient = useQueryClient();
   const loadError = useLoadFailure(list);
+  const delays = useRetryDelays();
   const paging = usePageRetry(list, JSON.stringify(filters), () =>
     queryClient.resetQueries([QueryKeys.listings, filters]),
   );
@@ -195,7 +197,11 @@ export default function Marketplace() {
   if (loadError && items.length === 0) {
     results = (
       <div className="flex min-h-64 flex-1 flex-col">
-        <LoadError title={localize('com_marketplace_error_load')} failure={loadError} />
+        <LoadError
+          title={localize('com_marketplace_error_load')}
+          failure={loadError}
+          retryDelaysMs={delays}
+        />
       </div>
     );
   } else if (list.isError && (!data || items.length === 0)) {

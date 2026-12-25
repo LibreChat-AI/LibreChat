@@ -23,6 +23,7 @@ import { useGetStartupConfig } from '~/data-provider';
 import Back from '~/components/Workspace/Page/Back';
 import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
+import useRetryDelays from '../delays';
 import { useLocalize } from '~/hooks';
 import Reported from './Reported';
 import { cn } from '~/utils';
@@ -36,6 +37,7 @@ function Queue() {
   const query = useReviewQueueQuery(true);
   const paging = usePageRetry(query);
   const loadError = useLoadFailure(query);
+  const delays = useRetryDelays();
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   /** A minute bucket, so a row's memo holds between renders. */
   const now = Math.floor(Date.now() / 60000) * 60000;
@@ -67,7 +69,13 @@ function Queue() {
   );
 
   if (loadError && items.length === 0) {
-    return <LoadError title={localize('com_marketplace_review_error')} failure={loadError} />;
+    return (
+      <LoadError
+        title={localize('com_marketplace_review_error')}
+        failure={loadError}
+        retryDelaysMs={delays}
+      />
+    );
   }
   if (query.isLoading) {
     return (

@@ -37,6 +37,8 @@ interface ChatListProps {
   /** The page's tab, for what an empty list says. */
   tab?: ChatTab;
   isLoading: boolean;
+  /** Any request for the list is in flight, a Retry's included. */
+  isFetching: boolean;
   isFetchingNextPage: boolean;
   hasNextPage: boolean;
   isError: boolean;
@@ -78,6 +80,7 @@ function ChatList({
   sort,
   tab = 'all',
   isLoading,
+  isFetching,
   isFetchingNextPage,
   hasNextPage,
   isError,
@@ -192,10 +195,7 @@ function ChatList({
 
   const place = savedPlace(scrollKey);
   const pageable = hasNextPage && !suspended && !isLoading;
-  const retry = useRefresh(
-    { isError, isFetching: isLoading || isFetchingNextPage, refetch: onRetry },
-    scrollKey,
-  );
+  const retry = useRefresh({ isError, isFetching, refetch: onRetry }, scrollKey);
   const failure = useKeptFailure(error, retry);
   const waitingForRows =
     !hasRows && !failure && (isLoading || suspended || (hasNextPage && !isError));

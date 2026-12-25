@@ -135,6 +135,7 @@ export default function Chats() {
           sort={sort}
           tab={tab}
           isLoading={listing.isLoading}
+          isFetching={listing.isFetching}
           isFetchingNextPage={listing.isFetchingNextPage}
           hasNextPage={!suspended && listing.hasNextPage === true}
           isError={listing.isError}
