@@ -359,13 +359,18 @@ const CLOCK_SKEW_MS = 300_000;
 
 /** A message's run from before runs took the message's ID: it came in after the message was written. */
 function earlierMessageRun({ actor, externalMessageKey }: ChannelRunEnrollment['admission']) {
-  const written = Number(externalMessageKey.slice(externalMessageKey.indexOf(':') + 1)) * 1000;
+  const colon = externalMessageKey.indexOf(':');
+  if (colon < 0) return null;
+  const ts = externalMessageKey.slice(colon + 1);
+  if (!/^\d+(?:\.\d+)?$/.test(ts)) return null;
+  const written = Number(ts) * 1000;
+  if (!Number.isFinite(written)) return null;
   return {
     'admission.actor.teamId': actor.teamId,
     'admission.actor.appId': actor.appId,
     'admission.externalMessageKey': externalMessageKey,
     'admission.eventId': { $regex: '^Ev' },
-    ...(Number.isFinite(written) && { receivedAt: { $gte: written - CLOCK_SKEW_MS } }),
+    receivedAt: { $gte: written - CLOCK_SKEW_MS },
   };
 }
 
@@ -786,12 +791,13 @@ export function createChannelRunStorage(
           'admission.actor.appId': actor.appId,
           'admission.eventId': input.admission.eventId,
         };
+        const earlier = messageId ? earlierMessageRun(input.admission) : null;
         const existing = await runs()
           .findOne({
             tenantId,
             channelId,
             ...(messageId
-              ? { $or: [delivery, { runId: messageId }, earlierMessageRun(input.admission)] }
+              ? { $or: [delivery, { runId: messageId }, ...(earlier ? [earlier] : [])] }
               : delivery),
           })
           .read('primary')

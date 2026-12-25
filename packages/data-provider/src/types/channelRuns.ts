@@ -339,6 +339,8 @@ export interface ChannelRunView {
   cancellationRequested: boolean;
   /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
   conversationUrl?: string;
+  /** Public web link to sign in when the run ended for want of it; never stored on the run. */
+  signInUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
   /** Terminal tool-step outcomes from the final response; never stored with the run. */

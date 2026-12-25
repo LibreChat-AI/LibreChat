@@ -20,14 +20,6 @@ import type { Lease, Logger, ChannelBundle, ResponseGrant, ResponsePreparation }
 import type { SlackStreamChunk } from './slack';
 import type { GatewayConfig } from './config';
 import {
-  shared,
-  privateReason,
-  durableSlackMessage,
-  makeSlackPlan,
-  streamFinalization,
-  supportedRenderer,
-} from './render';
-import {
   Previews,
   buildTaskChunks,
   formatTaskTitle,
@@ -35,6 +27,13 @@ import {
   previewRefusal,
   PREVIEW_LIFETIME_MS,
 } from './preview';
+import {
+  privateReason,
+  durableSlackMessage,
+  makeSlackPlan,
+  streamFinalization,
+  supportedRenderer,
+} from './render';
 import {
   buildHydratedThreadContext,
   fetchThreadMessages,
@@ -44,7 +43,6 @@ import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
 import { SlackClient, SlackWriteError } from './slack';
 import { sendNotice, sendPrivate } from './notice';
-import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
@@ -705,8 +703,6 @@ export class ChannelWorker {
         run = prepared.settled;
         settledUnstarted = true;
         ({ signInUrl } = prepared);
-        /** A channel reads the reply, so the address goes to the sender alone. */
-        if (signInUrl && shared(run)) await this.promptSignIn(run, signInUrl, bundle, signal);
       } else grant = prepared;
     }
     for (let polls = 0; !run.plan; polls++) {
@@ -917,7 +913,7 @@ export class ChannelWorker {
     if (deliveryFailed) await this.reportUndelivered(run, token, signal);
     /** A note about what an answer left out means nothing when the answer did not arrive. */
     if (!deliveryFailed || run.snapshot?.status === 'failed')
-      await this.tellPrivately(run, bundle, signal);
+      await this.tellPrivately(run, bundle, signal, signInUrl);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
@@ -1685,8 +1681,9 @@ export class ChannelWorker {
     run: ChannelRunView,
     bundle: ChannelBundle,
     signal: AbortSignal,
+    signInUrl?: string,
   ): Promise<void> {
-    const reason = privateReason(run, this.config.APP_TITLE);
+    const reason = privateReason(run, this.config.APP_TITLE, signInUrl);
     if (!reason) return;
     const { admission } = run;
     const { channel, thread_ts: thread } = address(run);
@@ -1708,28 +1705,6 @@ export class ChannelWorker {
       );
     } catch {
       this.log.warn('slack_private_reason_unavailable');
-    }
-  }
-
-  /** Best effort: the run is settled already, and their next message asks them again. */
-  private async promptSignIn(
-    run: ChannelRunView,
-    url: string,
-    bundle: ChannelBundle,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const { externalChannelId, actor } = run.admission;
-    try {
-      await new IdentityFlow(this.client, this.slack, this.log).promptSignIn(
-        externalChannelId,
-        actor.externalUserId,
-        url,
-        bundle,
-        signal,
-        address(run).thread_ts,
-      );
-    } catch {
-      this.log.warn('sign_in_prompt_unavailable');
     }
   }
 

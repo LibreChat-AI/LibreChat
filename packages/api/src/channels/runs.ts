@@ -589,6 +589,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     const view = channelRunView(run);
     const link = conversationUrl(run);
     if (link) view.conversationUrl = link;
+    if (
+      run.snapshot?.status === 'failed' &&
+      run.snapshot.failureCode === 'background_sign_in_required'
+    )
+      view.signInUrl = signInPage;
     let traceUrl: string | undefined;
     if (run.snapshot?.summary && deps.summarize) {
       try {
@@ -1323,7 +1328,12 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         run.state === 'delivering' &&
         run.snapshot?.failureCode
       ) {
-        res.json({ settled: await presentRun(channel, run) } satisfies ChannelResponsePreparation);
+        res.json({
+          settled: await presentRun(channel, run),
+          ...(run.snapshot.failureCode === 'background_sign_in_required' && {
+            signInUrl: signInPage,
+          }),
+        } satisfies ChannelResponsePreparation);
         return;
       }
       const { refused } = parsed.data;
@@ -1361,18 +1371,17 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         ? null
         : await missingSignIn(channel, run.admission.actor, run.principal.userId);
       if (signInUrl) {
-        if (!(await deps.storage.requestCancel(run, run.runId))) {
-          res.status(409).json({ error: 'run_not_cancellable' });
-          return;
-        }
         const settled = await deps.storage.finishUnstartedResponse(
           channel.tenantId ?? '_',
           binding.fence,
           now(),
+          'background_sign_in_required',
         );
         res.json({
           settled: await presentRun(channel, settled),
-          signInUrl,
+          ...(settled.snapshot?.failureCode === 'background_sign_in_required' && {
+            signInUrl,
+          }),
         } satisfies ChannelResponsePreparation);
         return;
       }

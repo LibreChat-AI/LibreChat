@@ -142,6 +142,29 @@ it('knows a message that was taken before runs had the ID of their message', () 
     expect(later).toMatchObject({ duplicate: true, run: { runId: 'stored-before' } });
   }));
 
+it.each(['C1:', 'C1:not-a-time', '123.456'])(
+  'omits the earlier-run lookup when message key %s has no valid Slack time',
+  (externalMessageKey) =>
+    scope(async () => {
+      const { run } = await storage.admit(message('Ev1', { externalMessageKey }), 100);
+      await mongoose.models.ChannelRun.updateOne(
+        { tenantId, runId: run.runId },
+        { runId: 'stored-before' },
+      );
+      const next = await storage.admit(
+        message('Ev2', { externalMessageKey, input: 'hello again' }),
+        101,
+      );
+      expect(next.duplicate).toBe(false);
+      expect(next.run.runId).not.toBe('stored-before');
+      const again = await storage.admit(
+        message('Ev3', { externalMessageKey, input: 'third event' }),
+        102,
+      );
+      expect(again).toMatchObject({ duplicate: true, run: { runId: next.run.runId } });
+    }),
+);
+
 it('runs a message once, also after an event of it that started no run', () =>
   scope(async () => {
     const refused = message('Ev0');
