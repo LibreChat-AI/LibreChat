@@ -71,6 +71,18 @@ it('reconnects a server that is still down in place', async () => {
   expect(onOpenAgent).not.toHaveBeenCalled();
 });
 
+it('says so when trying again did not reach it', async () => {
+  mockConnect.mockResolvedValueOnce({ success: false });
+  show([down]);
+  await userEvent.click(
+    screen.getByRole('button', { name: 'ClickStack: com_ui_schedule_mcp_try_again' }),
+  );
+  expect(await screen.findByText(/com_ui_schedule_mcp_still_offline ClickStack/)).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: 'ClickStack: com_ui_schedule_mcp_try_again' }),
+  ).toBeEnabled();
+});
+
 it('says a server is back by itself, and offers to run again', async () => {
   mockViews = { clickstack: { state: 'connected', canUse: true } };
   const { onRunAgain } = show([down]);

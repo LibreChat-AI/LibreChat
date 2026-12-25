@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Spinner } from '@librechat/client';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -25,9 +26,12 @@ function describe(
   title: string,
   time: string | undefined,
   back: boolean,
+  /** Trying it from here just failed, which the notice says rather than looking untouched. */
+  tried: boolean,
   localize: LocalizeFunction,
 ): string {
   if (back && item.skipped !== true) return `${title}: ${localize('com_ui_schedule_mcp_ready')}`;
+  if (!back && tried) return localize('com_ui_schedule_mcp_still_offline', { 0: title });
   if (item.status === 'mcp_unavailable' && item.skipped === true && time != null) {
     return localize(back ? 'com_ui_schedule_mcp_back' : 'com_ui_schedule_mcp_offline', {
       0: title,
@@ -63,6 +67,7 @@ function Servers({
     getConfigDialogProps,
   } = useMCPServerManager({ observeToolAuthorization: true });
   useMCPRefresh({ enabled: true });
+  const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
   /** The run went ahead without these: a note for the owner, not a failure to announce. */
   const skipped = outcomes.every((item) => item.skipped === true);
   const time = getMessageTimestamp(at, i18n.language, hour12)?.absolute;
@@ -70,6 +75,12 @@ function Servers({
   const missed = outcomes.filter((item) => item.skipped === true);
   const allBack =
     missed.length > 0 && missed.every((item) => isServerBack(item, connectionViews[item.server]));
+
+  const connect = async (item: ScheduleMCPOutcome) => {
+    const response = await initializeServer(item.server);
+    if (item.status !== 'mcp_unavailable' || response?.success === true) return;
+    setTried((previous) => new Set(previous).add(item.server));
+  };
 
   return (
     <div className="space-y-2" role={skipped ? 'status' : 'alert'}>
@@ -87,7 +98,7 @@ function Servers({
             className="text-text-secondary flex flex-wrap items-center justify-between gap-2 text-xs"
           >
             <p className="min-w-0 flex-1 basis-40">
-              {describe(item, title, time, back, localize)}
+              {describe(item, title, time, back, !busy && tried.has(item.server), localize)}
               {/* Only for a subagent's server: the schedule's own agent is on the same screen. */}
               {ownerId !== fallbackAgentId && ` (${owner})`}
             </p>
@@ -113,7 +124,7 @@ function Servers({
                   if (step.kind === 'configure') {
                     getServerStatusIconProps(item.server).onConfigClick(event);
                   } else {
-                    void initializeServer(item.server);
+                    void connect(item);
                   }
                 }}
               >

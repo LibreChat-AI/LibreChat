@@ -37,6 +37,8 @@ export interface AutomationItem {
   /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
   finished?: boolean;
   attention?: AttentionState;
+  /** Shown under the name in place of when it runs, where the badge alone would not say enough. */
+  note?: string;
   next?: string;
   codeWorkspaces?: boolean;
   schedule?: TSchedule;
@@ -73,6 +75,7 @@ export function scheduleItem(
 ): AutomationItem {
   const rowState = scheduleRowState(schedule, localize);
   let attention: AttentionState | undefined;
+  let note: string | undefined;
   if (rowState.tone === 'error') {
     attention = {
       tone: 'error',
@@ -92,8 +95,12 @@ export function scheduleItem(
       detail: rowState.label ?? localize('com_ui_automations_state_attention'),
     };
   } else if (missing != null) {
-    const label = localize('com_ui_automations_missed_server', { 0: missing });
-    attention = { tone: 'warning', label, detail: label };
+    note = localize('com_ui_automations_missed_server', { 0: missing });
+    attention = {
+      tone: 'warning',
+      label: localize('com_ui_automations_missed_tools'),
+      detail: note,
+    };
   }
 
   let next: string | undefined;
@@ -108,6 +115,7 @@ export function scheduleItem(
     kind: 'schedule',
     name: schedule.name,
     agentId: schedule.agent_id,
+    note,
     when: describeCadence(
       schedule.cadence,
       localize,
