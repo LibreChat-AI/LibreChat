@@ -66,6 +66,7 @@ import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
 import { mcpPinnedAtom, resetMCPStateAtom } from '~/store/mcp';
 import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { bookAtom } from '~/components/Exhibit/unsent';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
@@ -77,8 +78,11 @@ if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
 
-/** Unsaved artifact text is for the person who typed it. */
-const dropDrafts = (): void => getDefaultStore().set(draftsAtom, {});
+/** Unsaved artifact text, and marks that are not sent, are for the person who made them. */
+const dropDrafts = (): void => {
+  getDefaultStore().set(draftsAtom, {});
+  getDefaultStore().set(bookAtom, null);
+};
 
 /** Client state belonging to the session that is ending. Drafts go out with the retained
  * deletions rather than being left to the next sign-in: a social sign-in returns through the

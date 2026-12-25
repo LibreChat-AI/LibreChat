@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import type { Mark, Point, Scroll, Shape, Size } from './model';
 import type { Answer, MarkedPage, Place } from './page';
 import type { MarkLink } from '../bridge';
 import type { Book } from './book';
-import { bookAtom, change, emptyBook, learn } from './book';
 import { MAX_MARKS, aimOf, driftOf, shift } from './model';
+import { change, emptyBook, learn } from './book';
 import { lookAt, openPage } from './page';
+import { bookAtom } from '../unsent';
 
 const TOP: Scroll = { page: 0, part: 0 };
 const ALL: Shape = {
@@ -18,7 +19,7 @@ const ALL: Shape = {
 };
 
 /** A drawing on one version, kept in step with the page below it. */
-export default function useBook(link: MarkLink, key: string, room: Size) {
+export default function useBook(link: MarkLink, key: string, room: Size, isLocked: boolean) {
   const [stored, setBook] = useAtom(bookAtom);
   const own = stored?.key === key ? stored : null;
   /** Without a mark there is nothing that depends on the size yet. */
@@ -31,6 +32,11 @@ export default function useBook(link: MarkLink, key: string, room: Size) {
   const [scroll, setScroll] = useState<Scroll | null>(TOP);
   const last = useRef(TOP);
   const page = useRef<MarkedPage | null>(null);
+  /** Read when a mark is changed: the page may answer long after it was asked. */
+  const locked = useRef(isLocked);
+  useLayoutEffect(() => {
+    locked.current = isLocked;
+  }, [isLocked]);
   /** Before the page has said how far it is scrolled, a mark would not stay in its place. */
   const [isReady, setReady] = useState(false);
 
@@ -65,21 +71,26 @@ export default function useBook(link: MarkLink, key: string, room: Size) {
     };
   }, [link]);
 
-  const edit = (update: (book: Book) => Book) =>
-    setBook((current) => update(current?.key === key && isBegun ? current : book));
+  const edit = (update: (book: Book) => Book) => {
+    if (!locked.current) {
+      setBook((current) => update(current?.key === key && isBegun ? current : book));
+    }
+  };
 
   /** The page is asked while the mark is in view, which it may not be any more on sending. */
   const look = async (mark: Pick<Mark, 'type' | 'points'>) => {
     const answer = await page.current?.ask(lookAt(aimOf(mark)));
     if (answer && !answer.isPlain) {
-      const { element, inside, isInPart } = answer;
-      setBook((current) => current && learn(current, mark.points, { element, inside, isInPart }));
+      const { element, inside, isInPart, isFixed } = answer;
+      setBook(
+        (current) => current && learn(current, mark.points, { element, inside, isInPart, isFixed }),
+      );
     }
   };
 
   const isFull = book.marks.length >= MAX_MARKS;
   const add = ({ type, points }: Shape, known?: Answer) => {
-    if (isFull) {
+    if (isFull || locked.current) {
       return;
     }
     const mark: Mark = {
@@ -87,7 +98,9 @@ export default function useBook(link: MarkLink, key: string, room: Size) {
       type,
       points,
       scroll: known?.scroll ?? last.current,
-      ...(known && { look: { element: known.element, isInPart: known.isInPart } }),
+      ...(known && {
+        look: { element: known.element, isInPart: known.isInPart, isFixed: known.isFixed },
+      }),
     };
     edit((current) => change(current, [...current.marks, mark]));
     setChosen(mark.id);
@@ -98,7 +111,7 @@ export default function useBook(link: MarkLink, key: string, room: Size) {
 
   const place = (id: string, points: readonly Point[]) => {
     const mark = book.marks.find((entry) => entry.id === id);
-    if (!mark) {
+    if (!mark || locked.current) {
       return;
     }
     const moved: Mark = { ...mark, points, scroll: last.current };
@@ -114,6 +127,7 @@ export default function useBook(link: MarkLink, key: string, room: Size) {
   const drift = (mark: Mark): number => driftOf(mark, scroll ?? last.current);
   return {
     book,
+    isBegun,
     edit,
     chosen,
     choose: setChosen,

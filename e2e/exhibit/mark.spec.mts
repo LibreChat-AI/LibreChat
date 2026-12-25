@@ -31,6 +31,19 @@ test.beforeAll(async () => {
     panel: true,
     versions: {
       prices: page(prices),
+      /** A bar that stays while the page scrolls, and a long list below it. */
+      fixed: page(
+        `${prices}<header id="bar" style="position: fixed; right: 0; top: 0; width: 200px; height: 60px; background: #cdf">Bar</header>`,
+      ),
+      /** No page, so it has no script of ours. */
+      plain: {
+        title: 'Notes',
+        kind: 'html',
+        entry: 'notes.txt',
+        files: { 'notes.txt': Array.from({ length: 300 }, (_, i) => `Line ${i}`).join('\n') },
+      },
+      /** More buttons than are compared. */
+      many: page(`<h2>Pro</h2>${'<button>Order</button>'.repeat(1_001)}`),
       /** The same words three times, and a name that is no selector. */
       twins: page(`<style>p,button{display:block;margin:0;height:80px;width:200px}</style>
         <button>Order</button><button>Order</button><button>Order</button><o:p>Pro</o:p>`),
@@ -164,6 +177,67 @@ test('keeps a mark on a row of a list that scrolls in the page', async ({ page: 
   const top = async () => (await artifact(tab).locator('#row-1').boundingBox())?.y ?? 0;
   await expect.poll(top).toBeLessThan((box?.y ?? 0) + 350);
   await expect.poll(() => distance(tab, '#row-1')).toBeLessThan(before + 2);
+});
+
+test('keeps a mark on what stays in its place while the page scrolls', async ({ page: tab }) => {
+  const sketch = await open(tab, 'fixed');
+  const [bar, area] = [
+    await artifact(tab).locator('#bar').boundingBox(),
+    await sketch.boundingBox(),
+  ];
+  const [x, y] = [bar!.x - area!.x, bar!.y - area!.y];
+  await button(tab, 'Box').click();
+  await drag(tab, sketch, [x + 2, y + 2], [x + 180, y + 58]);
+  await expect(button(tab, /^Mark 1: Box Bar/)).toBeVisible();
+  const before = await distance(tab, '#bar');
+  await tab.mouse.move(area!.x + 100, area!.y + 200);
+  await tab.mouse.wheel(0, 120);
+  await expect
+    .poll(async () => (await artifact(tab).locator('#pro').boundingBox())?.y)
+    .toBeLessThan(area!.y + 100);
+  await expect.poll(() => distance(tab, '#bar')).toBeLessThan(before + 2);
+});
+
+test('counts no elements that look the same among very many', async ({ page: tab }) => {
+  const sketch = await open(tab, 'many');
+  const first = await artifact(tab).getByText('Order').first().boundingBox();
+  const area = await sketch.boundingBox();
+  const at: [number, number] = [first!.x - area!.x + 5, first!.y - area!.y + 5];
+  await button(tab, 'Point').click();
+  await drag(tab, sketch, at, at);
+  await expect(button(tab, /^Mark 1: Point Order/)).toBeVisible();
+  expect((await send(tab)).marks[0].element).toEqual({ name: 'button', text: 'Order' });
+});
+
+test('can be scrolled to a line of a plain text before it is marked', async ({ page: tab }) => {
+  await tab.goto(`${server.url}/panel/?state=shelved-plain&mark`);
+  await expect(artifact(tab).getByText('Line 0')).toBeVisible();
+  await button(tab, 'Mark for the agent').click();
+  const hand = button(tab, 'Use the page');
+  await hand.click();
+  /**
+   * The Chromium that Playwright runs without a window sends the wheel nowhere after `inert` has
+   * ended, until the frame has another size. Browsers that people use do not need this.
+   */
+  await tab.setViewportSize({ width: 1200, height: 700 });
+  const sketch = tab.getByTestId('exhibit-sketch');
+  const area = await sketch.boundingBox();
+  await tab.mouse.move(area!.x + 100, area!.y + 100);
+  const top = () =>
+    artifact(tab)
+      .locator('html')
+      .evaluate(() => window.scrollY);
+  await expect
+    .poll(async () => {
+      await tab.mouse.wheel(0, 300);
+      return top();
+    })
+    .toBeGreaterThan(1_000);
+  await button(tab, 'Point').click();
+  await drag(tab, sketch, [60, 100], [60, 100]);
+  await notes(tab).fill('This line');
+  await expect(hand).toHaveAttribute('aria-disabled', 'true');
+  expect((await send(tab)).message).toContain('1. This line');
 });
 
 test('is there for the keyboard alone', async ({ page: tab }) => {

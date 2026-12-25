@@ -15,6 +15,7 @@ import {
 import { useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
 import Leave from '~/components/Workspace/Page/Leave';
 import useLocalize from '~/hooks/useLocalize';
+import { useAccount } from '../edit/drafts';
 import { MAX_MARKS, toSent } from './model';
 import { redo, undo } from './book';
 import useBook from './useBook';
@@ -139,13 +140,17 @@ export default function Layer({
   const localize = useLocalize();
   const { stage, fit } = link;
   const room = useRoom(stage);
-  const drawing = useBook(link, `${artifactId}:${version}`, room);
+  const save = useSaveArtifactMarkupMutation(artifactId);
+  const account = useAccount();
+  /** What is on its way is what the message will say, so nothing changes until the answer. */
+  const isLocked = save.isLoading;
+  const drawing = useBook(link, `${account}/${artifactId}:${version}`, room, isLocked);
   const { book, edit, isFull, isPlain, drop } = drawing;
   const { marks, notes } = book;
   const { width, height } = book.size;
   const scale = Math.min(1, room.width / width, room.height / height);
   const [picked, setTool] = useState<MarkType | null>('pen');
-  const tool = isFull || !drawing.isReady ? null : picked;
+  const tool = isFull || isLocked || !drawing.isReady ? null : picked;
   const isTouchable = picked === null;
   useLayoutEffect(() => {
     fit({ width, height, scale, isInert: !isTouchable });
@@ -165,7 +170,6 @@ export default function Layer({
     }
   }, [isFirst]);
 
-  const save = useSaveArtifactMarkupMutation(artifactId);
   const [target, setTarget] = useState<{ go: () => void; cancel?: () => void } | null>(null);
   const isUnsent = marks.length > 0;
   const ask = useCallback((go: () => void, cancel?: () => void) => setTarget({ go, cancel }), []);
@@ -268,14 +272,14 @@ export default function Layer({
             aria-label={localize('com_ui_tools')}
             className="flex min-w-0 items-center gap-1 overflow-x-auto"
           >
-            {!isPlain && (
-              <ToolButton
-                icon={Hand}
-                isOn={picked === null}
-                name="com_ui_exhibit_mark_hand"
-                onClick={() => setTool(null)}
-              />
-            )}
+            <ToolButton
+              icon={Hand}
+              isOn={picked === null}
+              name="com_ui_exhibit_mark_hand"
+              /** A page that cannot say how far it is scrolled would leave its marks behind. */
+              isOff={isPlain && drawing.isBegun}
+              onClick={() => setTool(null)}
+            />
             {TOOLS.map(([type, icon]) => (
               <ToolButton
                 key={type}
@@ -288,13 +292,13 @@ export default function Layer({
             <ToolButton
               icon={Undo2}
               name="com_ui_undo"
-              isOff={book.past.length === 0}
+              isOff={isLocked || book.past.length === 0}
               onClick={() => edit(undo)}
             />
             <ToolButton
               icon={Redo2}
               name="com_ui_exhibit_mark_redo"
-              isOff={book.next.length === 0}
+              isOff={isLocked || book.next.length === 0}
               onClick={() => edit(redo)}
             />
           </div>
@@ -312,6 +316,7 @@ export default function Layer({
           marks={marks}
           notes={notes}
           chosen={drawing.chosen}
+          isLocked={isLocked}
           onChoose={drawing.choose}
           onMove={drawing.nudge}
           onRemove={(id) => {
@@ -336,7 +341,7 @@ export default function Layer({
             type="button"
             variant="submit"
             onClick={send}
-            disabled={!isUnsent || save.isLoading}
+            disabled={!isUnsent || isLocked}
           >
             {localize('com_ui_exhibit_mark_send')}
           </Button>

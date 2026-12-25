@@ -35,9 +35,9 @@ export interface ArtifactSweep {
 
 /**
  * Deletes new artifacts that were left without an owner, finishes deleted ones, and removes
- * content no version refers to and drawings whose chats have ended. Any number of servers may run it: each blob is claimed, and
- * repeating a deletion changes nothing. With nothing to do, a pass is four indexed queries
- * that read no documents.
+ * content no version refers to and drawings whose chats have ended. Any number of servers may run
+ * it: each blob is claimed, and repeating a deletion changes nothing. With nothing to do, a pass is
+ * four indexed queries that read no documents.
  */
 export function createArtifactSweeper(
   deps: ArtifactSweepDeps,

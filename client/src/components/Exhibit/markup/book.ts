@@ -1,9 +1,8 @@
-import { atom } from 'jotai';
 import type { Look, Mark, Point, Size } from './model';
 
 /** A drawing that is not sent yet, with what was undone. */
 export interface Book {
-  /** The version that it is on. */
+  /** Whose it is, and the version that it is on. */
   key: string;
   /** What was visible when it began. The page keeps this size, so that the marks stay in place. */
   size: Size;
@@ -15,9 +14,6 @@ export interface Book {
 }
 
 const MAX_STEPS = 100;
-
-/** Outlives the layer, which goes while the page loads again or LibreChat keeps it away. */
-export const bookAtom = atom<Book | null>(null);
 
 export const emptyBook = (key: string, size: Size): Book => ({
   key,

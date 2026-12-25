@@ -20,6 +20,8 @@ export interface Scroll {
 /** What the page says about a place in it. */
 export interface Look {
   isInPart: boolean;
+  /** It stays where it is while the page scrolls. */
+  isFixed?: boolean;
   element?: TArtifactElement;
   inside?: TArtifactElement[];
 }
@@ -93,7 +95,7 @@ export const extend = (points: readonly Point[], next: Point): readonly Point[] 
 
 /** How far a mark has moved with the page since it was drawn, in pixels. */
 export const driftOf = ({ scroll, look }: Mark, now: Scroll): number =>
-  scroll.page - now.page + (look?.isInPart ? scroll.part - now.part : 0);
+  (look?.isFixed ? 0 : scroll.page - now.page) + (look?.isInPart ? scroll.part - now.part : 0);
 
 /** What a mark is about: what an arrow points at, or all that the others cover. */
 export const aimOf = ({ type, points }: Shape): Box =>

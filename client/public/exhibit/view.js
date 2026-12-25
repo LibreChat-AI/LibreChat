@@ -67,7 +67,7 @@
   const readAll = (entries, names, max = MAX_ENTRIES) =>
     Array.isArray(entries) ? entries.slice(0, max).map((entry) => read(entry, names)) : [];
 
-  /** What the page has where somebody draws on it. */
+  /** For a drawing. */
   const passMarked = ({ id, params }) => {
     const { element, inside, places } = params ?? {};
     const about = ['name', 'text'];
@@ -75,7 +75,7 @@
       ...read({ id }, ['id']),
       method: 'exhibit/marked',
       params: {
-        ...read(params, ['page', 'part', 'x', 'y', 'isInPart', 'isMoving']),
+        ...read(params, ['page', 'part', 'x', 'y', 'isInPart', 'isFixed', 'isMoving']),
         ...(element && { element: read(element, about) }),
         inside: readAll(inside, about),
         places: readAll(places, about, MAX_PLACES),

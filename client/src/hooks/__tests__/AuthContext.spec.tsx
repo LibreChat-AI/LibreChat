@@ -45,6 +45,8 @@ import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
 import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { emptyBook } from '~/components/Exhibit/markup/book';
+import { bookAtom } from '~/components/Exhibit/unsent';
 import store from '~/store';
 
 const mockNavigate = jest.fn();
@@ -552,9 +554,10 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
           new CustomEvent('authRedirectStarted', { detail: { inDocument: false } }),
         ),
     ],
-  ])('drops unsaved artifact text on %s', (_case, end) => {
+  ])('drops unsaved artifact text and unsent marks on %s', (_case, end) => {
     const session = getDefaultStore();
     session.set(draftsAtom, { 'account/one': { from: 1, base: 1, files: {} } });
+    session.set(bookAtom, emptyBook('account/one:1', { width: 800, height: 600 }));
     renderProvider();
 
     act(() => {
@@ -562,6 +565,7 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
     });
 
     expect(session.get(draftsAtom)).toEqual({});
+    expect(session.get(bookAtom)).toBeNull();
   });
 
   it('clears MCP connection results and pending OAuth at logout', () => {

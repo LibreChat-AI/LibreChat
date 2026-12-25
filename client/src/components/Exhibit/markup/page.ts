@@ -53,6 +53,7 @@ function readAnswer(params: NonNullable<Marked['params']>): Answer {
     element,
     inside: readList(params.inside),
     isInPart: params.isInPart === true,
+    isFixed: params.isFixed === true,
     isPlain: params.isPlain === true,
     scroll: readScroll(params),
     ...(isNumber(x) && isNumber(y) && x >= 0 && x <= 1 && y >= 0 && y <= 1 && { at: [x, y] }),

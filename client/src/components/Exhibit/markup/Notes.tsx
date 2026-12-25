@@ -22,6 +22,7 @@ function Row({
   number,
   note,
   isChosen,
+  isLocked,
   onNote,
   onChoose,
   onMove,
@@ -31,6 +32,7 @@ function Row({
   number: number;
   note: string;
   isChosen: boolean;
+  isLocked: boolean;
   onNote: (note: string) => void;
   onChoose: () => void;
   onMove: (dx: number, dy: number) => void;
@@ -74,6 +76,7 @@ function Row({
         ref={field}
         value={note}
         maxLength={MAX_NOTE}
+        readOnly={isLocked}
         /** Not `onChoose`: the field has the focus already, and would take it again. */
         onChange={({ target }) => onNote(target.value)}
         placeholder={localize('com_ui_exhibit_mark_note')}
@@ -97,6 +100,7 @@ export default function Notes({
   marks,
   notes,
   chosen,
+  isLocked,
   onNote,
   onChoose,
   onMove,
@@ -105,6 +109,8 @@ export default function Notes({
   marks: readonly Mark[];
   notes: Readonly<Record<string, string>>;
   chosen: string | null;
+  /** The marks are on their way, and cannot be changed. */
+  isLocked: boolean;
   onNote: (id: string, note: string) => void;
   onChoose: (id: string) => void;
   onMove: (mark: Mark, dx: number, dy: number) => void;
@@ -127,6 +133,7 @@ export default function Notes({
           number={i + 1}
           note={notes[mark.id] ?? ''}
           isChosen={mark.id === chosen}
+          isLocked={isLocked}
           onNote={(note) => onNote(mark.id, note)}
           onChoose={() => onChoose(mark.id)}
           onMove={(dx, dy) => onMove(mark, dx, dy)}

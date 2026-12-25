@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ContextType } from 'react';
 import type { Marked, MarkLink } from '../../bridge';
+import { AuthContext } from '~/hooks/AuthContext';
 import Layer from '../Layer';
 
 jest.mock('librechat-data-provider', () => {
@@ -58,13 +60,19 @@ function Host({ canEdit }: { canEdit: boolean }) {
 }
 
 const store = () => createStore();
-async function open({ canEdit = true, atoms = store() } = {}) {
+type Session = ContextType<typeof AuthContext>;
+/** Only what is read of it. */
+const signedIn = (id: string) => ({ user: { id } }) as Session;
+
+async function open({ canEdit = true, atoms = store(), account = 'ana' } = {}) {
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
     >
       <Provider store={atoms}>
-        <Host canEdit={canEdit} />
+        <AuthContext.Provider value={signedIn(account)}>
+          <Host canEdit={canEdit} />
+        </AuthContext.Provider>
       </Provider>
     </QueryClientProvider>,
   );
@@ -231,6 +239,45 @@ it('has the marks again after the page was loaded once more', async () => {
   expect(note(1)).toHaveValue('Here');
 });
 
+it('does not show them to another account in the same tab', async () => {
+  const atoms = store();
+  const { unmount } = await open({ atoms });
+  draw([80, 60], [200, 200]);
+  await userEvent.type(note(1), 'For my eyes');
+  unmount();
+  await open({ atoms, account: 'ben' });
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
+it('changes nothing while the marks are on their way', async () => {
+  let arrive: (answer: { markupId: string }) => void = () => undefined;
+  save.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  await open();
+  draw([80, 60], [200, 200]);
+  await userEvent.type(note(1), 'Bigger');
+  await press('Add to message');
+  await waitFor(() => expect(note(1)).toHaveAttribute('readonly'));
+  await userEvent.type(note(1), ' and red');
+  await press('Remove mark 1');
+  await press('Undo');
+  draw([300, 60], [400, 200]);
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  expect(note(1)).toHaveValue('Bigger');
+  await act(async () => arrive({ markupId: 'mk_0123456789abcdef' }));
+  await waitFor(() => expect(onAsk).toHaveBeenCalledTimes(1));
+  expect(onAsk.mock.calls[0][0]).toContain('1. Bigger\n');
+});
+
+it('can be changed again when sending has failed', async () => {
+  save.mockRejectedValueOnce(new Error('offline'));
+  await open();
+  draw([80, 60], [200, 200]);
+  await press('Add to message');
+  await waitFor(() => expect(note(1)).not.toHaveAttribute('readonly'));
+  await userEvent.type(note(1), 'Bigger');
+  expect(note(1)).toHaveValue('Bigger');
+});
+
 it('takes the page out of reach while drawing, and gives it back for the hand', async () => {
   const { unmount } = await open();
   expect(fit).toHaveBeenLastCalledWith({ width: 800, height: 600, scale: 1, isInert: true });
@@ -254,12 +301,17 @@ it('moves the marks with the page, and hides them until it stands still', async 
   expect(badge()?.getAttribute('transform')).toMatch(/^translate\(400 200(\.0+\d)?\)$/);
 });
 
-it('works on a picture, which cannot say what it shows', async () => {
+it('works on a text or a picture, which is scrolled before the first mark', async () => {
   answers = { start: { isPlain: true }, look: { isPlain: true } };
   await open();
-  expect(screen.queryByRole('button', { name: 'Use the page' })).toBeNull();
+  const hand = screen.getByRole('button', { name: 'Use the page' });
+  await userEvent.click(hand);
+  expect(fit).toHaveBeenLastCalledWith(expect.objectContaining({ isInert: false }));
   await press('Point');
   draw([400, 300]);
+  expect(hand).toHaveAttribute('aria-disabled', 'true');
+  await userEvent.click(hand);
+  expect(fit).toHaveBeenLastCalledWith(expect.objectContaining({ isInert: true }));
   await press('Add to message');
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(save.mock.calls[0][2].marks).toEqual([{ type: 'pin', box: [500, 500, 0, 0] }]);

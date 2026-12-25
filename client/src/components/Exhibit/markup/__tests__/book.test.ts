@@ -75,6 +75,11 @@ it('follows the page, and the part in it that scrolls only from inside', () => {
   expect(driftOf(mark('a', corners, drawn), now)).toBe(50);
   const look = { isInPart: true };
   expect(driftOf(mark('a', corners, { ...drawn, look }), now)).toBe(20);
+  const isFixed = true;
+  expect(driftOf(mark('a', corners, { ...drawn, look: { ...look, isFixed } }), now)).toBe(-30);
+  expect(driftOf(mark('a', corners, { ...drawn, look: { isInPart: false, isFixed } }), now)).toBe(
+    0,
+  );
 });
 
 describe('steps of a drawing', () => {

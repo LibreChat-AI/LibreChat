@@ -473,7 +473,9 @@ test('nothing but the layer itself is loaded from its folder, and only on demand
       continue;
     }
     const text = await readFile(full, 'utf8');
-    found.push(...(text.match(/.*['"][^'"]*(?:Exhibit|\.)\/markup\/[^'"]*['"].*/g) ?? []));
+    const lines = text.match(/.*['"][^'"]*(?:Exhibit|\.)\/markup\/[^'"]*['"].*/g) ?? [];
+    /** A type loads nothing. */
+    found.push(...lines.filter((line) => !line.startsWith('import type ')));
   }
   assert.deepEqual(found, ["const Layer = lazyWithRecovery(() => import('./markup/Layer'));"]);
 });

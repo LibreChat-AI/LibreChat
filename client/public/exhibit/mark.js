@@ -7,6 +7,8 @@
   const MAX_TEXT = 80;
   const MAX_INSIDE = 6;
   const MAX_PLACES = 50;
+  /** Among more elements than this, it is not counted how many look the same. */
+  const MAX_ALIKE = 1_000;
   const QUIET_MS = 150;
   /** Smaller than this part of the page, a mark stands for a point. */
   const SPOT = 0.0004;
@@ -37,9 +39,11 @@
   };
   /** Three buttons can all say "Order". Compares what is in the page's source, not what was typed. */
   const orderOf = (node) => {
-    const same = [...document.getElementsByTagName(node.localName)].filter(
-      ({ textContent }) => textContent === node.textContent,
-    );
+    const all = document.getElementsByTagName(node.localName);
+    if (all.length > MAX_ALIKE) {
+      return '';
+    }
+    const same = [...all].filter(({ textContent }) => textContent === node.textContent);
     return same.length > 1 ? ` (${same.indexOf(node) + 1} of ${same.length})` : '';
   };
   const describe = (node) => {
@@ -88,6 +92,16 @@
     return both / (aw * ah + bw * bh - both || 1);
   };
 
+  /** What keeps an element in its place while the page scrolls, if anything does. */
+  const fixedOf = (node) => {
+    for (let entry = node; entry; entry = entry.parentElement) {
+      if (getComputedStyle(entry).position === 'fixed') {
+        return entry;
+      }
+    }
+    return undefined;
+  };
+
   /** The element that a mark is about, and what lies inside the mark. */
   const look = ({ x = 0, y = 0, width = 0, height = 0 }) => {
     const box = [x, y, width, height];
@@ -124,9 +138,12 @@
     };
     const inside = isSpot ? [] : [...document.body.querySelectorAll(NAMED)].filter(isInside);
     const part = findPart();
+    const fixed = fixedOf(node);
     return {
       ...scrolled(part),
-      isInPart: part !== undefined && middle.includes(part),
+      /** What is fixed over a part does not move with it, but a part in it does. */
+      isInPart: part !== undefined && middle.includes(part) && (!fixed || fixed.contains(part)),
+      isFixed: fixed !== undefined,
       element: describe(node),
       inside: inside.slice(0, MAX_INSIDE).map(describe),
     };
