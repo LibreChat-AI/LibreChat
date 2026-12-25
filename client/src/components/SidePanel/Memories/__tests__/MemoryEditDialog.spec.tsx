@@ -5,6 +5,8 @@ import MemoryEditDialog from '../MemoryEditDialog';
 const mockUpdateMemory = jest.fn();
 const mockShowToast = jest.fn();
 let mockMemories: TUserMemory[] = [];
+let mockTotalTokens = 12;
+let mockTokenLimit = 10000;
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -20,8 +22,8 @@ jest.mock('~/data-provider', () => ({
   useMemoriesQuery: () => ({
     data: {
       memories: mockMemories,
-      totalTokens: 12,
-      tokenLimit: 10000,
+      totalTokens: mockTotalTokens,
+      tokenLimit: mockTokenLimit,
     },
   }),
 }));
@@ -38,6 +40,8 @@ describe('MemoryEditDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockMemories = [];
+    mockTotalTokens = 12;
+    mockTokenLimit = 10000;
   });
 
   it('allows editing and saving a memory whose key contains digits', () => {
@@ -112,5 +116,66 @@ describe('MemoryEditDialog', () => {
       value: 'Existing value.',
       agentId: undefined,
     });
+  });
+
+  it('caps usage at 100% without Infinity or negative percentages when a pool is over the limit', () => {
+    const edited: TUserMemory = {
+      _id: 'mem-1',
+      key: 'preferred_style',
+      value: 'Concise summaries.',
+      updated_at: '2026-12-05T12:00:00.000Z',
+      tokenCount: 60,
+    };
+    const other: TUserMemory = {
+      _id: 'mem-2',
+      key: 'archived_context',
+      value: 'Archived context.',
+      updated_at: '2026-12-05T12:00:00.000Z',
+      tokenCount: 100,
+    };
+    mockTokenLimit = 100;
+    mockTotalTokens = 160;
+    mockMemories = [edited, other];
+
+    render(
+      <MemoryEditDialog memory={edited} open={true} onOpenChange={jest.fn()}>
+        <span />
+      </MemoryEditDialog>,
+    );
+
+    const badge = screen.getByRole('button', { name: /com_ui_usage/ });
+    expect(badge).toHaveTextContent('100% com_ui_used');
+    expect(badge.textContent).not.toContain('Infinity');
+    expect(badge.textContent).not.toContain('-');
+  });
+
+  it('uses the agent pool rather than the personal pool for an agent-scoped memory', () => {
+    const personal: TUserMemory = {
+      _id: 'mem-personal',
+      key: 'personal_notes',
+      value: 'Personal context.',
+      updated_at: '2026-12-05T12:00:00.000Z',
+      tokenCount: 160,
+    };
+    const agentMemory: TUserMemory = {
+      _id: 'mem-agent',
+      agentId: 'agent-1',
+      key: 'release_checklist',
+      value: 'Verify changelog.',
+      updated_at: '2026-12-05T12:00:00.000Z',
+      tokenCount: 25,
+    };
+    mockTokenLimit = 100;
+    mockTotalTokens = 160;
+    mockMemories = [personal, agentMemory];
+
+    render(
+      <MemoryEditDialog memory={agentMemory} open={true} onOpenChange={jest.fn()}>
+        <span />
+      </MemoryEditDialog>,
+    );
+
+    const badge = screen.getByRole('button', { name: /com_ui_usage/ });
+    expect(badge).toHaveTextContent('25% com_ui_used');
   });
 });
