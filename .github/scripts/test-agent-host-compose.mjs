@@ -13,7 +13,20 @@ for (const file of ['docker-compose.yml', 'docker-compose.agent-host.yml']) {
   copyFileSync(join(root, file), join(fixture, file));
 }
 copyFileSync(join(root, 'agent-host.env.example'), join(fixture, '.env.agent-host'));
-const own = { WEB_ONLY: 'web', REDIS_PASSWORD: 'fixture-redis-password' };
+/* What the run process does not start with. */
+const [, names] = readFileSync(join(root, 'packages/api/src/agents/host/secrets.ts'), 'utf8').match(
+  /WEB_SECRETS = \[([^\]]*)\]/,
+);
+const webSecrets = names.match(/\w+/g);
+const own = {
+  WEB_ONLY: 'web',
+  REDIS_PASSWORD: 'fixture-redis-password',
+  ...Object.fromEntries(webSecrets.map((name) => [name, 'web'])),
+};
+const shared = {
+  AGENT_SIGNING_KEY: 'fixture-signing-key',
+  RAG_JWT_SECRET: 'fixture-rag-secret',
+};
 const logins = {
   MONGO_ROOT_PASSWORD: 'fixture-root-password',
   MONGO_APP_PASSWORD: 'fixture-app-password',
@@ -27,6 +40,7 @@ const settings = {
   DOMAIN_CLIENT: 'https://chat.example.com',
   DOMAIN_SERVER: 'https://api.example.com',
   ...own,
+  ...shared,
   ...logins,
 };
 
@@ -71,8 +85,9 @@ const uri = (user, password) =>
   `mongodb://${user}:${password}@mongodb:27017/LibreChat?authSource=admin`;
 assert.equal(api.environment.MONGO_URI, uri('librechat', logins.MONGO_APP_PASSWORD));
 assert.equal(host.environment.MONGO_URI, uri('agent-host', logins.MONGO_AGENT_HOST_PASSWORD));
-assert.equal(host.environment.WEB_ONLY, undefined);
-for (const name of ['DOMAIN_CLIENT', 'DOMAIN_SERVER']) {
+assert.ok(webSecrets.includes('JWT_SECRET'));
+for (const name of ['WEB_ONLY', ...webSecrets]) assert.equal(host.environment[name], undefined);
+for (const name of ['DOMAIN_CLIENT', 'DOMAIN_SERVER', ...Object.keys(shared)]) {
   assert.equal(host.environment[name], settings[name]);
 }
 for (const name of ['MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'AGENT_HOST_TOKEN']) {
@@ -107,7 +122,9 @@ assert.ok(services[new URL(url).hostname] && services[new URL(webUrl).hostname])
 assert.equal(new URL(webUrl).port, String(api.ports[0].target));
 assert.equal(tokenFile, `/run/secrets/${host.secrets[0].source}`);
 
-for (const name of [...Object.keys(logins), 'REDIS_PASSWORD']) {
+assert.equal(services.rag_api.environment.RAG_JWT_SECRET, shared.RAG_JWT_SECRET);
+
+for (const name of [...Object.keys(logins), ...Object.keys(shared), 'REDIS_PASSWORD']) {
   assert.throws(() => configuration({ [name]: '' }), new RegExp(name));
 }
 console.log('Agent host Compose files: OK');

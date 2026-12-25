@@ -30,10 +30,23 @@ const objects = (...values) => yaml.loadAll(render(...values)).filter(Boolean);
 const find = (docs, kind, name) =>
   docs.find((doc) => doc.kind === kind && doc.metadata.name === name);
 
+/* What the run process does not start with. */
+const [, names] = readFileSync(
+  join(chart, '../../packages/api/src/agents/host/secrets.ts'),
+  'utf8',
+).match(/WEB_SECRETS = \[([^\]]*)\]/);
+const webSecrets = names.match(/\w+/g);
+assert.ok(webSecrets.includes('JWT_SECRET'));
+
 const config = (host) => yaml.dump({ endpoints: { agents: { host } } });
 const on = {
   librechat: {
-    configEnv: { APP_TITLE: 'Chat', JWT_SECRET: 'web', OPENID_ISSUER: 'web', PORT: '1' },
+    configEnv: {
+      APP_TITLE: 'Chat',
+      OPENID_ISSUER: 'web',
+      PORT: '1',
+      ...Object.fromEntries(webSecrets.map((name) => [name, 'web'])),
+    },
     imageVolume: { enabled: false },
     configYamlContent: config({
       url: `http://${HOST}:3081`,

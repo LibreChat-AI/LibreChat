@@ -153,7 +153,15 @@ What each process gets:
 | `librechat.yaml` and the token of `agentHost.tokenSecret` | yes | yes |
 | ServiceAccount | the chart's | its own, without an API token |
 
-The run process still needs the values of `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET` and `JWT_REFRESH_SECRET` that the web process uses. Both database logins can read and write the whole LibreChat database.
+Both processes need the same values of these:
+
+| Variable | Where it comes from |
+| --- | --- |
+| `CREDS_KEY`, `CREDS_IV` | The web process's Secret |
+| `AGENT_SIGNING_KEY` | New: `openssl rand -hex 32`. It signs what a run hands out and the web process checks later, such as the sign-in links of actions |
+| `RAG_JWT_SECRET` | New: `openssl rand -hex 32`. Only with a RAG API, which needs the same value and has to be [v0.10.0](https://github.com/LibreChat-AI/rag-api/releases/tag/v0.10.0) or later |
+
+The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `OPENID_CLIENT_SECRET` or `EMAIL_PASSWORD`. Both database logins can read and write the whole LibreChat database.
 
 Setup:
 
@@ -164,14 +172,15 @@ Setup:
    db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: [{ role: "readWrite", db: "LibreChat" }] })
    ```
 
-3. Create the two Secrets. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), the four values above, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers, tools or event sources, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
+3. Add `AGENT_SIGNING_KEY`, and `RAG_JWT_SECRET` with a RAG API, to the Secret of the web process. For the RAG API of this chart, also put `RAG_JWT_SECRET` in the Secret that `librechat-rag-api.rag.existingSecret` names. If that API has been running without a signing key, first read [Turning on `RAG_JWT_SECRET`](https://github.com/LibreChat-AI/rag-api#turning-on-rag_jwt_secret).
+4. Create the two Secrets of the run process. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), the shared values above, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers, tools or event sources, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
 
    ```
    kubectl create secret generic librechat-agent-host --from-env-file=run.env
    openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic librechat-agent-host-token --from-file=token=/dev/stdin
    ```
 
-4. Set the values. If `DOMAIN_CLIENT`, `DOMAIN_SERVER` or another setting that runs use comes from `global.librechat.env` or the web process's Secret instead of `librechat.configEnv`, add it to `agentHost.configEnv`. The chart names the address of each process when the block in `librechat.yaml` is missing:
+5. Set the values. If `DOMAIN_CLIENT`, `DOMAIN_SERVER` or another setting that runs use comes from `global.librechat.env` or the web process's Secret instead of `librechat.configEnv`, add it to `agentHost.configEnv`. The chart names the address of each process when the block in `librechat.yaml` is missing:
 
    ```yaml
    agentHost:
