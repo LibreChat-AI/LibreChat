@@ -239,6 +239,21 @@ describe('Slack answer rendering', () => {
     expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(39000);
   });
 
+  it('says what an answer went without once when the cut keeps the end of its text', () => {
+    const view = run();
+    /** Long enough that only the footer does not fit beside the answer and its note. */
+    view.snapshot!.text = 'answer '.repeat(5540);
+    view.snapshot!.toolsLeftOut = 'tool_unavailable';
+    view.snapshot!.usage = {
+      inputTokens: 123456789,
+      outputTokens: 123456789,
+      totalTokens: 246913578,
+    };
+    const [part] = makeSlackPlan(view, false, 1, { telemetryFooter: true }).parts;
+    expect(part.text).toContain('Reply shortened');
+    expect(part.text.split('I answered without a tool server')).toHaveLength(2);
+  });
+
   it('reflows rich blocks and explicitly bounds oversized required output under a reduced budget', () => {
     const view = run();
     view.snapshot!.text = 'answer '.repeat(15000);

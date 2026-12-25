@@ -240,6 +240,17 @@ function backgroundFailure(error: unknown, message: string): ResponseError {
   return { type: 'server_error', code: 'execution_failed', message };
 }
 
+const UNEXPLAINED_FAILURE = 'The Agent could not complete this request.';
+
+/** What a failed run is stored with. It has to end whatever the error is like to read. */
+function storedFailure(error: unknown, describe: (error: unknown) => string): ResponseError {
+  try {
+    return backgroundFailure(error, describe(error));
+  } catch {
+    return { type: 'server_error', code: 'execution_failed', message: UNEXPLAINED_FAILURE };
+  }
+}
+
 /** Ends the stored response of a worker request refused before its run was enrolled. Nothing else
  *  would: the queue stops delivering it, and its owner would wait for it until it expires. */
 export async function retireWorkerResponse(
@@ -555,7 +566,7 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled ? null : backgroundFailure(error, continuation.describeFailure(error)),
+            error: cancelled ? null : storedFailure(error, continuation.describeFailure),
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
@@ -582,7 +593,7 @@ export function createResponseExecutionRuntime(
               error: {
                 type: 'server_error',
                 code: 'execution_failed',
-                message: 'The Agent could not complete this request.',
+                message: UNEXPLAINED_FAILURE,
               },
             };
 
@@ -592,7 +603,13 @@ export function createResponseExecutionRuntime(
             getAgentApiKeyById &&
             (await isRunOfPerson(req, { getAgentApiKeyById }).catch(() => false))
           ) {
-            const reason = continuation.failureReason?.(error);
+            /** The run has to end whatever the error is like, or nothing is answered. */
+            let reason: ChannelRunFailureCode | undefined;
+            try {
+              reason = continuation.failureReason?.(error);
+            } catch {
+              reason = undefined;
+            }
             const runId = admission.record.requestKey.slice(CHANNEL_PREFIX.length);
             logger.warn('[Channels] A run failed', {
               runId,

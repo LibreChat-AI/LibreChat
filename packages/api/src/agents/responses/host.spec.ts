@@ -2178,13 +2178,21 @@ describe('a stopped run keeps its output', () => {
     expect(await rows()).toEqual([]);
   });
 
+  const empty = () => new AgentRunBalanceError();
   it.each([
-    ['a channel run', 'channel:0123456789abcdef', 'channel_run', 'insufficient_quota'],
-    ['a run with an ordinary key', 'channel:0123456789abcdef', undefined, undefined],
-    ['another caller’s run', 'caller-key', undefined, undefined],
+    ['a channel run', 'channel:0123456789abcdef', 'channel_run', empty, 'insufficient_quota'],
+    ['a run with an ordinary key', 'channel:0123456789abcdef', undefined, empty, undefined],
+    ['another caller’s run', 'caller-key', undefined, empty, undefined],
+    [
+      'a channel run whose error has no text to read',
+      'channel:0123456789abcdef',
+      'channel_run',
+      () => Object.assign(new Error(), { message: 42 }),
+      undefined,
+    ],
   ] as const)(
     'stores why %s failed only where a channel words it',
-    async (_case, name, kind, reason) => {
+    async (_case, name, kind, thrown, reason) => {
       const f = await fixture();
       const read = db.getAgentApiKeyById;
       if (kind)
@@ -2193,7 +2201,7 @@ describe('a stopped run keeps its output', () => {
           return key && { ...key, binding: { kind, id: 'channel/run' } };
         });
       f.setGenerate(async () => {
-        throw new AgentRunBalanceError();
+        throw thrown();
       });
       const created = await f.client
         .post('/api/agents/v1/responses')

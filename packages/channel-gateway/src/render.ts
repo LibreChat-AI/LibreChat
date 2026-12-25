@@ -1170,6 +1170,14 @@ export function privateReason(
   };
 }
 
+/** The value without the last occurrence of each line that was added to it. */
+function without(value: string, lines: readonly (string | false | undefined)[]): string {
+  return lines.reduce<string>((text, line) => {
+    const at = line ? text.lastIndexOf(line) : -1;
+    return line && at >= 0 ? text.slice(0, at) + text.slice(at + line.length) : text;
+  }, value);
+}
+
 /** What follows an answer about what it could not include. */
 function notices(run: ChannelRunView, appTitle: string): string {
   return [
@@ -1262,13 +1270,16 @@ export function makeSlackPlan(
       showContinue && continueUrl
         ? `\n\n<${escapeSlackText(continueUrl)}|${escapeSlackText(label)}>`
         : '';
+    /** Said once, at the end of what is kept: the cut is made in the text without it. */
+    const closing = (ending ? `\n\n${ending}` : '') + notice;
+    const written = without(plainBeforeContinue, [notice, ending && `\n\n${ending}`]);
     const shortNotice =
-      (ending ? `\n\n${ending}` : '') +
-      notice +
       '\n\nReply shortened to fit this channel’s delivery limit.' +
       (showContinue ? '' : ' The full answer remains in the saved execution.');
-    const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
-    const plain = plainChunks(plainBeforeContinue, chunkLimit - reserved);
+    const reserved =
+      Buffer.byteLength(escapeSlackText(closing + shortNotice)) +
+      Buffer.byteLength(continueFallback);
+    const plain = plainChunks(written, chunkLimit - reserved);
     let selected = plain;
     if (plain.length > budget) {
       const file =
@@ -1276,9 +1287,9 @@ export function makeSlackPlan(
         snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
       // The file that makes up for the cut text, and its status line, need two parts of their own.
       selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
-      selected[selected.length - 1] += shortNotice;
+      selected[selected.length - 1] += closing + shortNotice;
       lossy = true;
-    }
+    } else selected[selected.length - 1] += closing;
     messages = selected.map(plainMessage);
     if (showContinue && continueUrl) {
       const last = messages[messages.length - 1];

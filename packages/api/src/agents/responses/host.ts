@@ -37,10 +37,10 @@ import { createBackgroundResponseWorkerAuth, getBackgroundResponseWorkerRecord }
 import { createBackgroundResponseTransport, createResponseResumeTransport } from './transport';
 import { resolveImportRetentionFields, isTemporaryRecord } from '~/conversations/retention';
 import { createBackgroundResponseQueue, createResponseResumeQueue } from './queue';
+import { createBackgroundResponseHttpHandlers, publicResponse } from './http';
 import { createBackgroundResponseAuthorityResolver } from './authority';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
-import { createBackgroundResponseHttpHandlers } from './http';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveResponseContinuation } from './persistence';
 import { unsupportedResponsesOutput } from './admission';
@@ -409,7 +409,7 @@ export function createBackgroundResponsesHost(
           req.params.id,
         );
         if (!result.ok) return void res.status(result.status).json({ error: result.code });
-        res.json(result.response);
+        res.json(publicResponse(result.response));
       } catch (error) {
         deps.onError(error);
         res.status(503).json({ error: 'response_service_unavailable' });

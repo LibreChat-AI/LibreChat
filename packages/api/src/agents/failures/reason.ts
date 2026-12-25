@@ -44,6 +44,7 @@ const TYPED_FAILURES: ReadonlyMap<string, ChannelRunFailureCode> = new Map<
 function typedFailure(error: unknown): ChannelRunFailureCode | undefined {
   if (!(error instanceof Error)) return undefined;
   const { message } = error;
+  if (typeof message !== 'string') return undefined;
   const bare = TYPED_FAILURES.get(message);
   if (bare || !message.startsWith('{')) return bare;
   try {
