@@ -212,8 +212,8 @@ describe('EditMessage', () => {
         }),
         expect.objectContaining({
           overrideFiles: message.files ?? [],
-          overrideManualSkills: message.manualSkills,
-          overrideQuotes: message.quotes,
+          overrideManualSkills: message.manualSkills ?? [],
+          overrideQuotes: message.quotes ?? [],
         }),
       ),
     );

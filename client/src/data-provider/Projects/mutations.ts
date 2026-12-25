@@ -1,8 +1,8 @@
 import { useCallback } from 'react';
 import { useRecoilCallback } from 'recoil';
 import { useToastContext } from '@librechat/client';
-import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
 import type {
   TChatProject,
   TConversation,
@@ -11,6 +11,7 @@ import type {
   TUpdateChatProjectRequest,
   TAssignConversationToProjectRequest,
   TAssignConversationToProjectResponse,
+  TMessage,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationResult } from '@tanstack/react-query';
 import { enqueue, updateConvoInAllQueries, invalidateConversationLists } from '~/utils';
@@ -52,19 +53,19 @@ export const useUpdateProjectMutation = (): UseMutationResult<
 };
 
 /** Takes the open chat out of a project in this tab; the server has done so for the stored chats. */
-const useClearActiveProject = (): ((projectId: string) => Promise<boolean>) =>
+const useClearActiveProject = (): ((projectId: string) => Promise<string | null>) =>
   useRecoilCallback(
     ({ snapshot, set }) =>
       async (projectId: string) => {
         const conversation = await snapshot.getPromise(store.conversationByIndex(0));
         if (!conversation?.conversationId || conversation.chatProjectId !== projectId) {
-          return false;
+          return null;
         }
         set(store.updateConversationSelector(conversation.conversationId), {
           ...conversation,
           chatProjectId: null,
         });
-        return true;
+        return conversation.conversationId;
       },
     [],
   );
@@ -81,7 +82,13 @@ export const useLostProject = (): ((projectId: string) => void) => {
         if (!cleared) {
           return;
         }
-        showToast({ message: localize('com_ui_project_access_lost'), status: 'info' });
+        /** An unsent turn in a chat that was never saved is in no list, and says why on its own. */
+        const unsent =
+          cleared === Constants.NEW_CONVO &&
+          !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, cleared])?.length;
+        if (!unsent) {
+          showToast({ message: localize('com_ui_project_access_lost'), status: 'info' });
+        }
         queryClient.invalidateQueries([QueryKeys.projects]);
         invalidateConversationLists(queryClient);
         queryClient.invalidateQueries([QueryKeys.pinnedConversations]);

@@ -1,3 +1,4 @@
+import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { TAskFunction, TRegenerateFunction } from './types';
 
@@ -16,6 +17,23 @@ export const createRegenerate =
     const parentMessage = messages?.find((element) => element.messageId == parentMessageId);
 
     if (parentMessage && parentMessage.isCreatedByUser) {
+      /** A message still without a conversation id was refused as a chat's first send: nothing
+       *  holds it server-side, so a regenerate would answer no message. It is sent again. */
+      const { conversationId } = parentMessage;
+      if (!conversationId || conversationId === Constants.NEW_CONVO) {
+        ask(
+          { text: parentMessage.text, parentMessageId: Constants.NO_PARENT as string },
+          {
+            addedConvo: options?.addedConvo ?? undefined,
+            /** Everything comes from the message, so nothing staged for the next one is spent. */
+            overrideFiles: parentMessage.files ?? [],
+            overrideQuotes: parentMessage.quotes ?? [],
+            overrideManualSkills: parentMessage.manualSkills ?? [],
+            overrideReasoning: parentMessage.reasoningOverride ?? null,
+          },
+        );
+        return;
+      }
       ask(
         { ...parentMessage },
         {
