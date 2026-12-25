@@ -5,6 +5,7 @@ export * from './authMethod';
 export * from './openid';
 export * from './saml';
 export * from './ldap';
+export * from './starttls';
 export * from './social';
 export * from './provision';
 export * from './proxy';
