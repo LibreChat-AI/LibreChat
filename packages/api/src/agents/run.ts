@@ -276,9 +276,9 @@ import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
-import { countSubagents } from '~/insights/tools';
 import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
+import { reportCauses } from '~/insights/tools';
 import { skillPrimeBody } from './skills';
 
 /** Expected shape of JSON tool search results */
@@ -5316,7 +5316,7 @@ export async function createRun({
       ),
     };
   }
-  runHandlers = countSubagents(runHandlers, toolHandler, signal);
+  runHandlers = reportCauses(runHandlers, toolHandler, signal);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

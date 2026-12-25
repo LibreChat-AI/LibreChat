@@ -685,6 +685,7 @@ const ARTIFACT_CALL_FIELDS = [
   'progress',
   'runStepStatus',
   'runStepDurationMs',
+  'cause',
 ] as const;
 
 function pickFields(source: Record<string, unknown>): Record<string, unknown> {

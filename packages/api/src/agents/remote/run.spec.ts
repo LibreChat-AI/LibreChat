@@ -682,7 +682,9 @@ describe('createRemoteRun', () => {
     customHandlers?.[GraphEvents.ON_RUN_STEP_CLOSED]?.handle(GraphEvents.ON_RUN_STEP_CLOSED, {
       id: 'step-tool-1',
       status: 'failed',
+      cause: 'empty',
     } as never);
+    expect([...run.readCauses()]).toEqual([['tc-1', 'empty']]);
     expect(snapshots[snapshots.length - 1]).toEqual([
       { id: 'tc-1', name: 'query_logs', status: 'complete' },
       { id: 'tc-2', name: 'fetch_metrics', status: 'error' },

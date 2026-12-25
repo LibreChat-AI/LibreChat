@@ -59,6 +59,12 @@ import {
   loadForegroundResponseHistory,
 } from '../responses/foreground';
 import {
+  responseCauses,
+  responseSummary,
+  responseSubagents,
+  responseContextMeta,
+} from '../responses/types';
+import {
   emitResponseCreated,
   createResponseTracker,
   emitResponseInProgress,
@@ -73,7 +79,6 @@ import {
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
-import { responseContextMeta, responseSubagents, responseSummary } from '../responses/types';
 import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -892,7 +897,7 @@ export async function runRemoteResponse(
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute, readSummary, readContextMeta } = await helpers.createRemoteRun(
+        const { run, execute, ...answer } = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
@@ -927,12 +932,18 @@ export async function runRemoteResponse(
           services,
         );
         const ending = await execute();
-        return { run, ending, summary: readSummary(), contextMeta: readContextMeta() };
+        return {
+          run,
+          ending,
+          causes: answer.readCauses(),
+          summary: answer.readSummary(),
+          contextMeta: answer.readContextMeta(),
+        };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        { run, summary, contextMeta }: Awaited<ReturnType<typeof runGraph>>,
+        { run, causes, summary, contextMeta }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
         { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -944,6 +955,7 @@ export async function runRemoteResponse(
             execution,
             response: {
               ...response,
+              ...(causes.size > 0 && { [responseCauses]: causes }),
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),

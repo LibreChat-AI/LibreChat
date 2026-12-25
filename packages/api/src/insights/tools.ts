@@ -22,8 +22,14 @@ const EMPTY_VALUES = new Set(['', '[]', '{}', 'null', '(No response)']);
 /** What our own search tools write when they found nothing. */
 const NOTHING_FOUND: Record<string, RegExp | undefined> = {
   [Tools.file_search]: /^No results found\b/,
+  [Tools.web_search]: /^\s*$/,
   [SEARCH_WORKSPACE_TOOL_NAME]: /^No matches found\./,
   [SdkConstants.TOOL_SEARCH]: /^\{\s*"found": 0,|^No tools (?:matched|available to search)\b/m,
+};
+/** How the SDK's search tools say in an ordinary answer that they failed. */
+const SEARCH_FAILED: Record<string, RegExp | undefined> = {
+  [Tools.web_search]: /^Search failed: /,
+  [SdkConstants.TOOL_SEARCH]: /^Tool search failed: /,
 };
 /** The start of a text holds every sign looked for, so a long one is never scanned whole. */
 const HEAD = 2_000;
@@ -81,13 +87,24 @@ function successCause(
   if (isMemoryTool(name) && typeof content === 'string' && isMemoryFailureOutput(name, content)) {
     return 'failed';
   }
+  const head = typeof content === 'string' ? content.slice(0, HEAD) : undefined;
+  if (head != null && SEARCH_FAILED[name]?.test(head)) return textCause(head);
   // A search that found nothing may still describe itself in an artifact.
-  const nothing = typeof content === 'string' && NOTHING_FOUND[name]?.test(content.slice(0, HEAD));
+  const nothing = head != null && NOTHING_FOUND[name]?.test(head);
   return nothing || (artifact == null && isEmpty(content)) ? 'empty' : undefined;
+}
+
+/** Why the calls of a run gave no result, by the step of each call, until that step closes. */
+type Causes = Map<string, ToolCause | undefined>;
+
+/** A step shows one call, so one that made several keeps no cause. */
+function keep(causes: Causes, stepId: string | undefined, cause: ToolCause | undefined): void {
+  if (stepId) causes.set(stepId, causes.has(stepId) ? undefined : cause);
 }
 
 interface Call {
   name: string;
+  stepId?: string;
   at: Date;
   known: boolean;
   started: boolean;
@@ -97,22 +114,26 @@ interface Call {
   reported: boolean;
 }
 
-export type CallUsage = NonNullable<ReturnType<typeof createCallUsage>>;
+/** What is known of the calls of one run. `usage` is absent while usage is not recorded. */
+export interface CallTrack {
+  causes: Causes;
+  usage?: TurnUsage;
+}
 
 /**
- * Counts how each tool call of one batch ended. Only the tool's name and a fixed cause leave this
- * function, never output, arguments or messages. Absent while usage is not recorded.
+ * Finds out how each tool call of one batch ended, for the chat and for the usage counts. Only the
+ * tool's name and a fixed cause leave this function, never output, arguments or messages.
  */
-export function createCallUsage(
-  usage: TurnUsage | undefined,
+export function trackCalls(
+  { causes, usage }: CallTrack,
   requests: readonly ToolCallRequest[],
   signal?: AbortSignal,
 ) {
-  if (!usage) return;
   const calls = new Map<string, Call>();
-  for (const { id, name } of requests) {
+  for (const { id, name, stepId } of requests) {
     calls.set(id, {
       name,
+      stepId,
       at: new Date(),
       known: false,
       started: false,
@@ -141,7 +162,9 @@ export function createCallUsage(
     const call = calls.get(result.toolCallId);
     if (!call || call.reported || call.name === Constants.CHECK_BACKGROUND_TASK) return;
     call.reported = true;
-    usage.tool(call.known ? call.name : UNKNOWN_TOOL, cause(call, result));
+    const found = cause(call, result);
+    keep(causes, call.stepId, found);
+    usage?.tool(call.known ? call.name : UNKNOWN_TOOL, found);
   };
 
   return {
@@ -173,7 +196,7 @@ export function createCallUsage(
       source: () => 'manual' | 'timeout' | 'shutdown' | undefined,
     ): void {
       const call = calls.get(id);
-      if (!call) return;
+      if (!call || !usage) return;
       const { name, at } = call;
       const end = (found?: ToolCause) => usage.settle(name, found, at);
       void execution.then(
@@ -192,11 +215,11 @@ export function createCallUsage(
   };
 }
 
-const usages = new WeakMap<EventHandler, TurnUsage>();
+const tracks = new WeakMap<EventHandler, CallTrack>();
 
-/** Lets the run find the recorder of its tool handler, for calls the SDK runs itself. */
-export function bindToolUsage(handler: EventHandler, usage: TurnUsage | undefined): void {
-  if (usage) usages.set(handler, usage);
+/** Lets the run find what its tool handler learned about the calls. */
+export function bindCallTrack(handler: EventHandler, track: CallTrack): void {
+  tracks.set(handler, track);
 }
 
 const NOT_STARTED =
@@ -221,7 +244,7 @@ type Handlers = Record<string, EventHandler>;
 
 function isCompletedStep(
   data: unknown,
-): data is { result: { tool_call: { name?: string; output?: unknown } } } {
+): data is { result: { id?: string; tool_call: { name?: string; output?: unknown } } } {
   if (data == null || typeof data !== 'object' || !('result' in data)) return false;
   const { result } = data;
   return (
@@ -229,47 +252,71 @@ function isCompletedStep(
   );
 }
 
-/** The SDK runs a `subagent` call itself, so its result is seen only when its step completes. */
-export function countSubagents(
+function isClosedStep(data: unknown): data is { id: string } {
+  return data != null && typeof data === 'object' && 'id' in data && typeof data.id === 'string';
+}
+
+/**
+ * Adds the cause of a call to the event that closes its step, which the chat, a stored message and
+ * the Agents API all read. The SDK runs a `subagent` call itself, so how that one ended is seen
+ * only when its step completes.
+ */
+export function reportCauses(
   handlers: Handlers | undefined,
   execute: EventHandler | undefined,
   signal?: AbortSignal,
 ): Handlers | undefined {
-  const usage = execute && usages.get(execute);
-  if (!handlers || !usage) return handlers;
+  const track = execute && tracks.get(execute);
+  if (!handlers || !track) return handlers;
+  const { causes, usage } = track;
 
-  const count = (data: unknown): void => {
+  const complete = (data: unknown): void => {
     if (!isCompletedStep(data)) return;
-    const { name, output: answer } = data.result.tool_call;
+    const { id, tool_call } = data.result;
+    const { name, output: answer } = tool_call;
     if (name !== Constants.SUBAGENT) return;
     const output = String(answer ?? '');
     // A declined call was never made.
     if (output.startsWith('Blocked: ')) return;
-    usage.tool(
-      name,
-      signal && isStopped(output, signal) ? abortCause(signal) : subagentCause(output),
-    );
+    const cause = signal && isStopped(output, signal) ? abortCause(signal) : subagentCause(output);
+    keep(causes, id, cause);
+    usage?.tool(name, cause);
   };
-  const counted = { ...handlers };
+  const close = <T>(data: T): T => {
+    if (!isClosedStep(data)) return data;
+    const cause = causes.get(data.id);
+    causes.delete(data.id);
+    return cause ? { ...data, cause } : data;
+  };
+  const reporting = { ...handlers };
   const completed = handlers[GraphEvents.ON_RUN_STEP_COMPLETED];
   if (completed) {
-    counted[GraphEvents.ON_RUN_STEP_COMPLETED] = {
+    reporting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
       handle(event, data, metadata, graph) {
-        count(data);
+        complete(data);
         return completed.handle(event, data, metadata, graph);
       },
     };
   }
+  const closed = handlers[GraphEvents.ON_RUN_STEP_CLOSED];
+  if (closed) {
+    reporting[GraphEvents.ON_RUN_STEP_CLOSED] = {
+      handle: (event, data, metadata, graph) => closed.handle(event, close(data), metadata, graph),
+    };
+  }
   const update = handlers[GraphEvents.ON_SUBAGENT_UPDATE];
   if (update) {
-    counted[GraphEvents.ON_SUBAGENT_UPDATE] = {
+    reporting[GraphEvents.ON_SUBAGENT_UPDATE] = {
       handle(event, data, metadata, graph) {
-        if (data && 'phase' in data && data.phase === 'run_step_completed') count(data.data);
-        return update.handle(event, data, metadata, graph);
+        if (!data || !('phase' in data)) return update.handle(event, data, metadata, graph);
+        if (data.phase === 'run_step_completed') complete(data.data);
+        const step = data.phase === 'run_step_closed' ? close(data.data) : data.data;
+        const seen = step === data.data ? data : { ...data, data: step };
+        return update.handle(event, seen, metadata, graph);
       },
     };
   }
-  return counted;
+  return reporting;
 }
 
 /** The end of a background subagent, whose call was counted when it was sent. */

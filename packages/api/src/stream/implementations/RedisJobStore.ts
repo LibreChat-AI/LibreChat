@@ -11,8 +11,8 @@ import {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
+import type { Agents, ToolCause } from 'librechat-data-provider';
 import type { StandardGraph } from '@librechat/agents';
-import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type {
   FixedResumeOutcome,
@@ -5145,6 +5145,7 @@ export class RedisJobStore implements IJobStoreV2 {
           status?: Agents.RunStepClosedStatus;
           created_at?: number;
           closed_at?: number;
+          cause?: ToolCause;
         };
         const index = closed.id != null ? replayedStepIndices.get(closed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
