@@ -89,7 +89,7 @@ export default function ExportModal({
           <div className="flex w-full flex-col items-center gap-6">
             <div className="grid w-full gap-6 sm:grid-cols-2">
               <div className="col-span-1 flex flex-col items-start justify-start gap-2">
-                <Label htmlFor="filename" className="text-start text-sm font-medium">
+                <Label variant="field" htmlFor="filename" className="text-start">
                   {localize('com_nav_export_filename')}
                 </Label>
                 <Input
@@ -100,7 +100,7 @@ export default function ExportModal({
                 />
               </div>
               <div className="col-span-1 flex w-full flex-col items-start justify-start gap-2">
-                <Label htmlFor="type" className="text-start text-sm font-medium">
+                <Label variant="field" htmlFor="type" className="text-start">
                   {localize('com_nav_export_type')}
                 </Label>
                 <Dropdown

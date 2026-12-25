@@ -198,6 +198,7 @@ export default function HandoffDialog({
             </Button>
           ) : (
             <Button
+              variant="submit"
               onClick={review ? submit : preview}
               disabled={
                 busy || storageError || (!review && (!selected || !input.trim() || !lineage))
@@ -275,7 +276,9 @@ export default function HandoffDialog({
             )}
             {!saved && !review && lineage && (
               <>
-                <Label htmlFor={`${id}-target`}>{localize('com_ui_handoff_target')}</Label>
+                <Label variant="field" htmlFor={`${id}-target`}>
+                  {localize('com_ui_handoff_target')}
+                </Label>
                 <select
                   className={fieldBase}
                   id={`${id}-target`}
@@ -301,7 +304,9 @@ export default function HandoffDialog({
                 {agents.isError && (
                   <p role="alert">{localize('com_ui_handoff_agents_unavailable')}</p>
                 )}
-                <Label htmlFor={`${id}-input`}>{localize('com_ui_handoff_input')}</Label>
+                <Label variant="field" htmlFor={`${id}-input`}>
+                  {localize('com_ui_handoff_input')}
+                </Label>
                 <Textarea
                   id={`${id}-input`}
                   value={input}

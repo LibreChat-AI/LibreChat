@@ -1,6 +1,5 @@
 import React, { useCallback, useState, useRef } from 'react';
 import { useSetRecoilState } from 'recoil';
-import { SmartphoneIcon } from 'lucide-react';
 import { isTwoFactorPolicyProvider } from 'librechat-data-provider';
 import {
   OGDialog,
@@ -59,7 +58,7 @@ const TwoFactorAuthentication: React.FC = () => {
   const { mutate: disable2FAMutate, isLoading: isDisabling } = useDisableTwoFactorMutation();
 
   const steps = [
-    localize('com_ui_2fa_setup'),
+    localize('com_ui_2fa_step_start'),
     localize('com_ui_2fa_scan_qr'),
     localize('com_ui_verify'),
     localize('com_ui_backup_codes'),
@@ -257,8 +256,7 @@ const TwoFactorAuthentication: React.FC = () => {
       <OGDialogContent className="w-11/12 max-w-lg">
         <div id="two-factor-authentication-dialog" className="space-y-6">
           <OGDialogHeader>
-            <OGDialogTitle className="mb-2 flex items-center gap-3 text-2xl font-bold">
-              <SmartphoneIcon className="text-text-primary h-6 w-6" aria-hidden="true" />
+            <OGDialogTitle>
               {user?.twoFactorEnabled
                 ? localize('com_ui_2fa_disable')
                 : localize('com_ui_2fa_setup')}

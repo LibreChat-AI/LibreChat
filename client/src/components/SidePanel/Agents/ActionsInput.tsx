@@ -306,9 +306,7 @@ export default function ActionsInput({
       <OGDialog open={isSchemaDialogOpen} onOpenChange={setIsSchemaDialogOpen}>
         <OGDialogContent className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-5xl flex-col gap-3">
           <OGDialogHeader className="space-y-0 pe-10">
-            <OGDialogTitle className="text-start text-sm font-medium">
-              {localize('com_ui_schema')}
-            </OGDialogTitle>
+            <OGDialogTitle className="text-start">{localize('com_ui_schema')}</OGDialogTitle>
             <OGDialogDescription className="sr-only">
               {localize('com_ui_enter_openapi_schema')}
             </OGDialogDescription>

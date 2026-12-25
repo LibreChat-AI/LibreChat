@@ -435,7 +435,7 @@ export default function WorkspaceChannel({
             </p>
             {specific && (
               <div className="space-y-1">
-                <Label htmlFor={`${id}-channel`}>
+                <Label variant="field" htmlFor={`${id}-channel`}>
                   {localize('com_ui_channels_workspace_channel_id')}
                 </Label>
                 <Input

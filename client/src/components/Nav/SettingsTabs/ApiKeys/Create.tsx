@@ -64,7 +64,9 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       <div className="space-y-2">
-        <Label htmlFor="api-key-name">{localize('com_ui_api_key_name')}</Label>
+        <Label variant="field" htmlFor="api-key-name">
+          {localize('com_ui_api_key_name')}
+        </Label>
         <Input
           id="api-key-name"
           ref={inputRef}
@@ -87,7 +89,9 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
         )}
       </div>
       <div className="space-y-2">
-        <Label id="api-key-expiry-label">{localize('com_ui_api_key_expiration')}</Label>
+        <Label variant="field" id="api-key-expiry-label">
+          {localize('com_ui_api_key_expiration')}
+        </Label>
         <Radio
           fullWidth
           wrap

@@ -1,12 +1,18 @@
 import { useRef, useCallback, useState } from 'react';
 import { Upload } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { OGDialog, OGDialogContent, Spinner, useToastContext } from '@librechat/client';
 import {
   megabyte,
   mergeFileConfig,
   fileConfig as defaultFileConfig,
 } from 'librechat-data-provider';
+import {
+  OGDialog,
+  OGDialogContent,
+  OGDialogTitle,
+  Spinner,
+  useToastContext,
+} from '@librechat/client';
 import type { SkillImportFailureReason } from 'librechat-data-provider';
 import type { ImportFailure } from './importFailure';
 import type { TranslationKeys } from '~/hooks';
@@ -171,10 +177,8 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
       }}
     >
       <OGDialogContent className="w-11/12 max-w-lg overflow-hidden">
-        <div className="flex max-h-[85vh] flex-col gap-6 overflow-y-auto p-1 sm:p-2">
-          <h2 className="text-text-primary text-lg font-bold">
-            {localize('com_ui_skill_upload_title')}
-          </h2>
+        <div className="-m-1 flex max-h-[85vh] flex-col gap-6 overflow-y-auto p-1">
+          <OGDialogTitle>{localize('com_ui_skill_upload_title')}</OGDialogTitle>
 
           <div className="flex flex-col gap-3">
             <button
@@ -233,7 +237,7 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
             <div className="text-text-secondary flex flex-col gap-3 text-xs">
               <div>
                 <p className="font-medium">{localize('com_ui_skill_upload_requirements')}</p>
-                <ul className="mt-1 list-inside list-disc">
+                <ul className="mt-1 list-disc ps-4">
                   <li>{localize('com_ui_skill_upload_req_md')}</li>
                   <li>{localize('com_ui_skill_upload_req_zip')}</li>
                   <li>{localize('com_ui_skill_upload_req_size', { 0: displayedSizeLimit })}</li>

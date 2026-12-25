@@ -101,9 +101,7 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
       </div>
       <OGDialogContent className="text-text-primary w-full max-w-lg">
         <OGDialogHeader>
-          <OGDialogTitle className="text-lg font-semibold">
-            {localize('com_ui_authentication')}
-          </OGDialogTitle>
+          <OGDialogTitle>{localize('com_ui_authentication')}</OGDialogTitle>
         </OGDialogHeader>
         <div>
           <span id="auth-method-label" className="sr-only">

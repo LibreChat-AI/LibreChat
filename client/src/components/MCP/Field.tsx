@@ -96,7 +96,7 @@ export default function Field({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
-        <Label htmlFor={id} className="min-w-0 break-words">
+        <Label variant="field" htmlFor={id} className="min-w-0 break-words">
           {field.title}
           {field.optional === true && (
             <span className="text-text-secondary font-normal"> {localize('com_ui_optional')}</span>

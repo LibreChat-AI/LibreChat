@@ -120,7 +120,6 @@ export default function MCPServerDialog({
             }
           }}
           main={<MCPServerForm formHook={formHook} />}
-          footerClassName="sm:justify-between"
           headerAction={
             isEditMode && shouldShowShareButton && server ? (
               <GenericGrantAccessDialog
