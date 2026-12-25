@@ -79,7 +79,7 @@ it('refuses an unsafe origin at actual ticket issuance before persisting a ticke
     revision: 'v1',
     status: 'active',
     type: 'slack',
-    slack: { teamId: 'T1', appId: 'A1' },
+    slack: { teamId: 'T1', appId: 'A1', appIdVerified: true },
   });
   await expect(
     leaf.authority.identity.issue({
@@ -105,7 +105,7 @@ it('issues a ticket to the installed link page using the trusted deployment orig
     revision: 'v1',
     status: 'active',
     type: 'slack',
-    slack: { teamId: 'T1', appId: 'A1' },
+    slack: { teamId: 'T1', appId: 'A1', appIdVerified: true },
   });
   mockIdentityStorage.saveChannelIdentity.mockResolvedValue(true);
   const result = await leaf.authority.identity.issue({
