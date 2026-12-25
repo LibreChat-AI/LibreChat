@@ -6,6 +6,29 @@ import { ConversationImportError } from '~/conversations/import';
 import { ZipBombError } from '~/files/documents/zipSafety';
 import { InvalidExport, parse, read } from './archive';
 
+const MALFORMED_MULTIPART_PATTERNS = [
+  /^Multipart:/i,
+  /^Unexpected end of (?:form|multipart)/i,
+  /^Malformed part header/i,
+  /^Unsupported content type/i,
+  /^Missing Content-Type/i,
+];
+
+function isMalformedMultipartError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  const record = err as Error & { errno?: unknown; status?: unknown; statusCode?: unknown };
+  if (
+    typeof record.errno === 'number' ||
+    typeof record.statusCode === 'number' ||
+    typeof record.status === 'number'
+  ) {
+    return false;
+  }
+  return MALFORMED_MULTIPART_PATTERNS.some((pattern) => pattern.test(err.message));
+}
+
 /** Wraps legacy `/api/convos/import` single-file upload middleware so client upload errors map to 4xx. */
 export function createLegacyImportUploadMiddleware(uploadSingle: RequestHandler): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -20,6 +43,10 @@ export function createLegacyImportUploadMiddleware(uploadSingle: RequestHandler)
           res.status(400).json({ error: 'invalid_request', message: 'Invalid file upload' });
           return;
         }
+      }
+      if (isMalformedMultipartError(err)) {
+        res.status(400).json({ error: 'invalid_request', message: 'Invalid multipart upload' });
+        return;
       }
       if (err) {
         next(err);

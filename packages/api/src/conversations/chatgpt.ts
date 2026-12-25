@@ -267,7 +267,7 @@ export function createChatGptLineage(
       if (walked.has(nodeId) || !node?.message) {
         break;
       }
-      if (!skip(nodeId, node.message)) {
+      if (node.message.author?.role === 'user' || !skip(nodeId, node.message)) {
         break;
       }
       walked.add(nodeId);

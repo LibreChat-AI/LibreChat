@@ -69,6 +69,15 @@ const DEFAULT_ENDPOINT_PREFERENCE: readonly string[] = [
   EModelEndpoint.bedrock,
 ];
 
+const BUILT_IN_IMPORT_ENDPOINTS = new Set<string>(
+  Object.values(EModelEndpoint).filter(
+    (endpoint) =>
+      endpoint !== EModelEndpoint.agents &&
+      endpoint !== EModelEndpoint.custom &&
+      !isRetiredEndpoint(endpoint),
+  ),
+);
+
 export function createImportDefaults({
   getModelsConfig,
   getEndpointsConfig,
@@ -153,23 +162,39 @@ export function createImportDefaults({
     ...user
   }: User & { preferredEndpoint: string }): Promise<ResolvedImportEndpoint> {
     const [models, served] = await Promise.all([loadModels(user), loadEndpoints(user)]);
-    const servedKeys = served != null ? Object.keys(served) : [];
+    const servedLoaded = served != null;
+    const servedKeys = servedLoaded ? Object.keys(served) : [];
     const hasServed = servedKeys.length > 0;
     const isServed = (endpoint: string): boolean =>
-      !hasServed ||
+      !servedLoaded ||
       (Object.prototype.hasOwnProperty.call(served, endpoint) && Boolean(served?.[endpoint]));
     const fallbackFor = (endpoint: string): string =>
       FALLBACK_MODEL_BY_ENDPOINT[endpoint] ?? openAISettings.model.default;
     const typeFor = (endpoint: string): string | undefined =>
       getEndpointField(served, endpoint, 'type');
 
-    if (!isRetiredEndpoint(preferredEndpoint) && isServed(preferredEndpoint)) {
-      const configured = listConfiguredModels(preferredEndpoint, models);
+    const preferredConfigured = listConfiguredModels(preferredEndpoint, models);
+    const hasConfiguredModelFallback =
+      !servedLoaded &&
+      Object.keys(models ?? {}).some(
+        (endpoint) =>
+          endpoint !== EModelEndpoint.agents &&
+          !isRetiredEndpoint(endpoint) &&
+          listConfiguredModels(endpoint, models) != null,
+      );
+    const preferredUsable =
+      !isRetiredEndpoint(preferredEndpoint) &&
+      (servedLoaded
+        ? isServed(preferredEndpoint)
+        : preferredConfigured != null ||
+          (!hasConfiguredModelFallback && BUILT_IN_IMPORT_ENDPOINTS.has(preferredEndpoint)));
+
+    if (preferredUsable) {
       const endpointType = typeFor(preferredEndpoint);
       return {
         endpoint: preferredEndpoint,
-        model: configured?.[0] ?? fallbackFor(preferredEndpoint),
-        ...(configured && { configuredModels: configured }),
+        model: preferredConfigured?.[0] ?? fallbackFor(preferredEndpoint),
+        ...(preferredConfigured && { configuredModels: preferredConfigured }),
         ...(endpointType && { endpointType }),
       };
     }
@@ -227,7 +252,11 @@ export function createImportDefaults({
       };
     }
 
-    if (hasServed || isRetiredEndpoint(preferredEndpoint)) {
+    if (
+      servedLoaded ||
+      isRetiredEndpoint(preferredEndpoint) ||
+      !BUILT_IN_IMPORT_ENDPOINTS.has(preferredEndpoint)
+    ) {
       return { endpoint: EModelEndpoint.openAI, model: openAISettings.model.default };
     }
 

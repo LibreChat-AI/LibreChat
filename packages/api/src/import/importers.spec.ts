@@ -320,4 +320,94 @@ describe('resolveLibreChatImportTarget', () => {
       options: { endpoint: 'StandIn', endpointType: 'custom', model: 'standin-1' },
     });
   });
+
+  it('does not save an unknown endpoint when endpointsConfig is empty or fails to load', async () => {
+    const emptyServed = makeDefaults({}, { [EModelEndpoint.openAI]: ['gpt-4o'] });
+    const fromEmpty = await resolveLibreChatImportTarget({
+      jsonData: {
+        endpoint: 'nonexistent_provider',
+        options: { endpoint: 'nonexistent_provider', model: 'unknown-x' },
+      },
+      requestUserId: 'u1',
+      resolveImportEndpoint: emptyServed.resolveImportEndpoint,
+    });
+    expect(fromEmpty).toMatchObject({
+      endpoint: EModelEndpoint.openAI,
+      endpointChanged: true,
+      options: { endpoint: EModelEndpoint.openAI, model: openAISettings.model.default },
+    });
+
+    const failingServed = createImportDefaults({
+      getEndpointsConfig: async () => {
+        throw new Error('config unavailable');
+      },
+      getModelsConfig: async () => ({ [EModelEndpoint.openAI]: ['gpt-4o'] }),
+      getTenantId: () => 't1',
+    });
+    const fromFailure = await resolveLibreChatImportTarget({
+      jsonData: {
+        endpoint: 'nonexistent_provider',
+        options: { endpoint: 'nonexistent_provider', model: 'unknown-x' },
+      },
+      requestUserId: 'u1',
+      resolveImportEndpoint: failingServed.resolveImportEndpoint,
+    });
+    expect(fromFailure).toMatchObject({
+      endpoint: EModelEndpoint.openAI,
+      endpointChanged: true,
+      options: { endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+    });
+  });
+
+  it('strips invalid message updatedAt values and rejects non-array options.tags with 400', async () => {
+    const normalized = normalizeLibreChatMessages([
+      {
+        messageId: 'm1',
+        text: 'hi',
+        updatedAt: 'garbage',
+      },
+      {
+        messageId: 'm2',
+        text: 'ok',
+        updatedAt: { toString: 1, valueOf: 1 },
+      },
+      {
+        messageId: 'm3',
+        text: 'valid',
+        updatedAt: '2025-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(normalized[0]).not.toHaveProperty('updatedAt');
+    expect(normalized[1]).not.toHaveProperty('updatedAt');
+    expect(normalized[2].updatedAt).toBe('2025-01-02T00:00:00.000Z');
+
+    const { getImporter } = createConversationImporters({
+      createImportBatchBuilder: () => {
+        throw new Error('unused');
+      },
+      resolveImportEndpoint: async ({ preferredEndpoint }) => ({
+        endpoint: preferredEndpoint,
+        model: 'gpt-4o',
+      }),
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+    const badTags = {
+      conversationId: 'c1',
+      options: { tags: 5 },
+      messages: [{ messageId: 'm1', text: 'hi' }],
+    };
+    const importer = getImporter(badTags);
+    await expect(
+      importer(badTags, 'u1', () => ({
+        conversations: [],
+        messages: [],
+        startConversation: jest.fn(),
+        addUserMessage: jest.fn(),
+        addGptMessage: jest.fn(),
+        saveMessage: jest.fn(),
+        finishConversation: jest.fn(),
+        saveBatch: jest.fn(),
+      })),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
 });

@@ -150,6 +150,17 @@ function extractClaudeContent(msg: ClaudeMessage): {
   return { textContent, thinkingContent };
 }
 
+function normalizeOptionalDate(value: unknown): Date | undefined {
+  if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
+    return undefined;
+  }
+  if (value === '' || value === 0) {
+    return undefined;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
+
 export function normalizeLibreChatMessages(messages: unknown): Record<string, unknown>[] {
   if (!Array.isArray(messages)) {
     throw new ConversationImportError('Invalid LibreChat file format', 400);
@@ -158,6 +169,15 @@ export function normalizeLibreChatMessages(messages: unknown): Record<string, un
   for (const message of messages) {
     if (!isRecord(message)) {
       throw new ConversationImportError('Invalid LibreChat file format', 400);
+    }
+    if ('updatedAt' in message) {
+      const parsed = normalizeOptionalDate(message.updatedAt);
+      if (parsed === undefined) {
+        const copy = { ...message };
+        delete copy.updatedAt;
+        normalized.push(copy);
+        continue;
+      }
     }
     normalized.push(message);
   }
@@ -482,6 +502,14 @@ export function createConversationImporters(deps: ConversationImportersDeps): {
         resolveImportEndpoint: deps.resolveImportEndpoint,
         getAllowedAgents: deps.getAllowedAgents,
       });
+
+      if (
+        target.options.tags != null &&
+        (!Array.isArray(target.options.tags) ||
+          target.options.tags.some((tag) => typeof tag !== 'string'))
+      ) {
+        throw new ConversationImportError('Invalid LibreChat file format', 400);
+      }
 
       importBatchBuilder.startConversation(target.endpoint);
 

@@ -503,6 +503,59 @@ describe('ChatGPT visibility, formatting and conversation building', () => {
     expect(restricted.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
   });
 
+  it('does not attach abandoned reasoning across a skipped image-only user turn', () => {
+    const conv = {
+      title: 'Abandoned thinking before image turn',
+      mapping: {
+        root: { message: null, parent: null },
+        u1: {
+          parent: 'root',
+          message: {
+            author: { role: 'user' },
+            content: { content_type: 'text', parts: ['First prompt'] },
+            recipient: 'all',
+          },
+        },
+        th1: {
+          parent: 'u1',
+          message: {
+            author: { role: 'assistant' },
+            content: { content_type: 'thoughts', thoughts: [{ content: 'Abandoned reasoning' }] },
+            recipient: 'all',
+          },
+        },
+        u2: {
+          parent: 'th1',
+          message: {
+            author: { role: 'user' },
+            content: {
+              content_type: 'multimodal_text',
+              parts: [{ content_type: 'image_asset_pointer', asset_pointer: 'file-service://f2' }],
+            },
+            recipient: 'all',
+          },
+        },
+        a2: {
+          parent: 'u2',
+          message: {
+            author: { role: 'assistant' },
+            content: { content_type: 'text', parts: ['Answer to second turn'] },
+            recipient: 'all',
+          },
+        },
+      },
+    };
+
+    const built = buildChatGptConversation(conv, {
+      requestUserId: 'u1',
+      defaultModel: 'gpt-4o-mini',
+      endpoint: EModelEndpoint.openAI,
+    });
+    expect(built.messages).toHaveLength(2);
+    expect(built.messages[1].text).toBe('Answer to second turn');
+    expect(built.messages[1].content).toBeUndefined();
+  });
+
   it('prunes empty messages after failed attachment resolution and re-parents children', () => {
     const pruned = pruneEmptyMessages([
       { messageId: 'm1', parentMessageId: Constants.NO_PARENT, text: 'First' },

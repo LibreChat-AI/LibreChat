@@ -4458,7 +4458,7 @@ export function createConversationMethods(
       return result;
     } catch (error) {
       logger.error('[bulkSaveConvos] Error saving conversations in bulk', error);
-      throw new Error('Failed to save conversations in bulk.');
+      throw Object.assign(new Error('Failed to save conversations in bulk.'), { cause: error });
     }
   }
 

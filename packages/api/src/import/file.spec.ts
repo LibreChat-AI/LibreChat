@@ -71,6 +71,16 @@ describe('createLegacyImportUploadMiddleware', () => {
     expect(badField.status).toHaveBeenCalledWith(400);
     expect(badField.next).not.toHaveBeenCalled();
 
+    for (const message of [
+      'Multipart: Boundary not found',
+      'Unexpected end of form',
+      'Unsupported content type: multipart/mixed',
+    ]) {
+      const brokenMultipart = runMiddleware((_req, _res, cb) => cb(new Error(message)));
+      expect(brokenMultipart.status).toHaveBeenCalledWith(400);
+      expect(brokenMultipart.next).not.toHaveBeenCalled();
+    }
+
     const missingFile = runMiddleware((_req, _res, cb) => cb());
     expect(missingFile.status).toHaveBeenCalledWith(400);
     expect(missingFile.next).not.toHaveBeenCalled();
