@@ -3,6 +3,7 @@ import { CalendarDays } from 'lucide-react';
 import type { CalendarLabels, DateRange } from './Calendar';
 import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover';
 import { RangeCalendar } from './Calendar';
+import { TooltipAnchor } from './Tooltip';
 import { Button } from './Button';
 import { cn } from '~/utils';
 
@@ -101,22 +102,28 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          size={iconOnly ? iconSize : size}
-          aria-label={
-            value && !iconOnly
-              ? `${labels.trigger}: ${format(value.start, value.end)}`
-              : labels.trigger
+        <TooltipAnchor
+          description={labels.trigger}
+          enabled={iconOnly}
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              size={iconOnly ? iconSize : size}
+              aria-label={
+                value && !iconOnly
+                  ? `${labels.trigger}: ${format(value.start, value.end)}`
+                  : labels.trigger
+              }
+              className={cn('gap-2', className)}
+            >
+              <CalendarDays className="size-4" aria-hidden="true" />
+              {!iconOnly && value && (
+                <span className="tabular-nums">{format(value.start, value.end)}</span>
+              )}
+            </Button>
           }
-          className={cn('gap-2', className)}
-        >
-          <CalendarDays className="size-4" aria-hidden="true" />
-          {!iconOnly && value && (
-            <span className="tabular-nums">{format(value.start, value.end)}</span>
-          )}
-        </Button>
+        />
       </PopoverTrigger>
       <PopoverPortal>
         <PopoverContent align={align} sideOffset={8} className="w-auto p-3">

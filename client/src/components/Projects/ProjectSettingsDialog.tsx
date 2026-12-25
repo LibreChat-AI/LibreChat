@@ -5,6 +5,7 @@ import {
   MAX_CHAT_PROJECT_NAME_LENGTH,
 } from 'librechat-data-provider';
 import {
+  TooltipAnchor,
   cn,
   Button,
   OGDialog,
@@ -254,17 +255,22 @@ export default function ProjectSettingsDialog({
         }
         leftButtons={
           showDelete ? (
-            <Button
-              ref={deleteButtonRef}
-              type="button"
-              variant="destructive-soft"
-              size="icon"
-              aria-label={localize('com_ui_delete_project_action')}
-              disabled={isBusy}
-              onClick={() => setIsDeleteOpen(true)}
-            >
-              <TrashIcon aria-hidden="true" />
-            </Button>
+            <TooltipAnchor
+              description={localize('com_ui_delete_project_action')}
+              render={
+                <Button
+                  ref={deleteButtonRef}
+                  type="button"
+                  variant="destructive-soft"
+                  size="icon"
+                  aria-label={localize('com_ui_delete_project_action')}
+                  disabled={isBusy}
+                  onClick={() => setIsDeleteOpen(true)}
+                >
+                  <TrashIcon aria-hidden="true" />
+                </Button>
+              }
+            />
           ) : undefined
         }
         buttons={

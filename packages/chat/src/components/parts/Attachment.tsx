@@ -9,8 +9,8 @@ import {
   useState,
 } from 'react';
 import { Tools } from 'librechat-data-provider';
-import { Button, useLocalize, useMediaQuery, useRemScale } from '@librechat/client';
 import { Loader2, AlertCircle, Download, ChevronDown, Files as FilesIcon } from 'lucide-react';
+import { TooltipAnchor, Button, useLocalize, useMediaQuery, useRemScale } from '@librechat/client';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { ReactNode, MemoExoticComponent, TransitionEvent } from 'react';
 import type { AttachmentArtifact } from '../../react/files';
@@ -425,15 +425,19 @@ const TextAttachment = memo(
                 {visibleFilename}
               </span>
               {attachment.filepath && (
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
-                  title={localize('com_ui_download')}
-                  className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-focus-subtle flex size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
-                >
-                  <Download className="size-4" aria-hidden="true" />
-                </button>
+                <TooltipAnchor
+                  description={localize('com_ui_download')}
+                  render={
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
+                      className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-focus-subtle flex size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+                    >
+                      <Download className="size-4" aria-hidden="true" />
+                    </button>
+                  }
+                />
               )}
             </div>
           )}

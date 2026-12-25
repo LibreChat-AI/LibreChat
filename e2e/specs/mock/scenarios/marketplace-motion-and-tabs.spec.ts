@@ -290,7 +290,12 @@ test.describe('marketplace card motion and narrow category navigation', () => {
       await page.goto('/agents/all', { timeout: 15000 });
       const firstTab = page.getByRole('tab', { name: new RegExp(longLabel) });
       await expect(firstTab).toBeVisible({ timeout: 30000 });
-      await expect(firstTab).toHaveAttribute('title', longLabel);
+      // The cut-off name is readable in full in its tooltip.
+      // The first move only tells the page that a mouse is in use.
+      await firstTab.hover({ position: { x: 20, y: 16 } });
+      await firstTab.hover();
+      await expect(page.getByRole('tooltip', { name: longLabel })).toBeVisible();
+      await page.mouse.move(0, 0);
 
       const ltrMetrics = await page.evaluate(() => {
         const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
