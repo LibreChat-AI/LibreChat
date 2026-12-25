@@ -6,9 +6,10 @@ import { InMemoryTokenStore, createOAuthMCPServer } from './helpers/oauthTestSer
 import { resetHardenedOAuthFetchDispatchers } from '~/mcp/oauth/hardenedFetch';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPOAuthHandler, MCPTokenStorage } from '~/mcp/oauth';
+import { createMCPFlowSeal } from '~/mcp/oauth/seal';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
-import { mcpFlowSeal } from '~/mcp/oauth/seal';
+import { createSealer } from '~/crypto/sealer';
 
 /**
  * A rolling update: two replicas share the store of the flows. The newer one seals the credentials
@@ -26,10 +27,9 @@ const SERVER = 'notes';
 const USER_ID = 'user-1';
 const FLOW_ID = MCPOAuthHandler.generateFlowId(USER_ID, SERVER);
 
-type Flows = FlowStateManager<MCPOAuthTokens | null>;
+type Flows = FlowStateManager<MCPOAuthTokens>;
 
 describe('replicas of two versions during an update', () => {
-  const key = process.env.CREDS_KEY;
   let oauth: OAuthTestServer;
   let store: InMemoryTokenStore;
   let states: Map<string, string>;
@@ -38,7 +38,6 @@ describe('replicas of two versions during an update', () => {
   let connections: MCPConnection[];
 
   beforeEach(async () => {
-    process.env.CREDS_KEY = 'ab'.repeat(32);
     MCPConnection.clearCooldown(SERVER);
     oauth = await createOAuthMCPServer({ issueRefreshTokens: true });
     store = new InMemoryTokenStore();
@@ -48,7 +47,12 @@ describe('replicas of two versions during an update', () => {
     const make = (more: object): Flows =>
       new FlowStateManager(new Keyv({ store: states }), { ...options, ...more });
     older = make({});
-    newer = make({ seal: mcpFlowSeal });
+    const sealer = createSealer({
+      key: 'key',
+      encrypt: async (text) => Buffer.from(text).toString('base64'),
+      decrypt: async (sealed) => Buffer.from(sealed, 'base64').toString('utf8'),
+    });
+    newer = make({ seal: createMCPFlowSeal(sealer) });
   });
 
   afterEach(async () => {
@@ -58,8 +62,6 @@ describe('replicas of two versions during an update', () => {
     }
     resetHardenedOAuthFetchDispatchers();
     await oauth.close();
-    if (key === undefined) delete process.env.CREDS_KEY;
-    else process.env.CREDS_KEY = key;
   });
 
   /** Connects on one replica. `person` gets the address where the person signs in. */

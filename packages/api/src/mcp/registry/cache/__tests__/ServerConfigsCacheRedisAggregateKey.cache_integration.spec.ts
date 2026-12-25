@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { Sealer } from '~/crypto/sealer';
 import { closeRedisClients } from '~/cache/__tests__/redisClients.helper';
+import { createSealer } from '~/crypto/sealer';
 
 type StdioServerConfig = Extract<ParsedServerConfig, { type: 'stdio' }>;
 
@@ -32,6 +34,8 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
     requiresOAuth: true,
   } as ParsedServerConfig;
 
+  let sealer: Sealer | undefined;
+
   beforeAll(async () => {
     process.env.CREDS_KEY = 'ab'.repeat(32);
     process.env.USE_REDIS = process.env.USE_REDIS ?? 'true';
@@ -46,6 +50,13 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
 
     ServerConfigsCacheRedisAggregateKey = cacheModule.ServerConfigsCacheRedisAggregateKey;
     keyvRedisClient = redisClients.keyvRedisClient;
+
+    const { encryptV2, decryptV2 } = await import('@librechat/data-schemas');
+    sealer = createSealer({
+      key: process.env.CREDS_KEY,
+      encrypt: encryptV2,
+      decrypt: decryptV2,
+    });
 
     if (!keyvRedisClient) throw new Error('Redis client is not initialized');
     await redisClients.keyvRedisClientReady;
@@ -71,7 +82,7 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
       oauth: { client_id: 'client-1', client_secret: 'client-secret' },
       oauth_headers: { 'X-Gate': 'gate-secret' },
     } as ParsedServerConfig;
-    const sealed = () => new ServerConfigsCacheRedisAggregateKey('App-sealed', false);
+    const sealed = () => new ServerConfigsCacheRedisAggregateKey('App-sealed', false, sealer);
     const keyOf = (namespace: string) =>
       `${process.env.REDIS_KEY_PREFIX}::MCP::ServersRegistry::Servers::${namespace}:__all__`;
 

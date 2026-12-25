@@ -8,6 +8,7 @@ import {
 import type { TMCPAppsPolicy } from 'librechat-data-provider';
 import type { IServerConfigsRepositoryInterface } from './ServerConfigsRepositoryInterface';
 import type { ReadThroughTransforms, FillToken } from './cache/ReadThroughAllCache';
+import type { Sealer } from '~/crypto/sealer';
 import type * as t from '~/mcp/types';
 import {
   ServerConfigsCacheFactory,
@@ -354,10 +355,11 @@ export class MCPServersRegistry {
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps: TMCPAppsPolicy = resolveMCPAppsPolicy(),
     private readonly sealed = false,
+    private readonly sealer?: Sealer | undefined,
   ) {
     this.dbConfigsRepo = new ServerConfigsDB(mongoose, sealed);
-    this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false);
-    this.configCacheRepo = ServerConfigsCacheFactory.create(CONFIG_CACHE_NAMESPACE, false);
+    this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false, sealer);
+    this.configCacheRepo = ServerConfigsCacheFactory.create(CONFIG_CACHE_NAMESPACE, false, sealer);
     this.allowedDomains = allowedDomains;
     this.allowedAddresses = allowedAddresses;
     this.allowlistResolver = allowlistResolver;
@@ -393,6 +395,7 @@ export class MCPServersRegistry {
    *
    * @param sealed For a process that cannot open stored credentials. It holds their marks, reads
    * nothing from the caches that are encrypted, and leaves inspecting a server to the web process.
+   * @param sealer Encrypts the credentials of a sign-in where inspected servers are shared.
    */
   public static createInstance(
     mongoose: typeof import('mongoose'),
@@ -401,6 +404,7 @@ export class MCPServersRegistry {
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps?: TMCPAppsPolicy,
     sealed?: boolean,
+    sealer?: Sealer,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -420,6 +424,7 @@ export class MCPServersRegistry {
       allowlistResolver,
       mcpApps,
       sealed,
+      sealer,
     );
     return MCPServersRegistry.instance;
   }
@@ -1618,7 +1623,7 @@ export class MCPServersRegistry {
         `${prefix} Server initialization timed out`,
       );
 
-      const parsedConfig = markSignInSecrets(serverName, { ...inspected, source });
+      const parsedConfig = markSignInSecrets(serverName, { ...inspected, source }, this.sealer);
       await this.upsertConfigCache(cacheKey, parsedConfig);
 
       logger.info(
@@ -1629,12 +1634,16 @@ export class MCPServersRegistry {
     } catch {
       logger.error(`${prefix} Failed to initialize`);
 
-      const stubConfig = markSignInSecrets(serverName, {
-        ...rawConfig,
-        inspectionFailed: true,
-        source,
-        updatedAt: Date.now(),
-      });
+      const stubConfig = markSignInSecrets(
+        serverName,
+        {
+          ...rawConfig,
+          inspectionFailed: true,
+          source,
+          updatedAt: Date.now(),
+        },
+        this.sealer,
+      );
       try {
         await this.upsertConfigCache(cacheKey, stubConfig);
         logger.info(`${prefix} Stored stub config for recovery`);

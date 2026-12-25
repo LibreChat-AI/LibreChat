@@ -4,28 +4,26 @@ import {
   ActionSignInUnattendedError,
   assertActionSignInAttended,
   completeActionSignIn,
-  createActionSignInWait,
+  createActionSignIn,
 } from './signin';
 import { FlowStateManager } from '~/flow/manager';
 
 describe('waiting for a sign-in to the service of an action', () => {
   const id = 'user-1:action-1';
   const tokens = { access_token: 'access-secret', refresh_token: 'refresh-secret' };
-  const request: ActionTokenRequest = {
-    userId: 'user-1',
-    actionId: 'action-1',
-    agentId: 'agent-1',
-    metadata: {},
-    limits: {},
-  };
+  const limits = { timeoutMs: 5 };
   let store: Map<string, string>;
   let flows: FlowStateManager;
   let read: jest.Mock<Promise<ActionToken | undefined>, [ActionTokenRequest]>;
   const wait = (signal?: AbortSignal) => {
-    const waiting = createActionSignInWait({ read, getFlows: () => flows })(
-      { ...request, signal },
-      { state: 'state-1' },
-    );
+    const signIn = createActionSignIn({ read, getFlows: () => flows })({
+      userId: 'user-1',
+      action: { action_id: 'action-1', agent_id: 'agent-1' },
+      metadata: { oauth_client_id: 'client', oauth_client_secret: 'opened' },
+      encrypted: { oauth_client_secret: 'encrypted' },
+      limits,
+    });
+    const waiting = signIn.wait({ state: 'state-1' }, signal);
     /** A case looks at the failure only once it has caused it. */
     waiting.catch(() => undefined);
     return waiting;
@@ -54,7 +52,14 @@ describe('waiting for a sign-in to the service of an action', () => {
       { access_token: 'stored' },
       { access_token: 'stored' },
     ]);
-    expect(read).toHaveBeenCalledWith(expect.objectContaining(request));
+    expect(read).toHaveBeenCalledWith({
+      userId: 'user-1',
+      actionId: 'action-1',
+      agentId: 'agent-1',
+      metadata: { oauth_client_id: 'client', oauth_client_secret: 'encrypted' },
+      limits,
+      signal: undefined,
+    });
     expect([...store.values()].join()).not.toContain('secret');
   });
 

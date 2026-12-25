@@ -2,6 +2,7 @@ import type Keyv from 'keyv';
 import type { IServerConfigsRepositoryInterface } from '~/mcp/registry/ServerConfigsRepositoryInterface';
 import type { ParsedServerConfig, AddServerResult } from '~/mcp/types';
 import type { StoredServerConfig } from './seal';
+import type { Sealer } from '~/crypto/sealer';
 import { cacheConfig, evalKeyvRedisScript, keyvRedisClient, standardCache } from '~/cache';
 import { PRESERVE_EMPTY_ARRAYS_LUA } from './preserveEmptyArraysLua';
 import { markSignInSecrets, sealServer, unsealServer } from './seal';
@@ -116,7 +117,12 @@ export class ServerConfigsCacheRedisAggregateKey
 
   private readonly namespace: string;
 
-  constructor(namespace: string, leaderOnly: boolean) {
+  /** @param sealer What the credentials of a sign-in are encrypted and opened with here. */
+  constructor(
+    namespace: string,
+    leaderOnly: boolean,
+    private readonly sealer?: Sealer | undefined,
+  ) {
     super(leaderOnly);
     this.namespace = namespace;
     this.cache = standardCache(`${this.PREFIX}::Servers::${namespace}`);
@@ -220,7 +226,9 @@ export class ServerConfigsCacheRedisAggregateKey
     }
 
     const stored = Object.entries(await this.readStored());
-    const opened = await Promise.all(stored.map(([name, config]) => unsealServer(name, config)));
+    const opened = await Promise.all(
+      stored.map(([name, config]) => unsealServer(name, config, this.sealer)),
+    );
     const result: Record<string, ParsedServerConfig> = {};
     opened.forEach((config, index) => {
       if (config) result[stored[index][0]] = config;
@@ -247,8 +255,11 @@ export class ServerConfigsCacheRedisAggregateKey
   public async add(serverName: string, config: ParsedServerConfig): Promise<AddServerResult> {
     if (this.leaderOnly) await this.leaderCheck('add MCP servers');
     return this.withWriteLock(async () => {
-      const storedConfig = { ...markSignInSecrets(serverName, config), updatedAt: Date.now() };
-      const sealed = await sealServer(storedConfig);
+      const storedConfig = {
+        ...markSignInSecrets(serverName, config, this.sealer),
+        updatedAt: Date.now(),
+      };
+      const sealed = await sealServer(storedConfig, this.sealer);
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry(
           'add',
@@ -285,7 +296,10 @@ export class ServerConfigsCacheRedisAggregateKey
     if (this.leaderOnly) await this.leaderCheck('update MCP servers');
     return this.withWriteLock(async () => {
       const updatedAt = Date.now();
-      const sealed = await sealServer(markSignInSecrets(serverName, config));
+      const sealed = await sealServer(
+        markSignInSecrets(serverName, config, this.sealer),
+        this.sealer,
+      );
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry('update', serverName, sealed, updatedAt);
         if (result === 0) {
@@ -313,7 +327,10 @@ export class ServerConfigsCacheRedisAggregateKey
     if (this.leaderOnly) await this.leaderCheck('upsert MCP servers');
     return this.withWriteLock(async () => {
       const updatedAt = Date.now();
-      const sealed = await sealServer(markSignInSecrets(serverName, config));
+      const sealed = await sealServer(
+        markSignInSecrets(serverName, config, this.sealer),
+        this.sealer,
+      );
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry('upsert', serverName, sealed, updatedAt);
         this.successCheck(`upsert ${this.namespace} server "${serverName}"`, result === 1);
@@ -376,8 +393,11 @@ export class ServerConfigsCacheRedisAggregateKey
   ): Promise<ParsedServerConfig | undefined> {
     if (this.leaderOnly) await this.leaderCheck('replace MCP server stubs');
     return this.withWriteLock(async () => {
-      const storedConfig = { ...markSignInSecrets(serverName, config), updatedAt: Date.now() };
-      const sealed = await sealServer(storedConfig);
+      const storedConfig = {
+        ...markSignInSecrets(serverName, config, this.sealer),
+        updatedAt: Date.now(),
+      };
+      const sealed = await sealServer(storedConfig, this.sealer);
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry(
           'replaceStub',

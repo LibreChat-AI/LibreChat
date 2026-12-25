@@ -24,10 +24,15 @@ describe('ServerConfigsCacheFactory', () => {
     it('should return ServerConfigsCacheRedisAggregateKey for App namespace when USE_REDIS is true', () => {
       cacheConfig.USE_REDIS = true;
 
-      const cache = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false);
+      const sealer = { seal: jest.fn(), open: jest.fn(), mark: jest.fn() };
+      const cache = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false, sealer);
 
       expect(cache).toBeInstanceOf(ServerConfigsCacheRedisAggregateKey);
-      expect(ServerConfigsCacheRedisAggregateKey).toHaveBeenCalledWith(APP_CACHE_NAMESPACE, false);
+      expect(ServerConfigsCacheRedisAggregateKey).toHaveBeenCalledWith(
+        APP_CACHE_NAMESPACE,
+        false,
+        sealer,
+      );
       expect(ServerConfigsCacheInMemory).not.toHaveBeenCalled();
     });
 

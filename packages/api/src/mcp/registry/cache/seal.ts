@@ -1,6 +1,6 @@
-import { createHmac } from 'node:crypto';
-import { decryptV2, encryptV2, logger } from '@librechat/data-schemas';
+import { logger } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { Sealer } from '~/crypto/sealer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { withSecretMarks } from '~/mcp/sealed';
 
@@ -13,7 +13,7 @@ interface SignInSecrets {
   oauthHeaders?: Record<string, string>;
 }
 
-const MARK_KEY_DOMAIN = 'librechat:mcp:sign-in-secret-mark:v1';
+const MARK_PURPOSE = 'librechat:mcp:sign-in-secret-mark:v1';
 /** A value that names where its secret comes from is none itself, and says how to connect. */
 const isSecret = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && !/\$\{[^{}]+\}|\{\{[^{}]+\}\}/.test(value);
@@ -36,15 +36,15 @@ function listSecrets(config: ParsedServerConfig): SignInSecrets | undefined {
  * every replica, and equal secrets at two servers have different ones. A mark that is there already
  * is kept: it stands for the stored form of the secret, or the entry is filed under another name.
  */
-export function markSignInSecrets(name: string, config: ParsedServerConfig): ParsedServerConfig {
-  const credentialsKey = process.env.CREDS_KEY;
+export function markSignInSecrets(
+  name: string,
+  config: ParsedServerConfig,
+  sealer?: Sealer,
+): ParsedServerConfig {
   const secrets = listSecrets(config);
-  if (!credentialsKey || !secrets) return config;
-  const key = createHmac('sha256', credentialsKey).update(MARK_KEY_DOMAIN).digest();
+  if (!sealer || !secrets) return config;
   const mark = (field: string, value: string) =>
-    createHmac('sha256', key)
-      .update(JSON.stringify([name, field, value]))
-      .digest('base64url');
+    sealer.mark(MARK_PURPOSE, JSON.stringify([name, field, value]));
   const { clientSecret, oauthHeaders } = secrets;
   const headers = Object.entries(oauthHeaders ?? {}).map(([header, value]) => [
     header,
@@ -63,10 +63,13 @@ export function markSignInSecrets(name: string, config: ParsedServerConfig): Par
 }
 
 /** The marked server as it is stored: what only a sign-in sends is encrypted, as one value. */
-export async function sealServer(config: ParsedServerConfig): Promise<StoredServerConfig> {
+export async function sealServer(
+  config: ParsedServerConfig,
+  sealer?: Sealer,
+): Promise<StoredServerConfig> {
   const secrets = listSecrets(config);
-  if (!secrets || !process.env.CREDS_KEY) return config;
-  const sealed = await encryptV2(JSON.stringify(secrets));
+  if (!secrets || !sealer) return config;
+  const sealed = await sealer.seal(JSON.stringify(secrets));
   const stored: StoredServerConfig = { ...config, sealed };
   if (stored.oauth && secrets.clientSecret) {
     const { client_secret: _secret, ...oauth } = stored.oauth;
@@ -87,20 +90,20 @@ function parseSecrets(text: string): SignInSecrets {
 }
 
 /**
- * The server as it was before it was sealed. A process without `CREDS_KEY` gets each secret's mark
+ * The server as it was before it was sealed. A process without a sealer gets each secret's mark
  * in its place. Nothing where the sealed value does not open: the server then has to be inspected
  * again, and is never taken for one without the secret.
  */
 export async function unsealServer(
   name: string,
   stored: StoredServerConfig,
+  sealer?: Sealer,
 ): Promise<ParsedServerConfig | undefined> {
   const { sealed, ...config } = stored;
   if (sealed == null) return stored;
-  if (!process.env.CREDS_KEY)
-    return { ...withSecretMarks(config), secretMarks: config.secretMarks };
+  if (!sealer) return { ...withSecretMarks(config), secretMarks: config.secretMarks };
   try {
-    const { clientSecret, oauthHeaders } = parseSecrets(await decryptV2(sealed));
+    const { clientSecret, oauthHeaders } = parseSecrets(await sealer.open(sealed));
     return {
       ...config,
       ...(config.oauth &&

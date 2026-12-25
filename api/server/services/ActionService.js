@@ -11,7 +11,7 @@ const {
   GenerationJobManager,
   getActionTransport,
   encryptSensitiveValue,
-  createActionSignInWait,
+  createActionSignIn,
   createActionTokenReader,
   validateActionOAuthMetadata,
   assertActionSignInAttended,
@@ -34,7 +34,7 @@ const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
 
 const getFlows = () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS));
 const readActionToken = createActionTokenReader({ findToken, updateToken, createToken, getFlows });
-const waitForActionSignIn = createActionSignInWait({ getFlows, read: readActionToken });
+const openActionSignIn = createActionSignIn({ getFlows, read: readActionToken });
 
 /** @param {string} domain */
 function stripProtocol(domain) {
@@ -149,13 +149,12 @@ async function createActionTool({
 
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
-            const tokenRequest = (signal) => ({
+            const signIn = openActionSignIn({
               userId,
-              metadata: { ...metadata, ...encrypted },
-              actionId: action_id,
-              agentId: action.agent_id,
+              action,
+              metadata,
+              encrypted,
               limits: { allowedAddresses, allowedDomains, operatorDomains, timeoutMs },
-              signal,
             });
             const requestLogin = async () => {
               assertActionSignInAttended(unattended);
@@ -215,20 +214,23 @@ async function createActionTool({
                   config?.signal,
                 );
                 logger.debug('Waiting for OAuth Authorization response', { action_id, identifier });
-                const token = await waitForActionSignIn(tokenRequest(config?.signal), {
-                  state: stateToken,
-                  userId: userId,
-                  client_url: metadata.auth.client_url,
-                  redirect_uri: redirectUri,
-                  token_exchange_method: metadata.auth.token_exchange_method,
-                  allowedAddresses,
-                  allowedDomains,
-                  operatorDomains,
-                  timeout: timeoutMs,
-                  /** Encrypted values */
-                  encrypted_oauth_client_id: encrypted.oauth_client_id,
-                  encrypted_oauth_client_secret: encrypted.oauth_client_secret,
-                });
+                const token = await signIn.wait(
+                  {
+                    state: stateToken,
+                    userId: userId,
+                    client_url: metadata.auth.client_url,
+                    redirect_uri: redirectUri,
+                    token_exchange_method: metadata.auth.token_exchange_method,
+                    allowedAddresses,
+                    allowedDomains,
+                    operatorDomains,
+                    timeout: timeoutMs,
+                    /** Encrypted values */
+                    encrypted_oauth_client_id: encrypted.oauth_client_id,
+                    encrypted_oauth_client_secret: encrypted.oauth_client_secret,
+                  },
+                  config?.signal,
+                );
                 logger.debug('Received OAuth Authorization response', { action_id, identifier });
                 data.delta.auth = undefined;
                 data.delta.expires_at = undefined;
@@ -256,7 +258,7 @@ async function createActionTool({
               }
             };
 
-            const token = await readActionToken(tokenRequest(config?.signal));
+            const token = await signIn.read(config?.signal);
             if (token) {
               metadata.oauth_access_token = token.access_token;
               metadata.oauth_token_expires_at = token.expires_at;

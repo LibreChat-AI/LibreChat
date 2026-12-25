@@ -1,16 +1,18 @@
 import { Keyv } from 'keyv';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
-import { mcpFlowSeal } from '~/mcp/oauth/seal';
+import type { Sealer } from '~/crypto/sealer';
+import { createMCPFlowSeal } from '~/mcp/oauth/seal';
+import { createSealer } from '~/crypto/sealer';
 import { FlowStateManager } from './manager';
 
-jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
-  encryptV2: jest.fn(async (value: string) => Buffer.from(value).toString('base64')),
-  decryptV2: jest.fn(async (value: string) => {
-    if (value === 'replaced-key') throw new Error('bad decrypt');
-    return Buffer.from(value, 'base64').toString('utf8');
-  }),
-}));
+const sealer = createSealer({
+  key: 'key',
+  encrypt: async (text) => Buffer.from(text).toString('base64'),
+  decrypt: async (sealed) => {
+    if (sealed === 'replaced-key') throw new Error('bad decrypt');
+    return Buffer.from(sealed, 'base64').toString('utf8');
+  },
+});
 
 const metadata = {
   state: 'state-1',
@@ -31,25 +33,22 @@ const tokens: MCPOAuthTokens = {
 };
 
 describe('the stored form of MCP sign-in flows', () => {
-  const key = process.env.CREDS_KEY;
   let store: Map<string, string>;
   let flows: FlowStateManager<MCPOAuthTokens | null>;
-  const make = () =>
+  /** The same flows in a process without the key. */
+  let keyless: typeof flows;
+  const make = (own?: Sealer) =>
     new FlowStateManager<MCPOAuthTokens | null>(new Keyv({ store }), {
       ttl: 60_000,
       ci: true,
-      seal: mcpFlowSeal,
+      seal: createMCPFlowSeal(own),
     });
   const stored = () => [...store.values()].join('\n');
 
   beforeEach(() => {
-    process.env.CREDS_KEY = 'ab'.repeat(32);
     store = new Map();
-    flows = make();
-  });
-  afterAll(() => {
-    if (key === undefined) delete process.env.CREDS_KEY;
-    else process.env.CREDS_KEY = key;
+    flows = make(sealer);
+    keyless = make(createSealer({ encrypt: jest.fn(), decrypt: jest.fn() }));
   });
 
   const signIn = async (
@@ -84,8 +83,7 @@ describe('the stored form of MCP sign-in flows', () => {
   describe('in a process without the key', () => {
     it('says how far the sign-in is, without its credentials', async () => {
       await signIn('completeFlowIfCurrent');
-      delete process.env.CREDS_KEY;
-      const flow = await flows.getFlowState('flow', 'mcp_oauth');
+      const flow = await keyless.getFlowState('flow', 'mcp_oauth');
       expect(flow).toMatchObject({
         status: 'COMPLETED',
         metadata: { state: 'state-1', authorizationUrl: metadata.authorizationUrl },
@@ -96,9 +94,7 @@ describe('the stored form of MCP sign-in flows', () => {
 
     it('keeps what is sealed when it ends the flow', async () => {
       await flows.initFlow('flow', 'mcp_oauth', metadata);
-      delete process.env.CREDS_KEY;
-      await flows.failFlow('flow', 'mcp_oauth', 'declined');
-      process.env.CREDS_KEY = 'ab'.repeat(32);
+      await keyless.failFlow('flow', 'mcp_oauth', 'declined');
       await expect(flows.getFlowState('flow', 'mcp_oauth')).resolves.toMatchObject({
         status: 'FAILED',
         metadata,
@@ -106,8 +102,7 @@ describe('the stored form of MCP sign-in flows', () => {
     });
 
     it('stores no credential in the clear', async () => {
-      delete process.env.CREDS_KEY;
-      await expect(flows.initFlow('flow', 'mcp_oauth', metadata)).rejects.toThrow('cannot seal');
+      await expect(keyless.initFlow('flow', 'mcp_oauth', metadata)).rejects.toThrow('cannot seal');
       expect(store.size).toBe(0);
     });
   });
